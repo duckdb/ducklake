@@ -1,0 +1,36 @@
+# name: test/sql/rest/rest_url_port.test
+# description: The URL of a REST server with a port that is not a number from 1 to 65535 is refused with an error
+# group: [rest]
+
+require ducklake
+
+foreach port 65536 99999 0 -1 abc 99999999999999999999
+
+statement error
+ATTACH 'ducklake:rest:http://localhost:{port}' AS dl
+----
+the port has to be a number from 1 to 65535
+
+endloop
+
+statement error
+ATTACH 'ducklake:rest:http://[::1]:65536' AS dl
+----
+the port has to be a number from 1 to 65535
+
+# the port of a URL with a catalog prefix
+statement error
+ATTACH 'ducklake:rest:http://localhost:65536/catalog' AS dl
+----
+"http://localhost:65536" is not a valid URL of a DuckLake REST server
+
+statement error
+SELECT * FROM ducklake_rest_request('http://localhost:65536', 'GET', '/v1/config', '')
+----
+the port has to be a number from 1 to 65535
+
+# nothing is attached and the database goes on
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'dl'
+----
+0

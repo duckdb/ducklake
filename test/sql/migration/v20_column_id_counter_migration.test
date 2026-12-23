@@ -1,0 +1,621 @@
+# name: test/sql/migration/v20_column_id_counter_migration.test
+# description: the 2.0-dev1 migration creates the column id counter with a row per table and starts over behind a stop
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+# a plain table, a table with nested columns and a table created from a query
+statement ok
+CREATE TABLE dl.a (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dl.b (x INTEGER, s STRUCT(p INTEGER, q INTEGER), l INTEGER[], m MAP(VARCHAR, INTEGER))
+
+statement ok
+CREATE TABLE dl.c AS SELECT 1 AS k, 'x' AS v
+
+# a table with a dropped column
+statement ok
+CREATE TABLE dl.d (i INTEGER, j INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.d DROP COLUMN k
+
+# a table whose column was added and dropped in one transaction, behind a row that holds a value of it
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.e ADD COLUMN z INTEGER
+
+statement ok
+INSERT INTO dl.e VALUES (1, 2)
+
+statement ok
+ALTER TABLE dl.e DROP COLUMN z
+
+statement ok
+COMMIT
+
+# a dropped table that no cleanup removed
+statement ok
+CREATE TABLE dl.f (i INTEGER, j INTEGER)
+
+statement ok
+DROP TABLE dl.f
+
+# a table created and altered in one transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+COMMIT
+
+# a table whose columns, fields and nested types were added one commit each
+statement ok
+CREATE TABLE dl.h (i INTEGER)
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dl.h ALTER s TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+1.0
+
+query II
+SELECT DISTINCT table_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+7	g
+8	h
+
+# a release before 1.1 left no row for the column of e, its id stands in the statistics of the file alone
+statement ok
+DELETE FROM meta.ducklake_column WHERE table_id = 5 AND column_id = 2
+
+query I
+SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 5
+----
+1
+
+query I
+SELECT max(column_id) FROM meta.ducklake_file_column_stats WHERE table_id = 5
+----
+2
+
+# a 1.0 catalog has no column id counter
+statement error
+SELECT * FROM meta.ducklake_column_id_counter
+----
+does not exist
+
+statement ok
+DETACH dl
+
+statement ok
+CALL disable_logging()
+
+# creating the 1.0 catalog and committing on it named the table in no statement
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE contains(query, 'ducklake_column_id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# from 1.0 a table ends behind the highest column id it held, d dropped it, e holds it in a file statistic, f is dropped
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	3
+2	10
+3	3
+4	4
+5	3
+6	3
+7	5
+8	7
+
+statement error
+SELECT * FROM meta.ducklake_column_id_counter_pending
+----
+does not exist
+
+# the migrated table has the columns of a new catalog
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_column_id_counter')
+ORDER BY column_index
+----
+table_id	BIGINT
+next_column_id	BIGINT
+
+# the four statements of the step stand behind the id counter step and in front of the version update
+query I
+SELECT regexp_matches(query, 'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
+    'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
+    'CREATE TABLE \S+ducklake_column_id_counter_pending AS\s+' ||
+    'SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id\s+' ||
+    'FROM \(\s+SELECT table_id, column_id FROM \S+ducklake_column\s+UNION ALL\s+SELECT table_id, column_id FROM ' ||
+    '\S+ducklake_file_column_stats\s+\) AS column_ids\s+GROUP BY table_id\s+;\s+' ||
+    'INSERT INTO \S+ducklake_column_id_counter_pending\s+' ||
+    'SELECT table_id, MAX\(column_id\) \+ 1 AS next_column_id\s+' ||
+    'FROM \(\s+SELECT table_id, column_id FROM \S+ducklake_column\s+UNION ALL\s+SELECT table_id, column_id FROM ' ||
+    '\S+ducklake_file_column_stats\s+\) AS column_ids WHERE NOT EXISTS \(SELECT 1 FROM ' ||
+    '\S+ducklake_column_id_counter_pending\)\s+GROUP BY table_id\s+;\s+' ||
+    'ALTER TABLE \S+ducklake_column_id_counter_pending RENAME TO ducklake_column_id_counter;\s+' ||
+    'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
+----
+true
+
+# a column added to every live table takes the number of its row
+statement ok
+ALTER TABLE dl.a ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.b ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.e ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.g ADD COLUMN probe INTEGER
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN probe INTEGER
+
+query II
+SELECT table_id, column_id FROM meta.ducklake_column WHERE column_name = 'probe' ORDER BY table_id
+----
+1	3
+2	10
+3	3
+4	4
+5	3
+7	5
+8	7
+
+query II
+SELECT i, probe FROM dl.e
+----
+1	NULL
+
+# and moved it
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
+# the catalog as a 2.0-dev1 build without the column id counter leaves it
+statement ok
+DROP TABLE meta.ducklake_column_id_counter
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+22
+
+# dev forks main at its head and adds a column to a under the next column id of the table
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 22)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 23, NOW(), schema_version + 1, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 22 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    VALUES (4, 23, 1, 4, 'y', 'varchar', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
+    SELECT 23, schema_version, 1, 1 FROM meta.ducklake_snapshot WHERE snapshot_id = 23 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (23, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+DETACH dl
+
+# the catalog is refused by the name of the step, at a branch as well
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate
+
+# a branch attach migrates no catalog
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', AUTOMATIC_MIGRATION TRUE)
+----
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
+
+# none of the refused attaches created the table or its pending name
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name LIKE 'ducklake_column_id_counter%'
+----
+0
+
+statement ok
+DETACH meta
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL disable_logging()
+
+# every table holds the number behind its columns of the moment, the column of the branch counts for a
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
+# the one batch of this attach held the step and no statement of the id counter step, whose table the catalog has
+query II
+SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
+----
+1	0
+
+# dev reads the column it added, main does not
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT column_name FROM (DESCRIBE dev.a) ORDER BY column_name
+----
+i
+j
+probe
+y
+
+statement ok
+DETACH dev
+
+query I
+SELECT column_name FROM (DESCRIBE dl.a) ORDER BY column_name
+----
+i
+j
+probe
+
+# a row below the columns of its table and a table without a row, the state a build without the counter leaves
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 3 WHERE table_id = 2
+
+statement ok
+DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 3
+
+statement ok
+DETACH dl
+
+# such a catalog attaches as it is, no attach compares a row with the columns of its table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (2, 3) ORDER BY table_id
+----
+2	3
+
+# the repair is the step, with the table dropped by hand the next attach gives every table the number of the moment
+statement ok
+DROP TABLE meta.ducklake_column_id_counter
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
+# the step starts over from a pending table that holds no row
+statement ok
+DROP TABLE meta.ducklake_column_id_counter
+
+statement ok
+CREATE TABLE meta.ducklake_column_id_counter_pending(table_id BIGINT, next_column_id BIGINT)
+
+statement ok
+DETACH dl
+
+# the pending name is not the table, so the catalog is still refused
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
+statement error
+SELECT * FROM meta.ducklake_column_id_counter_pending
+----
+does not exist
+
+# and from one that holds stale rows, a number below the columns, a table twice and a table that does not exist
+statement ok
+DROP TABLE meta.ducklake_column_id_counter
+
+statement ok
+CREATE TABLE meta.ducklake_column_id_counter_pending(table_id BIGINT, next_column_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_column_id_counter_pending VALUES (1, 2), (2, 11), (2, 11), (99, 7)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	11
+3	4
+4	5
+5	4
+6	3
+7	6
+8	8
+
+statement error
+SELECT * FROM meta.ducklake_column_id_counter_pending
+----
+does not exist
+
+statement ok
+DETACH dl
+
+# a complete layout is probed with the one statement that binds the table, no statement of the step runs
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_column_id_counter probed_%' AND query LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column_id_counter')
+----
+1	1
+
+# the migrated catalog commits on main and reads what it held
+statement ok
+INSERT INTO dl.e VALUES (2, 3)
+
+query II
+SELECT i, probe FROM dl.e ORDER BY i
+----
+1	NULL
+2	3
+
+statement ok
+CREATE TABLE dl.n (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN s.d INTEGER
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id > 7 ORDER BY table_id
+----
+8	9
+9	3
+
+statement ok
+DETACH dl
+
+# a catalog created at 1.1 keeps a row for a column that was added and dropped in one transaction
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.p (i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+ALTER TABLE old.p ADD COLUMN s.b INTEGER
+
+statement ok
+CREATE TABLE old.q (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old.q ADD COLUMN z INTEGER
+
+statement ok
+ALTER TABLE old.q DROP COLUMN z
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE old.r AS SELECT 1 AS k
+
+statement ok
+DROP TABLE old.r
+
+query I
+SELECT value FROM old.options() WHERE option_name = 'version'
+----
+1.1
+
+statement error
+SELECT * FROM old_meta.ducklake_column_id_counter
+----
+does not exist
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    METADATA_CATALOG 'old_meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM old.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query II
+SELECT table_id, next_column_id FROM old_meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	3
+3	2
+
+statement ok
+ALTER TABLE old.q ADD COLUMN probe INTEGER
+
+query II
+SELECT table_id, column_id FROM old_meta.ducklake_column WHERE column_name = 'probe'
+----
+2	3
+
+query II
+SELECT table_id, next_column_id FROM old_meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	5
+2	4
+3	2

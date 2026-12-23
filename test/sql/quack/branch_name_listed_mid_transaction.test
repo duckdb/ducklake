@@ -1,0 +1,224 @@
+# name: test/sql/quack/branch_name_listed_mid_transaction.test
+# description: on Quack a transaction sees a branch another connection creates or drops, a name it read stays
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'older', version => 2)
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer')
+
+# older continues from a snapshot the transaction sees
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
+----
+[2]
+
+# newer continues from the creation of older, a snapshot the transaction does not see
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'newer')
+----
+No snapshot found at version newer
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'newer')
+----
+[2, 3]
+
+# level continues from the head the transaction reads, so the transaction reads it by name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'level')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'level')
+----
+[2, 3]
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0 ORDER BY branch_id
+----
+older	2
+newer	4
+level	5
+
+# a branch another connection drops is no longer listed, the spelling the transaction read stays
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
+----
+[2]
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'older')
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'older')
+----
+[2]
+
+query I con1
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, newer, level]
+
+# another spelling of the name is resolved again and finds no branch
+statement error con1
+SELECT * FROM dl.t AT (VERSION => 'OLDER')
+----
+No snapshot tag with the name "OLDER" exists, nor does a branch
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates under the name of a branch the transaction created, the name keeps what it read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'shared', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'shared', version => 2)
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'SHARED'))
+----
+[2, 3]	[2, 3]
+
+statement ok con1
+ROLLBACK
+
+# a tag another connection creates answers ahead of a branch the transaction creates again under the name
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2, 3]
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'again', version => 2)
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name, the tag answers
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2]
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'again', version => 3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+[2]
+
+statement ok con1
+ROLLBACK
+
+# a name read ahead of a branch the transaction creates under it asks the tags again once the branch is dropped
+statement ok
+CALL ducklake_create_tag('dl', 'reread', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'stays', version => 2)
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'stays'))
+----
+[2]	[2]	[2]
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'reread', version => 1)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'reread', version => 3)
+
+statement ok con2
+CALL ducklake_replace_tag('dl', 'stays', version => 3)
+
+# the tag answers ahead of the branch of the transaction, as the other connection moved it
+query I con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')
+----
+[2, 3]
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'reread')
+
+# nothing of the transaction is under the name, both spellings read the moved tag, the other name what it read first
+query III con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'REREAD')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'stays'))
+----
+[2, 3]	[2, 3]	[2]
+
+statement ok con1
+ROLLBACK

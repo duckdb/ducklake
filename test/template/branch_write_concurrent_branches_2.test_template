@@ -1,0 +1,87 @@
+# Threads of four branches commit at once, inserts, delete files and file ends, needs the setup and the retry count
+
+# every branch inserts, the four threads of a round end before the next round starts
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+INSERT INTO b{b}.t VALUES ({b} * 1000 + {round})
+
+endloop
+
+endloop
+
+# the forty inserts took a file id and a row id each
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	53	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	0
+
+# every branch deletes a row of the file of d, its first delete file holds the row main deleted as well
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.d WHERE i = {round}
+
+endloop
+
+endloop
+
+# the forty delete files took a file id each, each later one replaced the delete file of its branch and scheduled it
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# every branch ends a whole file of n
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.n WHERE i = {round}
+
+endloop
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# a commit that ends a whole file takes no id and schedules no file
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+
+foreach catalog <variable:catalog_type>
+
+# such a commit names no id counter and reads no conflict, on a SQLite catalog the lock sends it again
+skipif catalog=sqlite
+query TIII
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog LIKE 'b_' GROUP BY ALL ORDER BY ALL
+----
+b1	0	0	10
+b2	0	0	10
+b3	0	0	10
+b4	0	0	10
+
+endloop

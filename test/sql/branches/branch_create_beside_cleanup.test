@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_create_beside_cleanup.test
+# description: the cleanup functions of main beside a creation in both orders, and a cleanup ahead of a retried expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the snapshots 2, 4, 6 and 8 each read a file no other snapshot reads, the head 10 reads the fifth file
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+10	5
+
+# a committed expiry schedules the file of snapshot 2, a file no row lists is an orphan
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+COPY (SELECT 1 AS x) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet'
+
+# both cleanup functions ran in an open transaction and deleted their file, a creation of another connection commits
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'cleanup_open')
+
+statement ok con1
+COMMIT
+
+# the cleanup committed no snapshot, the expiry is 11 and the creation 12, the schedule is empty
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl') WHERE snapshot_id > 10),
+    (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[11, 12]	0	4
+
+# the other order, a creation is open while both cleanup functions of another connection delete their file
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+statement ok
+COPY (SELECT 1 AS x) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet'
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'creation_open')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1
+
+statement ok con1
+COMMIT
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl') WHERE snapshot_id > 10),
+    (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[11, 12, 13, 14]	0	3
+
+# a cleanup and then an expiry in one transaction, the cleanup deletes the file a committed expiry scheduled
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [6])
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [7, 8])
+----
+[7, 8]
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'beside_retry', version => 8)
+
+# the commit selects again behind the creation and keeps snapshot 8
+statement ok con1
+COMMIT
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	{branches_created=[beside_retry]}
+17	{snapshots_expired=[7]}
+
+# the deleted file is out of the schedule and the file of snapshot 8 is not in it
+query II
+SELECT (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	2
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+ORDER BY branch_id
+----
+cleanup_open	0	11
+creation_open	0	13
+beside_retry	0	8
+
+# the two branches created at the head read its row
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'cleanup_open')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'creation_open'))
+----
+[5]	[5]
+
+statement ok
+DETACH dl
+
+# the branch attach reads the file of snapshot 8
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside_retry', READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+8	[4]
+
+statement ok
+DETACH br

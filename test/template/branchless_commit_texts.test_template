@@ -1,0 +1,154 @@
+# Commits of main and the checks of their logged texts on the lake dl, a 2.0-dev1 catalog attached with inlining limit 0
+
+# the FLOAT values are exact in binary, so no bound is widened to a long fraction
+statement ok
+CREATE TABLE dl.f(x FLOAT, k INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (0.5, 1), (1.5, 2), (2.5, 3)
+
+statement ok
+INSERT INTO dl.f VALUES (3.5, 4), (4.5, 5)
+
+# a statement that names the branch table and the probe for a branch besides main
+statement ok
+CREATE MACRO names_branch_table(query) AS regexp_matches(query, '\.ducklake_branch([^_a-z]|$)')
+
+statement ok
+CREATE MACRO is_branch_probe(query) AS
+    query LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake^_branch WHERE branch^_id <> 0);%' ESCAPE '^'
+
+# an insert, a new table, a delete file on the first file and a delete of every row of the second file
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dl.f VALUES (5.5, 6)
+
+statement ok
+CREATE TABLE dl.g(i INTEGER)
+
+statement ok
+DELETE FROM dl.f WHERE k = 1
+
+statement ok
+DELETE FROM dl.f WHERE k IN (4, 5)
+
+statement ok
+CALL disable_logging()
+
+# each commit writes one snapshot row and one changes row under branch 0, a Postgres batch is a literal that ends there
+query IIII
+SELECT sum(len(regexp_extract_all(query, 'INSERT INTO \S+\.ducklake_snapshot \('))),
+    sum(len(regexp_extract_all(query, 'ducklake_snapshot \(snapshot_id, snapshot_time, schema_version, ' ||
+        'next_catalog_id, next_file_id, branch_id\) VALUES \(\d+, [^;]*, \d+, \d+, \d+, 0\);'))),
+    sum(len(regexp_extract_all(query, 'INSERT INTO \S+\.ducklake_snapshot_changes \('))),
+    sum(len(regexp_extract_all(query, 'ducklake_snapshot_changes \(snapshot_id, changes_made, author, ' ||
+        'commit_message, commit_extra_info, branch_id\) VALUES \([^;]*, 0\)[;'']')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+4	4	4	4
+
+# the three commits that take an id read the id counter row and move it directly behind their snapshot row
+query III
+SELECT count(*) FILTER (WHERE query LIKE 'SELECT next^_catalog^_id, next^_file^_id FROM %ducklake^_id^_counter;' ESCAPE '^'),
+    count(*) FILTER (WHERE contains(query, 'ducklake_id_counter SET')),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot \(snapshot_id, snapshot_time, schema_version, ' ||
+        'next_catalog_id, next_file_id, branch_id\) VALUES \([^;]*\);UPDATE \S+\.ducklake_id_counter SET ' ||
+        'next_catalog_id = CAST\(CASE WHEN next_catalog_id = \d+ AND next_file_id = \d+ THEN '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	3	3
+
+# the delete of the whole file takes no id, its batch does not name the id counter
+query II
+SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_id_counter'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+\.ducklake_snapshot \(')
+    AND contains(query, 'deleted_from_table') AND NOT contains(query, 'ducklake_delete_file')
+----
+1	0
+
+# the delete that dropped a file read the file statistics and the net row count below the file counter of its head
+query III
+SELECT count(*),
+    count(*) FILTER (WHERE query LIKE '%ducklake^_file^_column^_stats stats%AND data.data^_file^_id < 4%' ESCAPE '^'),
+    count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(record^_count), 0)%AND data^_file^_id < 4%' ESCAPE '^')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id < ')
+----
+2	1	1
+
+query I
+SELECT count(*) FILTER (WHERE names_branch_table(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+# a rewrite of the file with the delete file
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'f', delete_threshold => 0)
+
+statement ok
+CALL disable_logging()
+
+# the one statement that names the branch table is the probe of the compaction guard
+query II
+SELECT count(*) FILTER (WHERE names_branch_table(query)),
+    count(*) FILTER (WHERE names_branch_table(query) AND is_branch_probe(query))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+query III
+SELECT count(*),
+    count(*) FILTER (WHERE query LIKE '%ducklake^_file^_column^_stats stats%AND data.data^_file^_id < 4%' ESCAPE '^'),
+    count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(record^_count), 0)%AND data^_file^_id < 4%' ESCAPE '^')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id < ')
+----
+2	1	1
+
+# a retype to DOUBLE and an insert after it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.f ALTER x TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.f VALUES (0.25, 7)
+
+statement ok
+CALL disable_logging()
+
+# the retype widens the bounds of the files below the file counter of its snapshot and selects no files of a lineage
+query IIII
+SELECT count(*), bool_and(file_half LIKE 'UPDATE %ducklake^_file^_column^_stats SET min^_value = CAST(%' ESCAPE '^'),
+    bool_and(file_half LIKE '% WHERE (table^_id, column^_id) IN ((1, 1)) AND data^_file^_id < 5;' ESCAPE '^'),
+    bool_or(contains(file_half, 'IN (SELECT'))
+FROM (SELECT regexp_extract(query, 'UPDATE [^;]*ducklake_file_column_stats SET[^;]*;') AS file_half
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_file_column_stats SET'))
+----
+1	true	true	false
+
+query I
+SELECT count(*) FILTER (WHERE names_branch_table(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+query II
+SELECT k, x FROM dl.f ORDER BY k
+----
+2	1.5
+3	2.5
+6	5.5
+7	0.25
+
+statement ok
+DETACH dl

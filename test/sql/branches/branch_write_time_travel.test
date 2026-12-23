@@ -1,0 +1,261 @@
+# name: test/sql/branches/branch_write_time_travel.test
+# description: versions, timestamps and change feeds of a written branch follow its lineage across the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev forks from main at 3, then both write in turns
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# each commit of dev carries a message, main commits at the same snapshot numbers without one
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'dev author', 'dev inserts 10')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'dev author', 'dev inserts 11')
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+# the commit of dev changed no row of main
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# a version is a snapshot of the lineage of the attach, 4 and 5 are other snapshots on each side
+foreach lake dl dev
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t AT (VERSION => 3)
+----
+[1, 2]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[1, 2, 10, 11]
+
+# the version after the head of an attach is no snapshot of it, also where the other side holds that id
+statement error
+SELECT * FROM dev.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 4, 5]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 8)
+----
+No snapshot found at version 8
+
+# a time resolves to the snapshot of the lineage that was its head then, whatever the other side committed
+statement ok
+SET VARIABLE main5 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 5)
+
+statement ok
+SET VARIABLE dev4 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 4)
+
+statement ok
+SET VARIABLE main7 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 7)
+
+statement ok
+SET VARIABLE dev5 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 5)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main5'))
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main5'))
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev4'))
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev4'))
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('main7'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('main7'))
+----
+[1, 2, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('dev5'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (TIMESTAMP => getvariable('dev5'))
+----
+[1, 2, 10, 11]
+
+# the snapshots of an attach are those of its lineage, with the changes of its own branch past the fork
+query ITT
+SELECT snapshot_id, changes, commit_message FROM dev.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}	NULL
+4	{tables_inserted_into=[1]}	dev inserts 10
+5	{tables_inserted_into=[1]}	dev inserts 11
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dev.snapshots()
+----
+[0, 1, 2, 3, 4, 5]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
+----
+[0, 1, 2, 3, 4, 5, 6, 7]
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT id FROM dev.last_committed_snapshot())
+----
+5	5
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT id FROM dl.last_committed_snapshot())
+----
+7	7
+
+# a feed over a range that spans the fork reports the shared history once and then the changes of its own side
+query IIII
+FROM dev.table_changes('t', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+4	3	insert	10
+5	6	insert	11
+
+query IIII
+FROM dl.table_changes('t', 2, 7) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+5	2	insert	3
+6	4	insert	4
+7	5	insert	5
+
+query IIII
+FROM dev.table_changes('t', getvariable('main5'), getvariable('dev5')) ORDER BY ALL
+----
+4	3	insert	10
+5	6	insert	11
+
+query I
+SELECT list(i ORDER BY i) FROM dev.table_insertions('t', 3, 5)
+----
+[2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.table_insertions('t', 3, 6)
+----
+[2, 3, 4]
+
+query I
+SELECT count(*) FROM dev.table_deletions('t', 2, 5)
+----
+0
+
+query I
+SELECT count(*) FROM dl.table_deletions('t', 2, 7)
+----
+0
+
+statement error
+FROM dev.table_changes('t', 2, 6)
+----
+No snapshot found at version 6
+
+foreach lake dev dl
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

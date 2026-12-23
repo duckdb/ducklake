@@ -1,0 +1,496 @@
+# Hand batches and commits of main in flight on dl and meta of Postgres, needs {wait_text}, {hold}, {level}, gate_wait
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	2
+2	2
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	0
+
+# a control, two batches by hand take the rows of t and u in opposite orders, the server ends one
+statement ok
+CREATE OR REPLACE TABLE control_batches AS SELECT range AS batch, 'ended' AS outcome FROM range(2)
+
+concurrentloop threadid 0 2
+
+statement ok
+BEGIN
+
+# each marks itself as committed inside its transaction, so the mark of the batch the server ends is rolled back
+statement ok
+UPDATE control_batches SET outcome = 'committed' WHERE batch = {threadid}
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1', prepare=FALSE)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
+
+# each tells the other with a file that it holds its first row
+statement ok
+COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_{threadid}.csv'
+
+# each waits for the file of the other
+loop wait 0 60
+
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_*.csv', 2, {wait})
+
+endloop
+
+# both hold one row before either asks for the row of the other
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_tables_*.csv')
+----
+2
+
+# each asks for the row the other holds, the server ends the batch whose deadlock check finds the two waiting
+onlyif threadid=0
+statement maybe
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
+----
+deadlock detected
+
+onlyif threadid=1
+statement maybe
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN ''3'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1', prepare=FALSE)
+----
+deadlock detected
+
+# the commit of the batch the server ended is a rollback
+statement ok
+COMMIT
+
+endloop
+
+# one batch committed and the server ended the other, whichever of the two its check picked
+query TI
+SELECT outcome, count(*) FROM control_batches GROUP BY outcome ORDER BY outcome
+----
+committed	1
+ended	1
+
+# both batches write the same values, so the rows are those of the batch that committed
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	3
+2	3
+
+# the same with the id counter row and the row of t, the second takes the row of t first
+statement ok
+CREATE OR REPLACE TABLE control_batches AS SELECT range AS batch, 'ended' AS outcome FROM range(2)
+
+concurrentloop threadid 0 2
+
+statement ok
+BEGIN
+
+# each marks itself as committed inside its transaction, so the mark of the batch the server ends is rolled back
+statement ok
+UPDATE control_batches SET outcome = 'committed' WHERE batch = {threadid}
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 0 THEN ''4'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0', prepare=FALSE)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN ''4'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1', prepare=FALSE)
+
+# each tells the other with a file that it holds its first row
+statement ok
+COPY (SELECT 1 AS row_held) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_{threadid}.csv'
+
+# each waits for the file of the other
+loop wait 0 60
+
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_*.csv', 2, {wait})
+
+endloop
+
+# both hold one row before either asks for the row of the other
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_control_ids_*.csv')
+----
+2
+
+# each asks for the row the other holds, the server ends the batch whose deadlock check finds the two waiting
+onlyif threadid=0
+statement maybe
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN ''4'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1', prepare=FALSE)
+----
+deadlock detected
+
+onlyif threadid=1
+statement maybe
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 0 THEN ''4'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0', prepare=FALSE)
+----
+deadlock detected
+
+# the commit of the batch the server ended is a rollback
+statement ok
+COMMIT
+
+endloop
+
+# one batch committed and the server ended the other, whichever of the two its check picked
+query TI
+SELECT outcome, count(*) FROM control_batches GROUP BY outcome ORDER BY outcome
+----
+committed	1
+ended	1
+
+# both batches write the same values, so the rows are those of the batch that committed
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, t.table_id, t.next_column_id
+FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.table_id
+----
+4	0	1	4
+4	0	2	3
+
+# both batches by hand in the order of a commit batch, the id counter row, then the rows in ascending table id
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 0 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN ''5'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN ''4'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
+
+# the first tells the second with a file that it holds its rows and stays open until the second waits for one
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the second comes once the first holds its rows
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_hand.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+# the second waits at the first row both take and fails there when the first commits, it holds no row meanwhile
+onlyif threadid=1
+statement error
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 4 AND next_file_id = 0 THEN ''5'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN ''5'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN ''4'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
+----
+{wait_text}
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+endloop
+
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, t.table_id, t.next_column_id
+FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.table_id
+----
+5	0	1	5
+5	0	2	4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev adds a column to t and to u in the order of a commit batch and holds the row of t until main waits for it
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) SELECT 3, NOW(), 3, next_catalog_id, next_file_id, 1 FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN ''6'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN ''5'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2; INSERT INTO ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (5, 3, 1, 2, ''d1'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1); INSERT INTO ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (3, 3, 1, 1); INSERT INTO ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (4, 3, 2, 2, ''d2'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1); INSERT INTO ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (3, 3, 2, 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (3, ''altered_table:1,altered_table:2'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# main, which is not retried, adds a column to both tables at the start of its thread
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# main read its rows, its commit comes once the batch of dev is open
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_tables.csv', 1, {wait})
+
+endloop
+
+# its batch moves the row of t first and waits there without the row of u, taking u first would end one of the two
+onlyif threadid=1
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the batch of main held its snapshot row and behind it the two moves in ascending table id
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(replace(query, '''''', ''''),
+    'INSERT INTO \S+ducklake_snapshot \([^;]*\);\s*UPDATE \S+ducklake_column_id_counter SET next_column_id = ' ||
+    'CAST\(CASE WHEN next_column_id = 5 THEN ''6'' ELSE [^;]* WHERE table_id = 1;\s*UPDATE ' ||
+    '\S+ducklake_column_id_counter SET next_column_id = CAST\(CASE WHEN next_column_id = 4 THEN ''5'' ELSE [^;]* ' ||
+    'WHERE table_id = 2;')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# nothing of main stays, dev landed
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	6
+2	5
+
+query IIII
+SELECT table_id, column_id, column_name, branch_id FROM meta.ducklake_column ORDER BY table_id, column_id
+----
+1	1	i	0
+1	5	d1	1
+2	1	i	0
+2	4	d2	1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev creates a view and adds a column to t, it holds the id counter row until main waits for it
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 4, 6, 0, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 5 AND next_file_id = 0 THEN ''6'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 6 THEN ''7'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1; INSERT INTO ducklake_view VALUES (5, ''00000000-0000-0000-0000-000000000005'', 4, 0, ''w1'', ''duckdb'', ''SELECT 42 AS a'', '''', 1); INSERT INTO ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id) VALUES (6, 4, 1, 3, ''d3'', ''int32'', NULL, NULL, true, NULL, ''literal'', ''duckdb'', 1); INSERT INTO ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (4, 4, 1, 1); INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (4, ''created_view:"main"."w1",altered_table:1'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# main creates a table and adds a column to t at the start of its thread
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_ids.csv', 1, {wait})
+
+endloop
+
+# its batch moves the id counter row first, so it waits there without the row of t and dev goes on
+onlyif threadid=1
+statement error
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the batch of main held its snapshot row, the move of the id counter row and behind it the move of the row of t
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(replace(query, '''''', ''''),
+    'INSERT INTO \S+ducklake_snapshot \([^;]*\);\s*UPDATE \S+ducklake_id_counter SET next_catalog_id = ' ||
+    'CAST\(CASE WHEN next_catalog_id = 5 AND next_file_id = 0 THEN ''6'' ELSE [^;]*;\s*UPDATE ' ||
+    '\S+ducklake_column_id_counter SET next_column_id = CAST\(CASE WHEN next_column_id = 6 THEN ''7'' ELSE [^;]* ' ||
+    'WHERE table_id = 1;')
+----
+1
+
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, t.table_id, t.next_column_id
+FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.table_id
+----
+6	0	1	7
+6	0	2	5
+
+# dev rolls back a batch in the order of a commit batch, main waited at the id counter row and lands with what it read
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 5, 7, 0, 1); UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 6 AND next_file_id = 0 THEN ''7'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT), next_file_id = 0; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 7 THEN ''8'' ELSE ''Transaction conflict - another commit moved the column id counter of table 1'' END AS BIGINT) WHERE table_id = 1; UPDATE ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN ''6'' ELSE ''Transaction conflict - another commit moved the column id counter of table 2'' END AS BIGINT) WHERE table_id = 2', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+# a batch that waits holds the tuple lock of the row it waits for, the batch of main waits at the id counter row
+onlyif threadid=0
+query I
+SELECT relname FROM postgres_query('meta', 'SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+    WHERE l.locktype = ''tuple'' AND l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+ducklake_id_counter
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_rollback.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+# the table of main took the catalog id behind the view of dev, its columns the numbers behind the columns of dev
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, t.table_id, t.next_column_id
+FROM meta.ducklake_id_counter c, meta.ducklake_column_id_counter t ORDER BY t.table_id
+----
+7	0	1	8
+7	0	2	6
+7	0	6	2
+
+query IIII
+SELECT table_id, column_id, column_name, branch_id FROM meta.ducklake_column ORDER BY table_id, column_id
+----
+1	1	i	0
+1	5	d1	1
+1	6	d3	1
+1	7	j	0
+2	1	i	0
+2	4	d2	1
+2	5	j	0
+6	1	i	0
+
+# no column id stands twice in a table
+query I
+SELECT count(*) FROM (SELECT table_id, column_id FROM (SELECT DISTINCT table_id, column_id, branch_id
+    FROM meta.ducklake_column) ids GROUP BY table_id, column_id HAVING count(*) > 1) doubles
+----
+0

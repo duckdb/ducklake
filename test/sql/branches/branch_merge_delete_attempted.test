@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_merge_delete_attempted.test
+# description: a delete a commit of a branch tried without deleting a row conflicts with an insert of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# the creation is snapshot 3 of main, the branch continues from 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# an upsert that matches no row inserts, snapshot 3 of the branch
+statement ok
+MERGE INTO dev.t USING (SELECT 1 AS i, 'branch' AS v) s ON t.i = s.i
+WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.v)
+
+# a delete that matches no row beside an insert into the other table, snapshot 4
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.u WHERE i = 7
+
+statement ok
+INSERT INTO dev.t VALUES (2, 'two')
+
+statement ok
+COMMIT
+
+# an insert alone, snapshot 5
+statement ok
+INSERT INTO dev.u VALUES (5)
+
+# an update that matches no row changes nothing and commits no snapshot
+statement ok
+UPDATE dev.t SET v = 'none' WHERE i = 99
+
+statement ok
+DETACH dev
+
+# a commit of the branch records the tables it tried to delete from without deleting a row
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1,delete_attempted_on_table:1
+4	inserted_into_table:1,delete_attempted_on_table:2
+5	inserted_into_table:2
+
+# main has not inserted since the fork, the plan names no conflict
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	{tables_inserted_into=[1], tables_delete_attempted=[1]}	NULL
+4	5	{tables_inserted_into=[1], tables_delete_attempted=[2]}	NULL
+5	6	{tables_inserted_into=[2]}	NULL
+
+# main inserts the key of the upsert at its snapshot 4 and into the other table at 5
+statement ok
+INSERT INTO dl.t VALUES (1, 'main')
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# each snapshot of the branch that tried a delete meets the insert of main into that table, as a commit would
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	6	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+4	7	snapshot 5 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+5	8	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has inserted into it.*
+
+query IT
+SELECT i, v FROM dl.t
+----
+1	main
+
+# a second branch upserts a key main does not hold, snapshot 6 of main is its creation
+statement ok
+CALL ducklake_create_branch('dl', 'quiet')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS quiet (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'quiet')
+
+statement ok
+MERGE INTO quiet.t USING (SELECT 3 AS i, 'quiet' AS v) s ON t.i = s.i
+WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT VALUES (s.i, s.v)
+
+statement ok
+DETACH quiet
+
+# main inserts into the other table alone, so the delete the branch tried meets no insert
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'quiet')
+----
+6	8	NULL
+
+query IT
+SELECT i, v FROM dl.t ORDER BY i
+----
+1	main
+3	quiet
+
+# the replayed snapshot keeps its changes row
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	inserted_into_table:2
+8	inserted_into_table:1,delete_attempted_on_table:1
+9	merged_branch:"quiet"
+
+statement ok
+DETACH dl

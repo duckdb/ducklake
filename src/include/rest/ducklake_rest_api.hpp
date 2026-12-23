@@ -131,6 +131,8 @@ struct RESTAggregateResult;
 struct RESTChangeColumnType;
 struct RESTColumnDefinition;
 struct RESTColumnIdentifier;
+struct RESTCommitTransactionRequest;
+struct RESTCommitTransactionResponse;
 struct RESTCompactionResult;
 struct RESTCreatedEntry;
 struct RESTDropNotNull;
@@ -141,6 +143,7 @@ struct RESTFileOrder;
 struct RESTFileRowDeletes;
 struct RESTInlinedRows;
 struct RESTOptionSetting;
+struct RESTPublishedInlinedData;
 struct RESTRemoveColumn;
 struct RESTRemoveField;
 struct RESTRenameColumn;
@@ -167,6 +170,8 @@ struct RESTConfigResponse;
 struct RESTGetLatestSnapshotRequest;
 struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
+struct RESTListBranchesRequest;
+struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
 struct RESTSelectRequest;
@@ -175,8 +180,6 @@ struct RESTTableChangesRequest;
 struct RESTTableChangesResponse;
 struct RESTCompactRequest;
 struct RESTCompactResponse;
-struct RESTCommitTransactionRequest;
-struct RESTCommitTransactionResponse;
 struct RESTCreateSchemaRequest;
 struct RESTCreateTableRequest;
 struct RESTCreateViewRequest;
@@ -187,6 +190,8 @@ struct RESTSetOptionRequest;
 struct RESTInsertRowsRequest;
 struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
+struct RESTCreateBranchRequest;
+struct RESTDropBranchRequest;
 
 //! A part of an HTTP request besides its JSON document, e.g. a table as an Arrow IPC stream
 struct RESTBodyPart {
@@ -200,6 +205,8 @@ struct RESTHttpResponse {
 	string content_type;
 	//! The context for the conversions of the body
 	optional_ptr<ClientContext> context;
+	//! Whether the tables files, insertions and deletions have the columns of a catalog at a branch
+	bool branch_columns = false;
 };
 
 //! Conversion of the structures of the REST API to and from JSON
@@ -245,6 +252,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAddField &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregate &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregateResult &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeCatalogInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTChangeColumnType &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnDefinition &value);
@@ -252,6 +260,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnStats &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshotCommit &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactionResult &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreatedEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDataFile &value);
@@ -259,6 +269,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
@@ -279,6 +290,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTOptionSetting &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionFieldInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTPublishedInlinedData &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveColumn &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveField &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRenameColumn &value);
@@ -312,6 +324,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetMetadataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectRequest &value);
@@ -320,8 +334,6 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactResponse &value);
-	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionRequest &value);
-	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateSchemaRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateTableRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateViewRequest &value);
@@ -332,6 +344,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertRowsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertFilesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 };
 
 template <>
@@ -342,6 +356,8 @@ template <>
 RESTAggregate DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTAggregateResult DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeBranchInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeCatalogInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -357,6 +373,10 @@ DuckLakeColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeSnapshotCommit DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTCommitTransactionRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCommitTransactionResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTCompactionResult DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreatedEntry DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -370,6 +390,8 @@ template <>
 RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeEarlierDeleteFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -410,6 +432,8 @@ template <>
 DuckLakePartitionFieldInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakePartitionInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTPublishedInlinedData DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTRemoveColumn DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -477,6 +501,10 @@ RESTGetMetadataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTGetSnapshotAtRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTListBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -492,10 +520,6 @@ template <>
 RESTCompactRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCompactResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
-template <>
-RESTCommitTransactionRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
-template <>
-RESTCommitTransactionResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreateSchemaRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -516,6 +540,10 @@ template <>
 RESTInsertFilesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 
 template <class T>
 struct RESTObjectCodec : public RESTCodec<RESTObjectCodec<T>> {
@@ -568,6 +596,8 @@ enum class RESTCommitRequestType : uint8_t {
 	INSERT_ROWS,
 	INSERT_FILES,
 	DELETE_DATA,
+	CREATE_BRANCH,
+	DROP_BRANCH,
 };
 
 //! A request of a commit_transaction
@@ -729,6 +759,66 @@ struct RESTColumnIdentifier {
 	vector<RESTColumnIdentifier> children;
 };
 
+//! The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
+struct RESTSnapshotReference {
+	//! The snapshot, as returned by `snapshots/latest` and `snapshots/at`.
+	DuckLakeSnapshot snapshot;
+	//! The id of the snapshot.
+	optional_idx snapshot_id;
+};
+
+//! How a commit is retried on conflicts.
+struct RESTRetryConfig {
+	//! The number of retries.
+	idx_t max_retry_count = 0;
+	//! The wait before the first retry.
+	idx_t retry_wait_ms = 0;
+	//! The factor the wait grows with on every retry.
+	double retry_backoff = 0;
+};
+
+//! The changes of a transaction to commit.
+struct RESTCommitTransactionRequest : public RESTSnapshotReference {
+	//! The commit information of the snapshot.
+	unique_ptr<DuckLakeSnapshotCommit> commit_info;
+	//! How the server retries the commit on conflicts.
+	unique_ptr<RESTRetryConfig> retry;
+	//! The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
+	vector<unique_ptr<RESTCommitRequest>> requests;
+};
+
+//! An entry that a commit created.
+struct RESTCreatedEntry {
+	//! The placeholder id of the request that created the entry.
+	int64_t placeholder_id = 0;
+	//! The type of the entry, e.g. `TABLE_ENTRY`.
+	string type;
+	//! The id the commit gave the entry.
+	idx_t id = 0;
+};
+
+//! An option of the DuckLake.
+struct RESTOptionSetting {
+	//! The option, e.g. `data_inlining_row_limit`.
+	string key;
+	//! The value of the option.
+	string value = string("");
+	//! The schema, for options of a schema.
+	optional_idx schema_id;
+	//! The table, for options of a table. A table created in the transaction takes its options from `create_table`.
+	RESTOptional<int64_t> table_id;
+};
+
+//! The result of a commit.
+struct RESTCommitTransactionResponse {
+	//! The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options).
+	DuckLakeSnapshot snapshot;
+	//! The entries the transaction created, with the ids the commit gave them.
+	vector<RESTCreatedEntry> entry_ids;
+	//! The options of the tables the transaction created or altered, with the ids the commit gave the tables.
+	vector<RESTOptionSetting> table_options;
+};
+
 //! The compaction of a table.
 struct RESTCompactionResult {
 	//! The schema of the table.
@@ -741,16 +831,6 @@ struct RESTCompactionResult {
 	optional_idx files_created;
 	//! For `flush_inlined_data`: the number of rows that were written to files.
 	optional_idx rows_flushed;
-};
-
-//! An entry that a commit created.
-struct RESTCreatedEntry {
-	//! The placeholder id of the request that created the entry.
-	int64_t placeholder_id = 0;
-	//! The type of the entry, e.g. `TABLE_ENTRY`.
-	string type;
-	//! The id the commit gave the entry.
-	idx_t id = 0;
 };
 
 struct RESTDropNotNull : public RESTAlteration {
@@ -828,16 +908,12 @@ struct RESTRowSet {
 //! A set of rows, e.g. the rows of an inlined data table, as the table of an Arrow IPC stream. The columns of the table
 struct RESTInlinedRows : public RESTRowSet {};
 
-//! An option of the DuckLake.
-struct RESTOptionSetting {
-	//! The option, e.g. `data_inlining_row_limit`.
-	string key;
-	//! The value of the option.
-	string value = string("");
-	//! The schema, for options of a schema.
-	optional_idx schema_id;
-	//! The table, for options of a table. A table created in the transaction takes its options from `create_table`.
-	RESTOptional<int64_t> table_id;
+//! The inline rows returned by one scan. The stream has the same schema as the multipart `inlined_data` part.
+struct RESTPublishedInlinedData {
+	//! The number of rows in the stream. Zero if the scan returns no inline rows.
+	idx_t row_count = 0;
+	//! The location of the completed Arrow IPC stream. Absent when the row count is zero.
+	string path;
 };
 
 struct RESTRemoveColumn : public RESTAlteration {
@@ -920,16 +996,6 @@ struct RESTResetOptions : public RESTAlteration {
 
 	//! The options to reset.
 	vector<string> options;
-};
-
-//! How a commit is retried on conflicts.
-struct RESTRetryConfig {
-	//! The number of retries.
-	idx_t max_retry_count = 0;
-	//! The wait before the first retry.
-	idx_t retry_wait_ms = 0;
-	//! The factor the wait grows with on every retry.
-	double retry_backoff = 0;
 };
 
 //! Filters of a scan. Filters are optional: a server may ignore them, and a client applies them to the scanned rows
@@ -1042,17 +1108,11 @@ struct RESTSnapshotIncludes {
 	optional_idx cached_data_version;
 };
 
-//! The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
-struct RESTSnapshotReference {
-	//! The snapshot, as returned by `snapshots/latest` and `snapshots/at`.
-	DuckLakeSnapshot snapshot;
-	//! The id of the snapshot.
-	optional_idx snapshot_id;
-};
-
 struct RESTConfigRequest {
 	//! The name that the catalog is served under. The catalog of the server if it serves exactly one.
 	string catalog_name;
+	//! The branch that the client attaches the catalog at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTConfigResponse {
@@ -1062,6 +1122,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The name of the branch that the catalog is attached at, absent for `main`.
+	string branch_name;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
@@ -1071,12 +1133,19 @@ struct RESTGetMetadataRequest {};
 struct RESTGetSnapshotAtRequest : public RESTSnapshotIncludes {
 	//! The unit of the value of the `AT` clause.
 	string unit;
-	//! The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+	//! The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
 	string value;
 	//! Whether a timestamp finds the last snapshot before or the first snapshot after it.
 	string bound = string("upper");
 	//! The newest snapshot that the clause can find, snapshots committed after a client's transaction started are
 	optional_idx newest_snapshot_id;
+};
+
+struct RESTListBranchesRequest {};
+
+struct RESTListBranchesResponse {
+	//! The branches, ordered by their ids.
+	vector<DuckLakeBranchInfo> branches;
 };
 
 struct RESTListSnapshotsRequest {
@@ -1106,6 +1175,8 @@ struct RESTSelectRequest : public RESTSnapshotReference {
 	string page_token;
 	//! Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`.
 	vector<RESTAggregate> aggregates;
+	//! Ask the catalog to write the projected inline rows to its publication directory. The first response
+	bool publish_inlined_data = false;
 	//! Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`.
 	bool extended = false;
 	//! Filters to prune files with.
@@ -1123,6 +1194,8 @@ struct RESTSelectResponse {
 	vector<DuckLakeFileListExtendedEntry> extended_files;
 	//! The inlined rows of the table, absent if it has no inlined data.
 	unique_ptr<RESTInlinedRows> inlined_data;
+	//! Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages.
+	unique_ptr<RESTPublishedInlinedData> published_inlined_data;
 	//! The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files
 	vector<string> page_tokens;
 	//! The results of the `aggregates` of the request, in their order.
@@ -1185,24 +1258,6 @@ struct RESTCompactRequest {
 struct RESTCompactResponse {
 	//! The compactions that were performed, per table.
 	vector<RESTCompactionResult> results;
-};
-
-struct RESTCommitTransactionRequest : public RESTSnapshotReference {
-	//! The commit information of the snapshot.
-	unique_ptr<DuckLakeSnapshotCommit> commit_info;
-	//! How the server retries the commit on conflicts.
-	unique_ptr<RESTRetryConfig> retry;
-	//! The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
-	vector<unique_ptr<RESTCommitRequest>> requests;
-};
-
-struct RESTCommitTransactionResponse {
-	//! The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options).
-	DuckLakeSnapshot snapshot;
-	//! The entries the transaction created, with the ids the commit gave them.
-	vector<RESTCreatedEntry> entry_ids;
-	//! The options of the tables the transaction created or altered, with the ids the commit gave the tables.
-	vector<RESTOptionSetting> table_options;
 };
 
 //! The `create_schema` request of a commit.
@@ -1295,7 +1350,7 @@ struct RESTCreateMacroRequest : public RESTCommitRequest {
 	int64_t placeholder_id = 0;
 	//! The schema of the macro, see `create_table`.
 	int64_t schema_id = 0;
-	//! The macro (its ids are ignored).
+	//! The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now.
 	DuckLakeMacroInfo macro;
 };
 
@@ -1312,6 +1367,8 @@ struct RESTAlterRequest : public RESTCommitRequest {
 	unique_ptr<RESTAlteration> alter;
 	//! For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
 	optional_idx partition_id;
+	//! The next column id of the table that the client numbered its new columns and fields from.
+	optional_idx next_column_id;
 };
 
 //! The `drop` request of a commit.
@@ -1393,6 +1450,32 @@ struct RESTDeleteDataRequest : public RESTCommitRequest {
 	bool delete_attempted = false;
 };
 
+//! The `create_branch` request of a commit.
+struct RESTCreateBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::CREATE_BRANCH;
+
+	RESTCreateBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The snapshot that the branch continues from.
+	idx_t snapshot_id = 0;
+};
+
+//! The `drop_branch` request of a commit.
+struct RESTDropBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::DROP_BRANCH;
+
+	RESTDropBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The id of the branch, as `branches` returns it.
+	idx_t branch_id = 0;
+};
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -1407,6 +1490,9 @@ struct DuckLakeRESTEndpoints {
 	static DuckLakeMetadata GetMetadata(DuckLakeRESTRequest &request, const RESTGetMetadataRequest &parameters);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	static RESTSnapshotData GetSnapshotAt(DuckLakeRESTRequest &request, const RESTGetSnapshotAtRequest &parameters);
+	//! Returns the branches of the DuckLake.
+	static RESTListBranchesResponse ListBranches(DuckLakeRESTRequest &request,
+	                                             const RESTListBranchesRequest &parameters);
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
@@ -1420,6 +1506,9 @@ struct DuckLakeRESTEndpoints {
 	//! Commits a set of changes atomically.
 	static RESTCommitTransactionResponse CommitTransaction(DuckLakeRESTRequest &request,
 	                                                       const RESTCommitTransactionRequest &parameters);
+	//! Commits a set of changes atomically, in a snapshot that it can share with other transactions.
+	static RESTCommitTransactionResponse GroupCommitTransaction(DuckLakeRESTRequest &request,
+	                                                            const RESTCommitTransactionRequest &parameters);
 };
 
 //! Applies the requests of a commit
@@ -1442,6 +1531,8 @@ protected:
 	virtual void InsertRows(RESTInsertRowsRequest &request) = 0;
 	virtual void InsertFiles(RESTInsertFilesRequest &request) = 0;
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
+	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
+	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 };
 
 //! Handles the JSON body of a request to an endpoint, returns the JSON body of the response
@@ -1511,6 +1602,8 @@ public:
 	DuckLakeMetadata GetMetadata(const RESTGetMetadataRequest &request);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	RESTSnapshotData GetSnapshotAt(const RESTGetSnapshotAtRequest &request);
+	//! Returns the branches of the DuckLake.
+	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
 	//! Plans a scan of a table.
@@ -1521,6 +1614,8 @@ public:
 	RESTCompactResponse Compact(const RESTCompactRequest &request);
 	//! Commits a set of changes atomically.
 	RESTCommitTransactionResponse CommitTransaction(const RESTCommitTransactionRequest &request);
+	//! Commits a set of changes atomically, in a snapshot that it can share with other transactions.
+	RESTCommitTransactionResponse GroupCommitTransaction(const RESTCommitTransactionRequest &request);
 
 	//! Maps the paths of the requests and responses to and from the data path of the server, if set
 	virtual optional_ptr<const RESTPathMapper> GetPathMapper() const = 0;

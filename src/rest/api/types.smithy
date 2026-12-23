@@ -26,11 +26,11 @@ structure Snapshot {
     @required
     schema_version: UInt64
 
-    /// The next free id of a catalog entry.
+    /// The id counter the snapshot recorded for catalog entries.
     @required
     next_catalog_id: UInt64
 
-    /// The next free id of a file.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 }
@@ -621,6 +621,9 @@ structure FileListEntry {
     /// Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well.
     snapshot_filter_excluded: UInt64List = []
 
+    /// Only apply the deletes of the delete file that are dated up to this snapshot.
+    delete_snapshot_filter_max: UInt64
+
     /// The name map of the file.
     mapping_id: UInt64
 
@@ -680,7 +683,7 @@ structure DeleteFile {
     /// file replaces that file: it has the deletes of the old delete file as well.
     data_file_id: UInt64
 
-    /// The path of the data file.
+    /// The path of the data file. A delete file of a `delete_data` request needs it.
     data_file_path: DataPath = ""
 
     /// The path of the delete file.
@@ -785,6 +788,23 @@ enum CompactionType {
     FLUSH_INLINED_DATA = "flush_inlined_data"
 }
 
+/// An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
+/// the earlier file tells when they were deleted.
+@cppClass("DuckLakeEarlierDeleteFile")
+structure EarlierDeleteFile {
+    /// The delete file.
+    @required
+    file: FileData
+
+    /// The snapshot that added the delete file, the snapshot of its deleted rows that carry none.
+    @required
+    begin_snapshot: UInt64
+
+    /// Only the deleted rows of the file that are dated up to this snapshot count.
+    @required
+    snapshot_max: UInt64
+}
+
 /// A data file whose rows were deleted between two snapshots.
 @cppClass("DuckLakeDeleteScanEntry")
 structure DeleteScanEntry {
@@ -823,6 +843,19 @@ structure DeleteScanEntry {
 
     /// The last snapshot of the range.
     end_snapshot: UInt64
+
+    /// Only the deletes of the previous delete file that are dated up to this snapshot were made before the range.
+    /// Set for a catalog at a branch when a branch that it continues from wrote the previous delete file.
+    previous_delete_snapshot_max: UInt64
+
+    /// Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for
+    /// a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own
+    /// snapshots.
+    row_snapshot_max: UInt64
+
+    /// The earlier delete files of the data file. They date the deleted rows that the delete file copied from
+    /// them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range.
+    earlier_delete_files: EarlierDeleteFileList
 
     /// The id of the data file.
     file_id: UInt64
@@ -889,7 +922,7 @@ structure SnapshotInfo {
     @required
     schema_version: UInt64
 
-    /// The next free file id of the snapshot.
+    /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
 
@@ -905,6 +938,26 @@ structure SnapshotInfo {
 
     /// Extra information of the commit.
     commit_extra_info: Text
+}
+
+/// A branch of the DuckLake.
+@cppClass("DuckLakeBranchInfo")
+structure BranchInfo {
+    /// The id of the branch, `0` for `main`.
+    @required
+    branch_id: UInt64
+
+    /// The name of the branch, empty for a branch whose name `ducklake_reset_branch` moved to a new branch.
+    @required
+    @cppMember("name")
+    branch_name: String
+
+    /// The id of the branch that the branch continues from, absent for `main`.
+    parent_id: UInt64
+
+    /// The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the
+    /// lineage of that branch.
+    parent_branch_snapshot: UInt64
 }
 
 /// The commit information of a transaction.
@@ -1012,6 +1065,10 @@ structure InlinedFileDeletionsEntry {
     snapshot_id: UInt64
 }
 
+list BranchInfoList {
+    member: BranchInfo
+}
+
 list ColumnIdentifierList {
     member: ColumnIdentifier
 }
@@ -1050,6 +1107,10 @@ list DeleteScanEntryList {
 
 list DroppedFileList {
     member: DroppedFile
+}
+
+list EarlierDeleteFileList {
+    member: EarlierDeleteFile
 }
 
 list FileColumnStatsEntryList {

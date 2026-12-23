@@ -1,0 +1,258 @@
+# name: test/sql/branches/branch_ids.test
+# description: branch ids ascend from 1 in the order of the creations, the id of a dropped branch is not given again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# the first branch of a catalog gets the id 1, every commit continues one above the highest id
+statement ok
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok
+CALL ducklake_create_branch('dl', 'c')
+
+# the creations of one transaction get their ids in the order of the statements, not of the names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'zeta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'alpha')
+
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+# until the commit they list without an id, in the order of the statements
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+3	c
+NULL	zeta
+NULL	alpha
+NULL	mid
+
+statement ok
+COMMIT
+
+# a creation that is rolled back uses no id
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'rolled_back')
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_create_branch('dl', 'd')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+2	b
+3	c
+4	zeta
+5	alpha
+6	mid
+7	d
+
+# the id of a branch is above the id of the branch it continues from
+query I
+SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+true
+
+# the snapshot of a creation repeats the schema version and both id counters of the snapshot before it
+query IIII
+SELECT c.snapshot_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
+    c.next_file_id = p.next_file_id
+FROM meta.ducklake_snapshot c JOIN meta.ducklake_snapshot p ON p.snapshot_id = c.snapshot_id - 1
+WHERE c.snapshot_id > 1
+ORDER BY c.snapshot_id
+----
+2	true	true	true
+3	true	true	true
+4	true	true	true
+5	true	true	true
+6	true	true	true
+
+# a branch that is created and dropped in one transaction commits nothing and uses no id
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'short_lived')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'short_lived')
+
+statement ok
+COMMIT
+
+query I
+SELECT MAX(snapshot_id) FROM ducklake_snapshots('dl')
+----
+6
+
+# it leaves no row either, neither a snapshot nor a changes row names a branch other than main
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+    (SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0)
+----
+0	0
+
+# among the branches a transaction creates a drop takes the one of the name alone, in another case of it too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'stays_first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'goes')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stays_last')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'GOES')
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_id IS NULL
+----
+stays_first
+stays_last
+
+statement ok
+ROLLBACK
+
+# the branch with the highest id is dropped, the next branch gets the id above it
+statement ok
+CALL ducklake_drop_branch('dl', 'd')
+
+# the drop left one row of d, a changes row with the key above the snapshot d continued from and nothing else
+query IIIIII
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+----
+6	NULL	NULL	NULL	NULL	7
+
+# no snapshot names a branch other than main
+query I
+SELECT COUNT(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+----
+0
+
+# the snapshot of a drop is one of main and repeats the schema version and both id counters of the snapshot before it
+query IIIII
+SELECT c.snapshot_id, c.branch_id, c.schema_version = p.schema_version, c.next_catalog_id = p.next_catalog_id,
+    c.next_file_id = p.next_file_id
+FROM meta.ducklake_snapshot c JOIN meta.ducklake_snapshot p ON p.snapshot_id = c.snapshot_id - 1
+WHERE c.snapshot_id = 7
+----
+7	0	true	true	true
+
+statement ok
+CALL ducklake_create_branch('dl', 'e')
+
+query I
+SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'e'
+----
+8
+
+# a branch with a lower id is dropped as well
+statement ok
+CALL ducklake_drop_branch('dl', 'b')
+
+# a branch that is dropped and created again in one transaction gets an id above its old one
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'e')
+
+statement ok
+CALL ducklake_create_branch('dl', 'e')
+
+statement ok
+COMMIT
+
+# every drop left the changes row that holds the id of its branch
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY branch_id
+----
+2	3
+7	6
+8	8
+
+# a new attach gives the next branch the id above every id a branch holds or held
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'f')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+1	a
+3	c
+4	zeta
+5	alpha
+6	mid
+9	e
+10	f
+
+query I
+SELECT bool_and(branch_id > parent_id) FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+true
+
+# the highest id is dropped ahead of another attach, which does not give it out again
+statement ok
+CALL ducklake_drop_branch('dl', 'f')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'g')
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl') WHERE branch_id > 6
+----
+9	e
+11	g

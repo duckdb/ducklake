@@ -1,0 +1,282 @@
+# name: test/sql/branches/branch_merge_conflicts.test
+# description: a snapshot of a branch meets what main committed since the fork by the rules of a commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+foreach name ins_dropped ins_altered ins_deleted del_inserted altered dropped renamed not_null same_file other_file free
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.gone
+
+statement ok
+CREATE SCHEMA dl.kept
+
+statement ok
+CREATE VIEW dl.seen AS SELECT 1 AS one
+
+statement ok
+COMMIT
+
+# the second data file of a table
+statement ok
+INSERT INTO dl.other_file VALUES (20), (21)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+2
+
+# the snapshots 3 to 20 become the commits of a branch that forks at 2
+statement ok
+INSERT INTO dl.ins_dropped VALUES (4)
+
+statement ok
+INSERT INTO dl.ins_altered VALUES (4)
+
+statement ok
+INSERT INTO dl.ins_deleted VALUES (4)
+
+statement ok
+DELETE FROM dl.del_inserted WHERE i = 1
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.dropped
+
+statement ok
+CREATE TABLE dl.fresh (i INTEGER)
+
+statement ok
+CREATE TABLE dl.gone.inside (i INTEGER)
+
+statement ok
+DROP SCHEMA dl.kept
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO renamed_by_branch
+
+statement ok
+ALTER TABLE dl.not_null ALTER COLUMN i SET NOT NULL
+
+statement ok
+DELETE FROM dl.same_file WHERE i = 1
+
+statement ok
+CREATE SCHEMA dl.twice
+
+statement ok
+DROP VIEW dl.seen
+
+statement ok
+CREATE MACRO dl.plus(x) AS x + 1
+
+statement ok
+INSERT INTO dl.free VALUES (4)
+
+statement ok
+DELETE FROM dl.other_file WHERE i = 1
+
+statement ok
+ALTER TABLE dl.free ADD COLUMN j INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE snapshot_id > 2
+
+endloop
+
+foreach kind schema table view column partition_info sort_info macro tag column_tag view_column_tag schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 2
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 2
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 2
+
+endloop
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+# main numbers its next entries and files above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits the other half of each pair as its snapshots 3 to 19
+statement ok
+DROP TABLE dl.ins_dropped
+
+statement ok
+ALTER TABLE dl.ins_altered ADD COLUMN j INTEGER
+
+statement ok
+DELETE FROM dl.ins_deleted WHERE i = 2
+
+statement ok
+INSERT INTO dl.del_inserted VALUES (5)
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN k INTEGER
+
+statement ok
+DROP TABLE dl.dropped
+
+statement ok
+CREATE TABLE dl.fresh (i INTEGER)
+
+statement ok
+DROP SCHEMA dl.gone
+
+statement ok
+CREATE TABLE dl.kept.inside (i INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO renamed_by_main
+
+statement ok
+INSERT INTO dl.not_null VALUES (NULL)
+
+statement ok
+DELETE FROM dl.same_file WHERE i = 2
+
+statement ok
+CREATE SCHEMA dl.twice
+
+statement ok
+DROP VIEW dl.seen
+
+statement ok
+CREATE MACRO dl.plus(x) AS x + 2
+
+statement ok
+CREATE TABLE dl.unrelated (i INTEGER)
+
+statement ok
+DELETE FROM dl.other_file WHERE i = 20
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
+----
+0	19
+1	20
+
+# every snapshot of the branch names the first commit of main it cannot follow, three of them meet none
+# the ids of the entries one transaction created are given in no fixed order, so the rows hold none
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	20	snapshot 3 of main - attempting to insert into table with index "N" - but another transaction has dropped it
+4	21	snapshot 4 of main - attempting to insert into table with index "N" - but another transaction has altered it
+5	22	snapshot 5 of main - attempting to insert into table with index "N" - but another transaction has deleted from it
+6	23	snapshot 6 of main - attempting to delete from table with index "N" - but another transaction has inserted into it
+7	24	snapshot 7 of main - attempting to alter table with index "N" - but another transaction has altered it
+8	25	snapshot 8 of main - attempting to drop table with index "N" - but another transaction has dropped it already
+9	26	snapshot 9 of main - attempting to create table "fresh" in schema "main" - but this table has been created by another transaction already
+10	27	snapshot 10 of main - attempting to create table "inside" in schema "gone" with index "N" - but another transaction has dropped this schema
+11	28	snapshot 11 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
+12	29	snapshot 12 of main - attempting to rename table with index "N" - but another transaction has renamed it
+13	30	snapshot 13 of main - attempting to set not null on table with index "N" - but another transaction has inserted into it
+14	31	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+15	32	snapshot 15 of main - attempting to create schema with name "twice" - but another transaction has created a schema with this name already
+16	33	snapshot 16 of main - attempting to drop view with index "N" - but another transaction has dropped it already
+17	34	snapshot 17 of main - attempting to create scalar "plus" in schema "main" - but this scalar_macro has been created by another transaction already
+18	35	NULL
+19	36	NULL
+20	37	NULL
+
+# the merge fails on the first of them and writes nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 3 of main - attempting to insert into table with index "\d+" - but another transaction has dropped it.*
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY 1
+----
+0	19
+1	20
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+statement ok
+DETACH dl

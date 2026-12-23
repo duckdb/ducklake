@@ -1,0 +1,129 @@
+# name: test/sql/rest/rest_branch_create_beside_expiry.test
+# description: A creation beside an expiry on the served DuckLake in both orders, a REST client reads the branch by name
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+# the snapshots 2, 4 and 6 each read a file no other snapshot reads, the head 8 reads the fourth file
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dl.t
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (4)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 4)
+----
+[2]
+
+# an expiry of the snapshots 2 and 4 is open on the server, a creation at snapshot 4 commits, the expiry commits
+statement ok rest_db:srv1
+BEGIN
+
+query I rest_db:srv1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [2, 4])
+----
+[2, 4]
+
+statement ok rest_db:srv2
+CALL ducklake_create_branch('dl', 'held', version => 4)
+
+statement ok rest_db:srv1
+COMMIT
+
+# the client reads the branch by its name through the server
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'held')
+----
+[2]
+
+# the commit of the expiry was sent again and kept snapshot 4
+query I rest_db:rest_server_con
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 3, 4, 5, 6, 7, 8, 9, 10]
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	{branches_created=[held]}
+10	{snapshots_expired=[2]}
+
+# the mirror, a creation at snapshot 6 is open while the expiry of the snapshot and a cleanup commit
+statement ok rest_db:srv2
+BEGIN
+
+statement ok rest_db:srv2
+CALL ducklake_create_branch('dl', 'dev', version => 6)
+
+query I rest_db:srv1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [6])
+----
+[6]
+
+# the files of the snapshots 2 and 6
+query I rest_db:srv1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+statement error rest_db:srv2
+COMMIT
+----
+Transaction conflict - attempting to create branch dev at snapshot 6 - but another transaction has expired the snapshot
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
+    (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**'))
+----
+[main, held]	2
+
+# the client reads the branch, the snapshot it continues from and the head
+query III
+SELECT (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'held')),
+    (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM client.t)
+----
+[2]	[2]	[4]
+
+# no branch has the name of the creation that was refused
+statement error
+SELECT * FROM client.t AT (VERSION => 'dev')
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

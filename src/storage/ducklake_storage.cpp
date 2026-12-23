@@ -29,7 +29,28 @@ static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &option
 	} else if (lcase == "metadata_path") {
 		options.metadata_path = value.ToString();
 	} else if (lcase == "metadata_parameters") {
-		auto &children = MapValue::GetChildren(value);
+		// a MAP of parameter names keeps its values, any other value is cast as the option of a secret is
+		optional<Value> cast_value;
+		auto &type = value.type();
+		if (type.id() != LogicalTypeId::MAP || MapType::KeyType(type).id() != LogicalTypeId::VARCHAR) {
+			auto map_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
+			string error;
+			try {
+				cast_value = value.DefaultTryCastAs(map_type, &error);
+			} catch (std::exception &ex) {
+				// the cast of an unnamed STRUCT is refused when it is bound
+				ErrorData cast_error(ex);
+				if (cast_error.Type() != ExceptionType::MISMATCH_TYPE) {
+					throw;
+				}
+				error = cast_error.RawMessage();
+			}
+			if (!cast_value) {
+				throw BinderException("Failed to cast ATTACH option \"%s\" to type '%s': '%s'", option,
+				                      map_type.ToString(), error);
+			}
+		}
+		auto &children = MapValue::GetChildren(cast_value ? *cast_value : value);
 		for (auto &child : children) {
 			auto &key_value = StructValue::GetChildren(child);
 			auto &parameter_name = StringValue::Get(key_value[0]);
@@ -43,6 +64,11 @@ static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &option
 		}
 	} else if (lcase == "data_inlining_row_limit") {
 		options.config_options["data_inlining_row_limit"] = value.DefaultCastAs(LogicalType::UBIGINT).ToString();
+	} else if (lcase == "branch") {
+		if (value.IsNull() || value.ToString().empty()) {
+			throw InvalidInputException("BRANCH cannot be NULL or empty");
+		}
+		options.branch_name = value.ToString();
 	} else if (lcase == "snapshot_version") {
 		if (options.at_clause) {
 			throw InvalidInputException("Cannot specify both VERSION and TIMESTAMP");
@@ -124,6 +150,13 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		}
 	}
 	options.access_mode = attach_options.access_mode;
+	// the spellings of the access mode are one setting
+	auto access_mode_setting = AttachOptions::OptionSetting("read_write");
+	for (auto &entry : info.options) {
+		if (AttachOptions::OptionSetting(entry.first) == access_mode_setting) {
+			options.names_access_mode = true;
+		}
+	}
 	options.on_conflict = info.on_conflict;
 	bool is_create_if_not_exists_set = false;
 	for (auto &entry : attach_options.options) {

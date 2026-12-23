@@ -1,0 +1,344 @@
+# name: test/sql/branches/branch_ref_names_attach.test
+# description: the names of main and of the branches on an attach at a branch, in SNAPSHOT_VERSION and in the functions
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# low continues from snapshot 2, dev is created at the head, snapshot 5, its creation is snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'low', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+low	0	2
+dev	0	5
+
+statement ok
+DETACH dl
+
+# on the attach of low main reads the snapshot low continues from, the newest snapshot of main it reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', READ_ONLY)
+
+query I
+SELECT id FROM low.current_snapshot()
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 'main')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 'Main')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 2)
+----
+[2]
+
+# the head of main is no version of the attach
+statement error
+SELECT * FROM low.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+# the attached branch reads its head by its own name
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 'low')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 'LOW')
+----
+[2]
+
+# dev continues from a snapshot of main that low does not read
+statement error
+SELECT * FROM low.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM low.t AT (VERSION => 'nope')
+----
+No snapshot tag with the name "nope" exists, nor does a branch
+
+statement ok
+DETACH low
+
+# dev reads main up to snapshot 5, which holds the snapshot low continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+5
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'main')
+----
+[2, 3, 4]
+
+# the snapshot that created dev is the head of main, past the one dev continues from, and no version of the attach
+statement error
+SELECT * FROM dev.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'dev')
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'low')
+----
+[2]
+
+statement ok
+DETACH dev
+
+# main commits twice more
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+statement ok
+DETACH dl
+
+# the name main reads the same snapshots on both attaches as before
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM low.t AT (VERSION => 'main')
+----
+[2]
+
+statement error
+SELECT * FROM low.t AT (VERSION => 8)
+----
+No snapshot found at version 8
+
+statement ok
+DETACH low
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'main')
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[2, 3, 4]
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 8)
+----
+No snapshot found at version 8
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# an attach at the name of a branch is pinned to the snapshot the branch continues from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'low')
+
+query I
+SELECT id FROM at_low.current_snapshot()
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+[2]
+
+# on a pinned attach the name main reads the head of main, as a snapshot id above the pin does
+query I
+SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 'main')
+----
+[2, 3, 4, 7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM at_low.t AT (VERSION => 8)
+----
+[2, 3, 4, 7, 8]
+
+# an attach at the name main reads the head of main in each of its transactions
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
+
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
+----
+[2, 3, 4, 7, 8]
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+query I
+SELECT list(i ORDER BY i) FROM at_main.t
+----
+[2, 3, 4, 7, 8, 9]
+
+statement error
+INSERT INTO at_main.t VALUES (10)
+----
+read-only
+
+statement ok
+DETACH at_main
+
+# the bounds of a change feed take the names, the feed holds what the snapshot ids give
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dl', 'main', 't', 'low', 'main')
+----
+[2, 3, 4, 7, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dl', 'main', 't', 2, 9)
+----
+[2, 3, 4, 7, 8, 9]
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_changes('dl', 'main', 't', 'dev', 'MAIN')
+----
+[7, 8, 9]
+
+query I
+SELECT COUNT(*) FROM ducklake_table_deletions('dl', 'main', 't', 'low', 'dev')
+----
+0
+
+# the files of a table are listed at the name of a branch as at its snapshot id
+query III
+SELECT (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'low')),
+    (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'dev')),
+    (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 'main'))
+----
+1	3	6
+
+query III
+SELECT (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 2)),
+    (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 5)),
+    (SELECT COUNT(*) FROM ducklake_list_files('dl', 't', snapshot_version => 9))
+----
+1	3	6
+
+# the pinned attach resolves the name in each transaction, it reads nothing once low is dropped
+statement ok
+CALL ducklake_drop_branch('dl', 'low')
+
+statement error
+SELECT * FROM at_low.t
+----
+No snapshot tag with the name "low" exists, nor does a branch
+
+statement ok
+DETACH at_low
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 4, 7, 8, 9]
+
+# a tag named main and a tag named like the branch top, both older than the snapshot top continues from
+statement ok
+CALL ducklake_create_tag('dl', 'main', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'top', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'top')
+
+# a tag named like the branch dev, newer than the snapshot top continues from
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 2)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[2]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS top (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'top', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM top.t
+----
+[2, 3, 4, 7, 8, 9]
+
+# on the attach of top a live tag answers ahead of the attached branch and of main
+query II
+SELECT (SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'top')),
+    (SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'main'))
+----
+[2, 3]	[2]
+
+# the tag dev is no tag of the attach, there the name reads the branch dev
+query I
+SELECT list(i ORDER BY i) FROM top.t AT (VERSION => 'dev')
+----
+[2, 3, 4]
+
+statement ok
+DETACH top

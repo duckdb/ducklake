@@ -1,0 +1,49 @@
+# name: test/sql/transaction/scan_estimate_flushed_rows.test
+# description: The estimate of a scan counts the rows that its transaction flushed once
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_flushed_rows',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.i (id BIGINT)
+
+statement ok
+INSERT INTO lake.i VALUES (1), (2), (3), (4), (5)
+
+query II
+EXPLAIN SELECT * FROM lake.i
+----
+physical_plan	<REGEX>:.*~5 rows.*
+
+# the file of the flush holds rows that the table counts already
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'i')
+
+query II
+EXPLAIN SELECT * FROM lake.i
+----
+physical_plan	<REGEX>:.*~5 rows.*
+
+statement ok
+INSERT INTO lake.i VALUES (6), (7)
+
+query II
+EXPLAIN SELECT * FROM lake.i
+----
+physical_plan	<REGEX>:.*~7 rows.*
+
+statement ok
+ROLLBACK

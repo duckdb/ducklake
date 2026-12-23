@@ -1,0 +1,248 @@
+# name: test/sql/branches/branch_snapshot_tags_attach_replace_pending.test
+# description: a transaction that holds a tag change of a branch is refused the next attach under the name of its attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# base names the snapshot 2 of main, dev continues from 3 and other from 4
+statement ok
+CALL ducklake_create_tag('dl', 'base', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits 4, 5 and 6, own names its snapshot 4
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'own')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list((tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id) ORDER BY tag_name)
+        FROM meta.ducklake_snapshot_tag)
+----
+[0, 1, 2, 3, 4, 5]	[4, 5, 6]	[(base, 2, 3, 0, 0), (own, 4, 5, 1, 1)]
+
+include test/template/branch_lake_state.test_template
+
+# a created tag, a moved own tag and a moved inherited tag
+foreach call create_tag('dev','c1') replace_tag('dev','own',version=>6) replace_tag('dev','base',version=>6)
+
+include test/template/branch_snapshot_tags_attach_replace_pending.test_template
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# a dropped own tag, a dropped inherited tag and a changed expiry time
+foreach call drop_tag('dev','own') drop_tag('dev','base') set_tag_expiry('dev','own','2100-01-01'::TIMESTAMPTZ)
+
+include test/template/branch_snapshot_tags_attach_replace_pending.test_template
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mn (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a pending tag of main holds the name of an attach of main the same way
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mn (METADATA_CATALOG 'meta', BRANCH 'main',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('mn', 'm1')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mn (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+Database name "mn" was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'mn'
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot), (SELECT count(*) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+9	2	0
+
+include test/template/branch_lake_state.test_template
+
+# no refused transaction left a row or a file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	1
+
+statement ok
+DELETE FROM lake_state
+
+# without the second attach the tag of such a transaction lands on the branch, the snapshot 7 of dev
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('dev', 'landed')
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+WHERE tag_name = 'landed'
+----
+landed	6	7	1	1
+
+# a transaction of a second connection holds a tag of dev while the name moves to other
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'across')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the transaction lists, resolves and writes on in the lineage it began on
+query II con2
+SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dev')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'own'))
+----
+[across, base, landed, own]	[1, 10]
+
+statement ok con2
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok con2
+COMMIT
+
+# its tag and its end are rows of dev, the snapshot 8 of dev
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+WHERE tag_name = 'across'
+----
+across	7	8	1	1
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+----
+1	base	0	3	8
+
+# the name stands at other
+query I
+SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'dev'
+----
+other
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dev')
+----
+[across, landed, own]
+
+include test/template/branch_lake_state.test_template
+
+# a tag created and dropped in the transaction is no pending change, the name moves
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('dev', 'tmp')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'tmp')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COMMIT
+
+query I
+SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'dev'
+----
+other
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the tag rows by the branch that wrote each, and the snapshots of main and of dev
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, tag_name
+----
+base	2	3	0	0
+across	7	8	1	1
+landed	6	7	1	1
+own	4	5	1	1
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+[0, 1, 2, 3, 4, 5]	[4, 5, 6, 7, 8]
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_write_rewrite_lookup_statements.test
+# description: the lookup of rewrite snapshots and the read of rewrite markers hold the lineage of their attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# dev is branch 1 and forks at the insert of main
+query II
+SELECT getvariable('dev'), getvariable('fork')
+----
+1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits at 3 and at 4, above the head of main
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+# kid continues from dev at 4, only a row by hand names a parent other than main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', getvariable('dev'), 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# kid commits at 5, above its fork
+statement ok
+INSERT INTO kid.t VALUES (30)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# each attach reads its feed from the fork of dev to its head
+statement ok
+SELECT count(*) FROM dl.table_changes('t', getvariable('fork'), 3)
+
+statement ok
+SELECT count(*) FROM dev.table_changes('t', getvariable('fork'), 4)
+
+statement ok
+SELECT count(*) FROM kid.table_changes('t', getvariable('fork'), 5)
+
+# dev and kid make the dry runs a branch attach accepts, then main expires a snapshot
+foreach lake dev kid
+
+statement ok
+CALL ducklake_expire_snapshots('{lake}', older_than => now(), dry_run => true)
+
+statement ok
+CALL ducklake_cleanup_old_files('{lake}', cleanup_all => true, dry_run => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('{lake}', cleanup_all => true, dry_run => true)
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement ok
+CALL disable_logging()
+
+# one lookup a feed, dev and kid read main up to the fork of dev alone and kid reads dev up to its fork at 4
+query TTT
+SELECT catalog, replace(regexp_extract(q, lineage, 1), 'changes.', ''),
+       regexp_extract(q, lineage, 2) = replace(regexp_extract(q, lineage, 1), 'changes.', 'snap.')
+FROM (SELECT catalog, regexp_replace(query, '\s+', ' ', 'g') AS q,
+             'AND \((\(?changes\..*)\) AND \((\(?snap\..*)\) AND \S+ \|\| regexp_replace' AS lineage
+      FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE q LIKE '%regexp_replace(changes.changes_made%' ORDER BY ALL
+----
+dev	(branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1	true
+dl	branch_id = 0	true
+kid	(branch_id = 0 AND snapshot_id <= 2) OR (branch_id = 1 AND snapshot_id <= 4) OR branch_id = 2	true
+
+# the expiry reads the rewrite markers once, of branch 0 alone, and nothing reads them under dev or kid
+query TT
+SELECT catalog, regexp_extract(regexp_replace(query, '\s+', ' ', 'g'), 'rewrite_delete:%\S+ AND (.*);', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT changes.snapshot_id, changes.changes_made%'
+----
+dl	(changes.branch_id = 0) AND (snap.branch_id = 0)

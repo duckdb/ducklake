@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_drop_writer.test
+# description: a drop of a branch beside writers and a reader of that branch, in every order of the drop and a commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_drop_writer.test_template
+
+include test/template/branch_write_invariants.test_template

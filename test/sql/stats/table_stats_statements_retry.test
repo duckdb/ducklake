@@ -1,0 +1,133 @@
+# name: test/sql/stats/table_stats_statements_retry.test
+# description: a retried commit of main that drops a whole file reads the stats of its table again on 2.0, 1.1 and 1.0
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+statement ok
+CREATE TEMP TABLE logged(version VARCHAR, logged_at TIMESTAMPTZ, query VARCHAR)
+
+# the statements of a commit that name a stats table of main, in the order they ran, with the file sizes masked
+statement ok
+CREATE MACRO stats_statements(version_name) AS TABLE
+SELECT regexp_replace(statement, 'file_size_bytes=\d+', 'file_size_bytes=N') AS statement
+FROM (SELECT logged_at, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
+        generate_subscripts(string_split(query, ';'), 1) AS position
+    FROM logged WHERE version = version_name)
+WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
+ORDER BY logged_at, position
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+foreach version 2.0-dev1 1.1 1.0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+# a transaction deletes every row of the second file of t
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i >= 100
+
+# a commit into another table takes the next snapshot, so the commit of the delete is retried
+statement ok con2
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO logged SELECT '{version}', timestamp, query FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the retry recomputed the stats of t from its first file
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	1	1
+2	20	40
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+20	0	19
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# each version sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
+query IIII
+SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
+    count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
+ORDER BY version DESC
+----
+2.0-dev1	15	2	2
+1.1	13	2	0
+1.0	13	2	0
+
+# on 2.0 both batches leave the row counter out, between them the stats arm of the conflict read and the read of stats
+query I
+SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('2.0-dev1')
+----
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC NULLS FIRST
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+
+# a 1.1 catalog writes the row counter its recompute read
+foreach version 1.1
+
+# the batches of both attempts, between them the stats arm of the conflict read and the read of the stats of t
+query I
+SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('{version}')
+----
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC NULLS FIRST
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=2 AND column_id=cid
+
+endloop
+
+# a 1.0 catalog has no exactness columns
+query I
+SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('1.0')
+----
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL)) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats FROM new_values WHERE table_id=2 AND column_id=cid
+UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC NULLS FIRST
+SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
+UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL)) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats FROM new_values WHERE table_id=2 AND column_id=cid

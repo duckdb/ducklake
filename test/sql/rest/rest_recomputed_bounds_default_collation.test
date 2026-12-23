@@ -1,0 +1,59 @@
+# name: test/sql/rest/rest_recomputed_bounds_default_collation.test
+# description: The REST server recomputes the table bounds of inlined text in binary order under a default collation
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# a data file with 20 rows of 'Y' and the inlined rows 'Y' and 'a'
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t SELECT i, 'Y' FROM range(1, 21) g(i)
+
+statement ok
+INSERT INTO dl.t VALUES (21, 'Y'), (22, 'a')
+
+# 'a' sorts before 'Y' under nocase and after it in binary order; the server is a database of its own
+statement ok rest_db:rest_server_con
+SET GLOBAL default_collation = 'nocase'
+
+query I rest_db:rest_server_con
+SELECT current_setting('default_collation')
+----
+nocase
+
+# the delete drops the data file and the server recomputes the bounds
+statement ok
+DELETE FROM dl.t WHERE id <= 20
+
+statement ok rest_db:rest_server_con
+RESET GLOBAL default_collation
+
+query I
+SELECT s FROM dl.t WHERE s > 'Z'
+----
+a
+
+query I
+SELECT max(s) FROM dl.t
+----
+a
+
+statement ok
+DELETE FROM dl.t WHERE s <= 'Z'
+
+query I
+SELECT s FROM dl.t
+----
+a
+
+query I rest_db:rest_server_con
+SELECT s FROM rest_lake.t
+----
+a
+
+include test/template/rest_teardown.test_template

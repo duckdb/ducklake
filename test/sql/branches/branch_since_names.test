@@ -1,0 +1,842 @@
+# name: test/sql/branches/branch_since_names.test
+# description: how the functions that describe a branch against another one look up the name of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 2, its creation is snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# the name of a branch in any case
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+query II
+FROM ducklake_shared_snapshot('dl', 'DeV')
+----
+0	2
+
+# the attached branch as its own base shares its head
+query II
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	5
+
+query II
+FROM ducklake_shared_snapshot('dl', 'MAIN')
+----
+0	5
+
+# the side of main against dev is the snapshots above 2, against itself it holds nothing
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+3	0
+4	0
+5	0
+
+query III
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'DeV')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'MAIN'))
+----
+[3, 4, 5]	0	0
+
+# the rows of that side are the two inserts above snapshot 2
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	2
+5	2	3
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_insertions_since('dl', 'main', 't', 'DeV')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'DeV')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'MAIN'))
+----
+[2, 3]	0	0	0
+
+# the macro over that side lists the two inserts, and no change of main against itself
+query IITI
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	insert	2
+5	2	insert	3
+
+query III
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'DeV')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'MAIN'))
+----
+2	0	0
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_snapshots_since('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_shared_snapshot('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_shared_snapshot('dl', '')
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_snapshots_since('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', NULL)
+----
+Branch name cannot be NULL or empty
+
+# a name of digits is looked up among the branches and never read as a snapshot id
+statement error
+FROM ducklake_shared_snapshot('dl', '2')
+----
+A branch with the name "2" does not exist
+
+# the errors are raised when the call is bound
+statement error
+DESCRIBE SELECT * FROM ducklake_shared_snapshot('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+DESCRIBE SELECT * FROM ducklake_snapshots_since('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+DESCRIBE SELECT * FROM ducklake_table_insertions_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+DESCRIBE SELECT * FROM ducklake_table_deletions_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+DESCRIBE SELECT * FROM ducklake_table_changes_since('dl', 'main', 't', 'nope')
+----
+A branch with the name "nope" does not exist
+
+# the base is the second argument, given by position and never by its name
+query TT
+SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_shared_snapshot'
+----
+[catalog, base_branch]	[VARCHAR, VARCHAR]
+
+statement error
+FROM ducklake_shared_snapshot('dl', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
+query TT
+SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_snapshots_since'
+----
+[catalog, base_branch]	[VARCHAR, VARCHAR]
+
+statement error
+FROM ducklake_snapshots_since('dl', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
+# a row function takes the schema and the table of a change feed, then the base, all four by position
+query TTT
+SELECT function_name, parameters, parameter_types FROM duckdb_functions()
+WHERE function_name IN ('ducklake_table_insertions_since', 'ducklake_table_deletions_since') ORDER BY function_name
+----
+ducklake_table_deletions_since	[catalog, schema_name, table_name, base_branch]	[VARCHAR, VARCHAR, VARCHAR, VARCHAR]
+ducklake_table_insertions_since	[catalog, schema_name, table_name, base_branch]	[VARCHAR, VARCHAR, VARCHAR, VARCHAR]
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', base_branch => 'dev')
+----
+Invalid named parameter "base_branch"
+
+# the macro over the two row functions takes their four arguments
+query TT
+SELECT function_type, parameters FROM duckdb_functions() WHERE function_name = 'ducklake_table_changes_since'
+----
+table_macro	[catalog, schema_name, table_name, base_branch]
+
+# its definition is that of ducklake_table_changes with the argument tail of its four calls replaced
+query II
+SELECT len(string_split(feed.macro_definition, feed_tail)) - 1,
+    since.macro_definition = replace(feed.macro_definition, feed_tail, since_tail)
+FROM duckdb_functions() feed, duckdb_functions() since,
+    (SELECT '("catalog", schema_name, table_name, start_snapshot, end_snapshot)' AS feed_tail,
+        '_since("catalog", schema_name, table_name, base_branch)' AS since_tail)
+WHERE feed.function_name = 'ducklake_table_changes' AND since.function_name = 'ducklake_table_changes_since'
+----
+4	true
+
+# a table macro takes a parameter by its name too, as ducklake_table_changes takes its two bounds
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', base_branch => 'dev')
+----
+2
+
+# the base has no default, a call without it matches no function
+statement error
+FROM ducklake_shared_snapshot('dl')
+----
+No function matches
+
+statement error
+FROM ducklake_snapshots_since('dl')
+----
+No function matches
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't')
+----
+No function matches
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't')
+----
+No function matches
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't')
+----
+Macro ducklake_table_changes_since() does not support the supplied arguments
+
+# the catalog is checked ahead of the name
+statement error
+FROM ducklake_shared_snapshot(NULL, NULL)
+----
+Catalog cannot be NULL
+
+statement error
+FROM ducklake_shared_snapshot('nope', 'dev')
+----
+Failed to find attached database "nope"
+
+statement error
+FROM ducklake_shared_snapshot('meta', 'dev')
+----
+Attached database "meta" does not refer to a DuckLake database
+
+statement error
+FROM ducklake_snapshots_since(NULL, NULL)
+----
+Catalog cannot be NULL
+
+statement error
+FROM ducklake_snapshots_since('nope', 'dev')
+----
+Failed to find attached database "nope"
+
+statement error
+FROM ducklake_snapshots_since('meta', 'dev')
+----
+Attached database "meta" does not refer to a DuckLake database
+
+# a row function checks the catalog, then the table name, the base, the schema and the table at the head
+statement error
+FROM ducklake_table_insertions_since(NULL, NULL, NULL, NULL)
+----
+Catalog cannot be NULL
+
+statement error
+FROM ducklake_table_insertions_since('nope', 'main', 't', 'dev')
+----
+Failed to find attached database "nope"
+
+statement error
+FROM ducklake_table_deletions_since('meta', 'main', 't', 'dev')
+----
+Attached database "meta" does not refer to a DuckLake database
+
+statement error
+FROM ducklake_table_insertions_since('dl', NULL, NULL, NULL)
+----
+Table cannot be NULL
+
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, NULL, 'nope')
+----
+Table cannot be NULL
+
+statement error
+FROM ducklake_table_insertions_since('dl', NULL, 'nope', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, 'nope', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_insertions_since('dl', NULL, 'nope', 'dev')
+----
+Schema cannot be NULL
+
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, 't', 'dev')
+----
+Schema cannot be NULL
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 'nope', 'dev')
+----
+Table with name nope does not exist at version 5!
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 'nope', 'dev')
+----
+Table with name nope does not exist at version 5!
+
+# the macro raises the checks of its first row function, in that order
+statement error
+FROM ducklake_table_changes_since(NULL, NULL, NULL, NULL)
+----
+Catalog cannot be NULL
+
+statement error
+FROM ducklake_table_changes_since('nope', 'main', 't', 'dev')
+----
+Failed to find attached database "nope"
+
+statement error
+FROM ducklake_table_changes_since('meta', 'main', 't', 'dev')
+----
+Attached database "meta" does not refer to a DuckLake database
+
+statement error
+FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+Table cannot be NULL
+
+statement error
+FROM ducklake_table_changes_since('dl', NULL, 'nope', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_table_changes_since('dl', NULL, 'nope', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement error
+FROM ducklake_table_changes_since('dl', NULL, 'nope', 'dev')
+----
+Schema cannot be NULL
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 'nope', 'dev')
+----
+Table with name nope does not exist at version 5!
+
+# a tag under the name of the branch names snapshot 3, a read by the name answers the tag and the base stays the branch
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 3)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
+----
+[1, 2]
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+# a tag is a snapshot of main, its creation is one more step of the side of main
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
+----
+[3, 4, 5, 6]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id IN (4, 6)
+----
+4	{branches_created=[dev]}
+6	{tags_created=[dev]}
+
+# the rows of the side are those above snapshot 2 as before, not those above the snapshot the tag names
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	2
+5	2	3
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+0
+
+query IITI
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+3	1	insert	2
+5	2	insert	3
+
+# a branch the transaction created has no id before its commit, the refusal ends the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'fresh'
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_snapshots_since('dl', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+# created again and committed it answers
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 3)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'fresh')
+----
+0	3
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'fresh')
+----
+4	0
+5	0
+6	0
+7	0
+
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'fresh')
+----
+5	2	3
+
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'fresh')
+----
+0
+
+query IITI
+FROM ducklake_table_changes_since('dl', 'main', 't', 'fresh')
+----
+5	2	insert	3
+
+# a branch the transaction dropped is no branch of it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+query II
+FROM ducklake_shared_snapshot('dl', 'fresh')
+----
+0	3
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_snapshots_since('dl', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'fresh')
+----
+4
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'fresh')
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'fresh')
+----
+A branch with the name "fresh" does not exist
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'fresh')
+----
+1
+
+# dropped and created again in one transaction, the name finds the branch that has no id yet
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'fresh')
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh', version => 2)
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+# a branch by hand that continues from dev is read through the row of dev in the transaction that resets dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 1, 2)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'kid')
+----
+0	2
+
+query IIII
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'kid')),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_insertions_since('dl', 'main', 't', 'kid')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'kid')),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('dl', 'main', 't', 'kid'))
+----
+[3, 4, 5, 6, 7]	[2, 3]	0	[2, 3]
+
+statement ok
+ROLLBACK
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 8
+
+# by hand, the row of main under another name and a branch named in digits that continues from snapshot 2
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL), (9, '3', 0, 2)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'trunk')
+----
+0	7
+
+query II
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	7
+
+query II
+FROM ducklake_shared_snapshot('dl', '3')
+----
+0	2
+
+# the side against the branch named 3 is the snapshots above 2, against the row of main under either name it is empty
+query III
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', '3')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'trunk')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main'))
+----
+[3, 4, 5, 6, 7]	0	0
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_insertions_since('dl', 'main', 't', '3')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'trunk')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'main'))
+----
+[2, 3]	0	0
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('dl', 'main', 't', '3')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'trunk')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'main'))
+----
+[2, 3]	0	0
+
+statement ok
+DETACH dl
+
+# on the attach of a branch main is named in any case and by the name of its row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_CATALOG 'meta', BRANCH 'fresh', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('fresh', 'main')
+----
+0	3
+
+query II
+FROM ducklake_shared_snapshot('fresh', 'Main')
+----
+0	3
+
+query II
+FROM ducklake_shared_snapshot('fresh', 'trunk')
+----
+0	3
+
+query II
+FROM ducklake_shared_snapshot('fresh', 'dev')
+----
+0	2
+
+# the attached branch as its own base shares its head, which is snapshot 3 of main
+query II
+FROM ducklake_shared_snapshot('fresh', 'FRESH')
+----
+0	3
+
+# fresh holds no snapshot of its own, its side is empty against main under each of its names and against itself
+query IIII
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'Main')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'trunk')),
+    (SELECT count(*) FROM ducklake_snapshots_since('fresh', 'FRESH'))
+----
+0	0	0	0
+
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('fresh', 'main', 't', 'main')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('fresh', 'main', 't', 'Main')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('fresh', 'main', 't', 'trunk')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('fresh', 'main', 't', 'FRESH'))
+----
+0	0	0	0
+
+# against dev it is snapshot 3 of main
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('fresh', 'dev')
+----
+3	0
+
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('fresh', 'main', 't', 'dev')
+----
+3	1	2
+
+# the macro there, no change against main under each of its names and against itself, one insert against dev
+query IIII
+SELECT (SELECT count(*) FROM ducklake_table_changes_since('fresh', 'main', 't', 'Main')),
+    (SELECT count(*) FROM ducklake_table_changes_since('fresh', 'main', 't', 'trunk')),
+    (SELECT count(*) FROM ducklake_table_changes_since('fresh', 'main', 't', 'FRESH')),
+    (SELECT list(change_type) FROM ducklake_table_changes_since('fresh', 'main', 't', 'dev'))
+----
+0	0	0	[insert]
+
+statement ok
+DETACH fresh
+
+# an attach with BRANCH main describes main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', BRANCH 'main', READ_ONLY)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+query II
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	7
+
+query II
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')),
+    (SELECT count(*) FROM ducklake_snapshots_since('dl', 'main'))
+----
+[3, 4, 5, 6, 7]	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'main'))
+----
+[2, 3]	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'main'))
+----
+[2, 3]	0
+
+statement ok
+DETACH dl

@@ -1,0 +1,92 @@
+# name: test/sql/rest/rest_create_macro_name.test
+# description: A create_macro request without a macro name is refused, as a table and a view without a name are
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+CREATE MACRO commit_request(request) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [' || request || ']}')
+
+query II
+FROM commit_request('{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "", "implementations": [{"sql": "1", "type": "scalar", "parameters": []}]}}}')
+----
+400	create_macro requires a macro_name
+
+query II
+FROM commit_request('{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "", "implementations": [{"sql": "SELECT 1 AS x", "type": "table", "parameters": []}]}}}')
+----
+400	create_macro requires a macro_name
+
+# a macro with a name next to one without is refused as a whole
+query II
+FROM commit_request('{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "named", "implementations": [{"sql": "1", "type": "scalar", "parameters": []}]}}}, {"create_macro": {"placeholder_id": -2, "schema_id": 0, "macro": {"macro_name": "", "implementations": [{"sql": "2", "type": "scalar", "parameters": []}]}}}')
+----
+400	create_macro requires a macro_name
+
+# a server whose own DuckLake is attached through REST refuses the request itself
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "", "implementations": [{"sql": "1", "type": "scalar", "parameters": []}]}}}]}')
+----
+400	create_macro requires a macro_name
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# the other two requests that create an entry SQL could not name
+query II
+FROM commit_request('{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "", "columns": [{"column_name": "c", "column_type": {"id": "int32"}}]}}')
+----
+400	create_table requires a table_name
+
+query II
+FROM commit_request('{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "", "sql": "SELECT 1 AS x"}}')
+----
+400	create_view requires a view_name
+
+# nothing is stored
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'rest_lake'),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'rest_lake' AND NOT internal),
+       (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'rest_lake')
+----
+0	0	0
+
+# a macro with a name is stored, and a copy of the lake binds every entry by its name
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "one", "implementations": [{"sql": "1", "type": "scalar", "parameters": []}]}}}, {"create_table": {"placeholder_id": -2, "schema_id": 0, "table_name": "t", "columns": [{"column_name": "c", "column_type": {"id": "int32"}}]}}]}')
+----
+200
+
+query II rest_db:rest_server_con
+SELECT rest_lake.one(), (SELECT list(function_name) FROM duckdb_functions() WHERE database_name = 'rest_lake')
+----
+1	[one]
+
+statement ok rest_db:rest_server_con
+ATTACH ':memory:' AS lake_copy
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE rest_lake TO lake_copy (SCHEMA)
+
+query I rest_db:rest_server_con
+SELECT list(table_name) FROM duckdb_tables() WHERE database_name = 'lake_copy'
+----
+[t]
+
+include test/template/rest_teardown.test_template

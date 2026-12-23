@@ -1,0 +1,73 @@
+# name: test/sql/retry/branch_drop_batch_order_postgres.test
+# description: on Postgres a commit of main writes its stats rows ahead of the key of a branch it drops and so lands
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# under repeatable read the server refuses the update of a row a commit changed behind the snapshot of the transaction
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE wait_text = 'could not serialize access due to concurrent update'
+
+set variable wait_text <variable:wait_text>
+
+# the threads of an include meet through files that carry its level and a token of the run, so older files match none
+statement ok
+SET VARIABLE level = 'repeatable_read_{UUID}'
+
+set variable level <variable:level>
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+include test/template/branch_drop_batch_order.test_template
+
+statement ok
+DETACH dl
+
+# a new catalog in place of the first
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA public CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA public')
+
+statement ok
+DETACH pg
+
+# under READ COMMITTED the update goes through behind the commit of dev and the key of the drop meets its changes row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files_committed',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+SET VARIABLE wait_text = 'duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"'
+
+set variable wait_text <variable:wait_text>
+
+statement ok
+SET VARIABLE level = 'read_committed_{UUID}'
+
+set variable level <variable:level>
+
+include test/template/branch_drop_batch_order.test_template
+
+statement ok
+DETACH dl

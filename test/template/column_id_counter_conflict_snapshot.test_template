@@ -1,0 +1,115 @@
+# The part of the column id counter conflict test for one snapshot per transaction, behind its template on dl and meta
+
+# a transaction of main that read the catalog before dev commits keeps reading the number of before in its ALTER
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+3
+
+statement ok
+BEGIN
+
+query I
+SELECT COALESCE((SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1), 3)
+----
+9
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1)
+----
+1	10
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), 9, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE branch_id = 1 AND snapshot_id = 9
+
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 10 THEN '11' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    VALUES (10, 10, 1, 7, 'g1', 'int32', NULL, NULL, true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id)
+    VALUES (10, 9, 1, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (10, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok
+COMMIT
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN n INTEGER
+
+# its attempt reads that number once more, its batch fails and the retry reads the row dev moved
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column WHERE table_id = 1 AND branch_id = 0 AND column_name = 'n'),
+    (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 1)
+----
+0	11
+
+# a transaction of main reads a table that main then drops and an expiry removes with its row
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d VALUES (1)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id > 4
+----
+5	2
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM dl.d
+----
+1
+
+statement ok
+DROP TABLE dl.d
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_id = 5),
+    (SELECT count(*) FROM meta.ducklake_column_id_counter WHERE table_id = 5)
+----
+0	0
+
+# the ALTER still reads the row in the snapshot of its transaction, its commit ends as an alter of a dropped table
+statement ok con1
+ALTER TABLE dl.d ADD COLUMN x INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "5" - but another transaction has dropped it
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column WHERE table_id = 5),
+    (SELECT count(*) FROM meta.ducklake_column_id_counter WHERE table_id = 5)
+----
+0	0
+
+statement ok
+DETACH dl

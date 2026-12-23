@@ -93,6 +93,7 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	// only the files are listed, not the columns of the inlined rows
 	vector<DuckLakeProjectedColumn> no_columns;
 	auto files = metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, true, no_columns);
+	transaction.VerifyAttachedBranchRow();
 	// generate the result
 	auto result = make_uniq<MetadataBindData>();
 	for (auto &file : files) {

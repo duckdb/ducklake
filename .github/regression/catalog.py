@@ -194,7 +194,8 @@ def iterations(directive, arguments, variables):
 def render_line(line, catalog, variables):
     line = SUBSTITUTION.sub(lambda value: str(evaluate(value.group(1), variables)), line)
     stripped = line.strip()
-    if "'ducklake:" in stripped:
+    # a REST client attaches to a server, which serves the lake whatever its metadata catalog
+    if "'ducklake:" in stripped.replace("'ducklake:rest:", ""):
         raise ValueError("attach DuckLake catalogs with @attach, so every metadata catalog can render them")
     if not stripped.startswith("@"):
         return [line]

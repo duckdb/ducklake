@@ -1,0 +1,360 @@
+# Writes of a branch on files main ended commit beside an expiry and a cleanup of main, in both orders
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# six data files, file k holds the rows 10k + 1 to 10k + 4
+loop k 0 6
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 5)
+
+endloop
+
+# dev forks from main at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the fork main ends the files 0 and 1, then it adds a file and ends it
+statement ok
+DELETE FROM dl.t WHERE i < 20
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(101, 104)
+
+statement ok
+DELETE FROM dl.t WHERE i > 100
+
+# the transaction of main begins and reads, then dev commits a delete file on file 0 and ends file 1
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 11 AND 14
+
+# a SQLite transaction that read before a commit of another writer cannot write, the expiry fails and begins again
+foreach catalog <variable:catalog_type>
+
+onlyif catalog=sqlite
+statement error con_main
+CALL ducklake_expire_snapshots('dl', older_than => now())
+----
+Failed to delete snapshots in DuckLake: database is locked
+
+onlyif catalog=sqlite
+statement ok con_main
+ROLLBACK
+
+onlyif catalog=sqlite
+statement ok con_main
+BEGIN
+
+endloop
+
+# the expiry takes every snapshot of main but the fork and the head, the file main added and ended has none left
+query I con_main
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+10
+
+statement ok con_main
+COMMIT
+
+# the snapshots of main below the fork, at the fork and all of them, the expiry wrote the third
+query III
+SELECT count(*) FILTER (WHERE snapshot_id < 7), count(*) FILTER (WHERE snapshot_id = 7), count(*)
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+0	1	3
+
+# the files of main at or below the fork and behind it, their rows and the files an event of main ends
+query TIII
+SELECT a.snapshot_id <= 7, count(*), sum(f.record_count), count(e.data_file_id)
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
+GROUP BY ALL ORDER BY ALL
+----
+true	6	24	2
+
+# the delete files of dev and of kid, the rows they delete and the data files each of the two ended
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	1	1	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 3, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+# kid forks from dev at 9, then the second delete of dev on file 0 replaces the delete file kid read
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 3, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+# the files scheduled for deletion are the file main added and ended and the delete file dev replaced
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+# the next transaction of main begins and reads, then kid commits a delete file on file 0
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+statement ok
+DELETE FROM kid.t WHERE i = 1
+
+# on SQLite the cleanup fails as the expiry did and begins again
+foreach catalog <variable:catalog_type>
+
+onlyif catalog=sqlite
+statement error con_main
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+Failed to delete scheduled cleanup files in DuckLake: database is locked
+
+onlyif catalog=sqlite
+statement ok con_main
+ROLLBACK
+
+onlyif catalog=sqlite
+statement ok con_main
+BEGIN
+
+endloop
+
+query I con_main
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+statement ok con_main
+COMMIT
+
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	1	2	1
+2	1	2	0
+
+# nothing is scheduled, the data path holds the six data files and the delete files of dev and of kid
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+8
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[3, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 9)
+----
+[1, 3, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+# main ends the files 2 and 3, adds a file and ends it, the transactions of dev and of kid write and stay open
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 21 AND 34
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(201, 204)
+
+statement ok
+DELETE FROM dl.t WHERE i > 200
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 22
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i BETWEEN 31 AND 34
+
+# the third delete of dev on file 0 schedules its delete file when it commits
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 4
+
+statement ok con_kid
+BEGIN
+
+statement ok con_kid
+DELETE FROM kid.t WHERE i = 23
+
+# main expires and cleans up in statements of its own, then dev and kid commit
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+statement ok con_dev
+COMMIT
+
+statement ok con_kid
+COMMIT
+
+query III
+SELECT count(*) FILTER (WHERE snapshot_id < 7), count(*) FILTER (WHERE snapshot_id = 7), count(*)
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+0	1	3
+
+query TIII
+SELECT a.snapshot_id <= 7, count(*), sum(f.record_count), count(e.data_file_id)
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
+GROUP BY ALL ORDER BY ALL
+----
+true	6	24	4
+
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	2	4	2
+2	2	3	0
+
+# a last cleanup removes the delete file the commit of dev scheduled
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+10
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 21, 23, 24, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[3, 4, 21, 22, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 9)
+----
+[1, 3, 4, 21, 22, 23, 24, 31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54]
+
+# the feeds of dev and of kid hold each commit at its snapshot
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 8, 11) GROUP BY ALL ORDER BY ALL
+----
+8	delete	[2]
+9	delete	[11, 12, 13, 14]
+10	delete	[3]
+11	delete	[4, 22, 31, 32, 33, 34]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM kid.table_changes('t', 10, 11) GROUP BY ALL ORDER BY ALL
+----
+10	delete	[1]
+11	delete	[23]
+
+foreach lake dl dev kid
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

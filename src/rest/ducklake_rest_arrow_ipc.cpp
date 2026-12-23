@@ -203,8 +203,12 @@ public:
 
 	void Check(idx_t position, idx_t length) const {
 		if (position > size || length > size - position) {
-			throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
+			ThrowCorrupt();
 		}
+	}
+
+	[[noreturn]] static void ThrowCorrupt() {
+		throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
 	}
 
 	//! The table that the root offset refers to
@@ -221,6 +225,10 @@ class FlatTable {
 public:
 	FlatTable(const FlatBufferReader &reader, idx_t position) : reader(reader), position(position) {
 		auto offset = reader.Read<int32_t>(position);
+		if (offset > 0 && NumericCast<idx_t>(offset) > position) {
+			// the vtable would be in front of the buffer
+			FlatBufferReader::ThrowCorrupt();
+		}
 		vtable = NumericCast<idx_t>(NumericCast<int64_t>(position) - offset);
 		vtable_size = reader.Read<uint16_t>(vtable);
 	}
@@ -1033,6 +1041,9 @@ struct ArrowIPCReader {
 		auto &root = *holder->nodes.back();
 		root.Init();
 		root.length = batch.Get<int64_t>(0, 0);
+		if (root.length < 0) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: negative length");
+		}
 		root.null_count = 0;
 		root.offset = 0;
 		root.dictionary = nullptr;

@@ -1,0 +1,9 @@
+# name: benchmark/micro/ingest/add_files_many_small_files.benchmark
+# description: Add 16000 small parquet files with one ducklake_add_data_files call
+# group: [ingest]
+
+template benchmark/ingest/add_files_small_files.benchmark.in
+lake_prefix=add_files_many_small
+title=DuckLake Add Many Small Files
+constraint=NULL
+files=16000

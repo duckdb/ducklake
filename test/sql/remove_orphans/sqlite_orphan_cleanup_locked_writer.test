@@ -1,0 +1,77 @@
+# name: test/sql/remove_orphans/sqlite_orphan_cleanup_locked_writer.test
+# description: on a SQLite catalog orphan cleanup behind a large change of its transaction reads the view of that transaction
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which only the statement that expects one may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_orphan_cleanup_locked_writer.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_orphan_cleanup_locked_writer', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1)
+
+statement ok
+CREATE TABLE dl.t (i BIGINT, s VARCHAR)
+
+# a hundred rows of a hundred strings each
+statement ok
+CREATE TABLE dl.w AS
+SELECT * FROM (PIVOT (
+	SELECT i // 100 AS p, 'c' || (i % 100) AS k, repeat('x', 256) AS v FROM range(10000) r(i)
+) ON k USING first(v) GROUP BY p)
+
+statement ok
+ALTER TABLE dl.w SET PARTITIONED BY (p)
+
+# a file per row, with the bounds of its strings in the catalog
+statement ok
+INSERT INTO dl.w SELECT * FROM dl.w
+
+statement ok
+DROP TABLE dl.w
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'kept')
+
+statement ok con1
+BEGIN
+
+# the expiry deletes the statistics of the dropped files, more than the page cache of SQLite holds
+query I con1
+SELECT COUNT(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+# the catalog now locks every other connection out
+statement error con2
+SELECT COUNT(*) FROM dl.f
+----
+database is locked
+
+query I con1
+SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM dl.f
+----
+1
+
+query IT
+SELECT * FROM dl.t
+----
+1	kept

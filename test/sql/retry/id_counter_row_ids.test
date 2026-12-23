@@ -1,0 +1,20 @@
+# name: test/sql/retry/id_counter_row_ids.test
+# description: main numbers its rows from the row counter of the stats row, which a commit of a branch moved
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/id_counter_row_ids.test_template
+
+statement ok
+DETACH dl

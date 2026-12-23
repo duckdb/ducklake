@@ -1,0 +1,290 @@
+# name: test/sql/quack/staged_commit_unknown_publication.test
+# description: a staged commit whose request fails without a rejection of the commit function is of unknown publication
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# a table macro in the session of the metadata catalog calls the commit function and raises an error over its answer
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT error(''the answer of the commit is lost'')
+FROM system.main.ducklake_commit(metadata_schema, schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a commit that landed and whose answer is lost says that its publication is unknown
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+Failed to invoke server-side ducklake_commit: It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: the answer of the commit is lost
+
+statement ok
+CALL disable_logging()
+
+# the table reads the row of the statement once
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2]	true
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+1
+
+# the file of the statement is in the data path and the lake names it
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN
+    (SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+FROM meta.ducklake_data_file
+----
+2	2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# the client sent the commit once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_commit(%'
+----
+1
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a commit that the commit function rejects with a conflict keeps the text of its rejection
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con2
+ALTER TABLE dl.t ADD COLUMN note VARCHAR
+
+statement error con1
+COMMIT
+----
+Failed to invoke server-side ducklake_commit: Failed to commit DuckLake transaction.
+Transaction conflict - attempting to insert into table with index "1" - but another transaction has altered it
+
+# the file of the rejected commit is gone and the table reads the rows it held in front of it
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2]	true
+
+# without the macro a commit of main is answered as usual
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+statement ok
+INSERT INTO dl.t (i) VALUES (3)
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3]	true
+
+# a table of its own takes an inlining limit and one inlined row
+statement ok
+CREATE TABLE dl.inlined (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+INSERT INTO dl.inlined VALUES (1)
+
+# the read loads the catalog that names the inlined data table
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.inlined
+----
+[1]	true
+
+# without its inlined data table the commit function fails the next inlined insert with an internal error
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
+# an internal error of the commit function is a rejection and keeps its text
+statement error
+INSERT INTO dl.inlined VALUES (2)
+----
+<REGEX>:.*Failed to invoke server-side ducklake_commit: Server-side ducklake_commit failed with an internal error: .*
+
+# the commit function fails behind the commit it sent, the server words that as an unknown publication
+statement ok
+CALL quack_query_by_name('meta', 'SET ducklake_debug_internal_commit_error = true')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a staged commit that is unknown and not in the lake keeps the text of the server
+statement error
+INSERT INTO dl.t (i) VALUES (4)
+----
+Failed to invoke server-side ducklake_commit: It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: Failed to commit DuckLake transaction.
+Debug internal error of a sent commit (ducklake_debug_internal_commit_error)
+
+statement ok
+CALL quack_query_by_name('meta', 'SET ducklake_debug_internal_commit_error = false')
+
+# the commit is not in the lake, the table reads the rows it held in front of the statement
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3]	true
+
+# the file of the statement stays in the data path, it is the one orphan of the lake
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	1
+
+# a table macro with the name of the commit function reads a file that does not exist, an IO error in DuckDB
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM read_csv(''{TEST_DIR}/{BASE_TEST_NAME}_no_'' || metadata_schema || ''.csv'')')
+
+# the IO error keeps its text right behind the prefix of the request
+statement error
+INSERT INTO dl.t (i) VALUES (5)
+----
+Failed to invoke server-side ducklake_commit: No files found that match the pattern
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')
+
+# a schema of the server holds a catalog version that the commit function does not know
+statement ok
+CALL quack_query_by_name('meta', 'CREATE SCHEMA newer; CREATE TABLE newer.ducklake_metadata AS
+SELECT ''version'' AS key, ''9.9'' AS value')
+
+# a table macro with the name of the commit function calls it for that schema
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT * FROM system.main.ducklake_commit(''newer'', schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
+# a commit that the commit function rejects in front of its commit loop is told as a rejection of the function
+statement error
+INSERT INTO dl.t (i) VALUES (6)
+----
+Failed to invoke server-side ducklake_commit: Server-side ducklake_commit failed: Unsupported ducklake_version '9.9'
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit; DROP SCHEMA newer CASCADE')
+
+# nothing of the rejected commit is in the lake
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 2, 3]	true
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+0
+
+# a table of its own and a branch that deletes one of its rows
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.m WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a transaction of main inserts into the table in front of the merge
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO dl.m VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+# the client committed the merge in one batch of its own and did not call the commit function
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'), count(*) FILTER (WHERE query LIKE '%merged_branch%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+# the staged commit meets the deletion that the merge gave to main and keeps the text of its rejection
+statement error con3
+COMMIT
+----
+<REGEX>:.*ducklake_commit: Failed to commit DuckLake transaction\.\nTransaction conflict - .*deleted from it.*
+
+# the file of the rejected commit is gone and the table reads what the merge left
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.m
+----
+[2]	true

@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_retried.test
+# description: a merge whose first attempt fails behind the delete file it wrote removes it ahead of the next attempt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+# 4 and 5 become the commits of a branch, the second writes a delete file that holds the deletion before it
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query II
+SELECT count(*), list(partial_max) FROM meta.ducklake_delete_file
+----
+1	[5]
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits its snapshot 4 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the call plans the merge above snapshot 4 of main, then main commits its snapshot 5
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5	1
+5	6	0
+
+statement ok con2
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first attempt wrote the delete file for the head it began at and failed on the snapshot main had taken
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+2
+
+# the second attempt landed the branch behind that commit
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	inserted_into_table:2
+5	inserted_into_table:2
+6	deleted_from_table:1
+7	deleted_from_table:1
+8	merged_branch:"dev"
+
+# the file of the first attempt is gone, the one new file under the data path is the file of the second
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(partial_max) FROM meta.ducklake_delete_file)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]	[7]
+
+statement ok
+DETACH dl

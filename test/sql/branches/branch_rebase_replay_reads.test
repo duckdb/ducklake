@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_rebase_replay_reads.test
+# description: a rebased branch reads at each commit that changed a row or a column what main read there before
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of main inlines its small inserts and deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_rebase_replay_commits.test_template
+
+# what the branch reads at each commit that changes a row or a column of t, d, w or n
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, n_rows VARCHAR, d_count BIGINT, w_rows VARCHAR)
+
+foreach v 9 10 11 12 13 14 16 17 40 41
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.t AT (VERSION => {v})) r), NULL,
+    (SELECT count(*) FROM dl.d AT (VERSION => {v})), (SELECT list(i ORDER BY i)::VARCHAR FROM dl.w AT (VERSION => {v}))
+
+endloop
+
+foreach v 11 12 13 14 16 17 40 41
+
+statement ok
+UPDATE want SET n_rows = (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.n AT (VERSION => {v})) r) WHERE v = {v}
+
+endloop
+
+query IT
+SELECT v, t_rows FROM want WHERE v IN (9, 10, 14, 17, 41) ORDER BY v
+----
+9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+10	[{'i': 2}, {'i': 3}, {'i': 4}]
+14	[{'i': 2, 'k': NULL}, {'i': 3, 'k': NULL}, {'i': 4, 'k': NULL}, {'i': 5, 'k': 50}]
+17	[{'ii': 2, 'kk': NULL}, {'ii': 3, 'kk': NULL}, {'ii': 4, 'kk': NULL}, {'ii': 5, 'kk': 50}]
+41	[{'ii': 2, 'kk': NULL}, {'ii': 3, 'kk': NULL}, {'ii': 4, 'kk': NULL}, {'ii': 5, 'kk': 50}]
+
+query ITIT
+SELECT v, n_rows, d_count, w_rows FROM want WHERE v IN (10, 12, 17, 40, 41) ORDER BY v
+----
+10	NULL	80	[20, 21]
+12	[{'a': 7, 'b': x}]	80	[20, 21]
+17	[{'a': 7, 'b': x}]	80	[20, 21]
+40	[{'a': 7, 'b': x}]	79	[20, 21]
+41	[{'a': 7, 'b': x}]	79	[21]
+
+include test/template/branch_rebase_replay_hand_block.test_template
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+33
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+44
+
+# the branch reads at each of those commits what it read three snapshots earlier, without the row main deleted from d
+foreach v 9 10 11 12 13 14 16 17 40 41
+
+query IIII
+SELECT (SELECT t_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
+        FROM (FROM dev.t AT (VERSION => {v} + 3)) r),
+    (SELECT d_count FROM want WHERE v = {v}) - 1 = (SELECT count(*) FROM dev.d AT (VERSION => {v} + 3)),
+    (SELECT w_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(i ORDER BY i)::VARCHAR
+        FROM dev.w AT (VERSION => {v} + 3)),
+    (SELECT list(x) FROM dev.m AT (VERSION => {v} + 3))
+----
+true	true	true	[1]
+
+endloop
+
+foreach v 11 12 13 14 16 17 40 41
+
+query I
+SELECT (SELECT n_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list(r ORDER BY r)::VARCHAR
+    FROM (FROM dev.n AT (VERSION => {v} + 3)) r)
+----
+true
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

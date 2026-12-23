@@ -1,0 +1,393 @@
+# A merge of main whose transaction overlaps the creation of a branch is refused, the branch keeps what it wrote
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_main
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_other
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# a table holds four files of three rows, file k holds the rows 10k + 1 to 10k + 3
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+# the merge of a is planned and run in an open transaction, a is the table with the id 1
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'a')
+----
+a	4	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+5
+
+# a branch is created behind it and writes on the files the merge took, a delete file, an end of a file and an update
+statement ok
+CALL ducklake_create_branch('dl', 'dev_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_a', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_a.a WHERE i = 2
+
+statement ok
+DELETE FROM dev_a.a WHERE i BETWEEN 11 AND 13
+
+statement ok
+UPDATE dev_a.a SET i = i + 1000 WHERE i = 22
+
+# the commit of the merge is the conflict
+statement error con_main
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch
+
+# main keeps its four files and its rows, the output of the merge is gone beside the three files of the branch
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'a')), (SELECT list(i ORDER BY i) FROM dl.a)
+----
+4	[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+7
+
+# the branch reads what it wrote, snapshot 5 it continues from holds every row, its feed holds its three commits
+query I
+SELECT list(i ORDER BY i) FROM dev_a.a
+----
+[1, 3, 21, 23, 31, 32, 33, 1022]
+
+query I
+SELECT list(i ORDER BY i) FROM dev_a.a AT (VERSION => 5)
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i)
+FROM dev_a.table_changes('a', 6, 8) GROUP BY ALL ORDER BY ALL
+----
+6	delete	[2]
+7	delete	[11, 12, 13]
+8	update_postimage	[1022]
+8	update_preimage	[22]
+
+# the call again takes no file, each of them began at or below the snapshot the branch continues from
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'a')
+----
+
+# behind two inserts of main it merges those two files
+statement ok
+INSERT INTO dl.a SELECT range FROM range(41, 44)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(51, 54)
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'a')
+----
+a	2	1
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'a')), (SELECT count(*) FROM dl.a)
+----
+5	18
+
+query I
+SELECT list(i ORDER BY i) FROM dev_a.a
+----
+[1, 3, 21, 23, 31, 32, 33, 1022]
+
+# the transaction of main reads first, then a branch is created and writes, then the merge of b is planned
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT count(*) FROM dl.b
+----
+12
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_b', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_b.b WHERE i = 2
+
+statement ok
+DELETE FROM dev_b.b WHERE i BETWEEN 11 AND 13
+
+statement ok
+UPDATE dev_b.b SET i = i + 1000 WHERE i = 22
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the merge does not see the branch and takes the four files
+skipif catalog=quack
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'b')
+----
+b	4	1
+
+skipif catalog=quack
+statement error con_main
+COMMIT
+----
+<REGEX>:.*attempting to compact table with index "\d+" - but another transaction has created a branch.*
+
+# where reads show concurrent commits the merge sees the branch, takes no file and commits
+onlyif catalog=quack
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'b')
+----
+
+onlyif catalog=quack
+statement ok con_main
+COMMIT
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'b')), (SELECT count(*) FROM dl.b)
+----
+4	12
+
+query I
+SELECT list(i ORDER BY i) FROM dev_b.b
+----
+[1, 3, 21, 23, 31, 32, 33, 1022]
+
+# a branch created at an older snapshot reads no file of c, the merge of c is refused all the same
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	4	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 3)
+
+statement error con_main
+COMMIT
+----
+<REGEX>:.*attempting to compact table with index "\d+" - but another transaction has created a branch.*
+
+# the call again merges the four files
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	4	1
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'c')), (SELECT count(*) FROM dl.c)
+----
+1	12
+
+# the mirror, a creation is open while the merge of d commits, its commit is sent again behind the merge
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+loop k 0 4
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_other
+BEGIN
+
+statement ok con_other
+CALL ducklake_create_branch('dl', 'dev_d')
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'd')
+----
+d	4	1
+
+statement ok con_other
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_d (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_d', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the snapshot it continues from through the merged file and writes on that file
+query I
+SELECT list(i ORDER BY i) FROM dev_d.d
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33]
+
+statement ok
+DELETE FROM dev_d.d WHERE i = 2
+
+statement ok
+UPDATE dev_d.d SET i = i + 1000 WHERE i = 22
+
+# a later merge of main takes the two files main adds and leaves the merged file
+statement ok
+INSERT INTO dl.d SELECT range FROM range(41, 44)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(51, 54)
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'd')
+----
+d	2	1
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'd')), (SELECT count(*) FROM dl.d)
+----
+2	18
+
+query I
+SELECT list(i ORDER BY i) FROM dev_d.d
+----
+[1, 3, 11, 12, 13, 21, 23, 31, 32, 33, 1022]
+
+# a rewrite of main in the window of a creation commits, e holds three files with a deleted row each
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+loop k 0 3
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok
+DELETE FROM dl.e WHERE i IN (1, 11, 21)
+
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', 'e', delete_threshold => 0)
+----
+e	3	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_e')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_e (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_e', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_e.e WHERE i = 2
+
+statement ok
+DELETE FROM dev_e.e WHERE i BETWEEN 12 AND 13
+
+statement ok
+UPDATE dev_e.e SET i = i + 1000 WHERE i = 22
+
+statement ok con_main
+COMMIT
+
+# the branch reads what it wrote on the files the rewrite replaced, main reads its rows
+query I
+SELECT list(i ORDER BY i) FROM dev_e.e
+----
+[3, 23, 1022]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.e
+----
+[2, 3, 12, 13, 22, 23]
+
+# the commit of a merge issues no statement that names the branch table
+statement ok
+INSERT INTO dl.c SELECT range FROM range(41, 44)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(51, 54)
+
+statement ok con_main
+BEGIN
+
+query III con_main
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'c')
+----
+c	2	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# a Quack client logs no statement of a staged commit of main
+skipif catalog=quack
+query TI
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_branch%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+endloop

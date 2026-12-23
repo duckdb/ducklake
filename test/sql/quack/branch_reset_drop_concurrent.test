@@ -1,0 +1,29 @@
+# name: test/sql/quack/branch_reset_drop_concurrent.test
+# description: on Quack a reset beside a drop, a second reset, an expiry and a commit of main ends or lands at once
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a call reads what is committed when it runs, the first attempt of a reset behind another commit sends no batch
+set variable reset_batches 0
+
+include test/template/branch_reset_drop_concurrent.test_template
+
+# the lake of the template is attached again for a reset whose new row continues from a branch its transaction drops
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_reset_dropped_parent.test_template

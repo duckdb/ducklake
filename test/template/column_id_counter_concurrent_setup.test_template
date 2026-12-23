@@ -1,0 +1,25 @@
+# Setup of the concurrent column id counter test, four tables and two branches on dl and meta with inlining limit 0
+
+# a commit of main that is retried waits a short constant time
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+# dev numbers the columns of a alone at first, qa those of b and main those of x, then all three number t
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# dev and qa fork main at its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4), (2, 'qa', 0, 4)

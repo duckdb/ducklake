@@ -13,7 +13,7 @@ require ducklake
 require parquet
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH 's3://mybucket')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH 's3://mybucket/delete_metadata')
 
 # Clean up any existing table from previous runs
 statement ok
@@ -38,6 +38,12 @@ query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.test
 ----
 analyzed_plan	<REGEX>:.*#HEAD: 0.*
+
+# a later scan reads the data file and the delete file from the cache
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.test
+----
+analyzed_plan	<REGEX>:.*#GET: 0.*
 
 # we can time travel to see the state of the table before deletes
 query II

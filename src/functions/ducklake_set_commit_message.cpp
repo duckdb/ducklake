@@ -22,8 +22,7 @@ static unique_ptr<FunctionData> DuckLakeSetCommitMessageBind(ClientContext &cont
                                                              vector<LogicalType> &return_types,
                                                              vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	return_types.push_back(LogicalType::BOOLEAN);
-	names.push_back("Success");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	auto extra_info_entry = input.named_parameters.find("extra_info");
 	Value extra_info;
 	if (extra_info_entry != input.named_parameters.end()) {

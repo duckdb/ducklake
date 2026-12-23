@@ -1,0 +1,335 @@
+# name: test/sql/catalog/column_id_counter_missing_row.test
+# description: a table without one readable row of the column id counter refuses only what reads its next column id
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'a': 2})
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+COPY (SELECT 3 AS i, {'a': 4} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+2	2
+
+# the row of t goes by hand, a table that a build without the counter created has none either
+statement ok
+DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
+
+# an added column, an added field of a struct, a type change to a nested type and an added file read the number
+statement error
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t ADD COLUMN s.b INTEGER
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+# nothing of the refused statements stayed
+query II
+SELECT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	s
+3	a
+
+# reads, inserts, deletes and the alters that read no number go on
+query II
+SELECT i, s.a FROM dl.t
+----
+1	2
+
+statement ok
+INSERT INTO dl.t VALUES (5, {'a': 6})
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN i TO k
+
+statement ok
+ALTER TABLE dl.t ALTER k TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.t ALTER k SET NOT NULL
+
+statement ok
+COMMENT ON TABLE dl.t IS 'no row'
+
+statement ok
+ALTER TABLE dl.t RENAME TO t2
+
+query I
+DELETE FROM dl.t2 WHERE k = 1
+----
+1
+
+query II
+SELECT k, s.a FROM dl.t2
+----
+5	6
+
+# the other tables number from their rows, a new table gets its row
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+CREATE TABLE dl.v (i INTEGER, j INTEGER)
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+2	3
+3	3
+
+# with two rows by hand the statements that read the number end with the corrupt text
+statement ok
+INSERT INTO meta.ducklake_column_id_counter VALUES (1, 4), (1, 4)
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN j INTEGER
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN s.b INTEGER
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+query II
+SELECT k, s.a FROM dl.t2
+----
+5	6
+
+# one row that holds no number by hand is no row to number from, the same statements end with the corrupt text
+statement ok
+DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_column_id_counter VALUES (1, NULL)
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN j INTEGER
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+statement error
+CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Corrupt DuckLake - the column id counter does not hold one row for table 1
+
+# the session goes on, the table is read and another table numbers from its row
+query II
+SELECT k, s.a FROM dl.t2
+----
+5	6
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+# with its number back the table numbers again
+statement ok
+UPDATE meta.ducklake_column_id_counter SET next_column_id = 4 WHERE table_id = 1
+
+statement ok
+ALTER TABLE dl.t2 ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.t2 ADD COLUMN s.b INTEGER
+
+query II
+SELECT DISTINCT column_id, column_name FROM meta.ducklake_column WHERE table_id = 1 AND column_id > 3
+ORDER BY column_id
+----
+4	j
+5	b
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	6
+2	4
+3	3
+
+# the row goes by hand again, a type change that adds no field and a field that exists read the number all the same
+statement ok
+DELETE FROM meta.ducklake_column_id_counter WHERE table_id = 1
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a BIGINT, b INTEGER)
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t2 ALTER s TYPE STRUCT(a INTEGER)
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN IF NOT EXISTS s.b INTEGER
+----
+TransactionContext Error: The column id counter holds no row for the table with index "1" - another transaction has dropped the table, or a DuckLake build without the column id counter created it
+
+# the struct is as it was, the row comes back by hand with its number
+query II
+SELECT s, typeof(s) FROM dl.t2
+----
+{'a': 6, 'b': NULL}	STRUCT(a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_column_id_counter VALUES (1, 6)
+
+# the table of the counter is away, a statement that reads the number ends with the text of the read that failed
+statement ok
+ALTER TABLE meta.ducklake_column_id_counter RENAME TO ducklake_column_id_counter_away
+
+statement error
+ALTER TABLE dl.t2 ADD COLUMN l INTEGER
+----
+Failed to read the column id counter from DuckLake
+
+statement error
+CALL ducklake_add_data_files('dl', 't2', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Failed to read the column id counter from DuckLake
+
+# a new table finds no place for its row, the statements that read no number land
+statement error
+CREATE TABLE dl.w (i INTEGER)
+----
+<REGEX>:.*Failed to flush changes into DuckLake.*ducklake_column_id_counter"? does not exist.*
+
+statement ok
+INSERT INTO dl.u VALUES (1, 2, 3)
+
+statement ok
+ALTER TABLE dl.u RENAME COLUMN k TO k2
+
+statement ok
+ALTER TABLE meta.ducklake_column_id_counter_away RENAME TO ducklake_column_id_counter
+
+# with the table back a column takes the number of the row as it stood, nothing of the refused statements stayed
+statement ok
+ALTER TABLE dl.t2 ADD COLUMN l INTEGER
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	7
+2	4
+3	3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table WHERE table_name = 'w'),
+    (SELECT max(column_id) FROM meta.ducklake_column WHERE table_id = 1)
+----
+0	6
+
+query III
+SELECT i, j, k2 FROM dl.u
+----
+1	2	3
+
+# a lake on a DuckDB file of its own, where the counter can be renamed away behind the ALTER of an open transaction
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS own (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file_files',
+    METADATA_CATALOG 'own_meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE own.t (i INTEGER)
+
+statement ok
+CREATE TABLE own.u (i INTEGER)
+
+# main numbers a column of t in an open transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE own.t ADD COLUMN j INTEGER
+
+# the table of the counter goes away and an insert of main lands beside the open transaction
+statement ok
+ALTER TABLE own_meta.ducklake_column_id_counter RENAME TO ducklake_column_id_counter_away
+
+statement ok
+INSERT INTO own.u VALUES (1)
+
+# the first batch meets the snapshot of the insert, the next attempt reads no counter and the commit ends there
+statement error con1
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to read the column id counter from DuckLake: Table with name ducklake_column_id_counter does not exist!.*
+
+# the session of the refused commit goes on
+query I con1
+SELECT count(*) FROM own.u
+----
+1
+
+statement ok
+ALTER TABLE own_meta.ducklake_column_id_counter_away RENAME TO ducklake_column_id_counter
+
+# nothing of the commit stays, the last snapshot is the insert
+query III
+SELECT (SELECT max(snapshot_id) FROM own_meta.ducklake_snapshot),
+    (SELECT count(*) FROM own_meta.ducklake_column WHERE table_id = 1),
+    (SELECT next_column_id FROM own_meta.ducklake_column_id_counter WHERE table_id = 1)
+----
+3	1	2
+
+# with the table back the ALTER run again takes the number of the row
+statement ok con1
+ALTER TABLE own.t ADD COLUMN j INTEGER
+
+query II
+SELECT column_id, column_name FROM own_meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i
+2	j
+
+query II
+SELECT table_id, next_column_id FROM own_meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	3
+2	2

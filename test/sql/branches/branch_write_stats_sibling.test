@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_write_stats_sibling.test
+# description: two branches number rows of one table in turns from its one row counter and write no other statistics
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+# dev and dev2 fork from main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements of the batches dev2 logged that write a stats table, on a catalog that logs them
+statement ok
+CREATE MACRO stats_writes() AS TABLE
+SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack') AS counted,
+       count(*) AS writes,
+       count(*) FILTER (WHERE regexp_matches(statement, '^UPDATE \S*ducklake_table_stats SET next_row_id=CAST\(CASE ' ||
+                            'WHEN next_row_id = \d+ THEN .* END AS BIGINT\) WHERE table_id=1$')) AS moves
+FROM (SELECT trim(unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';'))) AS statement
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev2'
+          AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE regexp_matches(statement, '(INSERT INTO|UPDATE|DELETE FROM) \S*ducklake_table_(column_)?stats\b')
+
+# both branches number their rows from the stats row of t, the count is the one main stored
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev2.t VALUES (20), (21)
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	6	9
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# two inserts of dev2 move the row counter
+statement ok
+INSERT INTO dev2.t VALUES (22), (23)
+
+statement ok
+INSERT INTO dev2.t VALUES (30)
+
+# dev2 ends a file it wrote and an inherited file, neither commit writes a stats table
+statement ok
+DELETE FROM dev2.t WHERE i = 30
+
+statement ok
+DELETE FROM dev2.t WHERE i <= 3
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# no row of dev and no row of main changed
+query II
+SELECT count(DISTINCT branch_1), count(DISTINCT main) FROM lake_state
+----
+1	1
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	6	12
+
+query I
+SELECT max_value FROM meta.ducklake_table_column_stats
+----
+6
+
+# the two statements of dev2 that wrote a stats table are guarded moves of the row counter of t
+query II
+SELECT CASE WHEN counted THEN writes ELSE 2 END, CASE WHEN counted THEN moves ELSE 2 END FROM stats_writes()
+----
+2	2
+
+query II
+SELECT list((i, rowid) ORDER BY i), count(*) FILTER (WHERE i > 30) FROM dev2.t
+----
+[(4, 3), (5, 4), (6, 5), (20, 7), (21, 8), (22, 9), (23, 10)]	0
+
+# dev reads its rows, a filter past the rows of main finds its own
+query III
+SELECT list(i ORDER BY i), count(*) FILTER (WHERE i > 6), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+[1, 2, 3, 4, 5, 6, 10]	1	true
+
+query III
+SELECT (SELECT i FROM dev.t WHERE i > 6), (SELECT rowid FROM dev.t WHERE i > 6),
+       (SELECT count(*) FROM dev.t WHERE i > 10)
+----
+10	6	0
+
+# main reads its own rows and stats
+query II
+SELECT count(*), max(i) FROM dl.t
+----
+6	6
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+6
+
+include test/template/branch_write_invariants.test_template

@@ -32,6 +32,12 @@ public:
 	DuckLakeServerSideCommitResult Run();
 	//! Override the retry configuration
 	void SetRetryConfigOverride(const DuckLakeRetryConfig &retry_config);
+	//! The staged files belong to the client of a server that passed on the commit, which removes them itself
+	void SetFilesOwnedByClient(bool files_owned_by_client);
+	//! What is known about the publication of the commit, also after it failed
+	DuckLakeCommitOutcome GetCommitOutcome() const {
+		return state ? state->commit_outcome : DuckLakeCommitOutcome::NOT_PUBLISHED;
+	}
 
 private:
 	//! Read commit metadata (author, message, snapshot ids).
@@ -63,8 +69,8 @@ private:
 
 	//! Query the metadata catalog for the latest snapshot.
 	DuckLakeSnapshot ReadLatestSnapshot();
-	//! Whether the metadata schema has the >= 1.1 additions.
-	bool ReadSupportsV1_1Metadata();
+	//! The version of the metadata schema, which picks the texts of the commit.
+	DuckLakeVersion ReadCatalogVersion();
 	//! Build a DuckLakeTableStats from parsed global stats.
 	unique_ptr<DuckLakeTableStats> BuildTableStats(const DuckLakeGlobalStatsInfo &gs);
 	//! Build a full DuckLakeStats map from global stats.
@@ -80,8 +86,11 @@ private:
 	//! Replace {METADATA_CATALOG}, {SNAPSHOT_ID}, etc. in SQL.
 	string SubstitutePlaceholders(string sql, const DuckLakeSnapshot &snapshot) const;
 	bool InlinedFileDeletionTableExists(TableIndex table_id);
-	//! Execute a query on the fresh connection; throw on error.
-	unique_ptr<QueryResult> RunQuery(const string &query, const char *what);
+	//! Execute a query on the fresh connection, with its placeholders replaced
+	unique_ptr<QueryResult> Query(string query, const DuckLakeSnapshot &snapshot);
+	//! The same, throwing on error
+	unique_ptr<QueryResult> RunQuery(string query, const char *what,
+	                                 const DuckLakeSnapshot &snapshot = DuckLakeSnapshot());
 	//! Scan a temporary staging table via the catalog API (no SQL, no lock).
 	unique_ptr<QueryResult> ScanStagedTable(DuckLakeStagedTableType kind);
 
@@ -92,6 +101,7 @@ private:
 	const int64_t schema_version;
 	Connection fresh_conn;
 	DuckLakeRetryConfig retry_config;
+	bool files_owned_by_client = false;
 
 	DuckLakeNameMapSet new_name_maps;
 	unique_ptr<DuckLakeTransactionState> state;
@@ -101,7 +111,8 @@ private:
 	map<TableIndex, shared_ptr<DuckLakeTableStats>> existing_table_stats;
 	//! The tables the commit writes, whose stats are read together
 	vector<TableIndex> commit_tables;
-	bool supports_v1_1_metadata = false;
+	//! The version of the metadata schema, which picks the texts of the commit
+	DuckLakeVersion catalog_version = DuckLakeVersion::UNSET;
 	bool staged_dropped_files_read = false;
 	vector<pair<string, idx_t>> staged_dropped_files;
 	map<TableIndex, DroppedDataFileStats> staged_dropped_file_stats;

@@ -1,0 +1,148 @@
+# name: test/sql/compaction/compaction_candidates_beside_branch_events.test
+# description: a merge or a rewrite over the catalog counts the live files of main alone beside the events of a branch
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t holds three files
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# r holds one file with a delete file
+statement ok
+CREATE TABLE dl.r(i INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.r WHERE i = 1
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+7
+
+# dev forks main at 7
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 7)
+
+# main ends the three files of t with a full delete and adds two files past the fork
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+# main ends the file of r and its delete file with a rewrite, the rewritten file gets a delete file of its own
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'r', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.r WHERE i = 2
+
+# dev ends the same four files and the same delete file at its own snapshot 8
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 7 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 8, TRUE FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = TRUE
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT 1, table_id, delete_file_id, 8, TRUE
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 AND is_delete = TRUE
+
+# main holds two live files of t and one of r, each event of dev ends a file that main has ended itself
+query III
+SELECT tbl.table_name, v.branch_id, SUM(CASE WHEN v.is_delete::BOOLEAN THEN -1 ELSE 1 END)
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_table tbl USING (table_id) GROUP BY ALL ORDER BY ALL
+----
+r	0	1
+r	1	-1
+t	0	2
+t	1	-3
+
+# main holds one live delete file of r, the event of dev ends the delete file that main has ended itself
+query III
+SELECT tbl.table_name, v.branch_id, SUM(CASE WHEN v.is_delete::BOOLEAN THEN -1 ELSE 1 END)
+FROM meta.ducklake_delete_file_visibility v JOIN meta.ducklake_table tbl USING (table_id) GROUP BY ALL ORDER BY ALL
+----
+r	0	1
+r	1	-1
+
+# the merge over the catalog merges the two live files of t, which began past the fork
+query IIII
+SELECT schema_name, table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+main	t	2	1
+
+# the rewrite over the catalog rewrites the live file of r
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+main	r	1	1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.r)
+----
+[4, 5]	[3]
+
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+r	1	0
+t	1	0
+
+# the events of dev stay
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
+       (SELECT COUNT(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+4	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# dev ended every file it inherited and reads no row at its head, at its fork it reads them all
+query II
+SELECT (SELECT COUNT(*) FROM dev.t), (SELECT COUNT(*) FROM dev.r)
+----
+0	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)),
+       (SELECT list(i ORDER BY i) FROM dev.r AT (VERSION => 7))
+----
+[1, 2, 3]	[2, 3]
+
+statement ok
+DETACH dev

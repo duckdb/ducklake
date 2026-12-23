@@ -1,0 +1,49 @@
+# name: test/sql/compaction/merge_adjacent_max_files_unpaired.test
+# description: files that merge_adjacent_files cannot pair do not count toward max_compacted_files
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/merge_adjacent_max_files_unpaired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE ducklake
+
+# one file of about 5KB followed by two files of about 3KB, which barely compress
+statement ok
+CREATE TABLE t(i UBIGINT)
+
+statement ok
+INSERT INTO t SELECT hash(i) FROM range(500) t(i)
+
+statement ok
+INSERT INTO t SELECT hash(i + 1000) FROM range(250) t(i)
+
+statement ok
+INSERT INTO t SELECT hash(i + 2000) FROM range(250) t(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't') WHERE data_file_size_bytes BETWEEN 5000 AND 5900
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't') WHERE data_file_size_bytes BETWEEN 2500 AND 3400
+----
+2
+
+# with a 6KB target, the 5KB file cannot be paired, but the two 3KB files can
+statement ok
+CALL ducklake.set_option('target_file_size', '6KB')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't', max_compacted_files => 1)
+----
+2	1

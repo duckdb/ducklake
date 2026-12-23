@@ -1,0 +1,72 @@
+# name: test/sql/rest/rest_macro_mixed_kinds.test
+# description: A client loads a macro of a served lake whose implementations in the catalog are of both kinds
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.scalar_first(x) AS x + 1
+
+# another writer adds a table implementation without parameters before the lake is served
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_macro_impl
+SELECT * REPLACE (1 AS impl_id, 'SELECT 42 AS answer' AS sql, 'table' AS type)
+FROM __ducklake_metadata_rest_lake.ducklake_macro_impl
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'dl'
+----
+scalar_first	macro
+
+query II
+SELECT dl.scalar_first(1), (SELECT count(*) FROM dl.t)
+----
+2	2
+
+statement error
+SELECT dl.scalar_first()
+----
+<REGEX>:.*Binder Error.*scalar_first.*does not support the supplied arguments.*
+
+query II rest_db:rest_server_con
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'rest_lake'
+----
+scalar_first	macro
+
+statement ok
+DROP MACRO dl.scalar_first
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'dl'
+----
+0
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

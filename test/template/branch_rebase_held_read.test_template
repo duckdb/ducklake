@@ -1,0 +1,470 @@
+# Rebases whose branch commits inside held reads of the commit, needs dl, meta, gate_wait, a read gate, {writer_catalog}
+
+# t and n hold twenty rows in one data file each, a row has the id of its i, main keeps the deletes of n inlined
+statement ok
+CREATE TABLE dl.t (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT r, r FROM range(20) x(r)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER, v INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.n SELECT r, r FROM range(20) x(r)
+
+statement ok
+DELETE FROM dl.n WHERE i = 0
+
+# main holds that deletion inlined and wrote no delete file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+1	0
+
+# no commit of a branch touches o
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# an attempt of the commit reads the inlined data tables twice, ahead of the files of its branch and behind its plan
+loop read 1 3
+
+statement ok
+SET VARIABLE fork = (SELECT id FROM dl.current_snapshot())
+
+# the creation is snapshot 1 of main above the fork
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE old_id = (SELECT branch_id FROM meta.ducklake_branch WHERE branch_name = 'dev')
+
+# main lets a table inline, an attach of a branch writes files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 1 to 3 above the fork, the update and the delete write one delete file on the data file of t that names both
+statement ok
+UPDATE dev.t SET v = v + 100 WHERE i < 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+# the delete file on the data file of n also names the row main deleted inlined
+statement ok
+DELETE FROM dev.n WHERE i = 1
+
+# a writer of the branch stages a row and stays open across the rebase
+statement ok across
+BEGIN
+
+statement ok across
+INSERT INTO dev.o VALUES (30)
+
+concurrentloop threadid 0 2
+
+# an attempt that failed is made again at once
+onlyif threadid=0
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the call plans the three commits it reads, two of them added a delete file that is written again
+onlyif threadid=0
+query III
+SELECT count(*), sum(rewritten_files), max(snapshot - source_snapshot) FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	2	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called_{read}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{read}.csv', 1, {wait})
+
+endloop
+
+# the commit lands
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called_{read}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{read}.csv'
+
+# the branch commits 4 above the fork while the read of the first attempt waits, the delete file of t is replaced
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+# the same read of the next attempt waits in its turn
+onlyif threadid=1
+statement ok
+{arm_again}
+
+onlyif threadid=1
+statement ok
+{release}
+
+# 5 while the second attempt waits, an update replaces the delete file and adds a data file
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+UPDATE dev.t SET v = v + 100 WHERE i = 4
+
+onlyif threadid=1
+statement ok
+{arm_again}
+
+onlyif threadid=1
+statement ok
+{release}
+
+# 6 while the third attempt waits, an insert adds a data file
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO dev.t VALUES (20, 20)
+
+onlyif threadid=1
+statement ok
+{arm_again}
+
+onlyif threadid=1
+statement ok
+{release}
+
+# 7 while the fourth attempt waits, the delete file that names the inlined deletion of main is replaced
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.n WHERE i = 2
+
+onlyif threadid=1
+statement ok
+{arm_again}
+
+onlyif threadid=1
+statement ok
+{release}
+
+# 8 while the fifth attempt waits, the two rows the first update wrote are a data file that ends
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+SET VARIABLE next_file_id = (SELECT next_file_id FROM {writer_catalog}.ducklake_id_counter)
+
+onlyif threadid=1
+statement ok
+DELETE FROM dev.t WHERE i < 2
+
+# that commit took no id, so it leaves the id counter row as it was
+onlyif threadid=1
+query I
+SELECT next_file_id - getvariable('next_file_id') FROM {writer_catalog}.ducklake_id_counter
+----
+0
+
+# what the branch reads at its head, read while the rebase waits
+onlyif threadid=1
+statement ok
+SET VARIABLE fork = (SELECT id - 8 FROM dev.current_snapshot())
+
+onlyif threadid=1
+statement ok
+CREATE OR REPLACE TABLE want_feed AS SELECT 't' AS tbl, snapshot_id - getvariable('fork') AS k, rowid AS r,
+    change_type, i, v FROM dev.table_changes('t', getvariable('fork') + 1, getvariable('fork') + 8)
+
+onlyif threadid=1
+statement ok
+INSERT INTO want_feed SELECT 'n', snapshot_id - getvariable('fork'), rowid, change_type, i, v
+FROM dev.table_changes('n', getvariable('fork') + 1, getvariable('fork') + 8)
+
+onlyif threadid=1
+statement ok
+CREATE OR REPLACE TABLE want_rows AS SELECT 't' AS tbl, rowid AS r, i, v FROM dev.t
+
+onlyif threadid=1
+statement ok
+INSERT INTO want_rows SELECT 'n', rowid, i, v FROM dev.n
+
+onlyif threadid=1
+statement ok
+CREATE OR REPLACE TABLE want_snapshots AS SELECT snapshot_id - getvariable('fork') AS k, changes::VARCHAR AS changes
+FROM ducklake_snapshots('dev') WHERE snapshot_id > getvariable('fork')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# six attempts read the head of the branch, each sent a batch with the key above the head it read
+query IT
+SELECT count(*) FILTER (WHERE query LIKE '%MAX(schema_version) FROM %ducklake_snapshot WHERE branch_id = '
+        || getvariable('old_id') || ';%'),
+    list(TRY_CAST(regexp_extract(query, 'snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+)', 1) AS BIGINT)
+        - getvariable('fork') ORDER BY timestamp) FILTER (WHERE query LIKE '%ducklake_snapshot_remap%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+6	[4, 5, 6, 7, 8, 9]
+
+# behind its head an attempt reads by the id of its branch alone between its two reads of the inlined data tables
+query T
+SELECT DISTINCT regexp_replace(steps, '(by branch id, )+', 'by branch id, ', 'g') FROM (
+    SELECT string_agg(step, ', ' ORDER BY timestamp) AS steps FROM (
+        SELECT timestamp, CASE WHEN query LIKE '%MAX(schema_version) FROM %' THEN 'head'
+                WHEN query LIKE '%FROM %ducklake_inlined_data_tables;%' THEN 'inlined tables'
+                WHEN query LIKE '%ducklake_snapshot_remap%' THEN 'batch'
+                WHEN regexp_matches(query, 'branch_id = ' || getvariable('old_id') || '\b')
+                    AND query NOT LIKE '%snapshot_id <= %' THEN 'by branch id' END AS step,
+            count(*) FILTER (WHERE query LIKE '%MAX(schema_version) FROM %') OVER (ORDER BY timestamp) AS attempt
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl') WHERE step IS NOT NULL GROUP BY attempt)
+----
+head, inlined tables, by branch id, inlined tables, batch
+
+# each commit of the branch landed behind the two reads of every attempt before it and ahead of the held one
+query T
+SELECT list((SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') l WHERE l.catalog = 'dl'
+        AND l.query LIKE '%FROM %ducklake_inlined_data_tables;%' AND l.timestamp < b.timestamp) - ({read} - 1)
+    ORDER BY b.timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') b
+WHERE b.catalog = 'dev' AND b.query LIKE '%INSERT INTO %ducklake_snapshot %'
+----
+[0, 2, 4, 6, 8]
+
+# the writer that was open across the rebase is told that the row of its attach is gone
+statement error across
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the name stands under the next id, which continues from the creation, the head of main the rebase met
+query IIII
+SELECT count(*), max(branch_id) - getvariable('old_id'), max(parent_id),
+    max(parent_branch_snapshot) - getvariable('fork')
+FROM meta.ducklake_branch WHERE branch_name = 'dev' OR branch_id = getvariable('old_id')
+----
+1	1	0	1
+
+# the eight commits of the branch are recorded once each, one snapshot up
+query IIIII
+SELECT branch_id - getvariable('old_id'), merge_snapshot_id - getvariable('fork'),
+    old_branch_id - getvariable('old_id'), old_snapshot_id - getvariable('fork'), new_snapshot_id - getvariable('fork')
+FROM meta.ducklake_snapshot_remap WHERE old_branch_id = getvariable('old_id') ORDER BY ALL
+----
+1	2	0	1	2
+1	2	0	2	3
+1	2	0	3	4
+1	2	0	4	5
+1	2	0	5	6
+1	2	0	6	7
+1	2	0	7	8
+1	2	0	8	9
+
+# the old id keeps its eight change lists and the key above them, the new id holds their copies and the snapshots
+query IIII
+SELECT c.branch_id - getvariable('old_id'), c.snapshot_id - getvariable('fork'), c.changes_made IS NOT NULL,
+    s.snapshot_id IS NOT NULL
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id - getvariable('old_id') IN (0, 1) ORDER BY ALL
+----
+0	1	true	false
+0	2	true	false
+0	3	true	false
+0	4	true	false
+0	5	true	false
+0	6	true	false
+0	7	true	false
+0	8	true	false
+0	9	false	false
+1	2	true	true
+1	3	true	true
+1	4	true	true
+1	5	true	true
+1	6	true	true
+1	7	true	true
+1	8	true	true
+1	9	true	true
+
+# no file event stays under the old id
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable('old_id')),
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = getvariable('old_id'))
+----
+0	0
+
+# the new id holds one delete file on the data file of t and one on that of n, each where it stood, one snapshot up
+query IIIII
+SELECT f.table_id, f.data_file_id, v.snapshot_id - getvariable('fork'), f.delete_count,
+    f.partial_max - getvariable('fork')
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = getvariable('old_id') + 1 AND NOT v.is_delete ORDER BY ALL
+----
+1	0	2	5	6
+2	1	4	3	8
+
+# the branch lists its eight commits with the change lists they had
+statement ok
+CREATE OR REPLACE TEMP TABLE got_snapshots AS SELECT snapshot_id - getvariable('fork') - 1 AS k,
+    changes::VARCHAR AS changes FROM ducklake_snapshots('dev') WHERE snapshot_id > getvariable('fork') + 1
+
+query II
+SELECT count(*), count(*) FILTER (WHERE g.k IS NULL OR w.k IS NULL)
+FROM got_snapshots g FULL JOIN want_snapshots w ON g.k = w.k AND g.changes = w.changes
+----
+8	0
+
+query IT
+SELECT * FROM got_snapshots ORDER BY ALL
+----
+1	{tables_inserted_into=[1], tables_deleted_from=[1]}
+2	{tables_deleted_from=[1]}
+3	{tables_deleted_from=[2]}
+4	{tables_deleted_from=[1]}
+5	{tables_inserted_into=[1], tables_deleted_from=[1]}
+6	{tables_inserted_into=[1]}
+7	{tables_deleted_from=[2]}
+8	{tables_deleted_from=[1]}
+
+# the feed of each moved commit is the feed it had
+statement ok
+CREATE OR REPLACE TEMP TABLE got_feed AS SELECT 't' AS tbl, snapshot_id - getvariable('fork') - 1 AS k, rowid AS r,
+    change_type, i, v FROM dev.table_changes('t', getvariable('fork') + 2, getvariable('fork') + 9)
+
+statement ok
+INSERT INTO got_feed SELECT 'n', snapshot_id - getvariable('fork') - 1, rowid, change_type, i, v
+FROM dev.table_changes('n', getvariable('fork') + 2, getvariable('fork') + 9)
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_feed EXCEPT SELECT * FROM want_feed)
+    UNION ALL (SELECT * FROM want_feed EXCEPT SELECT * FROM got_feed))
+----
+0
+
+# every commit is there once, a table gives a row id out once, so the inserted row has another one at each place
+query ITITII
+SELECT k, tbl, r - CASE change_type WHEN 'insert' THEN 4 * ({read} - 1) ELSE 0 END, change_type, i, v
+FROM got_feed ORDER BY ALL
+----
+1	t	0	update_postimage	0	100
+1	t	0	update_preimage	0	0
+1	t	1	update_postimage	1	101
+1	t	1	update_preimage	1	1
+2	t	2	delete	2	2
+3	n	1	delete	1	1
+4	t	3	delete	3	3
+5	t	4	update_postimage	4	104
+5	t	4	update_preimage	4	4
+6	t	23	insert	20	20
+7	n	2	delete	2	2
+8	t	0	delete	0	100
+8	t	1	delete	1	101
+
+# the branch reads the rows it read with their row ids
+statement ok
+CREATE OR REPLACE TEMP TABLE got_rows AS SELECT 't' AS tbl, rowid AS r, i, v FROM dev.t
+
+statement ok
+INSERT INTO got_rows SELECT 'n', rowid, i, v FROM dev.n
+
+query II
+SELECT count(*), count(*) FILTER (WHERE g.r IS NULL OR w.r IS NULL)
+FROM got_rows g FULL JOIN want_rows w USING (tbl, r, i, v)
+----
+34	0
+
+# main reads what it read and holds the creation and the rebase above the fork
+query IIIIIIII
+SELECT * FROM (SELECT count(*), sum(i), sum(v), sum(rowid) FROM dl.t),
+    (SELECT count(*), sum(i), sum(v), sum(rowid) FROM dl.n)
+----
+20	190	190	190	19	190	190	190
+
+query IT
+SELECT snapshot_id - getvariable('fork'), changes::VARCHAR FROM ducklake_snapshots('dl')
+WHERE snapshot_id > getvariable('fork') ORDER BY ALL
+----
+1	{branches_created=[dev]}
+2	{branches_created=[dev], branches_dropped=[dev]}
+
+# every file under the data path is named or scheduled, once, and every file the catalog names is there
+statement ok
+CREATE OR REPLACE TEMP TABLE catalog_files AS
+SELECT path FROM meta.ducklake_data_file UNION ALL SELECT path FROM meta.ducklake_delete_file
+UNION ALL SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query III
+WITH named AS (SELECT regexp_extract(path, '[^/\\]+$') AS name FROM catalog_files),
+     stored AS (SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+SELECT (SELECT count(*) FROM stored WHERE name NOT IN (SELECT name FROM named)),
+       (SELECT count(*) FROM named WHERE name NOT IN (SELECT name FROM stored)),
+       (SELECT count(*) - count(DISTINCT name) FROM named)
+----
+0	0	0
+
+statement ok
+DETACH dev
+
+# the branch of the first place leaves, the one of the second stays for the checks behind the rounds
+onlyif read=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+endloop

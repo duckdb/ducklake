@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_write_read_committed_rule_postgres.test
+# description: no commit error rule retries the refusal of a branch write under READ COMMITTED or adds a hint to it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a rule for the errors of a DuckDB metadata catalog retries a commit and adds a hint, it finds the text of the refusal
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
+    {"pattern": "does not support writes", "retryable": true, "hint": "a hint of the rule"}]}')
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# a lake in Postgres and its twin in a DuckDB file, built by the same statements over one data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dl', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake dl twin
+
+statement ok
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok
+INSERT INTO {lake}.t SELECT range FROM range(10)
+
+# dev forks from main behind the insert
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+# dev attaches the twin, a catalog of the type the rule names
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DETACH twin
+
+# the lake in Postgres replaces the metadata catalog of dev under READ COMMITTED, which leaves the attach writable
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_twin (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+# the refusal stands right behind the prefix of a failed commit, without the advice of a retry and without the hint
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nA DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+# the refused commit left no file and no snapshot of dev in the lake in Postgres
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta_dl.ducklake_snapshot WHERE branch_id = 1)
+----
+0	0

@@ -1,0 +1,532 @@
+# Column id counter hand commit read body on dl and meta, needs {DUCKLAKE_CONNECTION}, the state check, the batch frame
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# file 0 of t holds the row ids 0 and 1
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, j VARCHAR)
+
+# dev and qa fork main at its head
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3), (2, 'qa', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS qa (METADATA_CATALOG 'meta', BRANCH 'qa')
+
+# the file qa adds to t below, two rows with its column under the field id 4
+statement ok
+COPY (SELECT (10 + k)::INTEGER AS i, (100 + k)::INTEGER AS q FROM range(2) r(k))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_qa_t.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1, q: 4})
+
+statement ok
+SET VARIABLE size_qa_t = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_qa_t.parquet'))
+
+set variable size_qa_t <variable:size_qa_t>
+
+# the columns each lineage reads
+statement ok
+CREATE MACRO lineage_columns() AS TABLE SELECT database_name, table_name, list(column_name ORDER BY column_index)
+    AS columns FROM duckdb_columns() WHERE database_name IN ('dl', 'dev', 'qa') GROUP BY ALL ORDER BY ALL
+
+# every CREATE TABLE wrote the row of its table behind its last field
+query IIIII
+{column_id_counter_state}
+----
+{1=2, 2=3}	0	0	4	4
+
+# dev adds the column d to t, it reads the head of its lineage, the fork row of main, and the row of t
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 3
+----
+3	2	3	1
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1)
+----
+1	2
+
+# its snapshot with the record it continues, the move, its column, its schema version and its changes
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (4, NOW(), 3, 3, 1, 1);
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO {batch_tables}ducklake_column VALUES (2, 4, 1, 2, 'd', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (4, 3, 1, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'altered_table:1', NULL, NULL, NULL, 1);
+{batch_end}
+
+# the row of t moved by the one column, dev wrote no snapshot and no changes of main
+query IIIII
+{column_id_counter_state}
+----
+{1=3, 2=3}	0	0	4	4
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+4	3	3	1
+
+# dev reads its column, main and qa do not
+query III
+FROM lineage_columns()
+----
+dev	t	[i, d]
+dev	u	[i, j]
+dl	t	[i]
+dl	u	[i, j]
+qa	t	[i]
+qa	u	[i, j]
+
+query II
+SELECT * FROM dev.t ORDER BY i
+----
+1	NULL
+2	NULL
+
+# an ALTER of main reads the row dev moved and numbers its column behind the column of dev
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+query III
+SELECT column_id, column_name, branch_id FROM meta.ducklake_column WHERE table_id = 1 ORDER BY column_id
+----
+1	i	0
+2	d	1
+3	m	0
+
+query IIIII
+{column_id_counter_state}
+----
+{1=4, 2=3}	0	0	5	5
+
+# a batch of dev that names the number 3 of before that ALTER begins behind it, so its move fails by its cast
+statement error
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (5, NOW(), 4, 3, 1, 1);
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO {batch_tables}ducklake_column VALUES (3, 5, 1, 3, 'e', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (5, 4, 1, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (5, 'altered_table:1', NULL, NULL, NULL, 1);
+{batch_end}
+----
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the column id counter of table 1' to INT64|invalid input syntax for type bigint: "Transaction conflict - another commit moved the column id counter of table 1").*
+
+# the failed batch is rolled back, one through postgres_execute ended with its call
+statement maybe
+{batch_rollback}
+----
+cannot rollback - no transaction is active
+
+# nothing of the batch stays, the row and the head of dev are where they were
+query IIIII
+{column_id_counter_state}
+----
+{1=4, 2=3}	0	0	5	5
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+4	3	3	1
+
+# file 1 of main holds its column under the field id 3 and the row id 2
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+# qa adds the column q to t and to u and its file to t in one commit, the number of t is the field id of the file
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 3
+----
+3	2	3	1
+
+# behind the fork row of main it reads the id counter row, the rows of both tables and the row counter of t
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	2
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (1, 2) ORDER BY table_id
+----
+1	4
+2	3
+
+query II
+SELECT table_id, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (1)
+----
+1	3
+
+# its snapshot with the pair it ends at, the move of the id counter row, the moves by table id, then the rest
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (4, NOW(), 3, 3, 3, 2);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '3' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3;
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 4 THEN '5' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 2' END AS BIGINT) WHERE table_id = 2;
+INSERT INTO {batch_tables}ducklake_column VALUES (4, 4, 1, 4, 'q', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 2), (3, 4, 2, 3, 'q', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 2);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (4, 3, 1, 2), (4, 3, 2, 2);
+UPDATE {batch_tables}ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 3 THEN '5' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1;
+INSERT INTO {batch_tables}ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format,
+    record_count, file_size_bytes, row_id_start) VALUES (2, 1, '{TEST_DIR}/{BASE_TEST_NAME}_qa_t.parquet', false,
+    'parquet', 2, {size_qa_t}, 3);
+INSERT INTO {batch_tables}ducklake_file_visibility VALUES (2, 1, 2, 4, false);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'inserted_into_table:1,altered_table:1,altered_table:2', NULL, NULL,
+    NULL, 2);
+{batch_end}
+
+# both rows moved by the one column, the id counter row by the one file, main holds its snapshots alone
+query IIIII
+{column_id_counter_state}
+----
+{1=5, 2=4}	0	0	6	6
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	3
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 2
+ORDER BY snapshot_id DESC LIMIT 1
+----
+4	3	3	3
+
+# the stats row of t keeps the count of main, its row counter lies behind the rows of qa
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3	5
+
+# qa reads the rows of main up to its fork and its own file under the field id of its column
+query III
+SELECT rowid, * FROM qa.t ORDER BY rowid
+----
+0	1	NULL
+1	2	NULL
+3	10	100
+4	11	101
+
+query III
+FROM lineage_columns()
+----
+dev	t	[i, d]
+dev	u	[i, j]
+dl	t	[i, m]
+dl	u	[i, j]
+qa	t	[i, q]
+qa	u	[i, j, q]
+
+# a nested column of main takes the three numbers behind the column of qa
+statement ok
+ALTER TABLE dl.u ADD COLUMN s STRUCT(a INTEGER, b INTEGER)
+
+query IIII
+SELECT column_id, column_name, parent_column, branch_id FROM meta.ducklake_column WHERE table_id = 2
+ORDER BY column_id
+----
+1	i	NULL	0
+2	j	NULL	0
+3	q	NULL	2
+4	s	NULL	0
+5	a	4	0
+6	b	4	0
+
+query IIIII
+{column_id_counter_state}
+----
+{1=5, 2=7}	0	0	7	7
+
+# dev creates the table n, it reads the head of its lineage and the id counter row and takes the catalog id 3
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+4	3	3	1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	3
+
+# its snapshot, the move of the id counter row, its table with its columns and the row of the table behind them
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (5, NOW(), 4, 4, 3, 1);
+UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3;
+INSERT INTO {batch_tables}ducklake_table VALUES (3, '00000000-0000-0000-0000-000000000001', 5, 0, 'n', 'n/', true, 1);
+INSERT INTO {batch_tables}ducklake_column VALUES (1, 5, 3, 1, 'i', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1), (2, 5, 3, 2, 'j', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (3, 3);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (5, 4, 3, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (5, 'created_table:"main"."n"', NULL, NULL, NULL, 1);
+{batch_end}
+
+# the table of dev holds its one row, no other row moved
+query IIIII
+{column_id_counter_state}
+----
+{1=5, 2=7, 3=3}	0	0	7	7
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+4	3
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+5	4	4	3
+
+# a table of main takes the catalog id behind the table of dev and writes its own row
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+query III
+SELECT table_id, table_name, branch_id FROM meta.ducklake_table ORDER BY table_id
+----
+1	t	0
+2	u	0
+3	n	1
+4	w	0
+
+query IIIII
+{column_id_counter_state}
+----
+{1=5, 2=7, 3=3, 4=2}	0	0	8	8
+
+# dev alone reads its table, main and qa read no table of another lineage
+query III
+FROM lineage_columns()
+----
+dev	n	[i, j]
+dev	t	[i, d]
+dev	u	[i, j]
+dl	t	[i, m]
+dl	u	[i, j, s]
+dl	w	[i]
+qa	t	[i, q]
+qa	u	[i, j, q]
+
+# dev adds the column k to its table n, it reads the head of its lineage and the row its commit inserted
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+5	4	4	3
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter WHERE table_id IN (3)
+----
+3	3
+
+# its snapshot with the record it continues, the move, its column, its schema version and its changes
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
+    next_file_id, branch_id) VALUES (6, NOW(), 5, 4, 3, 1);
+UPDATE {batch_tables}ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the column id counter of table 3' END AS BIGINT) WHERE table_id = 3;
+INSERT INTO {batch_tables}ducklake_column VALUES (3, 6, 3, 3, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal',
+    'duckdb', 1);
+INSERT INTO {batch_tables}ducklake_schema_versions VALUES (6, 5, 3, 1);
+INSERT INTO {batch_tables}ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (6, 'altered_table:3', NULL, NULL, NULL, 1);
+{batch_end}
+
+query IIIII
+{column_id_counter_state}
+----
+{1=5, 2=7, 3=4, 4=2}	0	0	8	8
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+6	5	4	3
+
+# main adds a column to t behind the columns of both branches, its file holds it under the field id 5
+statement ok
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40, 400)
+
+query IIIII
+{column_id_counter_state}
+----
+{1=6, 2=7, 3=4, 4=2}	0	0	10	10
+
+# no column id stands twice in a table over the three lineages, each table holds its ids without a hole
+query IIII
+SELECT table_id, column_id, column_name, branch_id FROM meta.ducklake_column ORDER BY table_id, column_id
+----
+1	1	i	0
+1	2	d	1
+1	3	m	0
+1	4	q	2
+1	5	z	0
+2	1	i	0
+2	2	j	0
+2	3	q	2
+2	4	s	0
+2	5	a	0
+2	6	b	0
+3	1	i	1
+3	2	j	1
+3	3	k	1
+4	1	i	0
+
+# each snapshot of a branch records the pair its commit ended at or the record of the snapshot it continues
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id <> 0 ORDER BY branch_id, snapshot_id
+----
+1	4	3	3	1
+1	5	4	4	3
+1	6	5	4	3
+2	4	3	3	3
+
+# each commit of a branch wrote its schema version for every table it altered or created
+query IIII
+SELECT branch_id, begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE branch_id <> 0
+ORDER BY branch_id, begin_snapshot, table_id
+----
+1	4	3	1
+1	5	4	3
+1	6	5	3
+2	4	3	1
+2	4	3	2
+
+# each commit of a branch wrote one changes row that names what it did
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+ORDER BY branch_id, snapshot_id
+----
+1	4	altered_table:1
+1	5	created_table:"main"."n"
+1	6	altered_table:3
+2	4	inserted_into_table:1,altered_table:1,altered_table:2
+
+# each branch attach reads its own snapshots behind the fork with their changes
+query III
+SELECT snapshot_id, schema_version, changes FROM dev.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	3	{tables_altered=[1]}
+5	4	{tables_created=[main.n]}
+6	5	{tables_altered=[3]}
+
+query III
+SELECT snapshot_id, schema_version, changes FROM qa.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	3	{tables_altered=[1, 2], tables_inserted_into=[1]}
+
+# the file of qa holds the file id the id counter row gave and the row ids the row counter gave, between files of main
+query IIII
+SELECT f.data_file_id, v.branch_id, f.row_id_start, f.record_count
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id) ORDER BY f.data_file_id
+----
+0	0	0	2
+1	0	2	1
+2	2	3	2
+3	0	5	1
+
+# the snapshots of main have no hole and each names a change of main
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id
+----
+0	created_schema:"main"
+1	created_table:"main"."t"
+2	inserted_into_table:1
+3	created_table:"main"."u"
+4	altered_table:1
+5	inserted_into_table:1
+6	altered_table:2
+7	created_table:"main"."w"
+8	altered_table:1
+9	inserted_into_table:1
+
+# the statistics of t hold the rows and the columns of main alone, its row counter lies behind the rows of qa
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4	6
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	1	4
+1	3	30	40
+1	5	400	400
+
+# each lineage reads its own tables and columns
+query III
+FROM lineage_columns()
+----
+dev	n	[i, j, k]
+dev	t	[i, d]
+dev	u	[i, j]
+dl	t	[i, m, z]
+dl	u	[i, j, s]
+dl	w	[i]
+qa	t	[i, q]
+qa	u	[i, j, q]
+
+# main reads its rows with its columns, the row id of its last row lies behind the rows of qa
+query IIII
+SELECT rowid, * FROM dl.t ORDER BY rowid
+----
+0	1	NULL	NULL
+1	2	NULL	NULL
+2	3	30	NULL
+5	4	40	400
+
+# dev reads the rows of main up to its fork with its column and no row of its table
+query III
+SELECT rowid, * FROM dev.t ORDER BY rowid
+----
+0	1	NULL
+1	2	NULL
+
+query I
+SELECT count(*) FROM dev.n
+----
+0
+
+query III
+SELECT rowid, * FROM qa.t ORDER BY rowid
+----
+0	1	NULL
+1	2	NULL
+3	10	100
+4	11	101
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH qa
+
+statement ok
+DETACH dl

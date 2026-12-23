@@ -1,0 +1,263 @@
+# name: test/sql/branches/branch_write_nested.test
+# description: siblings and children of written and unwritten branches all write, each in its own lineage
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+# dev1 and dev2 fork from main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dev1.t VALUES (10)
+
+statement ok
+DELETE FROM dev1.t WHERE i = 1
+
+# feature_own forks from dev1 at its snapshot 5, feature_at from the unwritten dev2 at its fork, feature_below below it
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (3, 'feature_own', 1, 5), (4, 'feature_at', 2, 3), (5, 'feature_below', 2, 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature_own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature_own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature_at (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature_at', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature_below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature_below', DATA_INLINING_ROW_LIMIT 0)
+
+# every branch inserts a row and deletes a row it inherits
+statement ok
+INSERT INTO feature_own.t VALUES (30)
+
+statement ok
+DELETE FROM feature_own.t WHERE i = 2
+
+statement ok
+INSERT INTO dev2.t VALUES (20)
+
+statement ok
+DELETE FROM dev2.t WHERE i = 5
+
+statement ok
+INSERT INTO feature_at.t VALUES (40)
+
+statement ok
+DELETE FROM feature_at.t WHERE i = 4
+
+statement ok
+INSERT INTO feature_below.t VALUES (50)
+
+statement ok
+DELETE FROM feature_below.t WHERE i = 3
+
+statement ok
+DELETE FROM dev1.t WHERE i = 6
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# each attach reads the rows of its own lineage
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM dev1.t
+----
+[2, 3, 4, 5, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dev2.t
+----
+[1, 2, 3, 4, 6, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_own.t
+----
+[3, 4, 5, 6, 10, 30]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_at.t
+----
+[1, 2, 3, 5, 6, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_below.t
+----
+[1, 2, 50]
+
+# the snapshots of each branch continue the head of its chain
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id > 0
+GROUP BY ALL ORDER BY ALL
+----
+1	[4, 5, 6]
+2	[4, 5]
+3	[6, 7]
+4	[4, 5]
+5	[3, 4]
+
+# the files and the delete files each branch added, their ids and row ids follow the order of all commits
+query III
+SELECT branch_id, count(*), min(row_id_start) FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE NOT is_delete GROUP BY ALL ORDER BY ALL
+----
+0	2	0
+1	1	6
+2	1	8
+3	1	7
+4	1	9
+5	1	10
+
+query IIIII
+SELECT branch_id, delete_file_id, data_file_id, delete_count, partial_max
+FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE NOT is_delete
+ORDER BY ALL
+----
+1	3	0	1	NULL
+1	12	1	1	NULL
+2	7	1	1	NULL
+3	5	0	2	7
+4	9	1	1	NULL
+5	11	0	1	NULL
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 10) FROM dev1.t
+----
+6
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 20) FROM dev2.t
+----
+8
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 30) FROM feature_own.t
+----
+7
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 40) FROM feature_at.t
+----
+9
+
+query I
+SELECT max(rowid) FILTER (WHERE i = 50) FROM feature_below.t
+----
+10
+
+foreach lake dev1 dev2 feature_own feature_at feature_below
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# time travel and the feeds follow the chain of each child
+query II
+SELECT (SELECT list(i ORDER BY i) FROM feature_own.t AT (VERSION => 5)),
+       (SELECT list(i ORDER BY i) FROM feature_own.t AT (VERSION => 3))
+----
+[2, 3, 4, 5, 6, 10]	[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_at.t AT (VERSION => 4)
+----
+[1, 2, 3, 4, 5, 6, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM feature_below.t AT (VERSION => 2)
+----
+[1, 2, 3]
+
+query IIII
+FROM feature_own.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	6	insert	10
+5	0	delete	1
+6	7	insert	30
+7	1	delete	2
+
+query IIII
+FROM feature_below.table_changes('t', 2, 4) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	10	insert	50
+4	2	delete	3
+
+query IIII
+FROM dev2.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	3	insert	4
+3	4	insert	5
+3	5	insert	6
+4	8	insert	20
+5	4	delete	5
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('feature_own', 'main', 't', 4, 7)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('feature_own', 'main', 't', 4, 7)),
+       (SELECT file_count FROM ducklake_table_info('feature_own')),
+       (SELECT delete_file_count FROM ducklake_table_info('feature_own'))
+----
+[1, 2]	[10, 30]	4	1
+
+# a snapshot of one lineage is no version of another
+statement error
+SELECT * FROM feature_below.t AT (VERSION => 5)
+----
+No snapshot found at version 5
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('feature_own', 't')),
+       (SELECT count(delete_file) FROM ducklake_list_files('feature_own', 't'))
+----
+4	1
+
+include test/template/branch_write_invariants.test_template

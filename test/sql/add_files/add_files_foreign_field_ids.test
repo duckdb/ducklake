@@ -116,17 +116,32 @@ field ID 2 is not a live field
 statement ok
 ROLLBACK
 
-# the field ids of the row lineage columns are refused also in a file of another writer
+# the row lineage columns of Iceberg have field ids of another writer as well
 statement ok
 CREATE TABLE lake.ice (a BIGINT)
 
 statement ok
 COPY (SELECT 1::BIGINT AS a, 100::BIGINT AS _row_id) TO '{DATA_PATH}/foreign_row_id.parquet' (FIELD_IDS {a: 7, _row_id: 2147483540})
 
-statement error
+statement ok
 CALL ducklake_add_data_files('lake', 'ice', '{DATA_PATH}/foreign_row_id.parquet', ignore_extra_columns => true)
+
+query II
+SELECT a, rowid FROM lake.ice
 ----
-field ID 2147483540 is not a live field
+1	0
+
+# a row lineage field id is enough, the other ids can be those of a live and a dropped column
+statement ok
+COPY (SELECT 3 AS a, 'z' AS b, 9::BIGINT AS _last_updated_sequence_number) TO '{DATA_PATH}/foreign_sequence_number.parquet' (FIELD_IDS {a: 1, b: 2, _last_updated_sequence_number: 2147483539})
+
+statement ok
+CALL ducklake_add_data_files('lake', 'r', '{DATA_PATH}/foreign_sequence_number.parquet', ignore_extra_columns => true)
+
+query II
+SELECT a, b FROM lake.r
+----
+3	z
 
 # a file with DuckLake's internal columns was written by DuckLake, so its ids are checked
 statement ok

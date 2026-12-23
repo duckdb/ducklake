@@ -1,0 +1,134 @@
+# name: test/sql/catalog/macro_mixed_kinds.test
+# description: A macro whose implementations in the catalog are of both kinds is loaded with the kind of its first one
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_mixed_kinds')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CREATE MACRO lake.scalar_first(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.table_first(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.two_scalars(x) AS x + 1, (x, y) AS x + y
+
+# another writer adds a table implementation without parameters to each macro, after the scalar one and before it
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT * REPLACE (1 AS impl_id, 'SELECT 42 AS answer' AS sql, 'table' AS type)
+FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'scalar_first')
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT * REPLACE (-1 AS impl_id, 'SELECT 42 AS answer' AS sql, 'table' AS type)
+FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'table_first')
+
+# and a third implementation to a macro with two scalar ones
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT * REPLACE (2 AS impl_id, 'SELECT 42 AS answer' AS sql, 'table' AS type)
+FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE impl_id = 0 AND macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'two_scalars')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_mixed_kinds')
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+# the implementation with the lowest impl_id decides the kind, the ones of the other kind are left out
+query II
+SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = 'lake' ORDER BY ALL
+----
+scalar_first	macro
+table_first	table_macro
+two_scalars	macro
+two_scalars	macro
+
+query I
+SELECT lake.scalar_first(1)
+----
+2
+
+statement error
+SELECT * FROM lake.scalar_first()
+----
+<REGEX>:.*Catalog Error.*scalar_first.*
+
+# the signature of the implementation that was left out matches nothing
+statement error
+SELECT lake.scalar_first()
+----
+<REGEX>:.*Binder Error.*scalar_first.*does not support the supplied arguments.*
+
+query I
+SELECT * FROM lake.table_first()
+----
+42
+
+statement error
+SELECT lake.table_first(1)
+----
+<REGEX>:.*Binder Error.*table_first.*is a table function.*
+
+statement error
+SELECT * FROM lake.table_first(1)
+----
+<REGEX>:.*Binder Error.*table_first.*does not support the supplied arguments.*
+
+# both scalar implementations stay
+query II
+SELECT lake.two_scalars(1), lake.two_scalars(1, 2)
+----
+2	3
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+CHECKPOINT lake
+
+statement ok
+DROP MACRO lake.scalar_first
+
+statement ok
+DROP MACRO TABLE lake.table_first
+
+statement ok
+DROP MACRO lake.two_scalars
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_mixed_kinds')
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'lake'
+----
+0

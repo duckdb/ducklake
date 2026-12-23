@@ -76,6 +76,42 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 501	Unsupported view dialect "spark"
 
+# so is every implementation of a macro
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "half",
+  "implementations": [{"dialect": "postgres", "sql": "7 / 2", "type": "scalar"}]}}}]}')
+----
+501	Unsupported macro dialect "postgres"
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "half",
+  "implementations": [{"dialect": "duckdb", "sql": "7 / 2", "type": "scalar"},
+    {"dialect": "spark", "sql": "x / 2", "type": "scalar", "parameters": [
+      {"parameter_name": "x", "parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
+----
+501	Unsupported macro dialect "spark"
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'half'
+----
+0
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "half",
+  "implementations": [{"dialect": "duckdb", "sql": "7 / 2", "type": "scalar"}]}}}]}')
+----
+200
+
+query I
+SELECT dl.half()
+----
+3.5
+
 # tables and views with comments
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
@@ -121,19 +157,34 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	Name map 9223372036854775808 does not refer to a name map created in this transaction
 
-# deletes of a thousand inlined rows
+# deletes of inlined rows that the server looks up in several batches
 statement ok
 CREATE TABLE dl.many(i INTEGER)
 
 statement ok
-INSERT INTO dl.many VALUES (1), (2), (3)
+CALL dl.set_option('data_inlining_row_limit', 2500, table_name => 'many')
+
+statement ok
+INSERT INTO dl.many SELECT range FROM range(2500)
 
 statement ok
 SET VARIABLE many_id = (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 'many')
 
+# a delete that names an inlined row the catalog does not hold is refused as a whole
+query II
+SELECT status, response->>'$.error.message' LIKE '%flushed or deleted its inlined rows%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": ' || getvariable('many_id') || ', "inlined_row_ids": [0, 2500]}}]}')
+----
+409	true
+
+query I
+SELECT count(*) FROM dl.many
+----
+2500
+
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"delete_data": {"table_id": ' || getvariable('many_id') || ', "inlined_row_ids": ' || range(1000)::VARCHAR || '}}]}')
+'{"requests": [{"delete_data": {"table_id": ' || getvariable('many_id') || ', "inlined_row_ids": ' || range(2500)::VARCHAR || '}}]}')
 ----
 200
 
@@ -141,6 +192,13 @@ query I
 SELECT count(*) FROM dl.many
 ----
 0
+
+# and so is a delete of a row that is already deleted
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": ' || getvariable('many_id') || ', "inlined_row_ids": [0]}}]}')
+----
+409
 
 # a partitioned table that is created and written in one transaction
 statement ok

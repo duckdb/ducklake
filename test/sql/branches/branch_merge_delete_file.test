@@ -1,0 +1,250 @@
+# name: test/sql/branches/branch_merge_delete_file.test
+# description: the delete file a branch wrote on a data file of main takes the place of the delete file of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(8)
+
+statement ok
+INSERT INTO dl.d SELECT * FROM range(8)
+
+# 5 and 6 the delete files of main on the two data files
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.d WHERE i = 0
+
+statement ok
+CREATE TEMP TABLE fork_delete_file AS SELECT * FROM meta.ducklake_delete_file
+
+statement ok
+CREATE TEMP TABLE fork_delete_event AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+# 7 and 8 a second delete on each data file, its file holds both deletions with their snapshots and replaces the first
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.d WHERE i = 1
+
+# 9 the second table is dropped, which ends its data file and its delete file
+statement ok
+DROP TABLE dl.d
+
+query II
+SELECT count(*), list(partial_max ORDER BY partial_max) FROM meta.ducklake_delete_file
+----
+2	[7, 8]
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows INTEGER[], d_rows INTEGER[])
+
+loop v 4 9
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {v})),
+    (SELECT list(i ORDER BY i) FROM dl.d AT (VERSION => {v}))
+
+endloop
+
+foreach kind delete_file delete_file_visibility file_visibility table_visibility column_visibility
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+# the commits of main scheduled the two first files for deletion
+statement ok
+CREATE TEMP TABLE want_scheduled AS SELECT data_file_id, path, path_is_relative
+FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT count(*) FROM want_scheduled
+----
+2
+
+# the snapshots 7 to 9 become the commits of a branch that forks at 6, the first delete files are files of main again
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 6)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'sibling', 0, 6)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 6
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 6
+
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE snapshot_id > 6
+
+endloop
+
+foreach kind table column
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 6
+
+endloop
+
+# a branch adds its delete file at the commit that wrote it
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1, snapshot_id = (SELECT partial_max
+    FROM meta.ducklake_delete_file f WHERE f.delete_file_id = ducklake_delete_file_visibility.delete_file_id)
+WHERE NOT is_delete
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM fork_delete_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility SELECT * FROM fork_delete_event
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.d)
+----
+[1, 2, 3, 4, 5, 6, 7]	[1, 2, 3, 4, 5, 6, 7]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 4, 5, 6, 7]
+
+statement error
+SELECT * FROM dev.d
+----
+does not exist
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main holds the delete files of the branch alone, each from the snapshot of the file it stands in for,
+# also the file of the table the branch dropped
+foreach kind delete_file delete_file_visibility file_visibility table_visibility column_visibility
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})
+    UNION ALL (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind}))
+----
+0
+
+endloop
+
+# the files they stand in for are scheduled for deletion under the paths a commit of main schedules them
+statement ok
+CREATE TEMP TABLE got_scheduled AS SELECT data_file_id, path, path_is_relative
+FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_scheduled EXCEPT SELECT * FROM want_scheduled)
+    UNION ALL (SELECT * FROM want_scheduled EXCEPT SELECT * FROM got_scheduled))
+----
+0
+
+query II
+SELECT count(*), list(i ORDER BY i) FROM dl.t
+----
+6	[2, 3, 4, 5, 6, 7]
+
+statement error
+SELECT * FROM dl.d
+----
+does not exist
+
+# main reads at every snapshot what it read there
+loop v 4 9
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {v}))
+----
+true
+
+query I
+SELECT (SELECT d_rows FROM want WHERE v = {v}) = (SELECT list(i ORDER BY i) FROM dl.d AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl')
+----
+t	1	1
+
+# a branch that continues from the fork reads what main read there
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sibling (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'sibling')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM sibling.t), (SELECT list(i ORDER BY i) FROM sibling.d)
+----
+[1, 2, 3, 4, 5, 6, 7]	[1, 2, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH sibling
+
+# main deletes from the data file again
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query II
+SELECT count(*), list(i ORDER BY i) FROM dl.t
+----
+5	[3, 4, 5, 6, 7]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)
+----
+[2, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH dl

@@ -1,0 +1,289 @@
+# name: test/sql/branches/branch_snapshot_tags_maintenance_transaction.test
+# description: one transaction of a branch attach holds a tag call and an expiry, a compaction or a cleanup
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from the snapshot 2 of main and commits a row at each of its snapshots 3 to 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 10 15
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+# a tag, then an expiry of the snapshot it names, which the open tag keeps
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'a', version => 4)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+0
+
+statement ok
+COMMIT
+
+# an expiry, then a tag on the snapshot it took is refused and the rollback keeps the snapshot
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
+statement error
+CALL ducklake_create_tag('dev', 'b', version => 3)
+----
+No snapshot found at version 3
+
+# Quack keeps the snapshot until the commit expires it
+onlyif catalog=quack
+statement error
+CALL ducklake_create_tag('dev', 'b', version => 3)
+----
+Cannot tag snapshot 3, it is expired by this transaction
+
+endloop
+
+statement ok
+ROLLBACK
+
+# an expiry and a tag on another snapshot land in one snapshot of dev
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+statement ok
+CALL ducklake_create_tag('dev', 'c', version => 5)
+
+statement ok
+COMMIT
+
+# the expiry keeps 4 for a, the drop of a behind it frees it
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+0
+
+statement ok
+CALL ducklake_drop_tag('dev', 'a')
+
+statement ok
+COMMIT
+
+# the expiry keeps 5 for c, the move of c behind it frees it
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+0
+
+statement ok
+CALL ducklake_replace_tag('dev', 'c', version => 6)
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	created_tag:"a"
+9	created_tag:"c",expired_snapshot:3
+10	dropped_tag:"a",expired_snapshot:4
+11	created_tag:"c",dropped_tag:"c",expired_snapshot:5
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[6, 7, 8, 9, 10, 11]
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY end_snapshot
+----
+1	a	1	8	10
+1	c	1	9	11
+
+# a tag and a merge of adjacent files in one transaction, in both orders
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'f1', version => 7)
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+CALL ducklake_create_tag('dev', 'g1')
+
+statement ok
+COMMIT
+
+# a tag and a rewrite
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'h1')
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+1
+
+statement ok
+COMMIT
+
+# a tag beside the cleanup of old files and a drop beside the orphan deletion
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'i1')
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+true
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'i1')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+0
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	merge_adjacent:1,created_tag:"f1"
+13	inserted_into_table:1
+14	inserted_into_table:1
+15	merge_adjacent:1,created_tag:"g1"
+16	deleted_from_table:1
+17	rewrite_delete:1,created_tag:"h1"
+18	created_tag:"i1"
+19	dropped_tag:"i1"
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+c	6	11
+f1	7	12
+g1	14	15
+h1	16	17
+
+# every tag reads the rows of its snapshot behind the compactions and the cleanup
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'c')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'f1'))
+----
+[1, 10, 11, 12, 13]	[1, 10, 11, 12, 13, 14]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'g1')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'h1'))
+----
+[1, 10, 11, 12, 13, 14, 15, 16]	[1, 11, 12, 13, 14, 15, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+# no live tag row names a snapshot that is gone
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag t
+WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag_visibility v WHERE v.tag_name = t.tag_name
+                  AND v.row_branch_id = t.branch_id AND v.row_snapshot = t.begin_snapshot)
+  AND NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot s
+                  WHERE s.branch_id = t.snapshot_branch_id AND s.snapshot_id = t.snapshot_id)
+----
+0
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

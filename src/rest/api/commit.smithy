@@ -16,29 +16,46 @@ use ducklake.rest.codegen#cppType
 /// based on the latest snapshot.
 @http(method: "POST", uri: "/v1/transactions/commit")
 operation CommitTransaction {
-    input := with [SnapshotReference] {
-        /// The commit information of the snapshot.
-        commit_info: CommitInfo
+    input: CommitTransactionRequest
+    output: CommitTransactionResponse
+}
 
-        /// How the server retries the commit on conflicts.
-        retry: RetryConfig
+/// Commits a set of changes atomically, in a snapshot that it can share with other transactions.
+///
+/// The request and the response are those of `commit_transaction`. The server can publish the transactions that wait
+/// for their commit at the same time as one snapshot, if they only insert rows or files: their responses then return
+/// that same snapshot, which has the commit information of one of them. A transaction with other changes is committed
+/// as `commit_transaction` commits it.
+@http(method: "POST", uri: "/v1/transactions/group-commit")
+operation GroupCommitTransaction {
+    input: CommitTransactionRequest
+    output: CommitTransactionResponse
+}
 
-        /// The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
-        requests: CommitRequestList = []
-    }
+/// The changes of a transaction to commit.
+structure CommitTransactionRequest with [SnapshotReference] {
+    /// The commit information of the snapshot.
+    commit_info: CommitInfo
 
-    output := {
-        /// The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options).
-        /// If other transactions created snapshots since the snapshot of the request, its id is more than one above the
-        /// id of the snapshot of the request.
-        snapshot: Snapshot
+    /// How the server retries the commit on conflicts.
+    retry: RetryConfig
 
-        /// The entries the transaction created, with the ids the commit gave them.
-        entry_ids: CreatedEntryList = []
+    /// The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
+    requests: CommitRequestList = []
+}
 
-        /// The options of the tables the transaction created or altered, with the ids the commit gave the tables.
-        table_options: OptionSettingList = []
-    }
+/// The result of a commit.
+structure CommitTransactionResponse {
+    /// The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options).
+    /// If other transactions created snapshots since the snapshot of the request, its id is more than one above the
+    /// id of the snapshot of the request.
+    snapshot: Snapshot
+
+    /// The entries the transaction created, with the ids the commit gave them.
+    entry_ids: CreatedEntryList = []
+
+    /// The options of the tables the transaction created or altered, with the ids the commit gave the tables.
+    table_options: OptionSettingList = []
 }
 
 /// Creates a schema.
@@ -158,7 +175,7 @@ structure CreateMacroRequest {
     @required
     schema_id: Long
 
-    /// The macro (its ids are ignored).
+    /// The macro (its ids are ignored). The dialect of its implementations is only `duckdb` for now.
     @required
     macro: MacroInfo
 }
@@ -175,6 +192,13 @@ structure AlterRequest {
 
     /// For `set_partitioned_by`: an id of the client for the new partitioning (as for `create_table`).
     partition_id: UInt64
+
+    /// The next column id of the table that the client numbered its new columns and fields from.
+    /// It is absent if the transaction numbered none or drops the table. The alters of a table that name it in one
+    /// commit name the same number, which does not advance with the columns that the commit adds. The server
+    /// numbers them again from the counter of the table and answers `409` if the two numbers differ, since another
+    /// commit numbered a column of the table in between.
+    next_column_id: UInt64
 }
 
 /// Drops a schema, a table, a view or a macro. A schema has to be empty.
@@ -273,6 +297,31 @@ structure DeleteDataRequest {
     /// Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit
     /// conflict with concurrent inserts.
     delete_attempted: Boolean = false
+}
+
+/// Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
+/// id when the transaction commits.
+structure CreateBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The snapshot that the branch continues from.
+    @required
+    snapshot_id: UInt64
+}
+
+/// Drops a branch, as `ducklake_drop_branch` does.
+structure DropBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The id of the branch, as `branches` returns it.
+    /// The commit fails with a `409` if the name no longer names this branch.
+    /// The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id.
+    @required
+    branch_id: UInt64
 }
 
 /// How a commit is retried on conflicts.

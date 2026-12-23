@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_write_feed_rewrite_below_fork.test
+# description: the feed of a branch reads a rewrite of main below its fork as main does and reads none above its fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main writes a data file at 2 and a delete file on it at 3 and rewrites the data file at 4
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# old forks at the rewrite snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement ok
+SET VARIABLE old = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'old')
+
+statement ok
+SET VARIABLE old_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'old')
+
+# main deletes at 6 from the data file the rewrite wrote, dev forks there, above the rewrite snapshot
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# old is branch 1 with its fork at 4, dev is branch 2 with its fork at 6
+query IIII
+SELECT getvariable('old'), getvariable('old_fork'), getvariable('dev'), getvariable('dev_fork')
+----
+1	4	2	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main rewrites again at 8, above the fork of dev
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+# dev commits at 7 to 9, at the id of the second rewrite snapshot and above the head of main
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+# the snapshots of each lineage with their changes rows and those whose changes row holds a rewrite marker
+query ITT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
+       list(snapshot_id ORDER BY snapshot_id) FILTER (WHERE changes_made LIKE '%rewrite_delete:%')
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+GROUP BY ALL ORDER BY ALL
+----
+0	[0, 1, 2, 3, 4, 5, 6, 7, 8]	[4, 8]
+2	[7, 8, 9]	NULL
+
+# dev skips the rewrite it inherits at 4 and reads no rewrite marker of main above its fork, its insert at 8 stands
+query ITI
+SELECT snapshot_id, change_type, i FROM dev.table_changes('t', 1, 9) ORDER BY ALL
+----
+2	insert	1
+2	insert	2
+2	insert	3
+3	delete	1
+6	delete	2
+7	insert	20
+8	insert	21
+9	insert	22
+
+# the expiry of main names the first rewrite snapshot and leaves it, it is the fork of old
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2, 3, getvariable('old_fork')]) ORDER BY ALL
+----
+2
+3
+
+# the cleanup finds no file to remove
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+# the data file and the delete file the first rewrite ended at 4 stay with no snapshot of main in their range
+query TII
+SELECT 'data file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id
+UNION ALL
+SELECT 'delete file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 GROUP BY delete_file_id
+ORDER BY ALL
+----
+data file	2	4
+data file	4	8
+data file	8	NULL
+delete file	3	4
+delete file	6	8
+
+# below the fork of dev the feeds of main and of dev skip the rewrite and read the files it ended
+foreach lake dl dev
+
+query ITI
+SELECT snapshot_id, change_type, i FROM {lake}.table_changes('t', 1, getvariable('dev_fork')) ORDER BY ALL
+----
+2	insert	1
+2	insert	2
+2	insert	3
+3	delete	1
+6	delete	2
+
+endloop
+
+# without old the expiry of main takes the first rewrite snapshot
+statement ok
+CALL ducklake_drop_branch('dl', 'old')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [getvariable('old_fork')])
+----
+4
+
+# the cleanup removes the data file and the delete file the first rewrite ended
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+query TII
+SELECT 'data file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id
+UNION ALL
+SELECT 'delete file', min(snapshot_id) FILTER (WHERE NOT is_delete), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0 GROUP BY delete_file_id
+ORDER BY ALL
+----
+data file	4	8
+data file	8	NULL
+delete file	6	8
+
+# the feed of dev reports the rewrite below its fork as the feed of main does, by the rows it wrote at 4
+foreach lake dl dev
+
+query ITI
+SELECT snapshot_id, change_type, i FROM {lake}.table_changes('t', 1, getvariable('dev_fork')) ORDER BY ALL
+----
+4	insert	2
+4	insert	3
+6	delete	2
+
+endloop

@@ -1,0 +1,362 @@
+# name: test/sql/branches/branch_create_fork.test
+# description: the snapshot a new branch continues from, the head by default or the one an option names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+# a creation continues from the head its transaction reads, snapshot 4, its commit is the fifth snapshot of main
+statement ok
+CALL ducklake_create_branch('dl', 'lone')
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
+----
+lone	0	4
+
+# two creations of one transaction continue from the snapshot it reads, in its listing and behind its commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pair_a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'pair_b')
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id IS NULL
+----
+pair_a	0	5
+pair_b	0	5
+
+statement ok
+COMMIT
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name LIKE 'pair%'
+ORDER BY branch_id
+----
+pair_a	0	5
+pair_b	0	5
+
+# an older version
+statement ok
+CALL ducklake_create_branch('dl', 'by_version', version => 2)
+
+# the time of an older snapshot
+statement ok
+SET VARIABLE time_of_three = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_time', timestamp => getvariable('time_of_three'))
+
+# the head when the version names it, the commit of the creation is the ninth snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'at_head', version => 8)
+
+# the head when the timestamp names it
+statement ok
+SET VARIABLE time_of_head = (SELECT snapshot_time FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'at_head_by_time', timestamp => getvariable('time_of_head'))
+
+# beside an insert the branch continues from the snapshot the transaction reads and does not hold the insert
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_insert')
+
+statement ok
+COMMIT
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
+----
+{tables_inserted_into=[1], branches_created=[beside_insert]}
+
+# beside a tag
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'mark')
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_tag')
+
+statement ok
+COMMIT
+
+# beside an expiry that removes a snapshot
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_expiry')
+
+statement ok
+COMMIT
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_name NOT IN ('main', 'lone', 'pair_a', 'pair_b') ORDER BY branch_id
+----
+by_version	0	2
+by_time	0	3
+at_head	0	8
+at_head_by_time	0	9
+beside_insert	0	10
+beside_tag	0	11
+beside_expiry	0	12
+
+# the options exclude each other
+statement error
+CALL ducklake_create_branch('dl', 'both', version => 2, timestamp => getvariable('time_of_three'))
+----
+ducklake_create_branch: specify either version or timestamp, not both
+
+statement error
+CALL ducklake_create_branch('dl', 'unknown', version => 99)
+----
+No snapshot found at version 99
+
+statement error
+CALL ducklake_create_branch('dl', 'too_early', timestamp => TIMESTAMPTZ '2000-01-01 00:00:00+00')
+----
+No snapshot found at timestamp
+
+# the version option takes a snapshot id, not the name of a tag
+statement error
+CALL ducklake_create_branch('dl', 'by_tag', version => 'mark')
+----
+Could not convert string 'mark' to INT64
+
+statement error
+CALL ducklake_create_branch('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_create_branch('dl', '')
+----
+Branch name cannot be NULL or empty
+
+# both checks of the name answer ahead of the options
+statement error
+CALL ducklake_create_branch('dl', NULL, version => 99)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_create_branch('dl', '42', version => 99)
+----
+A branch cannot be named like a snapshot id, got "42"
+
+# a name with quotes, a comma, a colon and a placeholder of the commit batch is stored and recorded as given
+statement ok
+CALL ducklake_create_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')
+
+query I
+SELECT branch_name FROM ducklake_branches('dl') WHERE branch_name LIKE 'o%'
+----
+o'k "q",c:{SNAPSHOT_ID}
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 14 AND branch_id = 0
+----
+created_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
+
+query I
+SELECT changes['branches_created'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 14
+----
+o'k "q",c:{SNAPSHOT_ID}
+
+# the name reads the snapshot the branch continues from, snapshot 13
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'o''k "q",c:{SNAPSHOT_ID}')
+----
+[1, 2, 3, 4]
+
+# beside the drop of another branch the new branch continues from the snapshot the transaction reads
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'o''k "q",c:{SNAPSHOT_ID}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_drop')
+
+statement ok
+COMMIT
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'beside_drop'
+----
+beside_drop	0	14
+
+# the name of the dropped branch is recorded as it was given
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 15 AND branch_id = 0
+----
+created_branch:"beside_drop",dropped_branch:"o'k ""q"",c:{SNAPSHOT_ID}"
+
+query I
+SELECT changes['branches_dropped'][1] FROM ducklake_snapshots('dl') WHERE snapshot_id = 15
+----
+o'k "q",c:{SNAPSHOT_ID}
+
+# what main reads at snapshots the branches continue from
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 14)
+----
+[1, 2, 3, 4]
+
+statement ok
+DETACH dl
+
+# every branch reads the rows of the snapshot its transaction read or its option named
+foreach branch lone pair_a pair_b at_head at_head_by_time beside_insert
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH br
+
+endloop
+
+foreach branch beside_tag beside_expiry beside_drop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2, 3, 4]
+
+statement ok
+DETACH br
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_version', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1]
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'by_time', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2]
+
+statement ok
+DETACH br
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a creation whose commit is retried behind another commit continues from the snapshot its transaction read
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'retried')
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement ok con1
+COMMIT
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'retried'
+----
+retried	0	15
+
+query II
+SELECT MAX(snapshot_id), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 15)) FROM ducklake_snapshots('dl')
+----
+17	[1, 2, 3, 4]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'retried', READ_ONLY)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2, 3, 4]
+
+statement ok
+DETACH br

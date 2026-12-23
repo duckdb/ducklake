@@ -21,4 +21,14 @@ ScalarFunction DuckLakeUnreadableMacroDefaultFunction() {
 	                      LogicalType::SQLNULL, UnreadableMacroDefaultFunction, UnreadableMacroDefaultBind);
 }
 
+//! Binding fails with the message, so the error is raised however the macro is used
+static unique_ptr<FunctionData> UncallableMacroBind(BindScalarFunctionInput &input) {
+	throw BinderException(input.GetNonNullConstant(0).GetValue<string>());
+}
+
+ScalarFunction DuckLakeUncallableMacroFunction() {
+	return ScalarFunction("ducklake_uncallable_macro", {LogicalType::VARCHAR}, LogicalType::SQLNULL, nullptr,
+	                      UncallableMacroBind);
+}
+
 } // namespace duckdb

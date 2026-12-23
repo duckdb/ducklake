@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_listing.test
+# description: ducklake_branches lists every branch of the catalog by id, ducklake_snapshots shows the branch changes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_branches('dl'))
+----
+branch_id	BIGINT
+branch_name	VARCHAR
+parent_id	BIGINT
+parent_branch_snapshot	BIGINT
+
+# a new catalog holds main alone, which has no parent
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+
+# a listing prepared ahead of the rows below
+statement ok
+PREPARE listing AS SELECT count(*) FROM ducklake_branches('dl')
+
+query I
+EXECUTE listing
+----
+1
+
+# branch rows written by hand, out of the order of their ids
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 0), (5, 'nested', 3, 0), (3, 'early', 0, 0)
+
+# a prepared listing binds again on every execution
+query I
+EXECUTE listing
+----
+4
+
+# the listing is ordered by id and shows the parent and the snapshot of it each branch continues from
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	early	0	0
+5	nested	3	0
+7	dev	0	0
+
+# a row lists as it is stored, also one written by hand with a parent and a snapshot below zero
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'odd', -1, -5)
+
+query IIII
+SELECT * FROM ducklake_branches('dl') WHERE branch_id = 2
+----
+2	odd	-1	-5
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 2
+
+# a snapshot of main written by hand whose changes name a created and a dropped branch, a tag and an expiry
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 1, NOW(), schema_version, next_catalog_id, next_file_id, 0 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 0 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (1, 'expired_snapshot:7,dropped_branch:"old",created_branch:"dev",created_tag:"v"', NULL, NULL,
+    NULL, 0)
+
+# the branch keys stand behind the tag keys and ahead of the expired snapshots
+query I
+SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 1
+----
+{tags_created=[v], branches_created=[dev], branches_dropped=[old], snapshots_expired=[7]}
+
+# a second row named early in another case, it continues from the newer snapshot
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'Early', 0, 1)
+
+statement ok
+DETACH dl
+
+# a read only attach lists the branches
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	early	0	0
+5	nested	3	0
+7	dev	0	0
+9	Early	0	1
+
+statement ok
+DETACH dl
+
+# the listing is not versioned, an attach at the snapshot before the one that names dev lists it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 0)
+
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	early	0	0
+5	nested	3	0
+7	dev	0	0
+9	Early	0	1
+
+statement ok
+DETACH dl
+
+# an attach at a branch lists the whole catalog, not the branches it reads through
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', READ_ONLY)
+
+query IIII
+SELECT * FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+3	early	0	0
+5	nested	3	0
+7	dev	0	0
+9	Early	0	1
+
+# of the rows whose name matches when case is ignored the attach takes the last, which continues from snapshot 1
+query I
+SELECT id FROM dl.current_snapshot()
+----
+1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# a row written by hand without a name lists with an empty name
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, NULL, 0, 0)
+
+query II
+SELECT branch_id, branch_name = '' FROM ducklake_branches('dl') WHERE branch_id = 4
+----
+4	true
+
+statement ok
+DETACH dl
+
+# the text null names no branch, the row without a name is not taken for it
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'null', READ_ONLY)
+----
+No branch with the name "null" exists

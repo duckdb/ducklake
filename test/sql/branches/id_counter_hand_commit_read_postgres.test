@@ -1,0 +1,31 @@
+# name: test/sql/branches/id_counter_hand_commit_read_postgres.test
+# description: under READ COMMITTED commits of two branches by hand take ids from the id counter row beside main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# a statement through meta runs under the level of the attach
+query I
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+include test/template/id_counter_state.test_template
+
+include test/template/hand_batch.test_template
+
+include test/template/id_counter_hand_commit_read.test_template

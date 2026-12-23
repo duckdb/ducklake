@@ -1,0 +1,251 @@
+# name: test/sql/branches/branch_write_main_maintenance.test
+# description: every maintenance function of main keeps the rows, the versions and the feeds of a branch that wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# three data files, two inlined rows, an inlined deletion on file 0 and a delete file on file 1
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 21)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(101, 121)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(201, 221)
+
+statement ok
+INSERT INTO dl.t VALUES (901), (902)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 101 AND 112
+
+# dev forks from main at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# main adds two files, inlines a deletion on file 1 and writes a delete file on file 2
+statement ok
+INSERT INTO dl.t SELECT range FROM range(301, 321)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(401, 421)
+
+statement ok
+DELETE FROM dl.t WHERE i = 113
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 201 AND 212
+
+include test/template/branch_lake_state.test_template
+
+# dev adds a file, deletes from file 0 and file 2 and deletes every row it reads of file 1
+statement ok
+INSERT INTO dev.t SELECT range FROM range(501, 521)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 100 AND 199
+
+statement ok
+DELETE FROM dev.t WHERE i = 201
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+query IIT
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY ALL
+----
+1	10	true
+8	8	false
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	2	9
+2	1	NULL
+
+# the number and the sum of the rows dev reads at its head and at each version from its fork on, and of its feeds
+statement ok
+CREATE MACRO dev_reads() AS TABLE
+SELECT (SELECT (count(*), sum(i)) FROM dev.t) AS head,
+       (SELECT (count(*), sum(i)) FROM dev.t AT (VERSION => 10)) AS at_10,
+       (SELECT (count(*), sum(i)) FROM dev.t AT (VERSION => 9)) AS at_9,
+       (SELECT (count(*), sum(i)) FROM dev.t AT (VERSION => 8)) AS at_8,
+       (SELECT (count(*), sum(i)) FROM dev.t AT (VERSION => 7)) AS at_7,
+       (SELECT (count(*), sum(i)) FROM dev.table_changes('t', 8, 11) WHERE change_type = 'delete') AS deleted,
+       (SELECT (count(*), sum(i)) FROM dev.table_changes('t', 7, 11) WHERE change_type = 'delete') AS deleted_from_fork,
+       (SELECT (count(*), sum(i)) FROM dev.table_changes('t', 8, 11) WHERE change_type = 'insert') AS inserted
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT file_count FROM ducklake_table_info('dev')),
+       (SELECT delete_file_count FROM ducklake_table_info('dev'))
+----
+62	3	2
+
+# the rows main reads, among them the rows of file 1 that dev ended
+statement ok
+CREATE MACRO main_reads() AS TABLE
+SELECT count(*) AS n, sum(i) AS total, max(i) FILTER (WHERE i < 200) AS file_1_max,
+       count(*) FILTER (WHERE i BETWEEN 114 AND 120) AS file_1_rows FROM dl.t
+
+query IIII
+FROM main_reads()
+----
+76	18983	120	7
+
+# a filter and the bounds of main, both read through the table statistics of main
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
+
+# the flush moves the inlined rows and deletions of main into files dev reads up to its fork
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+# the merge takes the two files main added past the fork alone
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+# the rewrite ends the two files dev deleted from for main alone and leaves the file dev ended
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+# every file of dev is committed, the orphan scan removes none
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+statement ok
+CHECKPOINT dl
+
+query IIIIIIII
+FROM dev_reads()
+----
+(59, 16229)	(60, 16430)	(68, 17362)	(69, 17364)	(49, 7154)	(10, 1135)	(22, 2413)	(20, 10210)
+
+query IIII
+FROM main_reads()
+----
+76	18983	120	7
+
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
+
+# dev lists the files of its lineage and keeps writing
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
+----
+4	2
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 901
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dev.t
+----
+57	15325	57
+
+query IIII
+FROM main_reads()
+----
+76	18983	120	7
+
+query II
+SELECT count(*), max(i) FROM dl.t WHERE i BETWEEN 114 AND 120
+----
+7	120
+
+query II
+SELECT max(i), min(i) FROM dl.t
+----
+902	2
+
+include test/template/branch_write_invariants.test_template

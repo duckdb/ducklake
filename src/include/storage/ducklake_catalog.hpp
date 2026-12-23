@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_encryption.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -18,6 +19,7 @@
 #include "common/ducklake_name_map.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "storage/ducklake_catalog_set.hpp"
@@ -42,6 +44,7 @@ class DuckLakeFieldData;
 struct DuckLakeFileListEntry;
 struct DuckLakeConfigOption;
 struct DuckLakeConfigOptionUndo;
+class DuckLakeTableEntry;
 struct DuckLakeSnapshotCommit;
 struct DeleteFileMap;
 struct BoundCreateTableInfo;
@@ -114,11 +117,13 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	explicit DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p)
-	    : catalog_set(std::move(*catalog_set_p)) {
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
+	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
 	}
 
 	DuckLakeCatalogSet catalog_set;
+	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
+	idx_t catalog_version;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -148,14 +153,26 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
-	void Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The entry that the query reads for the schema version, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, idx_t schema_version);
+	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
+	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
+	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
+
+private:
+	//! Forgets the entries of another query, their pins stay
+	void SetQuery(transaction_t query);
 
 private:
 	mutex lock;
 	// Maps from address of the schema cache entry to the schema cache entry.
 	unordered_map<DuckLakeSchemaCacheEntry *, shared_ptr<DuckLakeSchemaCacheEntry>> pins;
+	//! The query of query_entries
+	transaction_t entries_query = MAXIMUM_QUERY_ID;
+	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
+	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -163,6 +180,19 @@ enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
 //! The CREATE MACRO info of a macro stored in DuckLake
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name);
+
+//! Where a config option is looked up: the pending options of a table, the table, its schema, then the catalog
+struct DuckLakeOptionScope {
+	DuckLakeOptionScope(SchemaIndex schema_id = SchemaIndex(), TableIndex table_id = TableIndex(), // NOLINT
+	                    optional_ptr<const map<string, string>> table_options = nullptr)
+	    : schema_id(schema_id), table_id(table_id), table_options(table_options) {
+	}
+	DuckLakeOptionScope(const DuckLakeTableEntry &table); // NOLINT: allow implicit conversion from a table
+
+	SchemaIndex schema_id;
+	TableIndex table_id;
+	optional_ptr<const map<string, string>> table_options;
+};
 
 class DuckLakeCatalog : public Catalog {
 public:
@@ -212,30 +242,29 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
+	bool SharesMetadataCatalog();
 	bool IsInitialized() const {
 		return initialized;
 	}
-	idx_t DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
-	                           optional_ptr<const map<string, string>> table_options = nullptr) const;
-	idx_t DataInliningRowLimit(ClientContext &context, DuckLakeTableEntry &table) const;
+	//! The inlining limit writers apply, 0 on an attach at a branch
+	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
 	//! Inlining limit for a table that does not exist yet (CTAS), given its scope and columns
-	idx_t GetInliningLimit(ClientContext &context, const Identifier &table_name, SchemaIndex schema_id,
-	                       TableIndex table_id, const ColumnList &columns,
-	                       optional_ptr<const map<string, string>> table_options = nullptr);
+	idx_t GetInliningLimit(ClientContext &context, const Identifier &table_name, const DuckLakeOptionScope &scope,
+	                       const ColumnList &columns);
 	//! Whether inserts in this scope sort their data according to SORTED BY (the sort_on_insert option)
-	bool SortOnInsert(SchemaIndex schema_id, TableIndex table_id,
-	                  optional_ptr<const map<string, string>> table_options = nullptr) const;
-	bool SortOnInsert(DuckLakeTableEntry &table) const;
+	bool SortOnInsert(const DuckLakeOptionScope &scope) const;
 	//! Pending table options are not consulted
-	bool AutoCompactEnabled(SchemaIndex schema_id = SchemaIndex(), TableIndex table_id = TableIndex()) const;
-	bool AutoCompactEnabled(DuckLakeTableEntry &table) const;
+	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
-	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
-	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
-	idx_t GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const;
+	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
+	void VerifyCheckpointStep(ClientContext &context) const;
+	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
+	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
+	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
 	}
@@ -244,18 +273,15 @@ public:
 	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
 	void UndoConfigOption(const DuckLakeConfigOptionUndo &undo);
 	//! Pending table options take precedence
-	bool TryGetConfigOption(const string &option, string &result, SchemaIndex schema_id, TableIndex table_id,
-	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
+	bool TryGetConfigOption(const string &option, string &result, const DuckLakeOptionScope &scope) const;
 	//! Look up a config option in the table scope only, without falling back to schema or global
 	bool TryGetTableConfigOption(const string &option, string &result, TableIndex table_id) const;
 	//! Check if a config option has a table-level or schema-level override (excluding global scope)
-	bool TryGetScopedConfigOption(const string &option, string &result, SchemaIndex schema_id, TableIndex table_id,
-	                              optional_ptr<const map<string, string>> table_options = nullptr) const;
+	bool TryGetScopedConfigOption(const string &option, string &result, const DuckLakeOptionScope &scope) const;
 	template <class T>
-	T GetConfigOption(const string &option, SchemaIndex schema_id, TableIndex table_id, T default_value,
-	                  optional_ptr<const map<string, string>> table_options = nullptr) const {
+	T GetConfigOption(const string &option, const DuckLakeOptionScope &scope, T default_value) const {
 		string value_str;
-		if (TryGetConfigOption(option, value_str, schema_id, table_id, table_options)) {
+		if (TryGetConfigOption(option, value_str, scope)) {
 			return Value(value_str).GetValue<T>();
 		}
 		return default_value;
@@ -308,16 +334,18 @@ public:
 
 	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                        SchemaIndex schema_id);
-	//! The committed table at the snapshot, without the changes of the transaction
-	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
-	                                        TableIndex table_id);
-	//! The committed macro at the snapshot
-	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
-	                                        MacroIndex macro_id);
+	//! The committed table, view or macro at the snapshot, without the changes of the transaction
+	template <class INDEX>
+	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, INDEX id) {
+		return GetSchemaForSnapshot(transaction, snapshot).GetEntryById(id);
+	}
+	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
+	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
 	string GeneratePathFromName(const string &uuid, const string &name);
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
 		return true;
@@ -332,29 +360,20 @@ public:
 	}
 
 	bool IsCommitInfoRequired() const {
-		auto require = GetConfigOption<string>("require_commit_message", {}, {}, "false");
+		auto require = GetConfigOption<string>("require_commit_message", {}, "false");
 		return require == "true";
 	}
 
 	void EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const;
 
-	bool UseHiveFilePattern(bool default_value, SchemaIndex schema_id, TableIndex table_id,
-	                        optional_ptr<const map<string, string>> table_options = nullptr) const {
-		auto hive_file_pattern = GetConfigOption<string>("hive_file_pattern", schema_id, table_id,
-		                                                 default_value ? "true" : "false", table_options);
-		return hive_file_pattern == "true";
+	bool UseHiveFilePattern(bool default_value, const DuckLakeOptionScope &scope) const {
+		return GetConfigOption<string>("hive_file_pattern", scope, default_value ? "true" : "false") == "true";
 	}
 
-	bool WriteDeletionVectors(SchemaIndex schema_id, TableIndex table_id,
-	                          optional_ptr<const map<string, string>> table_options = nullptr) const {
+	bool WriteDeletionVectors(const DuckLakeOptionScope &scope) const {
 		// puffin files are not encrypted, so an encrypted catalog writes parquet delete files
-		if (IsEncrypted()) {
-			return false;
-		}
-		auto write_dv = GetConfigOption<string>("write_deletion_vectors", schema_id, table_id, "false", table_options);
-		return write_dv == "true";
+		return !IsEncrypted() && GetConfigOption<string>("write_deletion_vectors", scope, "false") == "true";
 	}
-	bool WriteDeletionVectors(DuckLakeTableEntry &table) const;
 
 	void SetEncryption(DuckLakeEncryption encryption);
 	//! Generate an encryption key for writing (or empty if encryption is disabled)
@@ -372,20 +391,58 @@ public:
 	}
 	//! Whether the catalog has the v1.1 metadata features
 	bool SupportsV1_1Metadata() const {
-		return ducklake_version >= DuckLakeVersion::V1_1;
+		return duckdb::SupportsV1_1Metadata(ducklake_version);
 	}
 	bool SupportsSnapshotTags() const {
 		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;
+	}
+	//! Whether the snapshot tables are keyed by branch and snapshot, the layout of 2.0
+	bool SupportsBranching() const {
+		return duckdb::SupportsBranching(ducklake_version);
+	}
+	bool SupportsFileVisibilityEvents() const {
+		return duckdb::SupportsFileVisibilityEvents(ducklake_version);
+	}
+	//! Whether the catalog rows keep their birth and end in companion tables, the layout of 2.0
+	bool SupportsRowVisibility() const {
+		return duckdb::SupportsRowVisibility(ducklake_version);
+	}
+	//! Whether the files scheduled for deletion record their size
+	bool SchedulesFileSizes() const {
+		return SupportsBranching();
 	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();
 	}
+	//! The branch the catalog is attached at, 0 for main
+	idx_t AttachedBranchId() const {
+		return attached_chain.BranchId();
+	}
+	bool OnBranch() const {
+		return attached_chain.OnBranch();
+	}
+	//! The name the BRANCH option of the attach gave, empty without the option
+	const string &AttachedBranchName() const {
+		return options.branch_name;
+	}
+	//! The branches the attached branch reads through, main alone by default
+	const DuckLakeBranchChain &AttachedChain() const {
+		return attached_chain;
+	}
+	void SetAttachedChain(DuckLakeBranchChain chain) {
+		attached_chain = std::move(chain);
+	}
+	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
+	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
+	//! Fails when the rows no longer give the attached branch its name and its chain
+	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 
 	void OnDetach(ClientContext &context) override;
 
 	optional_idx GetCatalogVersion(ClientContext &context) override;
 
+	//! A catalog version that no other transaction and no loaded schema set has
 	idx_t GetNewUncommittedCatalogVersion() {
 		return ++last_uncommitted_catalog_version;
 	}
@@ -439,7 +496,6 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
-	idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, DuckLakeTransaction &transaction);
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
 	                                                         idx_t schema_version);
 
@@ -447,6 +503,8 @@ public:
 	                                                   DuckLakeCatalogSet &schema);
 	//! Return the schema for the given snapshot - loading it if it is not yet loaded
 	DuckLakeCatalogSet &GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	//! The catalog version of the set that GetSchemaForSnapshot returns
+	idx_t GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 
 	//! Callback type for instrumenting metadata queries
 	using QueryCallback = std::function<void(const string &query, std::chrono::steady_clock::duration elapsed)>;
@@ -464,28 +522,27 @@ public:
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
-	//! The rewrite snapshots of the table in the range, unless the snapshot changes were not read up to its end
-	bool TryGetRewriteSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot, set<idx_t> &result);
-	//! The first snapshot whose changes were not read for rewrites yet
-	idx_t GetFirstUnreadRewriteSnapshot();
-	//! Cache the rewrite snapshots of every table, read from the snapshot changes up to end_snapshot
-	void CacheRewriteSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites, idx_t end_snapshot);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
 
 	//! The schema versions of the table at the snapshot of the transaction
 	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
-	//! Look up the cached begin snapshot of a (table, schema version) pair, if it has been resolved before
-	optional_idx TryGetSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version);
-	//! Cache the begin snapshot of a committed (table, schema version) pair. The row that backs it is written
-	//! once when the schema version is created and never updated, so the mapping is permanent.
-	void CacheSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version, idx_t begin_snapshot);
+	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
+	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
+	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
+	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
+	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	//! The columns found with values stay valid for the snapshot of a commit that directly follows theirs
 	void AdvanceColumnsWithValues(idx_t snapshot_id);
+	//! The snapshot of the columns found with values if it is older than `snapshot_id` and they include the column
+	optional_idx OlderColumnsWithValuesSnapshot(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
+	//! Moves the columns found with values across the commits of other catalogs, without the tables they changed
+	//! A null `changed` means the changes are unknown, and forgets all of them
+	void AdvanceColumnsWithValues(idx_t from_snapshot, idx_t to_snapshot, optional_ptr<const set<TableIndex>> changed);
 	void ForgetColumnsWithValues(const set<TableIndex> &table_ids);
 
 	//! Invalidate the cached table stats entry for a given stats cache key.
@@ -499,16 +556,45 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
+	//! The inlining limit of the options and the setting
+	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
-	//! Look up (or load) the ObjectCache entry for a given snapshot.
+	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
+	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
+	                                                        optional_ptr<const vector<TableIndex>> load_tables);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
+	//! Requires name_maps_lock
+	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
+	//! The key that a load of the stats of a whole snapshot runs under
+	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
+	//! A load in progress, which the callers that miss what it loads wait for
+	struct SharedLoad {
+		mutex lock;
+		condition_variable finished_cv;
+		bool finished = false;
+	};
+	//! Waits a bounded time for the load in progress under the key, or keeps the load of the caller under it
+	class SharedLoadGuard {
+	public:
+		SharedLoadGuard(DuckLakeCatalog &catalog, string key);
+		~SharedLoadGuard();
+		SharedLoadGuard(const SharedLoadGuard &) = delete;
+
+	private:
+		DuckLakeCatalog &catalog;
+		string key;
+		//! The load of the caller, nullptr after a wait for the load of another caller
+		shared_ptr<SharedLoad> load;
+	};
 	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table
 	struct TrackedStatsEntry {
 		idx_t next_file_id;
@@ -522,8 +608,8 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
-	//! Fails when the name or the metadata catalog of this DuckLake belongs to another DuckLake
-	void RegisterCatalog();
+	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
+	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
@@ -555,6 +641,8 @@ private:
 	unique_ptr<DuckLakeRESTClient> rest_client;
 	//! The resolved DuckLake spec version of the attached catalog
 	DuckLakeVersion ducklake_version = DuckLakeVersion::V1_0;
+	//! The chain of the branch the catalog is attached at, main by default
+	DuckLakeBranchChain attached_chain = DuckLakeBranchChain::Main();
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
 	mutex cache_entries_lock;
@@ -564,6 +652,9 @@ private:
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;
 	idx_t stats_cache_entries_prune_size = 512;
+	mutex shared_loads_lock;
+	//! The catalog and stats loads in progress by key
+	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;
 	//! Whether or not the catalog is initialized
 	bool initialized = false;
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
@@ -576,18 +667,14 @@ private:
 	//! Table IDs where the inlined deletion table is known to NOT exist, with the snapshot_id at which we checked
 	//! Valid as long as current snapshot.snapshot_id <= cached snapshot_id
 	unordered_map<idx_t, idx_t> inlined_deletion_not_exists;
-	//! The rewrite snapshots of each table, read from the snapshot changes of committed snapshots
-	mutex rewrite_snapshots_lock;
-	optional_idx rewrite_snapshots_read_until;
-	unordered_map<idx_t, set<idx_t>> rewrite_snapshots;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	//! Cache of (table_id, schema_version) -> begin_snapshot. The backing row is written once when the schema
-	//! version is created and is never updated, so entries are permanent (only committed rows are cached)
+	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
+	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
-	map<pair<idx_t, idx_t>, idx_t> schema_version_begin_snapshots;
+	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

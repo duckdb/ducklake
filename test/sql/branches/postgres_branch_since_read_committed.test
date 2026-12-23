@@ -1,0 +1,263 @@
+# name: test/sql/branches/postgres_branch_since_read_committed.test
+# description: under READ COMMITTED a transaction describes its branch up to its head, each call lists the branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_since_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_since_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+# dev continues from snapshot 2, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+UPDATE dl.t SET v = 'B' WHERE i = 2
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+# the transaction reads its head, snapshot 5
+statement ok con1
+BEGIN
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	5
+
+# the other connection commits snapshot 6 and creates a branch that continues from it
+statement ok con2
+INSERT INTO dl.t VALUES (4, 'd')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'newer', version => 6)
+
+# the head of the transaction stays, the side of main against dev ends at it
+query II con1
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	5
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	2
+
+query II con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+3	0
+4	0
+5	0
+
+query IIIT con1
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+4	1	2	B
+5	3	3	c
+
+query IIIT con1
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+4	1	2	b
+
+query IITIT con1
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+4	1	update_postimage	2	B
+4	1	update_preimage	2	b
+5	3	insert	3	c
+
+# the transaction lists the new branch, which continues from above its head and shares all of it
+query II con1
+FROM ducklake_shared_snapshot('dl', 'newer')
+----
+0	6
+
+query I con1
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'newer')
+----
+0
+
+query III con1
+SELECT (SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 't', 'newer')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'newer')),
+    (SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'newer'))
+----
+0	0	0
+
+statement ok con1
+COMMIT
+
+# the other connection replaces dev by a branch that continues from snapshot 4, the next call answers against it
+statement ok con1
+BEGIN
+
+query IITIT con1
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+4	1	update_postimage	2	B
+4	1	update_preimage	2	b
+5	3	insert	3	c
+6	4	insert	4	d
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+statement ok con2
+COMMIT
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	4
+
+query IITIT con1
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+5	3	insert	3	c
+6	4	insert	4	d
+
+statement ok con1
+COMMIT
+
+# the other connection expires a snapshot of the side between two calls
+statement ok con1
+BEGIN
+
+query II con1
+SELECT snapshot_id, snapshot_time IS NULL FROM ducklake_snapshots_since('dl', 'dev')
+----
+5	false
+6	false
+7	false
+8	false
+
+query IIIT con1
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') ORDER BY ALL
+----
+5	3	3	c
+6	4	4	d
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5])
+----
+5
+
+# the second call lists the snapshot without a time, the rows of the side are refused
+query II con1
+SELECT snapshot_id, snapshot_time IS NULL FROM ducklake_snapshots_since('dl', 'dev')
+----
+5	true
+6	false
+7	false
+8	false
+
+statement error con1
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+Cannot read the row changes since snapshot 4: snapshot 5 was expired and the rows it changed are not all kept
+
+statement ok con1
+ROLLBACK
+
+# the other connection commits and expires the head the transaction read, snapshot 9
+statement ok con1
+BEGIN
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	9
+
+statement ok con2
+INSERT INTO dl.t VALUES (5, 'e')
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [9])
+----
+9
+
+# the head is a step without a time, the rows of a side that holds it are refused
+query II con1
+SELECT snapshot_id, snapshot_time IS NULL FROM ducklake_snapshots_since('dl', 'newer')
+----
+7	false
+8	false
+9	true
+
+statement error con1
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'newer')
+----
+Cannot read the row changes since snapshot 6: snapshot 9 was expired and the rows it changed are not all kept
+
+statement ok con1
+ROLLBACK
+
+# the rows of an empty side whose head was expired fail at the lookup of that head, snapshot 11
+statement ok con1
+BEGIN
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	11
+
+statement ok con2
+INSERT INTO dl.t VALUES (6, 'f')
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [11])
+----
+11
+
+query II con1
+FROM ducklake_shared_snapshot('dl', 'main')
+----
+0	11
+
+query I con1
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main')
+----
+0
+
+statement error con1
+FROM ducklake_table_changes_since('dl', 'main', 't', 'main')
+----
+No snapshot found at version 11
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl

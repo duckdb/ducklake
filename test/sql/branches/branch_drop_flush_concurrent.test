@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_drop_flush_concurrent.test
+# description: a flush of main and the drop of a branch beside each other leave no end and no deletion row of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'keep')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE keep = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'keep')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE keep_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'keep')
+
+statement ok
+SET VARIABLE dev_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# each branch commits once after its fork
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('keep_fork') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('keep')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('keep_fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('dev_fork') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('dev')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('dev_fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (getvariable('keep_fork') + 1, NULL, NULL, NULL, NULL, getvariable('keep')),
+    (getvariable('dev_fork') + 1, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+# keep ends the third row of main and dev the second, each at its own snapshot
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('keep'),
+    getvariable('keep_fork') + 1
+FROM meta.ducklake_inlined_data_1_1 WHERE i = 3
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('dev'),
+    getvariable('dev_fork') + 1
+FROM meta.ducklake_inlined_data_1_1 WHERE i = 2
+
+# the flush reads the ends of both branches, dev is dropped before the flush commits
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con1
+COMMIT
+
+# the drop is the fifth snapshot of main, the flush was retried behind it
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{branches_dropped=[dev]}
+6	{flushed_inlined=[1]}
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+# the end of keep on the third row is a deletion row of keep on the flushed file, dated at its own snapshot
+query III
+SELECT row_id, branch_id = getvariable('keep'), begin_snapshot = getvariable('keep_fork') + 1
+FROM meta.ducklake_inlined_delete_1
+----
+2	true	true
+
+# the deletion table holds no row of the dropped branch
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = getvariable('dev')
+----
+0
+
+# the drop took the end of dev from the companion and the flush the end of keep
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query II
+SELECT branch_name, branch_id FROM ducklake_branches('dl')
+----
+main	0
+keep	1
+
+# the other order, a branch ends an inlined row of a table that has no deletion table yet
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+SET VARIABLE late = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+SET VARIABLE late_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT getvariable('late_fork') + 1, NOW(), schema_version, next_catalog_id, next_file_id, getvariable('late')
+FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('late_fork') AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (getvariable('late_fork') + 1, NULL, NULL, NULL, NULL, getvariable('late'))
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 2, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('late'),
+    getvariable('late_fork') + 1
+FROM meta.ducklake_inlined_data_2_2 WHERE i = 20
+
+# the drop of late is open while the flush of main commits
+statement ok con2
+BEGIN
+
+query I con2
+SELECT COUNT(*) FROM dl.u
+----
+2
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'late')
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl')
+
+# late was live for the flush, which moved its end into the deletion table it created
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = getvariable('late')
+----
+1
+
+statement ok con2
+COMMIT
+
+# the flush is the tenth snapshot of main and the drop commits behind it
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 10 ORDER BY snapshot_id
+----
+10	{flushed_inlined=[2]}
+11	{branches_dropped=[late]}
+
+# the attempt of the drop that commits lists the inlined tables again, so the deletion row of late is gone too
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_2),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0
+
+query I
+SELECT i FROM dl.u ORDER BY i
+----
+10
+20
+
+query II
+SELECT branch_name, branch_id FROM ducklake_branches('dl')
+----
+main	0
+keep	1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', READ_ONLY)
+
+query I
+SELECT i FROM keep.t ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH keep

@@ -1,0 +1,151 @@
+# name: test/sql/quack/branch_write_delete_fallback_date.test
+# description: a delete file of a branch dates its own rows at its commit beside a deletion that appears in between
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# file 0 holds the rows 0 to 999 and file 1 the rows 1000 to 1999
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range + 1000 FROM range(1000)
+
+# main inlines a deletion on file 1, so the table of the inlined deletions of t exists
+statement ok
+DELETE FROM dl.t WHERE i = 1005
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+1	5	4	0
+
+# dev continues from snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query III
+SELECT branch_id, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'dev'
+----
+1	0	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the id counter row in front of the transaction of dev
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	2
+
+# the stats row of t in front of the transaction of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2000	2000
+
+statement ok con1
+BEGIN
+
+# the first delete of the transaction finds no deletion on file 0, its delete file holds no date
+statement ok con1
+DELETE FROM dev.t WHERE i = 1
+
+# a deletion of main on file 0 dated below the fork appears, written by hand on another connection
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 7, 3, 0)
+
+# the second delete folds that deletion with its date and dates the first row at the commit of the transaction
+statement ok con1
+DELETE FROM dev.t WHERE i = 2
+
+statement ok con1
+COMMIT
+
+# the commit took one file id, the one of its delete file
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	3
+
+# the commit numbered no row and left the stats row of t as main stored it
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2000	2000
+
+query III
+SELECT count(*), count(*) FILTER (WHERE i IN (1, 2, 7, 1005)), count(DISTINCT rowid) FROM dev.t
+----
+1996	0	1996
+
+# the one delete file of dev stands on file 0, holds the three rows and is dated at the commit of dev
+query IIIII
+SELECT v.branch_id, v.snapshot_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+----
+1	5	0	3	5
+
+# the rows of dev are dated at its commit, the row by hand and the row of main each at its own snapshot
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 3, 5)
+GROUP BY ALL ORDER BY ALL
+----
+3	[7]
+4	[1005]
+5	[1, 2]
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 5, 5)
+GROUP BY ALL ORDER BY ALL
+----
+5	[1, 2]
+
+# the commit of dev is the one snapshot of its lineage, with its changes row
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+1	5	deleted_from_table:1
+
+# main holds its snapshots alone and reads the row dev deleted
+query III
+SELECT count(*), max(snapshot_id), (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+6	5	1
+
+# no snapshot of either lineage is without its changes row
+query II
+SELECT count(*), count(*) FILTER (WHERE c.snapshot_id IS NULL)
+FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+----
+7	0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE i IN (1, 2)), count(DISTINCT rowid) FROM dl.t
+----
+1998	2	1998
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

@@ -1,0 +1,10 @@
+# Defines number_statements() on the REST server of rest_setup.test_template, what it logged for next column ids
+
+# lookups of the head, reads of every row for a catalog, reads of the rows of tables and moves of a row
+statement ok rest_db:rest_server_con
+CREATE MACRO number_statements() AS TABLE
+SELECT count(*) FILTER (WHERE contains(query, '(SELECT MAX(value) FROM')) AS head_lookups,
+    count(*) FILTER (WHERE query LIKE 'SELECT table^_id, next^_column^_id FROM %^_counter;' ESCAPE '^') AS catalogs,
+    count(*) FILTER (WHERE query LIKE '%ducklake^_column^_id^_counter WHERE table^_id IN (%);' ESCAPE '^') AS row_reads,
+    coalesce(sum(len(regexp_extract_all(query, 'ducklake_column_id_counter SET'))), 0) AS moves
+FROM duckdb_logs_parsed('DuckLakeMetadata')

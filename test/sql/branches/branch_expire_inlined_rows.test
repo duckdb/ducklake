@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_expire_inlined_rows.test
+# description: an expiry on a branch deletes the unreachable inlined rows of the branch at its commit, none of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# main ends its third row at its snapshot 3, a version its snapshot 2 still reads
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# three snapshots of dev behind its fork at 3, by hand, as a branch attach writes no inlined rows
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 3 + step, NOW(), schema_version, next_catalog_id, next_file_id, 1
+FROM meta.ducklake_snapshot, (VALUES (1), (2), (3)) steps(step)
+WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES
+    (4, NULL, NULL, NULL, NULL, 1), (5, NULL, NULL, NULL, NULL, 1), (6, NULL, NULL, NULL, NULL, 1)
+
+# dev inserts a row at its snapshot 4 and ends it at 5
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 4, 100, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 100, 1, 4, 1, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[1, 2, 100]
+
+# the deletes of the inlined rows and of their ends in the order of the statements
+statement ok
+CREATE MACRO inlined_row_deletes() AS TABLE
+SELECT n FROM (SELECT row_number() OVER (ORDER BY timestamp) AS n, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE contains(query, 'DELETE FROM') AND regexp_matches(query, 'ducklake_inlined_data_(\d+_\d+"? AS r|visibility AS e)')
+
+statement ok
+CREATE MACRO snapshot_inserts() AS TABLE
+SELECT n FROM (SELECT row_number() OVER (ORDER BY timestamp) AS n, query FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE contains(query, 'ducklake_snapshot (snapshot_id')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+BEGIN
+
+# snapshot 4 of main, the creation of dev, has the id of the snapshot of dev that goes
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+# the statement leaves the row of dev and its end to the commit
+query I
+SELECT count(*) FROM inlined_row_deletes()
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# which writes the snapshot of dev first and then deletes the row and its end
+query II
+SELECT count(*), min(n) > (SELECT min(n) FROM snapshot_inserts()) FROM inlined_row_deletes()
+----
+2	true
+
+# the expiry is snapshot 7 of dev, snapshot 4 of main stays
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	[0, 1, 2, 3, 4]
+1	[5, 6, 7]
+
+# the version no snapshot of dev reads is gone with its end, the rows of main and the end of main stay
+query II
+SELECT _ducklake_branch_id, count(*) FROM meta.ducklake_inlined_data_1_1 GROUP BY ALL ORDER BY ALL
+----
+0	3
+
+query IIIIII
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	2	0	2	0	3
+
+# main reads its snapshot 2 as before, an id no snapshot of dev has
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]

@@ -1,0 +1,166 @@
+# name: test/sql/branches/branch_rebase_since.test
+# description: the functions that compare two branches read a rebased branch by its new row and its new fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# 4 the fork
+statement ok
+INSERT INTO dl.u VALUES (200), (201)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# 5 and 6 of dev, an insert into t and a delete from u
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11)
+
+statement ok
+DELETE FROM at_dev.u WHERE i = 200
+
+# 6 of main
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# ahead of the rebase the two sides share the snapshot the branch continues from
+query II
+FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+0	4
+
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('at_dev', 'main') ORDER BY ALL
+----
+5	{tables_inserted_into=[1]}	1
+6	{tables_deleted_from=[2]}	1
+
+statement ok
+BEGIN
+
+query III
+SELECT source_snapshot, snapshot, conflict IS NULL FROM ducklake_rebase_branch('dl', 'dev') ORDER BY ALL
+----
+5	7	true
+6	8	true
+
+# the transaction that holds the rebase reads the branch where it stands until the commit
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	4
+
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'dev') ORDER BY ALL
+----
+5	{branches_created=[dev]}	0
+6	{tables_inserted_into=[1]}	0
+
+statement ok
+COMMIT
+
+# behind it main shares the head the rebase met, its side holds the rebase alone and no row change
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	6
+
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'dev') ORDER BY ALL
+----
+7	{branches_created=[dev], branches_dropped=[dev]}	0
+
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+----
+0
+
+# an attach of the branch that stayed open is told to attach again by each function
+statement error
+FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+FROM ducklake_snapshots_since('at_dev', 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+FROM ducklake_table_insertions_since('at_dev', 'main', 't', 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+FROM ducklake_table_deletions_since('at_dev', 'main', 'u', 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement error
+FROM ducklake_table_changes_since('at_dev', 'main', 't', 'main')
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# a new attach shares the new fork with main, its side holds the two commits under the new id, two snapshots up
+query II
+FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+0	6
+
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('at_dev', 'main') ORDER BY ALL
+----
+7	{tables_inserted_into=[1]}	2
+8	{tables_deleted_from=[2]}	2
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions_since('at_dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	10
+7	11
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions_since('at_dev', 'main', 'u', 'main') ORDER BY ALL
+----
+8	200
+
+query ITI
+SELECT snapshot_id, change_type, i FROM ducklake_table_changes_since('at_dev', 'main', 't', 'main') ORDER BY ALL
+----
+7	insert	10
+7	insert	11
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl

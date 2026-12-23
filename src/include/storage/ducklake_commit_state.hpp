@@ -11,10 +11,13 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_view_entry.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -69,16 +72,32 @@ struct DuckLakeCommitState {
 	map<idx_t, idx_t> committed_partition_ids;
 	map<MappingIndex, MappingIndex> committed_mapping_indexes;
 	map<TableIndex, vector<DuckLakeDeleteFile>> local_delete_files;
+	//! The ends of other branches a flush rehomes onto its new files, with the file ids this commit allocated
+	map<TableIndex, vector<DuckLakeRehomedFileDeletion>> rehomed_file_deletions;
 	//! The columns this commit widens from FLOAT to DOUBLE
 	map<TableIndex, set<FieldIndex>> float_widened_columns;
 	//! The widened columns with values that read as DOUBLE without FLOAT rounding
 	map<TableIndex, set<FieldIndex>> float_bounds_to_clear;
 	//! The columns this commit retypes to a finer timestamp unit
 	map<TableIndex, set<FieldIndex>> refined_timestamp_columns;
+	//! The columns of a created table whose files hold a type the replaced version row no longer records
+	map<TableIndex, set<FieldIndex>> retyped_created_columns;
+	//! Whether a created table's columns are written once, as a 2.0 row has one version per birth
+	bool supports_row_visibility = false;
 	//! The oid of each entry that gets its id in this commit
 	ducklake_entry_oids_t new_entry_oids;
 	//! The existing tables that get a new inlined data table in this commit
 	set<TableIndex> replaced_inlined_tables;
+	//! Set on a catalog that has the id counter row
+	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
+	bool read_id_counter = false;
+	DuckLakeIdCounter id_counter_read;
+	bool took_file_id = false;
+
+	//! Reads the id counter row at the first id a commit attempt takes
+	void EnsureIdCounter();
+	idx_t TakeCatalogId();
+	idx_t TakeFileId();
 
 	void AddNewEntry(const CatalogEntry &entry, idx_t id) {
 		new_entry_oids.emplace(make_pair(entry.type, id), entry.oid);
@@ -86,6 +105,8 @@ struct DuckLakeCommitState {
 
 	//! Whether this commit widens a column of the given table from FLOAT to DOUBLE
 	bool WidensFloatColumns(TableIndex table_id) const;
+	//! Drop the bounds of a retyped column of a created table, no version row shows the type its files hold
+	void ClearRetypedCreatedBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
 	//! Widen the FLOAT bounds of a widened column, or clear them when they cannot be widened
 	void PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
 	                        bool can_widen = true) const;
