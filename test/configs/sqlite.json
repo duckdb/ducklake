@@ -316,6 +316,7 @@
     {
       "reason": "An expiry can fail with \"database is locked\" beside a writer, which skip_error_messages turns into a silent skip",
       "paths": [
+        "test/sql/concurrent/expire_snapshots_beside_insert.test",
         "test/sql/issues/issue_2025_expire_beside_prepared_insert.test"
       ]
     },

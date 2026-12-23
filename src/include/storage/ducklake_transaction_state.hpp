@@ -87,7 +87,7 @@ struct DuckLakeCommitContext {
 	//! Throws when a failed attempt of the transaction cannot be retried.
 	std::function<void()> verify_retry = []() {
 	};
-	//! Joins the attempts of other connections right before the batch, false while an expiry retries or waits to.
+	//! Joins the attempts of other connections before the batch, false while an expiry retries or waits to.
 	std::function<bool(idx_t attempt)> try_join_attempts = [](idx_t) {
 		return true;
 	};

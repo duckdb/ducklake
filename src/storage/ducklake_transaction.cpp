@@ -1837,10 +1837,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
 		};
-		auto snapshot_lock = metadata_manager->SnapshotLockSql();
-		if (!snapshot_lock.empty()) {
-			context.lock_snapshots = [&, snapshot_lock]() {
-				auto lock = snapshot_lock;
+		auto lock_sql = metadata_manager->SnapshotLockSql();
+		if (!lock_sql.empty()) {
+			context.lock_snapshots = [&, lock_sql]() {
+				auto lock = lock_sql;
 				metadata_manager->Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the snapshots: ");
 			};
 		}
@@ -1939,20 +1939,29 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	CommitAttemptGuard attempt_guard;
 	auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
 	context.try_join_attempts = [&](idx_t attempt) {
+		if (attempt_guard.shared.owns_lock()) {
+			return true;
+		}
 		if (attempt > 0 && ExpiresSnapshotsOnCommit()) {
 			// it runs alone, or it started over and holds nothing, as it can wait without an end
 			return true;
 		}
 		// waiting here could deadlock, the metadata transaction is already open
-		// the batch takes the snapshot id first, so with or without the lock the others wait until the attempt ends
 		attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock, std::try_to_lock);
 		return attempt_guard.shared.owns_lock();
 	};
+	// what a retry writes before its batch can wait for another transaction or for the storage
+	bool writes_before_batch = WroteMetadata() || !state->merged_branches.empty() || !state->rebased_branches.empty() ||
+	                           state->local_changes.HasDatedNewDeletes();
 	context.wait_before_retry = [&]() {
 		if (ExpiresSnapshotsOnCommit()) {
 			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
-		} else {
-			annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
+			return;
+		}
+		annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
+		if (!writes_before_batch) {
+			// the next expiry waits for the attempt, so a series of expiries does not starve the commit
+			attempt_guard.shared = std::move(no_expiry_retries);
 		}
 	};
 	context.commit_connection = [&]() {
