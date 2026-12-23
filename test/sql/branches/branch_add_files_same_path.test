@@ -75,7 +75,7 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id 
 ----
 0
 
-# the expiry scheduled the file of the dropped branch, the row of main still names its path
+# the drop scheduled the file of the branch, the row of main still names its path
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
        (SELECT count(*) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL)
@@ -101,7 +101,7 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 11	y	6
 12	z	7
 
-# main adds the file of a dropped branch behind the expiry that scheduled it
+# main adds the file of a dropped branch behind the drop that scheduled it
 statement ok
 CREATE TABLE dl.u (i INTEGER, j VARCHAR)
 

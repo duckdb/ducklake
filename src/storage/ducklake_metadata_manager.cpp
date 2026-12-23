@@ -2200,6 +2200,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
+	rebuilds_snapshots = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
@@ -9856,6 +9857,33 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	return transaction.ExecuteRawAtHead(std::move(query));
 }
 
+void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
+	if (rebuilds_snapshots) {
+		return;
+	}
+	// a commit raises the newest snapshot of its own branch alone
+	auto query = StringUtil::Format("SELECT %s, MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY 1",
+	                                transaction.GetCatalog().SupportsBranching() ? "branch_id" : "0");
+	auto last_snapshots = [](QueryResult &result) {
+		result.ThrowIfError("Failed to get the last snapshots from DuckLake: ");
+		map<idx_t, idx_t> snapshots;
+		for (auto &row : result) {
+			snapshots.emplace(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+		}
+		return snapshots;
+	};
+	auto head = QueryAtHead(query);
+	if (head->HasError() && IsRetryableCommitError(head->GetError())) {
+		// a SQLite writer locked its own second connection out, no other transaction commits beside such a lock
+		return;
+	}
+	if (last_snapshots(*head) != last_snapshots(*Query(query))) {
+		throw InvalidInputException("ducklake_cleanup_old_files cannot run in the transaction that migrated the "
+		                            "DuckLake, since another transaction committed beside it. Commit the migration "
+		                            "first");
+	}
+}
+
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
 	auto query = GetKnownFilesForCleanupQuery(type, older_than);
 	vector<string> result;
@@ -9873,6 +9901,10 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, cons
 		read_view = true;
 	} else if (type == CleanupType::OLD_FILES && transaction.ExpiredSnapshotsInMetadataTransaction()) {
 		// the head still names the files that this transaction expired, which its dry run lists
+		read_view = true;
+	} else if (type == CleanupType::OLD_FILES && transaction.MigratedCatalog()) {
+		// a second connection cannot read the tables that the migration changed
+		VerifyNoCommitBesideMigration();
 		read_view = true;
 	} else if (!transaction.CreatedCatalog()) {
 		// the head names what other transactions committed

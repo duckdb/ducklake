@@ -626,6 +626,8 @@ public:
 	                                                          CleanupType type);
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
+	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
+	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog
@@ -1511,6 +1513,8 @@ protected:
 	bool probed_metadata_schema = false;
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
+	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
+	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
