@@ -1015,16 +1015,16 @@ A branch with the name "side" does not exist
 statement ok
 ROLLBACK
 
-# an attach at a branch is no target, the refusal answers ahead of the checks of the name
+# an attach at a branch picks onto its branch, which holds every snapshot of its own lineage
 statement error
 CALL ducklake_cherry_pick('dev_at', 'dev', 6)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Cannot cherry pick snapshot 6 of branch "dev": the attached branch holds it already
 
 statement error
-CALL ducklake_cherry_pick('dev_at', NULL, NULL)
+CALL ducklake_cherry_pick('dev_at', 'main', 2)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Cannot cherry pick snapshot 2 of branch "main": the attached branch holds it already
 
 # a table the commit names that main does not hold, by hand, dropped behind the fork or by the picking transaction
 statement ok
@@ -1502,7 +1502,7 @@ DETACH dev_at
 statement ok
 DETACH lake
 
-# nor is an attach of main in read only mode
+# an attach of main in read only mode is no target
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS frozen (READ_ONLY)
 

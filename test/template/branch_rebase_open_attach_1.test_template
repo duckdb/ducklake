@@ -167,7 +167,7 @@ onlyif reads=snapshot
 statement error late_rows
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 # where it reads what is committed its delete is refused, so is each statement behind it, and its commit rolls back
 onlyif reads=committed
@@ -201,7 +201,7 @@ onlyif reads=snapshot
 statement error late_insert
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement ok late_delete
@@ -211,7 +211,7 @@ onlyif reads=snapshot
 statement error late_delete
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 # where it reads what is committed each of the two is refused and its commit rolls back
 onlyif reads=committed
@@ -249,12 +249,12 @@ ROLLBACK
 statement error inserter
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 statement error remover
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 # every read of a next transaction of the writing attach ends at its head read
 statement error
