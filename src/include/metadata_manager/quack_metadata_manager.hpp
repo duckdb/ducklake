@@ -31,6 +31,7 @@ public:
 	}
 	void ProbeServerCapabilities() override;
 	bool ProbeMetadataColumns() override;
+	bool IsRetryableCommitError(const string &message) const override;
 	bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const override;
 	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
 	                            DuckLakeSnapshot transaction_snapshot,

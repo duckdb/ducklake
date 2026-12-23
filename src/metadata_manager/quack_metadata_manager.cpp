@@ -102,6 +102,16 @@ bool QuackMetadataManager::ProbeMetadataColumns() {
 	    "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} ORDER BY table_name, column_index");
 }
 
+bool QuackMetadataManager::IsRetryableCommitError(const string &message) const {
+	// a reset or a drop of the attached branch takes the inlined tables of the batch, the next attempt finds it gone
+	if (transaction.GetCatalog().OnBranch() && StringUtil::Contains(message, "ducklake_inlined_data_") &&
+	    (StringUtil::Contains(message, "does not exist") ||
+	     StringUtil::Contains(message, "Attempting to modify table"))) {
+		return true;
+	}
+	return DuckLakeMetadataManager::IsRetryableCommitError(message);
+}
+
 void QuackMetadataManager::ProbeServerCapabilities() {
 	// Check whether the quack server has the ducklake_commit function loaded (i.e. the ducklake
 	// extension is available server-side).
