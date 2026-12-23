@@ -918,7 +918,7 @@ CALL ducklake_create_branch('dl', 'tables_{event}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tables_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'tables_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'tables_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO tables_{event}.t VALUES (10)
