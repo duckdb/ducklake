@@ -504,7 +504,7 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
 #ifdef _WIN32
-	// parking wakes its event loop over TCP here, which can delay each request, so up to 1024 connections hold a thread
+	// parking can delay requests here as its wake-up socket lacks TCP_NODELAY, so up to 1024 connections hold a thread
 	server->new_task_queue = []() {
 		return make_uniq<duckdb_httplib::ThreadPool>(CPPHTTPLIB_THREAD_POOL_COUNT, 1024).release();
 	};
