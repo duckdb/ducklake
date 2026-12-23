@@ -2677,7 +2677,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
 	for (auto &rows : merge.source.Segments()) {
-		if (GetMetadataManager().BranchHoldsInlinedRows(rows.branch_id)) {
+		if (GetMetadataManager().BranchHoldsInlinedRows(rows)) {
 			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed.name);
 		}
 	}

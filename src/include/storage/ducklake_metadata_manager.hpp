@@ -1118,10 +1118,11 @@ public:
 	                              const vector<DuckLakePath> &delete_file_paths);
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(const DuckLakeBranchChain &rows);
-	//! The statements that tell whether an inlined data table holds a row of the branch, one per group of tables
-	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables, idx_t branch_id);
-	//! Whether an inlined data table of the catalog holds a row of the branch
-	bool BranchHoldsInlinedRows(idx_t branch_id);
+	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
+	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
+	                                               const DuckLakeBranchSegment &rows);
+	//! Whether an inlined data table of the catalog holds a row of the segment
+	bool BranchHoldsInlinedRows(const DuckLakeBranchSegment &rows);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
 	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet

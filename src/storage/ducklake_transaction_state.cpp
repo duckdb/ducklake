@@ -3320,7 +3320,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
 	for (auto &rows : merge.source.Segments()) {
-		for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables, rows.branch_id)) {
+		for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(inlined_tables, rows)) {
 			auto inlined_rows = context.conflict_query_executor(query);
 			inlined_rows->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 			for (auto &row : *inlined_rows) {

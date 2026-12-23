@@ -1700,12 +1700,17 @@ string DuckLakeMetadataManager::BranchHeadQuery(const DuckLakeBranchChain &rows)
 }
 
 vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
-                                                                 idx_t branch_id) {
+                                                                 const DuckLakeBranchSegment &rows) {
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
+	auto row_filter = StringUtil::Format("%s = %llu", col_names.branch_id, rows.branch_id);
+	if (rows.last_snapshot.IsValid()) {
+		// a reset undid the rows above the last snapshot, they go with the old row of the branch
+		row_filter += StringUtil::Format(" AND %s <= %llu", col_names.begin_snapshot, rows.last_snapshot.GetIndex());
+	}
 	// the tables the branch registered follow the tables of main
 	vector<reference<const vector<Identifier>>> table_lists {inlined_tables.payloads};
-	auto registered = inlined_tables.branch_payloads.find(branch_id);
+	auto registered = inlined_tables.branch_payloads.find(rows.branch_id);
 	if (registered != inlined_tables.branch_payloads.end()) {
 		table_lists.push_back(registered->second);
 	}
@@ -1713,8 +1718,8 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeI
 	for (auto &payloads : table_lists) {
 		vector<string> probes;
 		for (auto &table : payloads.get()) {
-			probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
-			                                    col_names.branch_id, branch_id));
+			probes.push_back(
+			    StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s)", table, row_filter));
 			// a statement over every table of a large catalog passes the expression depth of SQLite
 			if (probes.size() == 200) {
 				queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
@@ -1728,8 +1733,8 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeI
 	return queries;
 }
 
-bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({branch_id}), branch_id)) {
+bool DuckLakeMetadataManager::BranchHoldsInlinedRows(const DuckLakeBranchSegment &rows) {
+	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables({rows.branch_id}), rows)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
