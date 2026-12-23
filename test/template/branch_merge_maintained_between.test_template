@@ -128,7 +128,7 @@ INSERT INTO rewritten.t SELECT range FROM range(20, 30)
 statement ok
 DELETE FROM rewritten.t WHERE i BETWEEN 20 AND 25
 
-# the branch rewrites its file as its snapshot 15 behind the call, the commit of the merge is refused and nothing lands
+# the branch rewrites its file as its snapshot 15 behind the call, the commit of the merge plans again and takes it
 statement ok con1
 BEGIN
 
@@ -143,20 +143,19 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritte
 ----
 1	1
 
-statement error con1
+statement ok con1
 COMMIT
-----
-snapshot 15 of the branch flushed inlined data or rewrote data files
 
 query IT
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
-13	[1, 2, 3, 4, 5]
+17	[1, 2, 3, 4, 5, 26, 27, 28, 29]
 
-query T
+# the merge ended the branch, its attach reads no more
+statement error
 SELECT list(i ORDER BY i) FROM rewritten.t WHERE i > 5
 ----
-[26, 27, 28, 29]
+The branch "rewritten" that DuckLake "rewritten" is attached at was dropped
 
 statement ok
 DETACH rewritten
