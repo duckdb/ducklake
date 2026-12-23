@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_undone_flush.test
-# description: a merge of a reset branch takes the file of an undone flush, refuses a kept inlined row and drops an undone one
+# description: a merge of a reset branch takes the file of an undone flush, drops undone rows and refuses kept ones
 # group: [branches]
 
 require ducklake
