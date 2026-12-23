@@ -1,0 +1,123 @@
+# name: test/sql/concurrent/postgres_expiry_retry_start_over.test
+# description: A commit that meets the retry of an expiry starts over behind it and keeps its retries
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# an expiry sends its snapshot twice, the second time it waits for an INSERT to give way
+# the INSERT then sends its own snapshot twice
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE insert_seen')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF TG_OP = ''INSERT'' THEN
+        IF nextval(''snapshots_sent'') IN (1, 3) THEN
+            RAISE EXCEPTION ''conflict'';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NOT (SELECT is_called FROM snapshots_sent) THEN
+        RETURN OLD;
+    END IF;
+    FOR tick IN 1..3000 LOOP
+        IF EXISTS (SELECT FROM pg_locks
+                   WHERE relation = ''ducklake_snapshot''::regclass AND pid <> pg_backend_pid()) THEN
+            PERFORM nextval(''insert_seen'');
+        ELSIF (SELECT is_called FROM insert_seen) THEN
+            RETURN OLD;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RAISE EXCEPTION ''the INSERT did not give way'';
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_expiry BEFORE INSERT OR DELETE ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION hold_expiry()')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION wait_for_expiry() RETURNS boolean LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..3000 LOOP
+        IF (SELECT is_called FROM insert_seen) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RETURN false;
+END $f$')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the retry of the expiry runs and sees this transaction
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for_expiry()', use_transaction = false)
+----
+true
+
+# the INSERT starts over behind the expiry and still has its one retry
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{snapshots_expired=[1]}
+4	{inlined_insert=[1]}
+
+query I
+FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
+----
+4
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION hold_expiry() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for_expiry()')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent, insert_seen')

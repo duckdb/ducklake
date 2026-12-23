@@ -94,8 +94,9 @@ struct DuckLakeCommitContext {
 	//! Waits until the next attempt can run beside the others, before its metadata transaction begins.
 	std::function<void()> wait_for_attempts = []() {
 	};
-	//! Runs in the metadata transaction of a retried attempt before the attempt reads anything.
-	std::function<void()> begin_retry = []() {
+	//! Locks out the commits of other processes before a retried attempt reads anything, false if it has no such lock.
+	std::function<bool()> try_lock_snapshots = []() {
+		return false;
 	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {

@@ -1837,13 +1837,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
 		};
-		context.begin_retry = [&]() {
-			// another process would commit while this attempt reads what to expire
-			if (!metadata_manager->TryLockSnapshotTable()) {
-				// an attempt without the lock can still succeed
-				connection->Rollback();
-				connection->BeginTransaction();
-			}
+		context.try_lock_snapshots = [&]() {
+			return metadata_manager->TryLockSnapshotTable();
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {

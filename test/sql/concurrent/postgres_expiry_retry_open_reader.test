@@ -1,0 +1,133 @@
+# name: test/sql/concurrent/postgres_expiry_retry_open_reader.test
+# description: The retry of an expiry locks no commit out while it waits for a transaction that read a dropped table
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CREATE TABLE dl.dropped AS SELECT 1 AS i
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+# a commit that the expiry locks out fails instead of waiting without an end
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=10s''' AS dev (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION wait_for_drop() RETURNS boolean LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..3000 LOOP
+        IF EXISTS (SELECT FROM pg_locks WHERE NOT granted AND mode = ''AccessExclusiveLock'') THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RETURN false;
+END $f$')
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# one retry is enough, starting over without the lock does not count
+statement ok
+SET ducklake_max_retry_count = 1
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+SELECT i FROM dl.dropped
+----
+1
+
+onlyif threadid=0
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+onlyif threadid=0
+statement ok
+SELECT write_log('dropped is read')
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'dropped is read'), i + 1, sleep_ms(1)
+	FROM gate
+	WHERE NOT done AND i < 20000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# this attach commits first, so the expiry loses its snapshot id and its retry has a table to drop
+onlyif threadid=1
+statement ok
+DROP TABLE other.dropped
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+# the INSERT commits while the expiry waits for the end of its transaction
+onlyif threadid=0
+query I
+FROM postgres_query('meta', 'SELECT wait_for_drop()', use_transaction = false)
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name LIKE 'ducklake_inlined_data_2_%'
+----
+0
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for_drop()')
