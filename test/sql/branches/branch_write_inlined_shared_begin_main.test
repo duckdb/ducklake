@@ -203,6 +203,17 @@ SELECT a, b FROM below.k ORDER BY a
 1	10
 3	30
 
+# so does a later attach, the rename of main above the fork is none of below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM below_later.k ORDER BY a
+----
+1	10
+3	30
+
 # above continues from the row under the new name, an attach of it at snapshot 13 reads k as of then
 statement ok
 CALL ducklake_create_branch('dl', 'above')

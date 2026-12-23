@@ -120,6 +120,18 @@ SELECT COUNT(*) FROM feature.t
 statement ok
 DETACH feature
 
+# pinned at its rename, whose version number the payload carries, dev binds the payload at the creation version as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+query I
+SELECT k FROM pinned.t
+----
+42
+
+statement ok
+DETACH pinned
+
 statement ok
 DETACH dev
 
