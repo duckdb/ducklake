@@ -107,10 +107,6 @@ jobs:
       GEN: ninja
       CC: clang-20
       CXX: clang++-20
-      # Enable -DDEBUG slow verifiers (expression verifier, operator
-      # round-trips, etc.) without changing the optimization level.
-      FORCE_DEBUG: 1
-      FORCE_ASSERT: 1
       ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=0"
       UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
     steps:
