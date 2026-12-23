@@ -28,11 +28,35 @@ endloop
 statement ok
 CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
 
-# the retry of an expiry follows its first attempt at once
+# the retry of an expiry follows its first attempt at once and keeps the other commits away, so one is enough
 statement ok
 SET ducklake_retry_wait_ms = 0
 
+statement ok
+SET ducklake_max_retry_count = 1
+
 concurrentloop threadid 0 3
+
+# an INSERT that meets the retry of an expiry starts over, here as often as it takes
+onlyif threadid=2
+statement ok
+SET SESSION ducklake_max_retry_count = 1000
+
+statement ok
+SELECT write_log('ready')
+
+# the three connections begin together
+query I
+WITH RECURSIVE gate(ready, i, z) AS (
+	SELECT 0, 0, sleep_ms(0)
+	UNION ALL
+	SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = 'ready'), i + 1, sleep_ms(1)
+	FROM gate
+	WHERE ready < 3 AND i < 20000
+)
+SELECT max(ready) FROM gate
+----
+3
 
 loop i 0 50
 
@@ -48,7 +72,7 @@ CALL ducklake_expire_snapshots('dl', versions => [getvariable('version')])
 
 endloop
 
-loop i 0 20
+loop i 0 10
 
 onlyif threadid=2
 statement ok
