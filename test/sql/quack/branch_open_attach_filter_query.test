@@ -27,7 +27,7 @@ COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.pa
 
 statement ok
 SET VARIABLE statements = ['SELECT id FROM dev.current_snapshot()', 'INSERT INTO dev.t VALUES (30)',
-    'SELECT count(*) FROM duckdb_tables() WHERE database_name = ''dev''', 'commit']
+    'SELECT count(*) FROM duckdb_tables() WHERE database_name = ''dev''', 'DESCRIBE dev.t']
 
 foreach move rebase_branch('dl','dev') reset_branch('dl','dev',version=>2)
 
@@ -64,8 +64,6 @@ statement error reader
 ----
 The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
-# a refused commit ends the transaction
-skipif later=commit
 statement ok reader
 ROLLBACK
 

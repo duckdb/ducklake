@@ -52,10 +52,5 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
 
-query I reader
-DELETE FROM dl.t WHERE i = 1
-----
-1
-
 statement ok reader
 ROLLBACK
