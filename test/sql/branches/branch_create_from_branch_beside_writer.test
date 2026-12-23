@@ -40,6 +40,9 @@ ORDER BY snapshot_id
 statement ok
 COPY (SELECT 20 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
 
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_dev'))
+
 statement ok con_create
 BEGIN
 
@@ -59,14 +62,14 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 
 # the new branch continues from the snapshot below the add
 query I
-SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'h'
+SELECT parent_branch_snapshot - getvariable('head') FROM ducklake_branches('dl') WHERE branch_name = 'h'
 ----
-16
+0
 
 query I
-SELECT v.snapshot_id FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
-WHERE f.mapping_id IS NOT NULL
+SELECT v.snapshot_id - getvariable('head')
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id) WHERE f.mapping_id IS NOT NULL
 ----
-17
+1
 
 include test/template/branch_write_invariants.test_template
