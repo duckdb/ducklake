@@ -27,7 +27,6 @@
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
-#include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -1010,8 +1009,8 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	}
 
 	auto projection_map = PhysicalJoin::FillProjectionMap(plan, {});
-	auto &order_op = planner.Make<PhysicalOrder>(plan.types, std::move(orders), std::move(projection_map),
-	                                             plan.estimated_cardinality);
+	auto &order_op = planner.Make<DuckLakeInsertSort>(plan.types, std::move(orders), std::move(projection_map),
+	                                                  plan.estimated_cardinality);
 	order_op.children.push_back(plan);
 	pipeline.root = order_op;
 	pipeline.sorted = true;
@@ -1030,6 +1029,9 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 		auto &inline_data =
 		    planner.Make<DuckLakeInlineData>(result.root.get(), schema.ParentCatalog(), data_inlining_row_limit);
 		result.inline_data = inline_data.Cast<DuckLakeInlineData>();
+		if (result.sorted) {
+			result.inline_data->insert_sort = result.root.get().Cast<DuckLakeInsertSort>();
+		}
 		result.root = inline_data;
 		// with sort_on_insert off only the Parquet bound overflow rows are sorted, after inlining
 		if (sort_data && !sort_on_insert) {
