@@ -56,21 +56,25 @@ jobs:
       with:
         key: ${{ github.job }}
         save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+        evict-old-files: job
 
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11.1
       with:
         vcpkgGitCommitId: a42af01b72c28a8e1d7b48107b33e4f286a55ef6
 
+    # The checks that DuckDB only has in debug mode, in optimized code. The sanitizers run on every push
     - name: Build extension
       env:
         GEN: ninja
         CMAKE_BUILD_PARALLEL_LEVEL: 2
+        EXT_RELEASE_FLAGS: -DFORCE_DEBUG=1
+        DISABLE_SANITIZER: 1
       run: |
-        make debug
+        make relassert
 
     - name: Test extension
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        build/debug/test/unittest
+        make unittest_relassert

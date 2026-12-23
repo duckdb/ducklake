@@ -1,0 +1,32 @@
+# name: benchmark/micro/read/queries_after_attach_cycles.benchmark
+# description: Run 5000 small queries on a connection that attached, read and detached a DuckLake 200 times
+# group: [read]
+
+name Queries After Attach Cycles
+group micro
+subgroup read
+
+require ducklake
+
+# Not cached, because the cycles must run on the measured connection
+load
+@create attach_cycles
+@attach attach_cycles AS lake (DATA_PATH '${BENCHMARK_DIR}/attach_cycles_files')
+CREATE TABLE lake.t AS SELECT 42 AS x;
+DETACH lake;
+@for i in range(200)
+@attach attach_cycles AS lake
+FROM lake.t;
+DETACH lake;
+@end
+
+# Each query visits every ClientContextState of its connection, so states left by the cycles slow it down
+run
+@for i in range(5000)
+SELECT 1;
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+1
