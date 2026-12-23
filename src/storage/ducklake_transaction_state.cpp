@@ -5143,7 +5143,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				context.rewrite_before_retry();
 			}
 			// read after the latest snapshot, so a commit the expiry does not see takes the id of the new snapshot
-			auto expiry = context.get_expired_snapshots(i, commit_snapshot.snapshot_id - 1);
+			auto expiry = context.get_expired_snapshots(i, commit_snapshot);
 			auto &expired_snapshots = expiry.snapshots;
 			// a commit of options alone, or of an expiry with nothing left to expire, writes no snapshot
 			wrote_snapshot = context.write_snapshot &&

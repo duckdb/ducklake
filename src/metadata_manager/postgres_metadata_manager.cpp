@@ -375,6 +375,14 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
+void PostgresMetadataManager::HoldSnapshotId(const DuckLakeSnapshot &commit_snapshot) {
+	// an insert of the same key waits for the end of this transaction, also once the row is deleted again
+	auto query = InsertSnapshotSql(true);
+	query += "DELETE FROM {METADATA_CATALOG}.ducklake_snapshot "
+	         "WHERE snapshot_id = {SNAPSHOT_ID} AND branch_id = {BRANCH_ID};";
+	Execute(commit_snapshot, query)->ThrowIfError("Failed to flush changes into DuckLake: ");
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();

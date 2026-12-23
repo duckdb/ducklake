@@ -600,7 +600,7 @@ private:
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
-	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
+	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, const DuckLakeSnapshot &commit_snapshot);
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;

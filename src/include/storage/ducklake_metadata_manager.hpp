@@ -320,6 +320,9 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
+	//! Makes the commits of other processes wait for the id of the snapshot, on a catalog whose keys can be held
+	virtual void HoldSnapshotId(const DuckLakeSnapshot &commit_snapshot) {
+	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Advice added to the error of a commit that failed for good

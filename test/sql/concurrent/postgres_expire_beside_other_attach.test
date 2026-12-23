@@ -1,0 +1,59 @@
+# name: test/sql/concurrent/postgres_expire_beside_other_attach.test
+# description: Expiries commit while another attach of the Postgres catalog keeps committing
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the commits of two attaches order each other on the server alone, like those of two processes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+concurrentloop threadid 0 2
+
+loop i 0 200
+
+onlyif threadid=0
+statement ok
+INSERT INTO other.t VALUES ({i})
+
+endloop
+
+# a retry can still lose its snapshot id before it holds it
+onlyif threadid=1
+statement ok
+SET SESSION ducklake_max_retry_count = 20
+
+onlyif threadid=1
+statement ok
+SET SESSION ducklake_retry_wait_ms = 0
+
+loop i 0 5
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+200	19900

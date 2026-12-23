@@ -40,9 +40,10 @@ struct DuckLakeCommitContext {
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
-	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
-		return DuckLakeExpiry();
-	};
+	std::function<DuckLakeExpiry(idx_t, const DuckLakeSnapshot &)> get_expired_snapshots =
+	    [](idx_t, const DuckLakeSnapshot &) {
+		    return DuckLakeExpiry();
+	    };
 	//! Deletes the metadata that only the expired snapshots referenced, after the batch that deleted them
 	std::function<void(const vector<DuckLakeSnapshotInfo> &)> cleanup_expired_snapshots =
 	    [](const vector<DuckLakeSnapshotInfo> &) {
