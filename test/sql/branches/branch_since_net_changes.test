@@ -211,7 +211,7 @@ Cannot read the row changes since snapshot
 
 include test/template/branch_write_invariants.test_template
 
-# two rows with one row id are refused, behind the invariants that count such an id
+# two rows with one row id are refused, also where a filter hides one, behind the invariants that count such an id
 statement ok
 CREATE TABLE dl.s AS SELECT 1 AS i
 
@@ -222,7 +222,7 @@ statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 1
 
 statement error
-SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'work')
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'work') WHERE i IN (2)
 ----
 Cannot tell the net change of row id 0: its insertions and deletions do not follow one another, as files of an older release can leave them
 

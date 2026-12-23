@@ -26,26 +26,32 @@ ON d.snapshot_id = i.snapshot_id AND d.rowid = i.rowid
 //! The body of the net change macro, it keeps the deletion a row id starts with and the insertion it ends with
 static string TableNetChangesMacroBody(const string &call) {
 	// list_unique tells two images apart without the collation of the session
+	// the inner query checks the events because a filter of a caller can run ahead of QUALIFY
 	return StringUtil::Format(R"(
 SELECT max(snapshot_id) OVER row_events AS snapshot_id, rowid,
        CASE WHEN first_value(change_type) OVER row_events = last_value(change_type) OVER row_events THEN change_type
             WHEN change_type = 'insert' THEN 'update_postimage' ELSE 'update_preimage' END AS change_type,
        image.*
 FROM (
-    SELECT snapshot_id, rowid, 'insert' AS change_type, struct_pack(*COLUMNS(*)) AS image
-    FROM ducklake_table_insertions%s
-    UNION ALL
-    SELECT snapshot_id, rowid, 'delete', struct_pack(*COLUMNS(*))
-    FROM ducklake_table_deletions%s
+    SELECT snapshot_id, rowid, image,
+           CASE WHEN CASE lead(change_type) OVER row_order WHEN 'insert' THEN change_type = 'insert'
+                          WHEN 'delete' THEN lead(image) OVER row_order IS DISTINCT FROM image END
+                THEN error('Cannot tell the net change of row id ' || rowid || ': its insertions and deletions do not '
+                           'follow one another, as files of an older release can leave them')
+                ELSE change_type END AS change_type
+    FROM (
+        SELECT snapshot_id, rowid, 'insert' AS change_type, struct_pack(*COLUMNS(*)) AS image
+        FROM ducklake_table_insertions%s
+        UNION ALL
+        SELECT snapshot_id, rowid, 'delete', struct_pack(*COLUMNS(*))
+        FROM ducklake_table_deletions%s
+    )
+    WINDOW row_order AS (PARTITION BY rowid ORDER BY snapshot_id ASC, change_type ASC)
 )
 WINDOW row_events AS (PARTITION BY rowid ORDER BY snapshot_id ASC, change_type ASC
                       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-QUALIFY CASE WHEN CASE lead(change_type) OVER row_events WHEN 'insert' THEN change_type = 'insert'
-                       WHEN 'delete' THEN lead(image) OVER row_events IS DISTINCT FROM image END
-             THEN error('Cannot tell the net change of row id ' || rowid || ': its insertions and deletions do not '
-                        'follow one another, as files of an older release can leave them')
-             WHEN change_type = 'insert' THEN lead(change_type) OVER row_events IS NULL
-             ELSE lag(change_type) OVER row_events IS NULL END
+QUALIFY CASE change_type WHEN 'insert' THEN lead(change_type) OVER row_events
+                         ELSE lag(change_type) OVER row_events END IS NULL
     AND (first_value(change_type) OVER row_events = last_value(change_type) OVER row_events
          OR list_unique([first_value(image) OVER row_events, last_value(image) OVER row_events]) = 2)
 )",
