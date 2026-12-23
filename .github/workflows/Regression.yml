@@ -32,10 +32,9 @@ jobs:
       fail-fast: false
       matrix:
         catalog: [duckdb, postgres, sqlite]
-        shard: [1/2, 2/2]
-        # Pull requests only run the benchmarks that can fail them
+        shard: [1/3, 2/3, 3/3]
+        # The benchmarks with SQLite do not run on pull requests
         exclude:
-          - catalog: ${{ github.event_name == 'pull_request' && 'postgres' }}
           - catalog: ${{ github.event_name == 'pull_request' && 'sqlite' }}
     env:
       VCPKG_TARGET_TRIPLET: x64-linux
@@ -113,7 +112,7 @@ jobs:
           key: regression-${{ matrix.catalog }}
           restore-keys: regression
           save: >-
-            ${{ matrix.shard == '1/2' && (github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake') }}
+            ${{ matrix.shard == '1/3' && (github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake') }}
           evict-old-files: job
 
       - name: Setup vcpkg
