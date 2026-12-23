@@ -1264,6 +1264,7 @@
         "test/sql/branches/branch_merge_equal_lists_renamed.test",
         "test/sql/branches/branch_merge_expire_record.test",
         "test/sql/branches/branch_rebase_expired_reads_by_time.test",
+        "test/sql/branches/branch_rebase_expired_pick.test",
         "test/sql/branches/branch_merge_expired_reads_by_time.test",
         "test/sql/branches/branch_merge_expired_tag_reads_by_time.test",
         "test/sql/branches/branch_merge_fast.test",
