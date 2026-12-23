@@ -215,6 +215,27 @@ struct FilterPushdownInfo {
 	}
 };
 
+//! The filter on an identity partition column in terms of its partition values
+struct PartitionKeyFilter {
+	idx_t partition_key_index;
+	//! The partition values that match
+	vector<string> partition_values;
+	//! The condition of a partition value that holds the text of a path, which only the column statistics can compare
+	string path_text;
+};
+
+//! The files that the filters on the identity partition columns leave to the file list
+struct PartitionFiles {
+	//! The common table expression that the lists of ids below read, if any
+	string cte;
+	//! The ids of the files as a list or a subquery, empty when the filters leave every file
+	string file_ids;
+	//! The same for the files among them that need column statistics to decide the filters, empty without such files
+	string unsettled_file_ids;
+	//! The columns whose filter is decided for all other files
+	set<idx_t> settled_columns;
+};
+
 //! The DuckLake metadata manger is the communication layer between the system and the metadata catalog
 class DuckLakeMetadataManager {
 public:
@@ -438,16 +459,18 @@ public:
 	static string GetFileVisibilityTableStatement(bool if_not_exists = false);
 	static string GetDeleteFileVisibilityTableStatement(bool if_not_exists = false);
 	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them
-	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
+	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx(),
+	                             const string &file_ids = string());
 	static string DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
 	//! On a branch the ranges come from the events of the chain, with the segment of the writer as begin_segment
 	static string DataFileSource(bool file_events, const DuckLakeBranchChain &chain, const string &prefix,
-	                             optional_idx table_id = optional_idx());
+	                             optional_idx table_id = optional_idx(), const string &file_ids = string());
 	static string DeleteFileSource(bool file_events, const DuckLakeBranchChain &chain, const string &prefix,
 	                               optional_idx table_id = optional_idx());
 	//! The per file ranges of a branch, begin_segment is the segment of the earliest add event
 	static string VisibilityEventRanges(const string &visibility_table, const string &file_id_column,
-	                                    const DuckLakeBranchChain &chain, const string &prefix);
+	                                    const DuckLakeBranchChain &chain, const string &prefix,
+	                                    const string &file_ids = string());
 	//! The delete files the filter selects on a branch, one per data file (and begin) with the writer nearest the leaf
 	static string ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source, const string &filter,
 	                                bool per_begin_snapshot = false);
@@ -1133,6 +1156,8 @@ public:
 	//! The statements that let the delete files of a merged branch stand in for the delete files of main
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
 	                                          idx_t fork, const string &data_path, const string &separator);
+	//! The statement that gives the end event of a delete file of a branch to the file written in its place
+	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
 	static string MergedDataFilesQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
@@ -1353,7 +1378,7 @@ protected:
 	string RewrittenFilesFilter();
 
 	virtual string GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
-	                                              const string &metadata_table_prefix);
+	                                              const string &metadata_table_prefix, const string &file_ids);
 	//! The statistic a file order sorts on, cast to the column type, empty for a type without comparable statistics
 	string OrderTermExpression(const DuckLakeFileListOrder &order);
 	//! Whether a file order of the listing renders as an ORDER BY on the statistics
@@ -1443,6 +1468,15 @@ protected:
 	string BuildBucketPartitionPruningClause(
 	    DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
 	    const string &partition_value_table = "{METADATA_CATALOG}.ducklake_file_partition_value");
+	//! Find the files of the filters on identity partition columns through ducklake_file_partition_value
+	PartitionFiles FindPartitionFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+	                                  const FilterPushdownInfo &filter_info, const string &metadata_table_prefix);
+	//! The ids of files as a list
+	static string FileIdList(const set<idx_t> &file_ids);
+	//! Select the files that match every key, false to list the files without the partition values
+	virtual bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
+	                                  DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
+	                                  PartitionFiles &files);
 	//! Emit the condition for a single-column filter, registering the stats its CTE must project
 	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result,
 	                                     bool &complete);
@@ -1452,7 +1486,8 @@ protected:
 	                                   bool splice_into_parent = false);
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
-	                                          const string &metadata_table_prefix);
+	                                          const string &metadata_table_prefix,
+	                                          const PartitionFiles &partition_files);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
 	virtual bool MaterializeStatsCTEs() const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.

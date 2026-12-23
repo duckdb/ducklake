@@ -99,6 +99,7 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_during_flush.test",
         "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_other_attach.test",
@@ -254,6 +255,7 @@
         "test/sql/alter/multi_alter_same_column_transaction.test",
         "test/sql/data_inlining/data_inlining_flush_transaction_delete.test",
         "test/sql/data_inlining/flush_renamed_in_transaction.test",
+        "test/sql/data_inlining/flush_replaced_delete_file.test",
         "test/sql/transaction/scan_estimate_flushed_rows.test",
         "test/sql/functions/ducklake_snapshots.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_alter_table.test",
@@ -391,6 +393,7 @@
         "test/sql/data_inlining/data_inlining_per_schema_alter.test",
         "test/sql/data_inlining/data_inlining_update_inline_verification.test",
         "test/sql/data_inlining/empty_inlined_tables_alter_cleanup.test",
+        "test/sql/data_inlining/flush_failure_removes_delete_files.test",
         "test/sql/data_inlining/inlined_data_table_leak.test",
         "test/sql/data_inlining/inlined_dead_rows_expire.test",
         "test/sql/data_inlining/inlined_delete_table_drop_cleanup.test",
@@ -492,6 +495,7 @@
         "test/sql/partitioning/disable_hive_partitioning.test",
         "test/sql/partitioning/epoch_timestamptz.test",
         "test/sql/partitioning/epoch_transforms.test",
+        "test/sql/partitioning/identity_partition_pruning.test",
         "test/sql/partitioning/merge_adjacent_null_partition.test",
         "test/sql/partitioning/multi_key_partition.test",
         "test/sql/partitioning/partition_nop.test",
@@ -752,6 +756,13 @@
       ]
     },
     {
+      "reason": "Inspects the log of a flush, which runs on the REST server",
+      "paths": [
+        "test/sql/data_inlining/flush_delete_files_in_parallel.test",
+        "test/sql/data_inlining/flush_delete_files_memory_limit.test"
+      ]
+    },
+    {
       "reason": "Retries a commit that rewrites delete files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
         "test/sql/delete/delete_retry_many_delete_files.test"
@@ -816,6 +827,7 @@
         "test/sql/migration/postgres_inlined_unknown_column.test",
         "test/sql/migration/postgres_v04_dev1_missing_inlined_table.test",
         "test/sql/migration/quack_concurrent_migration.test",
+        "test/sql/partitioning/postgres_identity_partition_lookup.test",
         "test/sql/quack/attach_errors_as_json.test",
         "test/sql/quack/attach_replace_expiry_waits.test",
         "test/sql/quack/attach_unreachable_server.test",
@@ -854,7 +866,9 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
+        "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_read.test",
         "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
@@ -869,6 +883,7 @@
         "test/sql/quack/branch_cherry_pick_held_read.test",
         "test/sql/quack/branch_cherry_pick_torn_listing.test",
         "test/sql/quack/branch_create_beside_expiry.test",
+        "test/sql/quack/branch_merge_open_attach.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",
         "test/sql/quack/branch_reset_drop_concurrent.test",
         "test/sql/quack/branch_reset_fence.test",
@@ -958,7 +973,8 @@
         "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/quack/staged_commit_unknown_publication.test",
-        "test/sql/quack/rest_over_quack_unknown_publication.test"
+        "test/sql/quack/rest_over_quack_unknown_publication.test",
+        "test/sql/branches/postgres_branch_merge_held_read.test"
       ]
     },
     {
@@ -1041,6 +1057,7 @@
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_adjacent.test",
         "test/sql/branches/branch_merge_maintained_branch.test",
+        "test/sql/branches/branch_merge_rewritten_branch.test",
         "test/sql/branches/branch_rebase_maintained_branch.test",
         "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_merge_adjacent_forks.test",
@@ -1236,6 +1253,7 @@
         "test/sql/branches/branch_fork_expiry.test",
         "test/sql/branches/branch_fork_protection.test",
         "test/sql/branches/branch_functions_id_counters.test",
+        "test/sql/branches/branch_identity_partition_pruning.test",
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
@@ -1263,6 +1281,8 @@
         "test/sql/branches/branch_merge_equal_lists_inlined.test",
         "test/sql/branches/branch_merge_equal_lists_renamed.test",
         "test/sql/branches/branch_merge_expire_record.test",
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_failed_read.test",
         "test/sql/branches/branch_merge_fast.test",
         "test/sql/branches/branch_merge_flushed_deletion.test",
         "test/sql/branches/branch_merge_flushed_inlined_deletion.test",
@@ -1274,6 +1294,7 @@
         "test/sql/branches/branch_merge_refusal_hint.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_merge_refusals.test",
+        "test/sql/branches/branch_merge_refused_call.test",
         "test/sql/branches/branch_merge_replay.test",
         "test/sql/branches/branch_merge_replay_data_files.test",
         "test/sql/branches/branch_merge_replay_data_files_deletes.test",
@@ -1291,6 +1312,7 @@
         "test/sql/branches/branch_merge_replay_folded_deletions.test",
         "test/sql/branches/branch_merge_replay_inlined_deletions.test",
         "test/sql/branches/branch_merge_replay_refusals.test",
+        "test/sql/branches/branch_merge_missing_changes_row.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
         "test/sql/branches/branch_merge_schema_changes.test",
         "test/sql/branches/branch_merge_statements.test",
@@ -1306,6 +1328,8 @@
         "test/sql/branches/branch_merge_table_and_file_conflict.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",
         "test/sql/branches/branch_merge_written.test",
+        "test/sql/branches/branch_merge_beside_open_main.test",
+        "test/sql/branches/branch_merge_maintained_between.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_merge_written_encrypted.test",
         "test/sql/branches/branch_merge_written_inlined_deletions.test",
