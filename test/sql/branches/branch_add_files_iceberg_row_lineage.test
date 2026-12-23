@@ -64,9 +64,9 @@ INSERT INTO dl.t VALUES (5, 9, 9)
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
-3	5	1
+3	5	0
 4	6	0
-5	7	0
+5	7	1
 
 query IIIII
 SELECT rowid, snapshot_id, * FROM dl.t ORDER BY id
