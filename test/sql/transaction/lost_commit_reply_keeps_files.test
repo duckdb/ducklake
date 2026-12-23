@@ -23,6 +23,12 @@ INSERT INTO ducklake.t VALUES (0)
 statement ok
 SET ducklake_debug_lose_commit_reply = 'after'
 
+# a setting with a default refuses NULL and keeps its value
+statement error
+SET GLOBAL ducklake_debug_lose_commit_reply = NULL
+----
+ducklake_debug_lose_commit_reply setting cannot be NULL
+
 # the commit finds its data file in the catalog, so it succeeds and keeps the file
 statement ok
 INSERT INTO ducklake.t VALUES (1), (2), (3)
