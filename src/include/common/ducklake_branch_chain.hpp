@@ -33,6 +33,8 @@ class DuckLakeBranchChain {
 public:
 	//! The chain of main alone, one segment without a cap
 	static DuckLakeBranchChain Main();
+	//! The chain of one branch alone, one segment without a cap
+	static DuckLakeBranchChain OfBranch(idx_t branch_id);
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
@@ -48,15 +50,14 @@ public:
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         const string &name,
 	                                                         const vector<DuckLakeBranchInfo> &ignored);
-	//! The first branch outside the ignored ones that continues from the branch
-	static optional_ptr<const DuckLakeBranchInfo> FindChild(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id,
-	                                                        const vector<DuckLakeBranchInfo> &ignored);
 
 	//! The attached branch
 	idx_t BranchId() const;
 	bool OnBranch() const;
 	//! The chain of the attached branch alone, one segment without a cap
 	DuckLakeBranchChain OwnSegment() const;
+	//! The chain above its root, the rows a merge into the root replays
+	DuckLakeBranchChain AboveRoot() const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

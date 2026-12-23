@@ -1,0 +1,146 @@
+# name: test/sql/branches/branch_merge_reset_twice.test
+# description: a branch that was reset twice to snapshots of its own merges the commits it reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits 3 and 4, a reset to 3, commits 4 and 5, a reset to 4, and one more commit
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+query III
+SELECT i, rowid, snapshot_id FROM dev.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+10	3	3
+12	5	4
+14	7	5
+
+statement ok
+DETACH dev
+
+# a branch on the oldest row the resets left keeps the chain from merging, the row next to dev has one child
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'side', 1, 3)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
+# each reset was a snapshot of main, the merge replays the three commits the branch reads
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	6
+4	7
+5	8
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+10	3	6
+12	5	7
+14	7	8
+
+# the record of the merge names the row of the name for the commits of all three rows
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+0	9	3	3	6
+0	9	3	4	7
+0	9	3	5	8
+
+# the rows the reset left without a name went with the merge
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# the files of the two undone commits go with the cleanup
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12, 14]
