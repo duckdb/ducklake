@@ -394,3 +394,21 @@ SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('va', 13, 28) OR
 ----
 14	1	delete	1
 27	2	delete	2
+
+# the cleanup removes the files the merges, the rebase and the flushes replaced, each named file stays
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+include test/template/branch_stored_files.test_template
+
+query III
+SELECT (SELECT count(*) FROM dl.va), (SELECT count(*) FROM dl.vr), (SELECT count(*) FROM dl.pr)
+----
+18	18	19
