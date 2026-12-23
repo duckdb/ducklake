@@ -300,4 +300,8 @@ SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FRO
 ----
 [3, 20]	[2, 3, 20]	[2, 3]
 
+# by hand dev takes back the schema version raised on kid, no table of inlined rows was registered with it
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 1 WHERE branch_id = 1
+
 include test/template/branch_write_invariants.test_template
