@@ -55,13 +55,18 @@ statement ok
 CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempts BEFORE INSERT ON ducklake_snapshot
     FOR EACH ROW EXECUTE FUNCTION fail_first_attempts()')
 
-# the first read of the retry leaves the expiry half a second to commit before the INSERT
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW expiry_rolled_back AS SELECT WHERE NOT EXISTS (
+    SELECT FROM pg_locks WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''RowExclusiveLock'')')
+
+# the first read of the retry waits until the expiry has rolled back, and leaves it half a second to commit first
 # a stable function runs once per read, also when the read finds nothing
 statement ok
 CALL postgres_execute('meta', 'CREATE FUNCTION hold_retry() RETURNS boolean LANGUAGE plpgsql STABLE AS $f$
 BEGIN
     IF (SELECT last_value FROM snapshots_sent) = 2 AND NOT (SELECT is_called FROM retry_reads) THEN
         PERFORM nextval(''retry_reads'');
+        PERFORM wait_for(''expiry_rolled_back'');
         PERFORM pg_sleep(0.5);
     END IF;
     RETURN true;
@@ -100,6 +105,9 @@ SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 2 ORDER BY s
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempts(), hold_retry(), wait_for(VARCHAR) CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW expiry_rolled_back')
 
 statement ok
 CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent, retry_reads')
