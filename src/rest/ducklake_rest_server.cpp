@@ -503,6 +503,8 @@ static string ListenAddress(const string &host) {
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
+	server->set_keep_alive_parking(true);
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
 			if (with_prefix && route.no_prefix) {
