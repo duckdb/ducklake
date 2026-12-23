@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_inlined_rows_left.test
+# description: a merge that asks for the inlined rows of a branch that left behind the listing is told so first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main, the call of its merge meets a branch without a commit
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+# dev inlines a row behind the call, its commit registers a table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+----
+1	ducklake_inlined_data_1_2_1
+
+# a view in the place of the branch table counts its reads, from the second on dev holds no name as behind a reset
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT branch_id,
+    CASE WHEN branch_id = 0 OR counter.n < 2 THEN branch_name END AS branch_name, parent_id, parent_branch_snapshot
+FROM meta.ducklake_branch_rows, (SELECT nextval('meta.listings') AS n) counter
+
+# the second attempt lists dev, meets its inlined row and lists again, the reset is told in the place of the row
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has reset it already
+
+# the view was read by the two listings of that attempt
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+# from the second read on the view holds no row of dev as behind a drop, which takes the table dev registered
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement ok
+CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
+FROM meta.ducklake_branch_rows, (SELECT nextval('meta.listings') AS n) counter WHERE branch_id = 0 OR counter.n < 2
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME TO dev_rows
+
+# a call lists dev, fails to read its table and lists again, the drop is told in the place of the failed read
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# where the second listing shows dev as the first did the failed read keeps its text
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to read the inlined rows of a branch from DuckLake: Table with name ducklake_inlined_data_1_2_1 does not exist
+
+statement ok
+ALTER TABLE meta.dev_rows RENAME TO ducklake_inlined_data_1_2_1
+
+# with its table back the call is told the inlined rows of dev, nothing of a merge landed
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it holds inlined rows
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1]	[1, 10]

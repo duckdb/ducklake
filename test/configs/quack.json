@@ -26,6 +26,12 @@
       ]
     },
     {
+      "reason": "Puts a view with a sequence of the metadata catalog in the place of the branch table, a Quack server knows that catalog under another name",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_rows_left.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
