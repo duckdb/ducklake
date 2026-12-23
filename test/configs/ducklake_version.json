@@ -455,6 +455,7 @@
         "test/sql/branches/branch_add_files_empty_file.test",
         "test/sql/branches/branch_add_files_empty_table.test",
         "test/sql/branches/branch_add_files_failed_list.test",
+        "test/sql/branches/branch_add_files_iceberg_row_lineage.test",
         "test/sql/branches/branch_add_files_internal_columns.test",
         "test/sql/branches/branch_add_files_maintenance.test",
         "test/sql/branches/branch_add_files_merge.test",

@@ -140,6 +140,7 @@
       "reason": "Compacts or flushes files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
         "test/sql/add_files/add_files_cached_path_reused_compaction.test",
+        "test/sql/add_files/add_files_iceberg_row_lineage_compaction.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
         "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",
@@ -1020,6 +1021,7 @@
         "test/sql/branches/branch_add_files_empty_file.test",
         "test/sql/branches/branch_add_files_empty_table.test",
         "test/sql/branches/branch_add_files_failed_list.test",
+        "test/sql/branches/branch_add_files_iceberg_row_lineage.test",
         "test/sql/branches/branch_add_files_internal_columns.test",
         "test/sql/branches/branch_add_files_maintenance.test",
         "test/sql/branches/branch_add_files_merge.test",
