@@ -518,6 +518,8 @@ public:
 	unique_ptr<QueryResult> Query(string &&query);
 	//! Reads at the head of the catalog rather than in the view of the transaction
 	unique_ptr<QueryResult> QueryAtHead(string query);
+	//! Reads at the head of the catalog, failing where the read would wait for a lock
+	virtual unique_ptr<QueryResult> TryQueryAtHead(string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;

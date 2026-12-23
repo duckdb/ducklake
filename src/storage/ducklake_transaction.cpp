@@ -2620,7 +2620,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 			auto executor = [&](string query) {
 				auto &manager = GetMetadataManager();
 				// a failed read ends the transaction on Postgres, which can also still list a branch that is gone
-				return refused ? manager.Query(std::move(query)) : manager.QueryAtHead(std::move(query));
+				return refused ? manager.Query(std::move(query)) : manager.TryQueryAtHead(std::move(query));
 			};
 			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
 				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase);

@@ -10391,6 +10391,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	return transaction.ExecuteRawAtHead(std::move(query));
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::TryQueryAtHead(string query) {
+	return QueryAtHead(std::move(query));
+}
+
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 	auto query = GetKnownFilesForCleanupQuery();
 	vector<string> result;

@@ -66,6 +66,90 @@ endloop
 
 endloop
 
+# a registration of main without its table fails the read of the next call, the branch stands
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_77'
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION wait_for_branch_lock(wanted TEXT, held BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks WHERE relation = ''ducklake_branch''::regclass AND mode = wanted
+                   AND granted = held AND pid <> pg_backend_pid()) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no session asked for the lock'';
+END $f$')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+2
+
+# a session that wants the branch table for itself waits for the transaction that read it
+onlyif threadid=1
+query I
+SELECT * FROM postgres_query('pg', 'SELECT wait_for_branch_lock(''AccessShareLock'', true)')
+----
+true
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SET LOCAL lock_timeout = ''60s''')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'LOCK TABLE ducklake_branch IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=0
+query I
+SELECT * FROM postgres_query('pg', 'SELECT wait_for_branch_lock(''AccessExclusiveLock'', false)')
+----
+true
+
+# the call keeps the error of its read, its look at the branches does not wait behind that session
+onlyif threadid=0
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+ducklake_inlined_data_1_77
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION wait_for_branch_lock')
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
+
 query I
 SELECT list(i) FROM dl.t
 ----

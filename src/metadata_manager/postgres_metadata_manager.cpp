@@ -503,6 +503,17 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(batch);
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
+	// the transaction that asks can hold up the lock request this read would wait behind
+	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
+	                          "'SET LOCAL lock_timeout = 1');");
+	if (!result->HasError()) {
+		result = QueryAtHead(std::move(query));
+	}
+	QueryAtHead("ROLLBACK;");
+	return result;
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
 	auto &context = *transaction.GetConnection().context;
 	// postgres_scanner registers the setting when it is loaded and reads it when it attaches the database
