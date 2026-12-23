@@ -65,6 +65,12 @@ statement ok
 CREATE MACRO counted() AS
     (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
 
+# the statements of the log without the lock timeout that Postgres sets around the drops of a branch
+statement ok
+CREATE VIEW sent AS
+SELECT regexp_replace(query, 'SET LOCAL lock_timeout\b[^;]*;\s*', '', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
 # the reads of an attempt that changes branch rows by kind, each with the branch it names, and its batch
 statement ok
 CREATE MACRO branch_statements() AS (
@@ -371,7 +377,7 @@ SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS 
        CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_2_5_3";.*VALUES \(10, 3\);', 's')
             ELSE true END,
        CASE WHEN counted() THEN len(regexp_extract_all(query, 'branch_id"? = 1\b')) ELSE 0 END
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
 [ducklake_inlined_data_1_4_3, ducklake_inlined_data_2_5_3]	true	true	0
@@ -455,7 +461,7 @@ SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS 
        CASE WHEN counted() THEN regexp_extract_all(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(9, (\d+)\)', 1) ELSE ['2'] END,
        CASE WHEN counted() THEN regexp_matches(query, '\bUPDATE\b') ELSE false END
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
 [ducklake_inlined_data_1_3_1, ducklake_inlined_data_2_4_1]	true	[2]	false
