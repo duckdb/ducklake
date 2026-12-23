@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_cherry_pick_many_rows.test
+# description: a cherry pick checks and writes a commit of more rows than a vector holds, in two files of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev are made as commits of main through an attach of their own and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO seed.t SELECT i, i FROM range(6000) r(i)
+
+statement ok
+INSERT INTO seed.t SELECT i, i FROM range(6000, 12000) r(i)
+
+statement ok
+SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 1)
+
+# snapshot 4 updates every second row, deletes every seventh and inserts rows, 5 deletes rows of the fork again
+statement ok
+BEGIN
+
+statement ok
+UPDATE seed.t SET a = a + 100000 WHERE id % 2 = 0
+
+statement ok
+DELETE FROM seed.t WHERE id % 7 = 3
+
+statement ok
+INSERT INTO seed.t SELECT i, i FROM range(20000, 23000) r(i)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM seed.t WHERE id % 11 = 5 AND id < 12000
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# main counts the rows and bytes of its own files again
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 12000, file_size_bytes = getvariable('fork_bytes')
+    WHERE table_id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_at (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CREATE TABLE dev_rows AS SELECT rowid AS row_id, id, a FROM dev_at.t
+
+query II
+SELECT count(*), count(DISTINCT row_id) FROM dev_rows
+----
+12351	12351
+
+# of two rows main changed in the two files the one with the lower row id is named
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = -1 WHERE id IN (404, 11000)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+snapshot 4 of branch "dev": it updates row 404 of table "t", which the attached branch holds with other values
+
+statement ok
+ROLLBACK
+
+# a row the commit deleted is named ahead of a row with a higher row id that it updated
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id IN (5001, 10000)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it deletes row 5001 of table "t", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+# the pick counts the rows the commit left inserted, updated and deleted
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	3000	5143	1714
+
+# the next commit deletes rows of both files and new versions the pick wrote under their row ids
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	0	935
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+12351	12351
+
+# main reads the rows of the fork as dev does, under the same row ids
+query II
+SELECT (SELECT count(*) FROM (SELECT rowid, id, a FROM lake.t WHERE id < 20000 EXCEPT SELECT * FROM dev_rows)),
+    (SELECT count(*) FROM (SELECT * FROM dev_rows WHERE id < 20000 EXCEPT SELECT rowid, id, a FROM lake.t))
+----
+0	0
+
+# the inserted rows hold the values of dev under row ids of main
+query III
+SELECT count(*), count(*) FILTER (WHERE id = a), (SELECT count(*) FROM (
+    SELECT id, a FROM lake.t WHERE id >= 20000 EXCEPT SELECT id, a FROM dev_rows)) FROM lake.t WHERE id >= 20000
+----
+3000	3000	0
+
+# the feed of main reads every change of the two commits
+query ITI
+SELECT snapshot_id, change_type, count(*) FROM lake.table_changes('t', 4, 5) GROUP BY ALL ORDER BY ALL
+----
+4	delete	1714
+4	insert	3000
+4	update_postimage	5143
+4	update_preimage	5143
+5	delete	935
+
+statement ok
+DETACH dev_at
+
+statement ok
+DETACH lake

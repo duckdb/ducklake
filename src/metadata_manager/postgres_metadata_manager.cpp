@@ -1,6 +1,7 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -360,39 +361,14 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	}
 }
 
-optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &message) const {
-	// the batch and the server error can contain any text, so the batch is found by its size
-	const string failed_batch = "Failed to execute query \"";
-	auto batch_start = message.find(failed_batch);
-	if (batch_start == string::npos) {
-		return optional_idx();
-	}
-	auto batch_end = batch_start + failed_batch.size() + executed_query_size;
-	if (batch_end + 3 > message.size() || message.compare(batch_end, 3, "\": ") != 0) {
-		return optional_idx();
-	}
-	return batch_end;
-}
-
-string PostgresMetadataManager::CommitErrorWithoutQuery(const string &message) const {
-	auto server_error_start = BatchServerErrorStart(message);
-	return server_error_start.IsValid() ? message.substr(server_error_start.GetIndex()) : message;
-}
-
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
-	auto batch_server_error_start = BatchServerErrorStart(message);
-	// for another failed query, the server error is guessed to follow the last quote and colon
-	auto server_error_start =
-	    batch_server_error_start.IsValid() ? batch_server_error_start.GetIndex() : message.rfind("\": ");
-	auto server_error = server_error_start == string::npos ? message : message.substr(server_error_start);
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
-	for (auto end = server_error.find("_pkey"); end != string::npos; end = server_error.find("_pkey", end + 1)) {
+	for (auto end = message.find("_pkey"); end != string::npos; end = message.find("_pkey", end + 1)) {
 		auto start = end;
-		while (start > 0 &&
-		       (StringUtil::CharacterIsAlphaNumeric(server_error[start - 1]) || server_error[start - 1] == '_')) {
+		while (start > 0 && (StringUtil::CharacterIsAlphaNumeric(message[start - 1]) || message[start - 1] == '_')) {
 			start--;
 		}
-		if (StringUtil::StartsWith(server_error.substr(start, end - start), "ducklake_")) {
+		if (StringUtil::StartsWith(message.substr(start, end - start), "ducklake_")) {
 			return true;
 		}
 	}
@@ -509,9 +485,6 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	// the scanner drops trailing semicolons before it repeats the query in an error
-	StringUtil::RTrim(query, "; \t\n\v\f\r");
-	executed_query_size = query.size();
 	return transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
 }
@@ -521,6 +494,15 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
+	auto &context = *transaction.GetConnection().context;
+	// postgres_scanner registers the setting when it is loaded and reads it when it attaches the database
+	ExtensionHelper::TryAutoLoadExtension(context, "postgres_scanner");
+	// Postgres joins the metadata queries with nested loops when it runs them as a whole
+	DuckLakeUtil::SetExtensionSetting(context, "pg_enable_remote_pushdown", Value::BOOLEAN(false));
+	return DuckLakeMetadataManager::AttachMetadata(attach_query);
 }
 
 void PostgresMetadataManager::ClearCache() {
@@ -585,6 +567,67 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
+	return true;
+}
+
+bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+                                                   const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
+                                                   const string &metadata_table_prefix, PartitionFiles &files) {
+	if (MetadataCatalogIsReadCommitted()) {
+		// a compaction that commits before the file list is read replaces the files found here
+		return false;
+	}
+	// Postgres cannot estimate how many files a subquery selects and joins them with nested loops, so the few files of
+	// a partition are read first and listed by id
+	static constexpr idx_t MAX_FILES = 10000;
+	auto max_files = MinValue<idx_t>(snapshot.next_file_id / 100, MAX_FILES);
+	string path_text;
+	string matching_files;
+	for (auto &key : keys) {
+		path_text += StringUtil::Format("%s(partition_key_index = %d AND %s)", path_text.empty() ? "" : " OR ",
+		                                key.partition_key_index, key.path_text);
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
+		matching_files +=
+		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
+		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
+		                       key.partition_key_index, values);
+	}
+	// many files of another partition spec end the lookup early, an index on the partition id can serve the comparisons
+	// only a table with imported files has a name mapping
+	auto remote_query = StringUtil::Format(R"(
+SELECT data_file_id, check_stats FROM (
+SELECT data_file_id, TRUE AS check_stats FROM %s.ducklake_data_file
+WHERE table_id = %d AND (partition_id < %d OR partition_id > %d OR partition_id IS NULL)
+UNION ALL
+SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
+WHERE table_id = %d AND (%s) AND EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)
+UNION ALL
+SELECT data_file_id, FALSE FROM (
+%s
+) matching_files
+) partition_files LIMIT %d)",
+	                                       metadata_table_prefix, table_id.index, partition_id, partition_id,
+	                                       metadata_table_prefix, table_id.index, path_text, metadata_table_prefix,
+	                                       table_id.index, matching_files, max_files + 1);
+	auto result = Query(PostgresQuery(remote_query));
+	result->ThrowIfError("Failed to get the files of a partition from DuckLake: ");
+	idx_t row_count = 0;
+	set<idx_t> file_ids;
+	set<idx_t> unsettled_file_ids;
+	for (auto &row : *result) {
+		auto file_id = row.GetValue<idx_t>(0);
+		file_ids.insert(file_id);
+		if (row.GetValue<bool>(1)) {
+			unsettled_file_ids.insert(file_id);
+		}
+		row_count++;
+	}
+	if (row_count > max_files) {
+		return false;
+	}
+	files.file_ids = file_ids.empty() ? "NULL" : FileIdList(file_ids);
+	files.unsettled_file_ids = FileIdList(unsettled_file_ids);
 	return true;
 }
 

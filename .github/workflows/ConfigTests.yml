@@ -14,7 +14,7 @@ defaults:
 jobs:
   ducklake-config-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: DuckDB Tests with DuckLake + DuckDB Back-End
+    name: DuckDB and DuckLake Tests with DuckLake + DuckDB Back-End
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -29,6 +29,7 @@ jobs:
       GEN: Ninja
       VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
       DUCKLAKE_CI: 1
+      DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
 
     steps:
     - name: Install required ubuntu packages
@@ -58,16 +59,35 @@ jobs:
         vcpkgGitCommitId: a42af01b72c28a8e1d7b48107b33e4f286a55ef6
 
     - name: Build extension
+      id: build
       env:
         GEN: ninja
       run: |
         make release
 
-    - name: Test extension
-      env:
-        DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
+    # The suites below share the build, and each of them runs also when an earlier one failed
+    - name: Test extension (ducklake_default_version=1.0)
       run: |
-        build/release/test/unittest --test-config test/configs/attach_ducklake.json --test-dir duckdb
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config test/configs/ducklake_version.json
+
+    - name: Test extension (no inlining)
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config test/configs/no_inline.json
+
+    - name: Test extension (deletion vectors)
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config test/configs/deletion_vectors.json
+
+    - name: Test DuckDB with DuckLake back-end
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config ../test/configs/attach_ducklake.json --test-dir duckdb --test-root test
 
   ducklake-rest-config-tests:
     name: DuckDB and DuckLake Tests with DuckLake + REST Back-End
@@ -123,7 +143,8 @@ jobs:
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        build/release/test/unittest --test-config test/configs/rest.json --test-dir duckdb
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest --workers 1 \
+          --test-config ../test/configs/rest.json --test-dir duckdb --test-root test
 
     - name: Test DuckLake over REST
       run: |

@@ -1,10 +1,12 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "common/ducklake_row_helpers.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
+#include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
@@ -71,6 +73,14 @@ string QuackMetadataManager::MetadataExistsQuery() const {
 	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
 }
 
+string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
+	if (RequiresValueComparison(type)) {
+		return DuckLakeMetadataManager::CastStatsToTarget(stats, type, cast_type);
+	}
+	// the server compares text under its own default collation, the bounds are in byte order
+	return DuckLakeUtil::WithBinaryCollation(stats);
+}
+
 unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
@@ -109,12 +119,12 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
-	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
-	// expire snapshots, and it commits on main
+	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files,
+	// expire snapshots or read the snapshots of a cherry pick, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
 	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
-	       transaction.GetCatalog().OnBranch();
+	       transaction.HasPickedCommits() || transaction.GetCatalog().OnBranch();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
@@ -134,19 +144,19 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
-void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
 	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
-		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
+		flush_transaction.RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
 	string batch;
 	try {
 		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
 		DuckLakeStagedCommit staged;
-		batch = staged.Build(flush_transaction, transaction_snapshot, retry_config);
+		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
 	} catch (std::exception &) {
 		// the server never sees this commit, so its files are only removed here
 		try {

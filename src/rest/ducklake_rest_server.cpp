@@ -597,7 +597,7 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 	if (expression != info.parsed_options.end()) {
 		auto binder = Binder::CreateBinder(context);
 		TableFunctionBinder option_binder(*binder, context, "Attach", "Attach parameter");
-		auto bound_expression = option_binder.Bind(expression->second);
+		auto bound_expression = option_binder.Bind(*expression->second);
 		auto branch = ExpressionExecutor::EvaluateScalar(context, *bound_expression, true);
 		if (branch.IsNull()) {
 			throw BinderException("ducklake_rest_serve: BRANCH cannot be NULL");
@@ -787,6 +787,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		throw BinderException("ducklake_rest_serve: files_per_page has to be larger than 0");
 	}
 
+	auto defaults = ToStringMap(defaults_val);
+	auto overrides = ToStringMap(overrides_val);
+
 	auto &registry = DuckLakeRESTServerRegistry::Get();
 	// a server that already listens on this address serves the catalog as well
 	optional_ptr<DuckLakeRESTServer> server;
@@ -833,7 +836,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
 	}
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
-		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
+		server->SetClientProperties(std::move(defaults), std::move(overrides));
 	}
 	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
 	auto listen_uri = server->ListenURI() + "/" + prefix;
@@ -925,6 +928,12 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status =
 	    SendRawRequest(context, input, "ducklake_rest_request",
 	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	if (response.size() > string_t::MAX_STRING_SIZE) { // LCOV_EXCL_START
+		// a test would need a response of more than 4 GiB
+		throw OutOfRangeException("ducklake_rest_request: the response has %d bytes, the maximum supported string size "
+		                          "is %d bytes",
+		                          response.size(), string_t::MAX_STRING_SIZE);
+	} // LCOV_EXCL_STOP
 	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
 	                 content_type, response);
 	names.emplace_back("status");

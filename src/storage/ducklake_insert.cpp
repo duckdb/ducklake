@@ -27,7 +27,6 @@
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
-#include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -910,20 +909,11 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 
 	copy.SetEstimatedCardinality(1);
 	copy.ResolveOperatorTypes();
-	auto &physical_copy = planner.CreatePlan(copy, *plan).Cast<PhysicalCopyToFile>();
-	if (copy_input.ordered_input) {
-		PreserveSortedOrder(physical_copy);
+	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
+		// the rows are sorted: the copy keeps their order across the files it rotates
+		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
-	return physical_copy;
-}
-
-void DuckLakeInsert::PreserveSortedOrder(PhysicalCopyToFile &physical_copy) {
-	if (!physical_copy.function.execution_mode) {
-		return;
-	}
-	// the rows are sorted and the batch copy operator does not rotate files by size
-	auto execution_mode = physical_copy.function.execution_mode(true, false);
-	physical_copy.parallel = execution_mode == CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	return planner.CreatePlan(copy, *plan);
 }
 
 PhysicalOperator &DuckLakeInsert::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1008,7 +998,7 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	// the sort keys are bound after the statement, so the statement cannot know that they need a rebind
 	if (binder->GetStatementProperties().always_require_rebind) {
 		pipeline.sort_requires_rebind = true;
-		context.registered_state->GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
+		context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
 	}
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression for physical plan
@@ -1019,8 +1009,8 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	}
 
 	auto projection_map = PhysicalJoin::FillProjectionMap(plan, {});
-	auto &order_op = planner.Make<PhysicalOrder>(plan.types, std::move(orders), std::move(projection_map),
-	                                             plan.estimated_cardinality);
+	auto &order_op = planner.Make<DuckLakeInsertSort>(plan.types, std::move(orders), std::move(projection_map),
+	                                                  plan.estimated_cardinality);
 	order_op.children.push_back(plan);
 	pipeline.root = order_op;
 	pipeline.sorted = true;
@@ -1039,6 +1029,9 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 		auto &inline_data =
 		    planner.Make<DuckLakeInlineData>(result.root.get(), schema.ParentCatalog(), data_inlining_row_limit);
 		result.inline_data = inline_data.Cast<DuckLakeInlineData>();
+		if (result.sorted) {
+			result.inline_data->insert_sort = result.root.get().Cast<DuckLakeInsertSort>();
+		}
 		result.root = inline_data;
 		// with sort_on_insert off only the Parquet bound overflow rows are sorted, after inlining
 		if (sort_data && !sort_on_insert) {
@@ -1136,8 +1129,8 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	auto field_data = DuckLakeFieldData::FromColumns(columns, context);
 	unique_ptr<DuckLakePartition> partition_data;
 	if (!create_info.partition_keys.empty()) {
-		partition_data =
-		    DuckLakeTableEntry::BuildPartitionData(duck_transaction, columns, *field_data, create_info.partition_keys);
+		partition_data = DuckLakeTableEntry::BuildPartitionData(context, duck_transaction, columns, *field_data,
+		                                                        create_info.partition_keys);
 	}
 	auto sort_data = DuckLakeTableEntry::BuildSortData(duck_transaction, columns, create_info.sort_keys);
 	auto table_options = DuckLakeTableEntry::ParseTableOptions(

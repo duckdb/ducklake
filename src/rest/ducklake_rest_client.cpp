@@ -68,6 +68,8 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
+	// all inlined rows of a table come in one response, whatever their size
+	connection->set_payload_max_length(NumericLimits<size_t>::Maximum());
 	connection->set_read_timeout(300, 0);
 	connection->set_write_timeout(300, 0);
 	return connection;
@@ -81,6 +83,9 @@ void DuckLakeRESTClient::ReturnConnection(unique_ptr<duckdb_httplib::Client> con
 int32_t DuckLakeRESTClient::Send(const string &method, const string &target, const string &body, bool idempotent,
                                  string &response, string &content_type, const string &accept,
                                  const string &request_content_type) {
+	if (method != "GET" && method != "POST") {
+		throw InvalidInputException("Unsupported DuckLake REST request method \"%s\": expected GET or POST", method);
+	}
 	duckdb_httplib::Headers headers;
 	if (!accept.empty()) {
 		headers.emplace("Accept", accept);

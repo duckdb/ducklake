@@ -32,7 +32,8 @@ public:
 	void ProbeServerCapabilities() override;
 	bool ProbeMetadataColumns() override;
 	bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const override;
-	void FlushChangesServerSide(DuckLakeTransaction &transaction, DuckLakeSnapshot transaction_snapshot,
+	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
+	                            DuckLakeSnapshot transaction_snapshot,
 	                            const TransactionChangeInformation &transaction_changes,
 	                            const DuckLakeRetryConfig &retry_config) override;
 	using DuckLakeMetadataManager::Query;
@@ -50,6 +51,7 @@ public:
 
 protected:
 	string MetadataExistsQuery() const override;
+	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, the commit batch runs in a new server transaction
 		return "NOW()";

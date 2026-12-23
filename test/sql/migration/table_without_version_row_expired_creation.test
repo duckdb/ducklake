@@ -1,0 +1,65 @@
+# name: test/sql/migration/table_without_version_row_expired_creation.test
+# description: a table without a version row at or below a schema version, whose creation snapshot was expired, is read as created
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+CREATE TABLE ducklake.a(i BIGINT)
+
+statement ok
+INSERT INTO ducklake.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE ducklake.b(i BIGINT)
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
+----
+ducklake_inlined_data_1_1	1
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot
+----
+3	2
+
+# the migration from 0.2 writes the version rows from the snapshots that are left, as a catalog written by
+# DuckDB 1.3.2 has after an expiry: a has no version row at or below 1, and its creation snapshot is gone
+statement ok
+DELETE FROM meta.ducklake_schema_versions
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions SELECT 3, 2, table_id FROM meta.ducklake_table
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT * FROM ducklake.a ORDER BY ALL
+----
+1
+2
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query I
+SELECT * FROM ducklake.a ORDER BY ALL
+----
+1
+2

@@ -1,0 +1,43 @@
+# name: test/sql/rest/rest_invalid_client_properties.test
+# description: Invalid client properties must leave a served catalog and its configuration intact
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), defaults := MAP {'read_ahead': '4'}, overrides := MAP {'region': 'eu'})
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), defaults := MAP {'a': NULL})
+----
+the properties cannot be NULL
+
+query III
+SELECT status, response->>'$.defaults.read_ahead', response->>'$.overrides.region'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '')
+----
+200	4	eu
+
+# A rejected override must also leave the existing authentication policy intact.
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), token := 'invalid-config-token', defaults := MAP {'read_ahead': '8'}, overrides := MAP {'region': NULL})
+----
+the properties cannot be NULL
+
+query III
+SELECT status, response->>'$.defaults.read_ahead', response->>'$.overrides.region'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '')
+----
+200	4	eu
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200
+
+include test/template/rest_teardown.test_template

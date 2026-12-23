@@ -67,6 +67,9 @@ jobs:
       - name: Setup Ccache
         uses: hendrikmuhs/ccache-action@main
         continue-on-error: true
+        with:
+          key: seaweedfs
+          save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
 
       - name: Build extension
         env:
@@ -79,7 +82,8 @@ jobs:
           DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
         run: |
           ./scripts/start-docker.sh
-          build/release/test/unittest --test-config test/configs/seaweedfs.json "test/sql/*"
+          python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+            --test-config test/configs/seaweedfs.json "test/sql/*"
 
       - name: Test Azurite
         env:
