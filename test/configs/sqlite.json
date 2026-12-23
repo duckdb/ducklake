@@ -374,6 +374,7 @@
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
         "test/sql/branches/branch_merge_reset_concurrent_drop.test",
+        "test/sql/branches/branch_merge_reset_concurrent_flush.test",
         "test/sql/branches/branch_snapshot_tags_conflict.test",
         "test/sql/branches/branch_snapshot_tags_reset_open.test",
         "test/sql/branches/branch_snapshot_tags_maintenance.test",

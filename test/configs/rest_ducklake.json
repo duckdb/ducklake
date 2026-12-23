@@ -1572,6 +1572,7 @@
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
+        "test/sql/branches/branch_merge_reset_concurrent_flush.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
         "test/sql/branches/branch_merge_reset_end_conflict.test",
         "test/sql/branches/branch_merge_reset_ended_delete_file.test",
@@ -1604,6 +1605,7 @@
         "test/sql/branches/branch_merge_reset_undone_compaction.test",
         "test/sql/branches/branch_merge_reset_undone_flush.test",
         "test/sql/branches/branch_merge_reset_undone_flush_ended.test",
+        "test/sql/branches/branch_merge_reset_undone_flush_split.test",
         "test/sql/branches/branch_merge_reset_undone_rows.test",
         "test/sql/branches/branch_merge_reset_variant.test",
         "test/sql/branches/branch_merge_reset_version_texts.test"

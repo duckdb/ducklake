@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_merge_reset_undone_flush_split.test
+# description: a merge of a reset branch judges each file of an undone flush by the dates that file holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 4 of main, t has two partitions
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.w VALUES (1), (2), (3)
+
+# dev inlines rows of the first partition at 5, ends one at 6, inlines a row of the second at 7 and flushes at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10, WRITE_DELETION_VECTORS false)
+
+statement ok
+INSERT INTO br.t VALUES (10, 0), (11, 0)
+
+statement ok
+DELETE FROM br.t WHERE i = 10
+
+statement ok
+INSERT INTO br.t VALUES (20, 1)
+
+statement ok
+CALL ducklake_flush_inlined_data('br')
+
+statement ok
+DETACH br
+
+# each file of the flush names its own newest date
+query TII
+SELECT 'data', e.snapshot_id, f.partial_max
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility e USING (data_file_id) WHERE f.table_id = 1
+UNION ALL
+SELECT 'delete', e.snapshot_id, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+ORDER BY ALL
+----
+data	5	5
+data	7	7
+delete	6	6
+
+# the reset keeps the files of the first partition, the file of the second leaves with the merge
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+5	7
+6	8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[10, 11]	[11]
+
+query II
+SELECT count(*), max(partial_max) FROM meta.ducklake_data_file WHERE table_id = 1
+----
+1	7
+
+# side writes to t at 10 and deletes from w at 11 and 12, its flush at 13 writes both dates of w to one file
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 10, WRITE_DELETION_VECTORS false)
+
+statement ok
+INSERT INTO br.t VALUES (30, 0)
+
+statement ok
+DELETE FROM br.w WHERE i = 1
+
+statement ok
+DELETE FROM br.w WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('br')
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 11)
+
+statement error
+CALL ducklake_merge_branch('dl', 'side')
+----
+Cannot merge branch "side" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# a second reset below both dates leaves that file out, the file of t lands
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 10)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'side')
+----
+10	13
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[11, 30]	[1, 2, 3]
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+    (SELECT count(*) FROM meta.ducklake_delete_file f JOIN meta.ducklake_data_file d USING (data_file_id)
+     WHERE d.table_id = 2),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+----
+0	0	0
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,92 @@
+# A merge of a reset branch is called, the branch flushes its deletions, and the merge commits the flushed files
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev inserts 10 to 12 at 3, the reset undoes its insert of 13 at 4, the new row deletes at 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO br.t VALUES (10), (11), (12)
+
+statement ok
+INSERT INTO br.t VALUES (13)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10, WRITE_DELETION_VECTORS false)
+
+statement ok
+DELETE FROM br.t WHERE i = 1
+
+statement ok
+DELETE FROM br.t WHERE i IN (2, 10)
+
+# the call plans with three deletion rows
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+5	7
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+3
+
+# the flush at 6 of dev writes them to two delete files
+statement ok con2
+CALL ducklake_flush_inlined_data('br')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 10, 11, 12]	[2, 3, 10, 11, 12]	[3, 11, 12]	[3, 11, 12]
+
+query II
+SELECT snapshot_id, i FROM dl.table_changes('t', 6, 9) ORDER BY ALL
+----
+6	1
+7	2
+7	10
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_delete_file),
+    (SELECT max(partial_max) FROM meta.ducklake_delete_file)
+----
+0	2	7
+
+include test/template/branch_write_invariants.test_template
