@@ -152,3 +152,45 @@ query II
 SELECT list(i ORDER BY i), (SELECT id FROM dev.current_snapshot()) FROM dev.t
 ----
 [1, 2, 3, 4, 5]	6
+
+# a retried commit goes on from an older snapshot when the catalog has lost the one of its transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO other.t VALUES (7)
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id > 5
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), (SELECT id FROM other.current_snapshot()) FROM other.t WHERE i = 7
+----
+1	6
+
+# a retried commit finds no snapshot once the catalog has lost all of them
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO other.t VALUES (7)
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot
+
+statement error con1
+COMMIT
+----
+No snapshot found in DuckLake
