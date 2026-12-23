@@ -87,6 +87,12 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 3	sib	1	4
 4	gk	2	4
 
+# ducklake_current_branch answers gk alone, none of the branches it continues from
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('lake')
+----
+4	gk
+
 statement ok
 SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
