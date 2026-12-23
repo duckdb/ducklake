@@ -62,6 +62,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
 		return false;
 	};
+	//! Whether the statement that failed with the error waited too long for a lock, which is safe to retry too.
+	std::function<bool(const ErrorData &)> is_lock_timeout = [](const ErrorData &) {
+		return false;
+	};
 	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
 	std::function<bool(const string &)> is_catalog_rejection = [](const string &) {
 		return false;
@@ -97,8 +101,6 @@ struct DuckLakeCommitContext {
 	};
 	//! Locks out the commits of other processes before an attempt reads anything, only set for an expiry that can.
 	std::function<void(bool short_wait)> lock_snapshots;
-	//! Whether the statement that failed with the error waited too long for a lock, set with lock_snapshots.
-	std::function<bool(const ErrorData &error)> is_lock_timeout;
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
 	};

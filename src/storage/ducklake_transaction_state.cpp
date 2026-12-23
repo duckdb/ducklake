@@ -5258,12 +5258,16 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			RollbackKeepingError(context);
-			if (locks_snapshots && !commit_sent && context.is_lock_timeout(error)) {
-				// a lock was not free in time, without the one on the snapshots the next attempt can wait for it
-				locks_snapshots = false;
-				lock_timed_out = true;
-				context.prepare_retry();
-				continue;
+			if (context.is_lock_timeout(error)) {
+				if (locks_snapshots && !commit_sent) {
+					// without the lock on the snapshots the next attempt can wait for the one that was not free in time
+					locks_snapshots = false;
+					lock_timed_out = true;
+					context.prepare_retry();
+					continue;
+				}
+				// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
+				retryable_metadata_error = true;
 			}
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
