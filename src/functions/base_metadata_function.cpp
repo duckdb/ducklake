@@ -234,7 +234,6 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
-	// the row of the attached branch is among them where this transaction resets it
 	transaction.VerifyAttachedBranchRowIn(branches);
 	auto &chain = catalog.AttachedChain();
 	optional_idx shared;
