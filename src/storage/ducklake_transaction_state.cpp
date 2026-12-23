@@ -5152,6 +5152,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				CommitMetadata(*this, context, error_after_commit, commit_sent);
 				break;
 			}
+			if (wrote_snapshot && i == 0) {
+				context.begin_first_attempt();
+			}
 			for (auto &snapshot : expired_snapshots) {
 				attempt_changes.expired_snapshots.insert(snapshot.id);
 			}

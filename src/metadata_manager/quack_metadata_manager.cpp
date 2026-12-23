@@ -165,6 +165,8 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
+	// the attempts that the server makes for this commit share the lock as well
+	auto attempt_guard = transaction.GetCatalog().GetCommitAttemptLock().GetSharedLock();
 	auto result = Query(batch);
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");

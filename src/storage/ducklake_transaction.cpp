@@ -1800,6 +1800,12 @@ void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
 
+//! What a commit attempt holds of the commit attempt lock of its catalog
+struct CommitAttemptGuard {
+	annotated_shared_lock<StorageLock> shared;
+	annotated_unique_lock<StorageLock> alone;
+};
+
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
@@ -1922,10 +1928,22 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			metadata_manager->ClearCache();
 		}
 	};
+	// an expiry reads more in an attempt than a small commit needs in all, so its retry runs without other attempts
+	CommitAttemptGuard attempt_guard;
+	context.begin_first_attempt = [&]() {
+		// waiting here could deadlock, the metadata transaction is already open
+		attempt_guard.shared =
+		    annotated_shared_lock<StorageLock>(ducklake_catalog.GetCommitAttemptLock(), std::try_to_lock);
+		if (!attempt_guard.shared) {
+			throw TransactionException("Transaction conflict: another connection commits an expiry of snapshots");
+		}
+	};
 	context.commit_connection = [&]() {
+		auto ended_attempt = std::move(attempt_guard);
 		connection->Commit();
 	};
 	context.try_rollback = [&]() {
+		auto ended_attempt = std::move(attempt_guard);
 		if (connection->context->transaction.HasActiveTransaction()) {
 			connection->Rollback();
 		}
@@ -1936,6 +1954,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
+		// taken before the metadata transaction, which must see what the attempts ahead of it committed
+		auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
+		if (ExpiresSnapshotsOnCommit()) {
+			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
+		} else {
+			attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock);
+		}
 		connection->BeginTransaction();
 		snapshot.reset();
 	};

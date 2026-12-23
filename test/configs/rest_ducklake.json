@@ -98,6 +98,7 @@
         "test/sql/functions/ducklake_prepared_functions.test",
         "test/sql/issues/issue_1090_orphan_auto_compact.test",
         "test/sql/issues/issue_1472_expire_open_transaction.test",
+        "test/sql/issues/issue_2025_expire_beside_prepared_insert.test",
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",

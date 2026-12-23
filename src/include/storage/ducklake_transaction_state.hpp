@@ -87,6 +87,9 @@ struct DuckLakeCommitContext {
 	//! Throws when a failed attempt of the transaction cannot be retried.
 	std::function<void()> verify_retry = []() {
 	};
+	//! Fails the first attempt with a conflict while the retry of an expiry runs alone.
+	std::function<void()> begin_first_attempt = []() {
+	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
 	};
