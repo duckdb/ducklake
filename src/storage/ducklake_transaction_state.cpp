@@ -5098,6 +5098,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	}
 	// an attempt that starts over is not counted as a retry
 	idx_t retries = 0;
+	idx_t start_overs = 0;
 	bool locks_snapshots = false;
 	auto begin_retry = [&]() {
 		locks_snapshots = bool(context.lock_snapshots);
@@ -5224,8 +5225,10 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
 			}
-			if (wrote_snapshot && !context.try_join_attempts(i)) {
-				// an expiry retries, the attempt starts over after it
+			// joined right before the batch, which takes the snapshot id that the others wait for in any case
+			if (wrote_snapshot && !context.try_join_attempts(i) && start_overs < retry_config.max_retry_count) {
+				// an expiry retries, the attempt starts over after it, but no more often than the commit may retry
+				start_overs++;
 				RollbackKeepingError(context);
 				begin_retry();
 				continue;
