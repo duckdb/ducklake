@@ -1330,10 +1330,14 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				}
 				file.overwrites_existing_delete = true;
 				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
-				if (existing->second.branch_id == catalog.AttachedBranchId()) {
+				bool own_delete_file = existing->second.branch_id == catalog.AttachedBranchId();
+				if (own_delete_file) {
 					file.overwritten_delete_file = existing->second;
 				}
-				if (catalog.OnBranch() && !file.max_snapshot.IsValid()) {
+				// a flush since the start of this commit dates its delete file below it, the commit finds that conflict
+				bool flushed_since =
+				    own_delete_file && existing->second.delete_file_id.index >= transaction.GetSnapshot().next_file_id;
+				if (catalog.OnBranch() && !flushed_since && !file.max_snapshot.IsValid()) {
 					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
 					                                                         : "rows that main deleted inline";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
