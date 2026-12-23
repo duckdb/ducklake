@@ -1019,6 +1019,7 @@
         "test/sql/quack/branch_inlined_default_order.test",
         "test/sql/quack/branch_inlined_expired_head.test",
         "test/sql/quack/branch_relist_counts_branch_files.test",
+        "test/sql/quack/branch_write_inlined_overtaken.test",
         "test/sql/quack/quack_branch_inlined_commit_client_loop.test",
         "test/sql/quack/quack_main_beside_branch_tables.test",
         "test/sql/quack/server_side_commit_staged_branch_names.test",

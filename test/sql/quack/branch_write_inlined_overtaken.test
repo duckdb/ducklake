@@ -1,0 +1,186 @@
+# name: test/sql/quack/branch_write_inlined_overtaken.test
+# description: on Quack a commit, a flush and a scan overtaken by a drop or a reset of their branch say so
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 1
+
+# t is table 1, u is table 2 with one data file of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(1000)
+
+# both branches continue from snapshot 3, each attach has a server session of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_late', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+INSERT INTO late.u VALUES (-1), (-1)
+
+query II
+SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY branch_id
+----
+1	ducklake_inlined_data_1_3_1
+2	ducklake_inlined_data_2_3_2
+
+# a server transaction holds the table of dev dropped, as the one of a drop or a reset does until it commits
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_3_1')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the server rejects every batch of the commit, which wrote one row inline and twenty into a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100, 120)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+# the flush is rejected as well
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+# a rejected commit removes the files it wrote
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/**')
+----
+0
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# renamed, the table is gone for a batch as behind a drop that landed, the branch stands and the read says what failed
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+statement error
+SELECT i FROM dev.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_inlined_data_1_3_1')
+
+# none of the rejected commits landed
+query II
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), (SELECT list(i) FROM dev.t)
+----
+4	[1]
+
+# the drop of dev lands while its commit waits for the next attempt, which finds the branch gone
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_3_1')
+
+statement ok
+SET ducklake_retry_wait_ms = 4000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+INSERT INTO dev.t VALUES (3)
+----
+<REGEX>:.*The branch "dev" that DuckLake "dev" is attached at was dropped.*
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif threadid=1
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+endloop
+
+# the scan plans at once, its join waits 4000 ms, then the value of the join filters its files and the scan lists again
+statement ok
+CREATE VIEW step AS SELECT count(*) FROM late.u f
+SEMI JOIN (SELECT -1 AS v WHERE sleep_ms(4000) IS NULL) s ON f.i = s.v
+
+# the reset to the fork lands while the join waits, the scan reads the table of late once more
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM step
+----
+<REGEX>:.*The branch "late" that DuckLake "late" is attached at was reset: detach and attach it again.*
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 3)
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH late
