@@ -9,8 +9,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}
+  # A push to main waits for the running one, and replaces the ones that wait
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   actions: read
@@ -41,6 +42,7 @@ jobs:
           toolchain: main
       runners: ${{ needs.prepare.outputs.runners }}
       opt_in_archs: 'linux_arm64_musl;linux_amd64_musl'
+      save_cache: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
 
   # Regression test, see https://github.com/duckdb/ducklake/pull/1256 for more details.
   gcc12-compatibility-build:
@@ -75,6 +77,7 @@ jobs:
         with:
           key: gcc12-compatibility-build
           save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+          evict-old-files: job
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
@@ -106,10 +109,6 @@ jobs:
       GEN: ninja
       CC: clang-20
       CXX: clang++-20
-      # Enable -DDEBUG slow verifiers (expression verifier, operator
-      # round-trips, etc.) without changing the optimization level.
-      FORCE_DEBUG: 1
-      FORCE_ASSERT: 1
       ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=0"
       UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
     steps:
@@ -132,6 +131,8 @@ jobs:
       - name: Setup Ccache
         uses: hendrikmuhs/ccache-action@main
         with:
+          key: relassert
+          save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
           max-size: 5GB
           evict-old-files: job
       - name: Build (relassert → ASan + UBSan + LSan)

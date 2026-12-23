@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_merge_reset_ended.test
+# description: what the new row ends of the kept commits moves with the merge, what an undone commit ended does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts two rows at 3, tags that snapshot at 4 and deletes one of the rows at 5, which the reset undoes
+statement ok
+INSERT INTO dev.t VALUES (10), (20)
+
+statement ok
+CALL ducklake_create_tag('dev', 'k')
+
+statement ok
+DELETE FROM dev.t WHERE i = 20
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 20]
+
+# the new row deletes the other row of the kept file at 5 and drops the kept tag at 6
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CALL ducklake_drop_tag('dev', 'k')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM ducklake_tags('dev'))
+----
+[1, 2, 3, 20]	0
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+5	7
+6	8
+
+# the kept file and its delete file, the kept tag and its end are rows of main
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+1	0	2
+2	1	2
+3	2	2
+20	4	5
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7))
+----
+[1, 2, 3, 10, 20]	[1, 2, 3, 20]
+
+# the tag of the kept commit and the end the named row gave it stand on main at the moved snapshots
+query IIIIIIII
+SELECT t.branch_id, t.begin_snapshot, t.snapshot_branch_id, t.snapshot_id, v.branch_id, v.row_branch_id, v.row_snapshot,
+    v.end_snapshot
+FROM meta.ducklake_snapshot_tag t JOIN meta.ducklake_snapshot_tag_visibility v USING (tag_name) WHERE t.tag_name = 'k'
+----
+0	6	0	5	0	0	6	8
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main
+
+# the name of the ended tag is free again on main
+statement ok
+CALL ducklake_create_tag('dl', 'k')

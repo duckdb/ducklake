@@ -13,7 +13,7 @@ INSERT INTO dl.t VALUES (3)
 statement ok
 INSERT INTO dl.t VALUES (4)
 
-# dev has the id 1 and continues from snapshot 4 of main, nothing commits on a branch yet, it holds 5 to 7 by hand
+# dev has the id 1 and continues from snapshot 4 of main, it holds 5 to 7 by hand
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 

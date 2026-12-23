@@ -23,6 +23,8 @@ struct DuckLakePuffinBlob {
 	optional_idx snapshot_id;
 	idx_t offset = 0;
 	idx_t length = 0;
+	//! Number of positions, only known to the writer
+	idx_t cardinality = 0;
 };
 
 struct DuckLakePuffinWriteResult {
@@ -35,7 +37,7 @@ struct DuckLakePuffinWriteResult {
 struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
-		//! Complete deletion vector as of snapshot_id (cumulative, not a delta)
+		//! Positions deleted since the blob before it, the written blob holds the complete deletion vector
 		optional_ptr<const set<idx_t>> positions;
 	};
 

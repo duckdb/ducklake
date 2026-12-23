@@ -34,26 +34,35 @@ static void AppendMagic(vector<data_t> &file_data) {
 	file_data.insert(file_data.end(), PUFFIN_MAGIC, PUFFIN_MAGIC + PUFFIN_MAGIC_SIZE);
 }
 
-// Blobs written back to back
-static vector<DuckLakePuffinBlob> AppendBlobs(vector<data_t> &file_data,
-                                              const vector<DuckLakePuffinWriter::BlobInput> &blobs) {
+static void WriteData(FileHandle &file_handle, vector<data_t> &data, idx_t &file_size) {
+	file_handle.Write(data.data(), data.size());
+	file_size += data.size();
+	data.clear();
+}
+
+// Blobs written back to back, one in memory at a time
+static vector<DuckLakePuffinBlob> WriteBlobs(FileHandle &file_handle,
+                                             const vector<DuckLakePuffinWriter::BlobInput> &blobs, idx_t &file_size) {
 	vector<DuckLakePuffinBlob> blob_infos;
+	set<idx_t> positions;
 	for (auto &blob : blobs) {
-		auto blob_data = DuckLakeDeletionVectorData::ToBlob(*blob.positions);
+		positions.insert(blob.positions->begin(), blob.positions->end());
+		auto blob_data = DuckLakeDeletionVectorData::ToBlob(positions);
 		DuckLakePuffinBlob info;
 		info.snapshot_id = blob.snapshot_id;
-		info.offset = file_data.size();
+		info.offset = file_size;
 		info.length = blob_data.size();
+		info.cardinality = positions.size();
 		blob_infos.push_back(info);
-		file_data.insert(file_data.end(), blob_data.begin(), blob_data.end());
+		WriteData(file_handle, blob_data, file_size);
 	}
 	return blob_infos;
 }
 
 // BlobMetadata: type, fields, snapshot-id, sequence-number, offset, length, properties
 // snapshot-id/sequence-number must be -1 for deletion vectors
-static JSONMutableValue CreateBlobMetadata(JSONWriter &writer, const DuckLakePuffinWriter::BlobInput &input,
-                                           const DuckLakePuffinBlob &info, const string &data_file_path) {
+static JSONMutableValue CreateBlobMetadata(JSONWriter &writer, const DuckLakePuffinBlob &info,
+                                           const string &data_file_path) {
 	auto blob_obj = writer.CreateObject();
 	blob_obj.AddString("type", DELETION_VECTOR_BLOB_TYPE);
 	blob_obj.Add("fields", writer.CreateArray());
@@ -63,21 +72,20 @@ static JSONMutableValue CreateBlobMetadata(JSONWriter &writer, const DuckLakePuf
 	blob_obj.Add("length", writer.CreateUnsignedInteger(info.length));
 	auto properties = writer.CreateObject();
 	properties.AddString("referenced-data-file", data_file_path);
-	properties.AddString("cardinality", to_string(input.positions->size()));
-	if (input.snapshot_id.IsValid()) {
-		properties.AddString(DUCKLAKE_SNAPSHOT_PROPERTY, to_string(input.snapshot_id.GetIndex()));
+	properties.AddString("cardinality", to_string(info.cardinality));
+	if (info.snapshot_id.IsValid()) {
+		properties.AddString(DUCKLAKE_SNAPSHOT_PROPERTY, to_string(info.snapshot_id.GetIndex()));
 	}
 	blob_obj.Add("properties", properties);
 	return blob_obj;
 }
 
 // FileMetadata payload: blobs (required) and properties (optional)
-static string WriteFooterPayload(const vector<DuckLakePuffinWriter::BlobInput> &blobs,
-                                 const vector<DuckLakePuffinBlob> &blob_infos, const string &data_file_path) {
+static string WriteFooterPayload(const vector<DuckLakePuffinBlob> &blobs, const string &data_file_path) {
 	JSONWriter writer;
 	auto blob_arr = writer.CreateArray();
-	for (idx_t blob_idx = 0; blob_idx < blobs.size(); blob_idx++) {
-		blob_arr.Append(CreateBlobMetadata(writer, blobs[blob_idx], blob_infos[blob_idx], data_file_path));
+	for (auto &blob : blobs) {
+		blob_arr.Append(CreateBlobMetadata(writer, blob, data_file_path));
 	}
 	auto file_properties = writer.CreateObject();
 	file_properties.AddString("created-by", "ducklake");
@@ -102,31 +110,30 @@ static void AppendFooter(vector<data_t> &file_data, const string &payload) {
 // matching how Iceberg stores deletion vectors.
 DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(FileSystem &fs, const string &path, const string &data_file_path,
                                                       const vector<BlobInput> &blobs) {
+	bool has_footer = blobs.size() != 1;
 	vector<data_t> file_data;
 	DuckLakePuffinWriteResult result;
-	if (blobs.size() == 1) {
-		// bare blob, no footer
-		file_data = DuckLakeDeletionVectorData::ToBlob(*blobs[0].positions);
-		result.delete_count = blobs[0].positions->size();
-		result.footer_size = 0;
-	} else {
+	if (has_footer) {
 		// File structure: Magic Blob1 ... BlobN Footer
 		AppendMagic(file_data);
-		auto blob_infos = AppendBlobs(file_data, blobs);
-		auto payload = WriteFooterPayload(blobs, blob_infos, data_file_path);
+	} else {
+		file_data = DuckLakeDeletionVectorData::ToBlob(*blobs[0].positions);
+		result.delete_count = blobs[0].positions->size();
+	}
+	auto file_handle = fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	WriteData(*file_handle, file_data, result.file_size_bytes);
+	if (has_footer) {
+		auto blob_infos = WriteBlobs(*file_handle, blobs, result.file_size_bytes);
+		auto payload = WriteFooterPayload(blob_infos, data_file_path);
 		AppendFooter(file_data, payload);
 		// blobs are cumulative, the latest blob holds the full deletion vector
-		for (auto &blob : blobs) {
-			result.delete_count = MaxValue<idx_t>(result.delete_count, blob.positions->size());
+		for (auto &blob : blob_infos) {
+			result.delete_count = MaxValue<idx_t>(result.delete_count, blob.cardinality);
 		}
 		result.footer_size = payload.size() + PUFFIN_FOOTER_STRUCT_SIZE;
+		WriteData(*file_handle, file_data, result.file_size_bytes);
 	}
-
-	auto file_handle = fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW);
-	file_handle->Write(file_data.data(), file_data.size());
 	file_handle->Close();
-
-	result.file_size_bytes = file_data.size();
 	return result;
 }
 
