@@ -104,4 +104,5 @@ benchmark/micro/time_travel/table_changes_over_rewrite.benchmark
 benchmark/micro/maintenance/merge_branch_many_commits.benchmark
 benchmark/micro/read/partition_pruning_many_files.benchmark
 benchmark/micro/read/rest_point_lookups.benchmark
+benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
