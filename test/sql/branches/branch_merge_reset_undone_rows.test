@@ -1,0 +1,152 @@
+# name: test/sql/branches/branch_merge_reset_undone_rows.test
+# description: a reset branch reads no row and no deletion its reset undid in a file it kept, and the merge refuses such a file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# files continues from snapshot 2 of main, deletes from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'files')
+
+statement ok
+CALL ducklake_create_branch('dl', 'deletes')
+
+# files inserts at 3 and 4 and merges the two files at 5, the merged file is dated 3 and holds a row of 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO br.t VALUES (10)
+
+statement ok
+INSERT INTO br.t VALUES (11)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('br')
+----
+1
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'files', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2, 3, 10]
+
+statement ok
+INSERT INTO br.t VALUES (12)
+
+# the row of the undone insert stays out behind the next commit of the branch
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[1, 2, 3, 10, 12]
+
+statement ok
+DETACH br
+
+# deletes deletes at 4 and 5, its delete file is dated 4 and holds a deletion of 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'deletes', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM br.t WHERE i = 1
+
+statement ok
+DELETE FROM br.t WHERE i = 2
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'deletes', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'deletes', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[2, 3]
+
+statement ok
+INSERT INTO br.t VALUES (13)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[2, 3, 13]
+
+statement ok
+DETACH br
+
+# a merge would move both files to main as they are
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'files', dry_run => true)
+----
+Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+CALL ducklake_merge_branch('dl', 'files')
+----
+Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'deletes', dry_run => true)
+----
+Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+statement error
+CALL ducklake_merge_branch('dl', 'deletes')
+----
+Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# a catalog that names no newest snapshot for the delete file tells by its id that the file was written later
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'deletes')
+----
+Cannot merge branch "deletes" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# the same holds for the merged data file
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'files')
+----
+Cannot merge branch "files" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+query IT
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+5	[1, 2, 3]

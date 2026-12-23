@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_reset_kept_conflicts.test
+# description: a kept commit that renamed a table or set a column not null meets a commit of main behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+# the snapshots 4 to 6 become the commits of a branch that forks at 3
+statement ok
+ALTER TABLE dl.a RENAME TO a2
+
+statement ok
+ALTER TABLE dl.b ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN z INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3
+
+foreach kind table column schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 3
+
+endloop
+
+foreach kind table column
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 3
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 3
+
+endloop
+
+# main numbers its next entries above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a reset to 5 keeps the new name and the constraint and undoes the new column
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# main changes the table the branch renamed at its 5 and inserts into the table the branch constrained at its 6
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.b VALUES (1)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	7	snapshot 5 of main - attempting to rename table with index "1" - but another transaction has altered it
+5	8	snapshot 6 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+its snapshot 4 meets snapshot 5 of main - attempting to rename table with index "1"
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT count(*) FROM dl.b)
+----
+3	1

@@ -327,7 +327,7 @@ onlyif reads=snapshot
 statement error
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "held_delete" that DuckLake "held_delete" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "held_delete" that DuckLake "held_delete" is attached at was reset: detach and attach it again\s*
 
 loop wait 0 60
 
