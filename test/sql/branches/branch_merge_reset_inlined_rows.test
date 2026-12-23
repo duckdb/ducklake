@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_merge_reset_inlined_rows.test
+# description: a merge of a reset branch refuses an inlined row on a kept commit or on the new row and moves a kept end
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev writes files at 3 and 4, the reset keeps 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+# by hand the kept commit holds an inlined row in the table of main, then the new row holds it
+foreach row 1 2
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 3, 100, {row})
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it holds inlined rows
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = {row}
+
+endloop
+
+# by hand the kept commit ends the second inlined row of main
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, 1, 3
+FROM meta.ducklake_inlined_data_1_1 WHERE i = 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inlined_delete:1'
+WHERE branch_id = 1 AND snapshot_id = 3
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+
+# the end is an end of main at the snapshot the kept commit became
+query IIII
+SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility
+----
+0	0	2	5
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5))
+----
+[1, 3, 10]	[1, 2, 3]	[1, 3, 10]

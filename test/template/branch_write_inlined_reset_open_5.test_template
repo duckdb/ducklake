@@ -4,9 +4,9 @@
 statement error ender
 COMMIT
 ----
-Branch "dev" was dropped or changed since it was attached
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 statement error payload_flusher
 COMMIT
 ----
-Branch "dev" was dropped or changed since it was attached
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again

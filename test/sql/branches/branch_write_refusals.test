@@ -272,28 +272,18 @@ A DuckLake attached at a branch does not support creating or dropping branches y
 
 include test/template/branch_lake_state.test_template
 
-# a reset passes the checks of its options and of the name, the commit of the branch refuses it
+# resetting a branch, the refusal answers ahead of the checks of the name and of the options
 statement error
-CALL ducklake_reset_branch('dev', 'dev', version => 7)
+CALL ducklake_reset_branch('dev', 'dev', version => 1)
 ----
-A DuckLake attached at a branch does not support this change yet
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 include test/template/branch_lake_state.test_template
 
-# beside an insert of its transaction the refused commit leaves no row and no file
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dev.t VALUES (9, 'x')
-
-statement ok
-CALL ducklake_reset_branch('dev', 'dev', version => 7)
-
 statement error
-COMMIT
+CALL ducklake_reset_branch('dev', NULL)
 ----
-A DuckLake attached at a branch does not support this change yet
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 include test/template/branch_lake_state.test_template
 
@@ -697,24 +687,6 @@ CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
 
 include test/template/branch_lake_state.test_template
 
-statement error
-CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
-----
-A DuckLake attached at a branch does not support adding data files yet
-
-# the refusal stands in front of the checks of the table
-statement error
-CALL ducklake_add_data_files('dev', NULL, '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
-----
-A DuckLake attached at a branch does not support adding data files yet
-
-statement error
-CALL ducklake_add_data_files('dev', 'no_such_table', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
-----
-A DuckLake attached at a branch does not support adding data files yet
-
-include test/template/branch_lake_state.test_template
-
 # so does a checkpoint, which has nothing to do here
 statement ok
 CHECKPOINT dev
@@ -754,7 +726,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-58	1
+57	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
@@ -1156,7 +1128,7 @@ CALL ducklake_create_branch('dev', 'child')
 ----
 Cannot write to "dev", which is attached in read-only mode
 
-# for adding data files the read only refusal stands in front of the refusal of a branch attach
+# adding data files is a write as every other
 statement error
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
 ----

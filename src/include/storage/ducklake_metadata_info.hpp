@@ -469,14 +469,17 @@ struct DuckLakeMergedDataFile {
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
+	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
+	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
 	bool rebase = false;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
-	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
+	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
-	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
+	//! The highest schema version the snapshots of the source recorded, zero when it holds none
 	idx_t schema_version = 0;
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;

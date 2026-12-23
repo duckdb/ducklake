@@ -562,9 +562,9 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
-string PostgresMetadataManager::GetLatestSnapshotQuery() const {
-	// the chain head query is standard SQL, so the server runs it
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();
+string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+	// one statement of the server reads the head of the chain from one state at any isolation level
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset.test
-# description: a branch that was reset merges when it continues from main and is refused when it continues from a reset
+# description: a branch that was reset merges, from main and from the commits a reset to a snapshot of its own kept
 # group: [branches]
 
 require ducklake
@@ -114,15 +114,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 5	(empty)	0	9
 6	dev	5	10
 
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+# the merge replays the commit the reset kept, which the retired row holds
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+10	12
 
 # commits behind the reset and a second reset, to a snapshot of the new branch, leave two retired rows under dev
 statement ok
@@ -138,10 +134,12 @@ INSERT INTO dev.t VALUES (13)
 statement ok
 DETACH dev
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+10	12
+11	13
+12	14
 
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 11)
@@ -154,10 +152,12 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 6	(empty)	5	10
 7	dev	6	11
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+# the two retired rows hold one kept commit each
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+10	13
+11	14
 
 query II
 SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)

@@ -183,7 +183,7 @@ onlyif event=own
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
-<REGEX>:.*transaction\.\nBranch "b_files_own" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "b_files_own" that DuckLake "held" is attached at was reset: detach and attach.*
 
 loop wait 0 60
 

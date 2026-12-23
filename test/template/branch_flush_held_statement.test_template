@@ -205,7 +205,7 @@ onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
-<REGEX>:.*transaction\.\nBranch "b_own" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "b_own" that DuckLake "held" is attached at was reset: detach and attach it again.*
 
 # on PostgreSQL the commit of a branch whose catalog reads at READ COMMITTED is refused before that
 onlyif threadid=0

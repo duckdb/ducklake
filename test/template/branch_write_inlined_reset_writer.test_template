@@ -100,7 +100,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "ar" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "ar" that DuckLake "ar" is attached at was reset: detach and attach it again.*
 
 statement ok
 CALL disable_logging()
@@ -202,12 +202,12 @@ INSERT INTO ad.t VALUES (21)
 statement ok
 CALL ducklake_reset_branch('dl', 'ad', version => 4)
 
-# the retry of the writer finds no row of its id, the commit answers with the text of a drop
+# the retry of the writer finds no row of its id and the name at another, the commit answers with the text of a reset
 skipif catalog=postgres
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "ad" that DuckLake "ad" is attached at was dropped.*
+<REGEX>:.*transaction\.\nThe branch "ad" that DuckLake "ad" is attached at was reset: detach and attach it again.*
 
 # on Postgres the row stands in the batch in front of the changes row and meets the table the reset took
 onlyif catalog=postgres
@@ -533,11 +533,11 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# its one attempt ends as a commit with retries left does, with the text of the chain check and no advice
+# its one attempt ends as a commit with retries left does, with the text of a reset and no advice
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "dr" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "dr" that DuckLake "dr" is attached at was reset: detach and attach it again.*
 
 statement ok
 CALL disable_logging()
@@ -595,11 +595,11 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the row of its id is gone, its one attempt ends with the text of a drop and no advice
+# the row of its id is gone and the name stands at another, its one attempt ends with the text of a reset and no advice
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dd" that DuckLake "dd" is attached at was dropped.*
+<REGEX>:.*transaction\.\nThe branch "dd" that DuckLake "dd" is attached at was reset: detach and attach it again.*
 
 statement ok
 CALL disable_logging()
