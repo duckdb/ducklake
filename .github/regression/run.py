@@ -25,6 +25,7 @@ COLOR = re.compile(r"\x1b\[[0-9;]*m")
 UNSET_DATABASE = "pg_database_not_set"
 # These retry fixtures' shared metadata attach is unsupported on SQLite.
 SQLITE_UNSUPPORTED = {
+    "benchmark/micro/maintenance/expire_snapshots_retry.benchmark",
     "benchmark/micro/write/delete_commits_retry.benchmark",
     "benchmark/micro/write/delete_commits_inlined_retry.benchmark",
     "benchmark/micro/write/delete_commits_rewrite_retry.benchmark",
