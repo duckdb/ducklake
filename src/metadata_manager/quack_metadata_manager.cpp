@@ -120,7 +120,8 @@ void QuackMetadataManager::CheckInlinedDataReadError(QueryResult &result, const 
 		auto executor = [&](string query) {
 			return Query(query);
 		};
-		if (DuckLakeTransactionState::TryListBranches(executor, branches)) {
+		if (DuckLakeTransactionState::TryListBranches(executor, branches) &&
+		    !DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
 			catalog.VerifyAttachedBranch(branches);
 		}
 	}

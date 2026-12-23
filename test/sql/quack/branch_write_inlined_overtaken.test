@@ -128,6 +128,57 @@ Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data
 statement ok
 CALL quack_query_by_name('meta_dev', 'ROLLBACK')
 
+# a reset of kept to its own snapshot leaves its row and table to an open transaction, a read there keeps its error
+statement ok
+CALL ducklake_create_branch('dl', 'kept', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_kept', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 10)
+
+loop k 1 3
+
+statement ok
+INSERT INTO kept.t VALUES ({k})
+
+endloop
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+[1, 2]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => 4)
+
+query I con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+[1, 2]
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_3 RENAME TO kept_away')
+
+statement error con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_3 does not exist!
+
+statement ok con2
+ROLLBACK
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.kept_away RENAME TO ducklake_inlined_data_1_3_3')
+
+statement ok
+DETACH kept
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kept')
+
 # from here a commit tries again every 25 ms for a minute at least
 statement ok
 SET ducklake_max_retry_count = 2400
