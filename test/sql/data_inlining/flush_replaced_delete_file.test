@@ -1,0 +1,115 @@
+# name: test/sql/data_inlining/flush_replaced_delete_file.test
+# description: A DELETE and a flush work when a delete file that they replace or drop is already gone
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# both read the delete file from the cache after it is gone, which holds no deletion vectors
+statement ok
+SET cache_local_files=true
+
+statement ok
+SET ducklake_write_deletion_vectors=false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_replaced_delete_file', DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(1000) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 10
+
+statement ok
+BEGIN
+
+# too many rows to inline
+statement ok
+DELETE FROM lake.t WHERE i >= 500
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+490	124705
+
+# the cleanup of another lake removes the delete file of this transaction
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/flush_replaced_delete_file_other.db' AS other (DATA_PATH '{TEST_DIR}/flush_replaced_delete_file_other', METADATA_CATALOG 'other_meta')
+
+statement ok con2
+INSERT INTO other_meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 0, file, false, now() FROM glob('{DATA_PATH}/flush_replaced_delete_file/**/*-delete.parquet')
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 100 AND 299
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+290	84805
+
+statement ok con2
+INSERT INTO other_meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 0, file, false, now() FROM glob('{DATA_PATH}/flush_replaced_delete_file/**/*-delete.parquet')
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM glob('{DATA_PATH}/flush_replaced_delete_file/**/*-delete.parquet')) FROM lake.t
+----
+290	84805	1
+
+# a DELETE of the last rows of a file of its transaction drops the file with its delete file
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.s AS SELECT i FROM range(1000) r(i)
+
+statement ok
+DELETE FROM lake.s WHERE i < 500
+
+query II
+SELECT count(*), sum(i) FROM lake.s
+----
+500	374750
+
+statement ok con2
+INSERT INTO other_meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 0, file, false, now() FROM glob('{DATA_PATH}/flush_replaced_delete_file/main/s/*-delete.parquet')
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+DELETE FROM lake.s
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/flush_replaced_delete_file/main/s/*')) FROM lake.s
+----
+0	0

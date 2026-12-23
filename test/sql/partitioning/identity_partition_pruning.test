@@ -1,0 +1,709 @@
+# name: test/sql/partitioning/identity_partition_pruning.test
+# description: Equality and IN filters on identity partition columns find their files through the partition values
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/identity_partition_pruning', METADATA_CATALOG 'ducklake_metadata', DATA_INLINING_ROW_LIMIT 0)
+
+# one file for each of the 4 stages of 10 shots
+statement ok
+CREATE TABLE ducklake.t (shot BIGINT, stage VARCHAR, day DATE, x INTEGER)
+
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (shot, stage, day)
+
+statement ok
+INSERT INTO ducklake.t SELECT shot, 's' || stage, DATE '2024-01-01' + stage::INTEGER, shot * 100 + stage * 10 + i FROM range(-2, 8) a(shot), range(4) b(stage), range(3) c(i)
+
+# the statistics of the partition columns are gone, so only the partition values can prune
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id <= 3
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot = 7 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 40[^0-9].*
+
+# only a catalog with many files looks up the files of a partition
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot = 7 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query IIII
+SELECT * FROM ducklake.t WHERE shot = 7 AND stage = 's1' ORDER BY x
+----
+7	s1	2024-01-02	710
+7	s1	2024-01-02	711
+7	s1	2024-01-02	712
+
+query I
+SELECT count(*) FROM ducklake.t WHERE shot = 7 AND stage = 's9'
+----
+0
+
+# a filter on one of the keys, a negative number and a date
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot = -2
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = -2
+----
+12	-2208
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE day = DATE '2024-01-02' AND shot = 0
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE day = DATE '2024-01-02' AND shot = 0
+----
+3	33
+
+# a sparse IN list
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (1, 5, 1000, NULL) AND stage IN ('s0', 's3')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (1, 5, 1000, NULL) AND stage IN ('s0', 's3')
+----
+12	3792
+
+# a longer list is a join, which pushes another filter on the key
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 100, 200, 300, 400) AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 100, 200, 300, 400) AND stage = 's1'
+----
+12	2532
+
+# another condition on the key rules out values of the list
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (1, 5, 7) AND shot > 4 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (1, 5, 7) AND shot > 4 AND stage = 's1'
+----
+6	3666
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 7) AND shot > 4 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (-1, 1, 3, 5, 7) AND shot > 4 AND stage = 's1'
+----
+6	3666
+
+# DuckDB turns a list of consecutive integers into a range
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (3, 4, 5) AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (3, 4, 5) AND stage = 's1'
+----
+9	3699
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot IN (2, 3, 4, 5) AND shot > 2 AND shot <> 4 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (2, 3, 4, 5) AND shot > 2 AND shot <> 4 AND stage = 's1'
+----
+6	2466
+
+# the statistics of other columns still prune the files of the partition
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t WHERE shot = 7 AND x >= 720
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND x >= 720
+----
+6	4356
+
+# more filters on the key, and filters that combine columns
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND shot IN (3, 7) AND stage >= 's2'
+----
+6	4356
+
+query I
+SELECT count(*) FROM ducklake.t WHERE shot = 7 AND shot = 3
+----
+0
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 OR (shot = 3 AND x < 310)
+----
+15	9495
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE stage = 's1' AND ((shot = 7 AND x > 710) OR (shot = 3 AND stage = 's1'))
+----
+5	2356
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE stage = 's1' AND shot >= 6
+----
+6	3966
+
+# the files of a top-N on the key are ordered by its statistics
+query II
+SELECT shot, x FROM ducklake.t WHERE shot IN (2, 5) AND stage = 's0' ORDER BY shot DESC, x LIMIT 2
+----
+5	500
+5	501
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t JOIN (VALUES (7), (3)) v(shot) USING (shot) WHERE stage = 's1'
+----
+6	3066
+
+# deletes and updates find their files the same way
+query I
+DELETE FROM ducklake.t WHERE shot = 7 AND stage = 's1' AND x = 711
+----
+1
+
+query I
+UPDATE ducklake.t SET x = 0 WHERE shot = 7 AND stage = 's2'
+----
+3
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage IN ('s1', 's2')
+----
+5	1422
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage IN ('s1', 's2')
+----
+6	4296
+
+# files of an older partition spec keep the check of their statistics
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (stage)
+
+statement ok
+INSERT INTO ducklake.t VALUES (7, 's1', DATE '2024-01-02', 1), (8, 's1', DATE '2024-01-02', 2), (7, 's2', DATE '2024-01-01', 3)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE stage = 's1' AND shot = 7
+----
+3	1423
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE stage = 's1' AND shot = 8
+----
+1	2
+
+statement ok
+ALTER TABLE ducklake.t RESET PARTITIONED BY
+
+statement ok
+INSERT INTO ducklake.t VALUES (7, 's1', DATE '2024-01-02', 10)
+
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (shot)
+
+statement ok
+INSERT INTO ducklake.t VALUES (7, 's1', DATE '2024-01-02', 20), (8, 's1', DATE '2024-01-02', 30)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage = 's1'
+----
+5	1453
+
+# an older version of the table has the partition spec of its time
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
+----
+3	2133
+
+# a filter that accepts NULL is not a list, also when the type has few values
+statement ok
+CREATE TABLE ducklake.n (k TINYINT)
+
+statement ok
+ALTER TABLE ducklake.n SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO ducklake.n VALUES (1), (2), (3), (NULL)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT k FROM ducklake.n WHERE k IS DISTINCT FROM 1 ORDER BY k
+----
+2
+3
+NULL
+
+query I
+SELECT k FROM ducklake.n WHERE k = 2 OR k IS NULL ORDER BY k
+----
+2
+NULL
+
+query I
+SELECT k FROM ducklake.n WHERE k >= 2 ORDER BY k
+----
+2
+3
+
+# a range on one key and a list on the other
+statement ok
+CREATE TABLE ducklake.o (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.o SET PARTITIONED BY (k, s)
+
+statement ok
+INSERT INTO ducklake.o SELECT i, 's' || j FROM range(10) r(i), range(4) s(j) UNION ALL SELECT 5000, 's0'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT * FROM ducklake.o WHERE k BETWEEN 3 AND 6 AND s IN ('s1', 's3') ORDER BY ALL
+----
+3	s1
+3	s3
+4	s1
+4	s3
+5	s1
+5	s3
+6	s1
+6	s3
+
+# a range of hundreds of values
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id <= 2
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
+
+query II
+SELECT * FROM ducklake.o WHERE k > 6 AND k < 501 AND s = 's1' ORDER BY k
+----
+7	s1
+8	s1
+9	s1
+
+# the rows come in the order of the files
+query I
+SELECT bool_and(in_order) FROM (SELECT rowid > lag(rowid, 1, -1) OVER () AS in_order FROM ducklake.o WHERE k > 1 AND k < 501 AND s IN ('s0', 's1', 's3'))
+----
+true
+
+# a merged file has the partition values of its files
+statement ok
+INSERT INTO ducklake.o VALUES (8, 's1'), (8, 's2')
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'o')
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.o WHERE k = 8 AND s = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT * FROM ducklake.o WHERE k = 8 AND s = 's1'
+----
+8	s1
+8	s1
+
+# strings that a path encodes, an empty string and NULL
+statement ok
+CREATE TABLE ducklake.s (k VARCHAR, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.s SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO ducklake.s VALUES ('a/b', 1), ('a%2Fb', 2), ('it''s', 3), ('', 4), (NULL, 5), ('NULL', 6), ('A/B', 7), ('{SNAPSHOT_ID}', 8)
+
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id = 1
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.s WHERE k = 'a/b'
+----
+1
+
+# without imported files no value is the text of a path, also when it has a percent sign
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.s WHERE k = 'a/b'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT i FROM ducklake.s WHERE k IN ('a%2Fb', 'it''s', '', '{SNAPSHOT_ID}') ORDER BY i
+----
+2
+3
+4
+8
+
+query I
+SELECT i FROM ducklake.s WHERE k = 'NULL'
+----
+6
+
+query I
+SELECT i FROM ducklake.s WHERE k IS NULL
+----
+5
+
+query I
+SELECT count(*) FROM ducklake.s WHERE k = 'a' || chr(0)
+----
+0
+
+statement ok
+SET default_collation = 'NOCASE'
+
+query I
+SELECT i FROM ducklake.s WHERE k = 'a/b' ORDER BY i
+----
+1
+7
+
+statement ok
+RESET default_collation
+
+# a column that was BOOLEAN keeps the partition values of its older files
+statement ok
+CREATE TABLE ducklake.b (k BOOLEAN, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.b SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO ducklake.b VALUES (true, 1), (false, 2)
+
+statement ok
+ALTER TABLE ducklake.b ALTER k SET DATA TYPE INTEGER
+
+statement ok
+INSERT INTO ducklake.b VALUES (1, 3), (0, 4), (2, 5)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.b WHERE k = 1 ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.b WHERE k IN (0, 2) ORDER BY i
+----
+2
+4
+5
+
+# the statistics decide a condition that the values do not
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.b WHERE k IN (0, 2) AND k % 4 = 2
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT i FROM ducklake.b WHERE k IN (0, 2) AND k % 4 = 2
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.b WHERE k IN (0, 2) AND (k = 2 OR i > 100)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# also when the filter is only a hint for the scan
+query II
+EXPLAIN ANALYZE SELECT sum(i) FILTER (WHERE k % 4 = 2), sum(i) FILTER (WHERE k % 4 = 3) FROM ducklake.b WHERE k IN (0, 2)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT sum(i) FILTER (WHERE k % 4 = 2), sum(i) FILTER (WHERE k % 4 = 3) FROM ducklake.b WHERE k IN (0, 2)
+----
+5	NULL
+
+# equal numbers of another type can have different texts, and a range of thousands of values is not a list
+statement ok
+CREATE TABLE ducklake.f (f DOUBLE, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.f SET PARTITIONED BY (f, k)
+
+statement ok
+INSERT INTO ducklake.f VALUES (0.0, 1), ('-0.0', 2), (1.5, 3000), (NULL, 6000)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT k FROM ducklake.f WHERE f = 0 ORDER BY k
+----
+1
+2
+
+query I
+SELECT k FROM ducklake.f WHERE k BETWEEN 2 AND 5000 ORDER BY k
+----
+2
+3000
+
+# integers at the limits of their type, and a type that is not looked up
+statement ok
+CREATE TABLE ducklake.e (u UBIGINT, b BIGINT, h HUGEINT, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.e SET PARTITIONED BY (u, b, h)
+
+statement ok
+INSERT INTO ducklake.e VALUES (18446744073709551615, -9223372036854775808, 170141183460469231731687303715884105727, 1), (0, 9223372036854775807, -5, 2)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.e WHERE u = 18446744073709551615 AND b = -9223372036854775808
+----
+1
+
+query I
+SELECT i FROM ducklake.e WHERE u BETWEEN 18446744073709551600 AND 18446744073709551615 AND b BETWEEN -9223372036854775808 AND -9223372036854775800
+----
+1
+
+query I
+SELECT i FROM ducklake.e WHERE b = 9223372036854775807 AND h IN (-5, 170141183460469231731687303715884105727)
+----
+2
+
+# older versions stored both values of an imported file for a column with two keys under the last of them, and a
+# compaction then numbered the values in this order, which also moved the value of the key between them
+statement ok
+CREATE TABLE ducklake.d (day DATE, k INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.d SET PARTITIONED BY (day, k, year(day))
+
+statement ok
+INSERT INTO ducklake.d VALUES (DATE '2024-01-05', 7, 1), (DATE '2025-01-05', 8, 2)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_key_index = (partition_key_index + 2) % 3 WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'd')
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.d WHERE day = DATE '2024-01-05'
+----
+1
+
+query I
+SELECT i FROM ducklake.d WHERE k = 7
+----
+1
+
+# the keys before and after them hold only their own values, also next to a bucket
+statement ok
+CREATE TABLE ducklake.y (k INTEGER, day DATE, name VARCHAR, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.y SET PARTITIONED BY (k, year(day), month(day), name, bucket(4, i))
+
+statement ok
+INSERT INTO ducklake.y SELECT i % 2, DATE '2024-01-05' + i::INTEGER * 20, 'n' || (i % 3), i FROM range(8) r(i)
+
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'y')
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.y WHERE k = 1 AND name = 'n1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.y WHERE name = 'n1' AND i = 4
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+SELECT k, i FROM ducklake.y WHERE name = 'n1' AND i = 4
+----
+0	4
+
+# before DuckDB 1.5 iceberg_to_ducklake stored a date as its days since 1970 and a UUID as its bytes
+statement ok
+CREATE TABLE ducklake.converted (day DATE, id UUID, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.converted SET PARTITIONED BY (day, id)
+
+statement ok
+INSERT INTO ducklake.converted VALUES (DATE '2024-01-05', '00abcdef-4142-4344-4546-00000000005c', 1), (DATE '1969-12-31', 'ffffffff-ffff-ffff-ffff-ffffffffffff', 2)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = CASE partition_value WHEN '2024-01-05' THEN '19727' WHEN '1969-12-31' THEN '-1' WHEN '00abcdef-4142-4344-4546-00000000005c' THEN '\x00\xAB\xCD\xEFABCDEF\x00\x00\x00\x00\x00\x5C' ELSE repeat('\xFF', 16) END WHERE table_id = (SELECT table_id FROM ducklake_metadata.ducklake_table WHERE table_name = 'converted')
+
+statement ok
+INSERT INTO ducklake.converted VALUES (DATE '2024-01-05', '00abcdef-4142-4344-4546-00000000005c', 3)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.converted WHERE day = DATE '2024-01-05' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.converted WHERE day IN (DATE '1969-12-31', DATE '2024-01-06')
+----
+2
+
+query I
+SELECT i FROM ducklake.converted WHERE id = '00abcdef-4142-4344-4546-00000000005c' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.converted WHERE id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+----
+2
+
+# older versions stored the text in the path of an imported file, in any spelling of the value
+statement ok
+COPY (SELECT 7 AS k, 'a/b' AS name, DATE '0000-01-01' AS day, UUID '00abcdef-0000-0000-0000-00000000000f' AS id, 1 AS i UNION ALL SELECT 8, 'c', DATE '2024-01-05', UUID 'ffffffff-ffff-ffff-ffff-ffffffffffff', 2) TO '{DATA_PATH}/identity_partition_pruning_import' (FORMAT parquet, PARTITION_BY (k, name, day, id))
+
+statement ok
+CREATE TABLE ducklake.imported (k INTEGER, name VARCHAR, day DATE, id UUID, i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.imported SET PARTITIONED BY (k, name, day, id)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'imported', '{DATA_PATH}/identity_partition_pruning_import/*/*/*/*/*.parquet', hive_partitioning => true)
+
+statement ok
+INSERT INTO ducklake.imported VALUES (7, 'a/b', DATE '2024-01-05', '00abcdef-0000-0000-0000-00000000000f', 3), (7, 'c', DATE '2024-01-05', '7fffffff-0000-0000-0000-000000000000', 4)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = '00' || partition_value WHERE partition_key_index = 0 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = 'a%2Fb' WHERE partition_key_index = 1 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL) AND partition_value = 'a/b'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = '0000-01-01' WHERE partition_key_index = 2 AND partition_value = '0001-01-01 (BC)'
+
+statement ok
+UPDATE ducklake_metadata.ducklake_file_partition_value SET partition_value = upper(partition_value) WHERE partition_key_index = 3 AND data_file_id IN (SELECT data_file_id FROM ducklake_metadata.ducklake_data_file WHERE mapping_id IS NOT NULL)
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT i FROM ducklake.imported WHERE k = 7 AND name = 'a/b' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.imported WHERE k = 8
+----
+2
+
+query I
+SELECT i FROM ducklake.imported WHERE name = 'a/b' ORDER BY i
+----
+1
+3
+
+query I
+SELECT i FROM ducklake.imported WHERE day = DATE '0000-01-01'
+----
+1
+
+query I
+SELECT i FROM ducklake.imported WHERE id = '00ABCDEF-0000-0000-0000-00000000000F' ORDER BY i
+----
+1
+3
+
+# the statistics of an imported file still prune it
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.imported WHERE k = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3[^0-9].*
+
+statement ok
+DELETE FROM ducklake_metadata.ducklake_file_column_stats WHERE column_id = 4
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.imported WHERE id = '00ABCDEF-0000-0000-0000-00000000000F'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
