@@ -15,6 +15,7 @@
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_delete.hpp"
 #include "common/ducklake_types.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -7925,11 +7926,7 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 			if (unlisted_files.erase(file_entry.file_id.index) == 0 || !has_deletes) {
 				continue;
 			}
-			auto &delete_file = result[file_entry.file_id.index];
-			delete_file.delete_file_id = file_entry.delete_file_id;
-			delete_file.path = file_entry.delete_file.path;
-			delete_file.branch_id = file_entry.delete_file_branch_id;
-			delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+			result[file_entry.file_id.index] = CommittedDeleteFile(file_entry);
 		}
 		if (unlisted_files.empty()) {
 			return result;
