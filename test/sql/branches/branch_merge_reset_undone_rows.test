@@ -27,7 +27,7 @@ CALL ducklake_create_branch('dl', 'files')
 statement ok
 CALL ducklake_create_branch('dl', 'deletes')
 
-# files inserts at 3 and 4 and merges the two files at 5, the merged file is dated 3 and holds a row of 4
+# files inserts at 3 and 4 and merges the two files at 5
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
@@ -42,6 +42,17 @@ query I
 SELECT files_created FROM ducklake_merge_adjacent_files('br')
 ----
 1
+
+# the merged file in the form of a catalog written before a merge ended its sources, dated 3 with a row of 4
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 3 WHERE data_file_id = 3
+
+foreach table ducklake_file_visibility ducklake_file_column_stats ducklake_data_file
+
+statement ok
+DELETE FROM meta.{table} WHERE data_file_id IN (1, 2)
+
+endloop
 
 statement ok
 DETACH br
@@ -150,3 +161,51 @@ query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
 5	[1, 2, 3]
+
+# a merge of files that a reset undid leaves its sources, a branch without the older form merges
+statement ok
+CALL ducklake_create_branch('dl', 'plain')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'plain', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO br.t VALUES (20)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM br.current_snapshot())
+
+statement ok
+INSERT INTO br.t VALUES (21)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('br')
+----
+1
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'plain', version => getvariable('kept'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'plain', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO br.t VALUES (22)
+
+statement ok
+DETACH br
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'plain')
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 20, 22]
