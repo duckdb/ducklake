@@ -1837,9 +1837,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
 		};
-		if (!metadata_manager->SnapshotLockSql().empty()) {
-			context.lock_snapshots = [&]() {
-				auto lock = metadata_manager->SnapshotLockSql();
+		auto snapshot_lock = metadata_manager->SnapshotLockSql();
+		if (!snapshot_lock.empty()) {
+			context.lock_snapshots = [&, snapshot_lock]() {
+				auto lock = snapshot_lock;
 				metadata_manager->Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the snapshots: ");
 			};
 		}
@@ -1937,16 +1938,21 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	// an expiry reads more in an attempt than a small commit needs in all, so its retry runs without other attempts
 	CommitAttemptGuard attempt_guard;
 	auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
-	context.try_join_attempts = [&]() {
+	context.try_join_attempts = [&](idx_t attempt) {
+		if (attempt > 0 && ExpiresSnapshotsOnCommit()) {
+			// it runs alone, or it started over and holds nothing, as it can wait without an end
+			return true;
+		}
 		// waiting here could deadlock, the metadata transaction is already open
+		// the batch takes the snapshot id first, so with or without the lock the others wait until the attempt ends
 		attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock, std::try_to_lock);
 		return attempt_guard.shared.owns_lock();
 	};
-	context.wait_for_attempts = [&](bool beside_others) {
-		if (ExpiresSnapshotsOnCommit() && !beside_others) {
+	context.wait_before_retry = [&]() {
+		if (ExpiresSnapshotsOnCommit()) {
 			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
 		} else {
-			attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock);
+			annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
 		}
 	};
 	context.commit_connection = [&]() {

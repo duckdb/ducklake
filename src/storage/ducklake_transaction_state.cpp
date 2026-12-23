@@ -5099,6 +5099,11 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	// an attempt that starts over is not counted as a retry
 	idx_t retries = 0;
 	bool locks_snapshots = false;
+	auto begin_retry = [&]() {
+		locks_snapshots = bool(context.lock_snapshots);
+		context.wait_before_retry();
+		context.prepare_retry();
+	};
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
@@ -5219,12 +5224,10 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
 			}
-			if (wrote_snapshot && i == 0 && !context.try_join_attempts()) {
+			if (wrote_snapshot && !context.try_join_attempts(i)) {
 				// an expiry retries, the attempt starts over after it
 				RollbackKeepingError(context);
-				locks_snapshots = bool(context.lock_snapshots);
-				context.wait_for_attempts(false);
-				context.prepare_retry();
+				begin_retry();
 				continue;
 			}
 			// on a catalog that commits each statement, running the batch already sends the commit
@@ -5253,7 +5256,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (locks_snapshots && !commit_sent && error.Type() != ExceptionType::INTERNAL) {
 				// with the lock it waited for no other transaction, so it starts over without the lock
 				locks_snapshots = false;
-				context.wait_for_attempts(true);
 				context.prepare_retry();
 				continue;
 			}
@@ -5330,11 +5332,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 #endif
 
 			retries++;
-			locks_snapshots = bool(context.lock_snapshots);
-			context.wait_for_attempts(false);
 			// retry the transaction (with a new snapshot id)
 			// clear the inlined table caches - the rollback undid any table creation from the previous attempt
-			context.prepare_retry();
+			begin_retry();
 		}
 	}
 	// the error of a commit that is durable is reported once the committer knows what it published

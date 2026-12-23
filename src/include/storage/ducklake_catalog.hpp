@@ -689,7 +689,7 @@ private:
 	optional_idx last_committed_snapshot;
 	//! Serializes metadata statements on the shared metadata connection
 	std::recursive_mutex metadata_query_lock;
-	//! Shared by the commit attempts of the catalog, the retry of an expiry holds it alone
+	//! Shared by the commit attempts that send their batch, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;

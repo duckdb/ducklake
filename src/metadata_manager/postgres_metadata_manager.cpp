@@ -377,7 +377,7 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 
 string PostgresMetadataManager::SnapshotLockSql() const {
 	// every commit inserts into the table, a transaction that begins with the lock sees the commits it waited for
-	// an autovacuum of the table gives way after a second
+	// the limit is longer than the default deadlock_timeout, after which an autovacuum of the table gives way
 	string lock = "SET LOCAL lock_timeout = '1500ms';"
 	              "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
 	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
