@@ -112,6 +112,21 @@ bool QuackMetadataManager::IsRetryableCommitError(const string &message) const {
 	return DuckLakeMetadataManager::IsRetryableCommitError(message);
 }
 
+void QuackMetadataManager::CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name) {
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch() && result.HasError() && StringUtil::Contains(result.GetError(), "does not exist")) {
+		// a reset or a drop of the attached branch takes its inlined tables between two reads of a statement
+		vector<DuckLakeBranchInfo> branches;
+		auto executor = [&](string query) {
+			return Query(query);
+		};
+		if (DuckLakeTransactionState::TryListBranches(executor, branches)) {
+			catalog.VerifyAttachedBranch(branches);
+		}
+	}
+	DuckLakeMetadataManager::CheckInlinedDataReadError(result, inlined_table_name);
+}
+
 void QuackMetadataManager::ProbeServerCapabilities() {
 	// Check whether the quack server has the ducklake_commit function loaded (i.e. the ducklake
 	// extension is available server-side).

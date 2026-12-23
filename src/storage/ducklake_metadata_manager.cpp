@@ -8176,10 +8176,6 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 	if (!result.HasError()) {
 		return;
 	}
-	if (CommitsEachStatement()) {
-		// a reset or a drop of the attached branch takes its inlined tables between two reads of a statement
-		transaction.VerifyAttachedBranchRow();
-	}
 	if (!inlined_table_name.empty()) {
 		// the leading metadata column reveals whether the table matches this session's catalog version
 		auto probe = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
