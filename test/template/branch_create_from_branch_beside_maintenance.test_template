@@ -329,8 +329,17 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{
 
 endloop
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM at_h.t), (SELECT list(i ORDER BY i) FROM at_j.t),
-    (SELECT list(i ORDER BY i) FROM at_dev.t)
+query I
+SELECT list(i ORDER BY i) FROM at_h.t
 ----
-[1, 10, 11, 14, 15, 16, 17, 18]	[1, 10, 11, 14, 15, 16, 17, 18, 19]	[1, 10, 11, 14, 15, 16, 17, 18, 19, 20]
+[1, 10, 11, 14, 15, 16, 17, 18]
+
+query I
+SELECT list(i ORDER BY i) FROM at_j.t
+----
+[1, 10, 11, 14, 15, 16, 17, 18, 19]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 14, 15, 16, 17, 18, 19, 20]

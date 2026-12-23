@@ -72,10 +72,14 @@ CALL ducklake_flush_inlined_data('at_dev')
 ----
 main	t	4
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM at_kid.t),
-    (SELECT list(i ORDER BY i) FROM at_dev.t)
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM at_kid.t)
 ----
-[1, 2, 10, 12, 110]	[1, 2, 10, 12, 20, 110]	[1, 2, 12, 13, 110]
+[1, 2, 10, 12, 110]	[1, 2, 10, 12, 20, 110]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 12, 13, 110]
 
 endloop
