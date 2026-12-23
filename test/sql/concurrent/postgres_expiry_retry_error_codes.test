@@ -57,7 +57,47 @@ BEGIN
     RETURN true;
 END $f$')
 
-# the server can translate the text of an error, the code stays
+# an INSERT of the same transaction reads this table, the server can translate the text of an error but not its code
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_tables AS
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# an older postgres_scanner does not report the code, so the text is enough
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW ducklake_inlined_data_tables AS SELECT * FROM table_to_read
+    WHERE fail_second_attempt(''canceling statement due to lock timeout'', ''raise_exception'')')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# the reads of the expiry itself, a cancellation ends it
 foreach table ducklake_table ducklake_data_file
 
 statement ok
@@ -92,35 +132,6 @@ statement ok
 CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
 endloop
-
-# the INSERT reads this table without a check, so its error keeps the text and not the code
-statement ok
-CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO table_to_read')
-
-statement ok
-CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_tables AS SELECT * FROM table_to_read
-    WHERE fail_second_attempt(''canceling statement due to lock timeout'', ''lock_not_available'')')
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dl.t VALUES (2)
-
-statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now())
-
-statement ok
-COMMIT
-
-statement ok
-CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_tables')
-
-statement ok
-CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_inlined_data_tables')
-
-statement ok
-CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
 # the server cancels the retry while it waits for the lock on the snapshots
 statement ok
