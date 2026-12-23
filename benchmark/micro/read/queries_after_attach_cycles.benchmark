@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/queries_after_attach_cycles.benchmark
-# description: Run 1000 small queries on a connection that attached, read and detached a DuckLake 200 times
+# description: Run 5000 small queries on a connection that attached, read and detached a DuckLake 200 times
 # group: [read]
 
 name Queries After Attach Cycles
@@ -22,7 +22,7 @@ DETACH lake;
 
 # Each query visits every ClientContextState of its connection, so states left by the cycles slow it down
 run
-@for i in range(1000)
+@for i in range(5000)
 SELECT 1;
 @end
 
