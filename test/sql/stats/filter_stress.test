@@ -10,9 +10,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# The object-store data path persists across test runner retries.
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_filter_stress_files_{TEST_UUID}')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_filter_stress_files')
 
 # create a reference DuckDB table - this is the table we will compare the DuckLake table to
 statement ok
@@ -25,7 +24,7 @@ SELECT
   printf('%06d', i) AS s
 FROM range(110000) t(i); -- 54 groups of 2048 rows each
 
-# copy the reference table to a lot of small parquet files
+# copy the reference table to a lot of small parquet files, COPY refuses a directory that an earlier run filled
 statement ok
 COPY events_ref TO '{DATA_PATH}/filter_stress_parquet_{TEST_UUID}'
   (FORMAT PARQUET, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1);
