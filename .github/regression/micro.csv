@@ -18,6 +18,7 @@ benchmark/micro/time_travel/at_version_history.benchmark
 benchmark/micro/time_travel/table_changes_incremental_poll.benchmark
 benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
+benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
