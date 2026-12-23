@@ -1835,9 +1835,10 @@ WHERE %s AND EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
     JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
-    WHERE file.data_file_id = deletion.file_id AND event.branch_id <> deletion.branch_id AND event.is_delete = FALSE
+    WHERE file.data_file_id = deletion.file_id AND event.is_delete = FALSE AND %s > %s
       AND %s);)",
 	                          deletion_table, ChainConjunct(rows, "deletion", "begin_snapshot"),
+	                          rows.SegmentPosition("event"), rows.SegmentPosition("deletion"),
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
