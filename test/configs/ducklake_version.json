@@ -850,6 +850,7 @@
         "test/sql/branches/branch_write_rewrite_same_id.test",
         "test/sql/branches/branch_write_rewrite_lookup_statements.test",
         "test/sql/branches/branch_merge_reset.test",
+        "test/sql/branches/branch_merge_reset_added_files.test",
         "test/sql/branches/branch_merge_reset_child.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",

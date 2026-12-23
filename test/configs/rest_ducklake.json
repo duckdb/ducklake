@@ -1565,6 +1565,7 @@
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/branches/branch_merge_reset.test",
+        "test/sql/branches/branch_merge_reset_added_files.test",
         "test/sql/branches/branch_merge_reset_child.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
