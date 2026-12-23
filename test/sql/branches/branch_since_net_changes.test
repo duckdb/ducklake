@@ -216,6 +216,9 @@ statement ok
 CREATE TABLE dl.s AS SELECT 1 AS i
 
 statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
 INSERT INTO dl.s VALUES (2)
 
 statement ok
@@ -224,14 +227,23 @@ UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 1
 statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'work') WHERE i IN (2)
 ----
-Cannot tell the net change of row id 0: its insertions and deletions do not follow one another, as files of an older release or a file added twice can leave them
+Cannot tell the net change of row id 0: its insertions and deletions do not match, as files of an older release, a file added twice or a value that a rewrite changed can leave them
 
-# so are the deletions of both rows
+# so is the deletion of the one behind the insertion of the other
 statement ok
 CALL ducklake_create_branch('dl', 'both')
 
 statement ok
-DELETE FROM dl.s
+DELETE FROM dl.s WHERE i = 1
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'one')
+----
+Cannot tell the net change of row id 0
+
+# so are the deletions of both rows
+statement ok
+DELETE FROM dl.s WHERE i = 2
 
 statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'both')

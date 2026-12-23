@@ -46,7 +46,8 @@ FROM (
     QUALIFY CASE WHEN CASE lead(change_type) OVER row_events WHEN 'insert' THEN change_type = 'insert'
                            WHEN 'delete' THEN lead(image) OVER row_events IS DISTINCT FROM image END
                  THEN error('Cannot tell the net change of row id ' || rowid || ': its insertions and deletions do not '
-                            'follow one another, as files of an older release or a file added twice can leave them')
+                            'match, as files of an older release, a file added twice or a value that a rewrite changed '
+                            'can leave them')
                  WHEN change_type = 'insert' THEN lead(change_type) OVER row_events IS NULL
                  ELSE lag(change_type) OVER row_events IS NULL END
 )
