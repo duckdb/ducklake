@@ -41,6 +41,9 @@ benchmark/micro/write/delete_fanout_commits.benchmark
 benchmark/micro/write/sorted_insert.benchmark
 benchmark/micro/write/sorted_insert_inlined.benchmark
 benchmark/micro/write/sorted_ctas.benchmark
+benchmark/micro/write/ordered_ctas.benchmark
+benchmark/micro/write/union_ctas.benchmark
+benchmark/micro/write/window_ctas.benchmark
 benchmark/micro/write/big_lake_insert_commits.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
