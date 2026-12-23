@@ -5286,7 +5286,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                            DuckLakeSnapshot end_snapshot,
+                                            DuckLakeSnapshot end_snapshot, const set<idx_t> &compaction_snapshots,
                                             optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                             optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto table_id = table.GetTableId();
@@ -5329,7 +5329,6 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table insertion file list from DuckLake: ");
-	auto compaction_snapshots = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot, read_chain);
 	vector<DuckLakeFileListEntry> files;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
@@ -5378,7 +5377,8 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 
 vector<DuckLakeDeleteScanEntry>
 DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                           DuckLakeSnapshot end_snapshot, bool include_local_changes,
+                                           DuckLakeSnapshot end_snapshot, const set<idx_t> &compaction_snapshots,
+                                           bool include_local_changes,
                                            optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                            optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto table_id = table.GetTableId();
@@ -5412,7 +5412,6 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// a compaction ends data files without deleting their rows
 	string compaction_end_filter;
 	string compaction_end_condition;
-	auto compaction_snapshots = GetTableCompactionSnapshots(table_id, start_snapshot, end_snapshot, read_chain);
 	if (!compaction_snapshots.empty()) {
 		auto snapshot_list = GenerateIDList(compaction_snapshots);
 		compaction_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
@@ -5719,6 +5718,10 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 set<idx_t> DuckLakeMetadataManager::GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
                                                                 DuckLakeSnapshot snapshot,
                                                                 optional_ptr<const DuckLakeBranchChain> read_chain) {
+	if (IsRemote()) {
+		// the server of the catalog looks them up for each request
+		return {};
+	}
 	// the four feed scans of table_changes read their file lists concurrently, the lock makes them share one lookup
 	lock_guard<mutex> guard(compaction_snapshots_memo_lock);
 	auto memo_key = make_pair(table_id.index, make_pair(start_snapshot.snapshot_id, snapshot.snapshot_id));
@@ -5737,14 +5740,28 @@ set<idx_t> DuckLakeMetadataManager::GetTableCompactionSnapshots(TableIndex table
 		compaction_snapshots.insert(row.GetValue<idx_t>(0));
 	}
 	if (!read_chain) {
+		// the feeds of a transaction agree on every compaction that one of them found
+		for (auto &entry : compaction_snapshots_memo) {
+			if (entry.first.first != table_id.index) {
+				continue;
+			}
+			auto known = entry.second.lower_bound(start_snapshot.snapshot_id);
+			for (; known != entry.second.end() && *known <= snapshot.snapshot_id; known++) {
+				compaction_snapshots.insert(*known);
+			}
+		}
 		compaction_snapshots_memo.emplace(memo_key, compaction_snapshots);
 	}
 	return compaction_snapshots;
 }
 
-void DuckLakeMetadataManager::ClearCompactionSnapshotsMemo() {
+void DuckLakeMetadataManager::ForgetCompactionSnapshots(const set<idx_t> &expired_ids) {
 	lock_guard<mutex> guard(compaction_snapshots_memo_lock);
-	compaction_snapshots_memo.clear();
+	for (auto &entry : compaction_snapshots_memo) {
+		for (auto snapshot_id : expired_ids) {
+			entry.second.erase(snapshot_id);
+		}
+	}
 }
 
 string DuckLakeMetadataManager::GetCompactionSnapshotsQuery(TableIndex table_id, idx_t first_snapshot,
@@ -5752,17 +5769,27 @@ string DuckLakeMetadataManager::GetCompactionSnapshotsQuery(TableIndex table_id,
                                                             const DuckLakeBranchChain &chain) const {
 	// a compaction stays out of the change feed while its snapshot exists, since the files it ended stay until then
 	// quoted names are stripped so a table name cannot spoof a marker
+	string changes_made = R"(',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',')";
+	auto compaction = StringUtil::Format("%s LIKE '%%,rewrite_delete:%d,%%'", changes_made, table_id.index);
+	if (WritesFileVisibilityEvents()) {
+		// a merge that removed its sources has no file event at its snapshot, no feed depends on it
+		compaction = StringUtil::Format(R"((%s OR %s LIKE '%%,merge_adjacent:%d,%%')
+AND changes.snapshot_id IN (
+	SELECT event.snapshot_id FROM {METADATA_CATALOG}.ducklake_file_visibility event
+	WHERE event.table_id = %d AND event.snapshot_id >= %d AND event.snapshot_id <= %d%s
+))",
+		                                compaction, changes_made, table_id.index, table_id.index, first_snapshot,
+		                                last_snapshot, BranchLineageFilter(chain, "event"));
+	}
 	return StringUtil::Format(R"(
 SELECT changes.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes changes
 JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.snapshot_id
 WHERE changes.snapshot_id >= %d AND changes.snapshot_id <= %d%s
-AND (',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%%,rewrite_delete:%d,%%'
-  OR ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE '%%,merge_adjacent:%d,%%')
+AND %s
 )",
 	                          first_snapshot, last_snapshot,
-	                          BranchLineageFilter(chain, "changes") + BranchLineageFilter(chain, "snap"),
-	                          table_id.index, table_id.index);
+	                          BranchLineageFilter(chain, "changes") + BranchLineageFilter(chain, "snap"), compaction);
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -9053,35 +9080,41 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 }
 
 void DuckLakeMetadataManager::VerifyReadSnapshot(const DuckLakeSnapshot &snapshot,
-                                                 optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                                 optional_ptr<const DuckLakeBranchChain> read_chain,
+                                                 const set<idx_t> &compaction_snapshots) {
 	if (CommitsEachStatement() || MetadataCatalogIsReadCommitted() ||
 	    transaction.ExpiredSnapshotsInMetadataTransaction()) {
-		VerifySnapshotStands(snapshot, read_chain);
+		VerifySnapshotStands(snapshot, read_chain, compaction_snapshots);
 	}
 }
 
 void DuckLakeMetadataManager::VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
-                                                   optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                                   optional_ptr<const DuckLakeBranchChain> read_chain,
+                                                   const set<idx_t> &compaction_snapshots) {
 	if (IsRemote()) {
 		// the server of the catalog verifies the snapshot of each request
 		return;
 	}
-	auto result = Query(StringUtil::Format(
-	    "SELECT count(*) > 0 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%llu)%s;",
-	    snapshot.snapshot_id, BranchLineageFilter(ReadChain(read_chain))));
+	auto expired = compaction_snapshots;
+	expired.insert(snapshot.snapshot_id);
+	auto result = Query(
+	    StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s;",
+	                       GenerateIDList(expired), BranchLineageFilter(ReadChain(read_chain))));
 	result->ThrowIfError("Failed to look up the snapshot of a read in DuckLake: ");
 	for (auto &row : *result) {
-		if (row.GetValue<bool>(0)) {
-			return;
-		}
+		expired.erase(row.GetValue<idx_t>(0));
+	}
+	if (expired.empty()) {
+		return;
 	}
 	if (transaction.GetCatalog().OnBranch()) {
 		// the read of the head tells first that the attached branch was dropped or reset
 		GetSnapshot();
 	}
-	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by %s", snapshot.snapshot_id,
-	                            transaction.ExpiredSnapshotsInMetadataTransaction() ? "this transaction"
-	                                                                                : "another connection");
+	auto snapshot_id = *expired.rbegin();
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by %s", snapshot_id,
+	                            transaction.ExpiredSnapshotInMetadataTransaction(snapshot_id) ? "this transaction"
+	                                                                                          : "another connection");
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,

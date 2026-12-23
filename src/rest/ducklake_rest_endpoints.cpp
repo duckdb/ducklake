@@ -717,12 +717,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
+	auto compaction_snapshots =
+	    metadata_manager.GetTableCompactionSnapshots(table.GetTableId(), start_snapshot, snapshot);
 	if (deletions) {
-		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
+		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
 		               parameters.known_column_mappings, result.page_tokens);
 	} else {
-		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
+		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}
@@ -738,7 +740,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, deletions || !request.catalog->OnBranch());
-	metadata_manager.VerifySnapshotStands(snapshot);
+	if (start_snapshot.snapshot_id <= snapshot.snapshot_id) {
+		metadata_manager.VerifySnapshotStands(snapshot, nullptr, compaction_snapshots);
+	}
 	return result;
 }
 

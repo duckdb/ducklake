@@ -33,7 +33,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		auto &metadata_manager = transaction.GetMetadataManager();
 		committed_files = metadata_manager.GetExtendedFilesForTable(table, snapshot);
 	}
-	transaction.VerifyReadSnapshot(snapshot);
+	transaction.VerifyTableRead(table_id, snapshot);
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);

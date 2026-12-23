@@ -1,0 +1,24 @@
+# name: test/sql/quack/table_changes_concurrent_expiry.test
+# description: On a Quack catalog a change feed fails once another connection expired a merge or a rewrite of its range
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE at_branch = 'METADATA_CATALOG ''dev_meta'''
+
+set variable at_branch <variable:at_branch>
+
+include test/template/table_changes_concurrent_expiry.test_template

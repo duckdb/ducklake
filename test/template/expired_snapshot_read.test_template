@@ -142,3 +142,70 @@ query II con1
 SELECT count(*), sum(i) FROM dl.t
 ----
 7	19
+
+# a table the transaction altered still has the files of its snapshot
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.altered RENAME COLUMN i TO j
+
+statement ok
+DELETE FROM dl.altered
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+FROM ducklake_list_files('dl', 'altered')
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a table the transaction created has no file of its snapshot, it is read, changed and committed behind the expiry
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.staged AS SELECT 42 AS i
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I con1
+SELECT i FROM dl.staged
+----
+42
+
+statement ok con1
+UPDATE dl.staged SET i = 43
+
+query I con1
+SELECT count(*) FROM ducklake_list_files('dl', 'staged')
+----
+0
+
+statement ok con1
+SET VARIABLE staged_files = (SELECT list(filename) FROM dl.staged)
+
+statement ok con1
+CALL ducklake_remove_data_files('dl', 'staged', getvariable('staged_files'))
+
+statement ok con1
+INSERT INTO dl.staged VALUES (44)
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.staged
+----
+44

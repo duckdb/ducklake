@@ -3012,7 +3012,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	}
 	if (!expired_ids.empty()) {
 		// the change feed skips a compaction only while its snapshot exists
-		metadata_manager.ClearCompactionSnapshotsMemo();
+		metadata_manager.ForgetCompactionSnapshots(expired_ids);
 		// the transaction resolved versions it has expired since, and the gap changes what a timestamp reaches
 		lock_guard<mutex> guard(snapshot_lock);
 		if (!metadata_manager.CommitsEachStatement()) {
@@ -3059,6 +3059,11 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return expired_in_metadata_transaction;
+}
+
+bool DuckLakeTransaction::ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_lock);
+	return expired_snapshot_ids.find(snapshot_id) != expired_snapshot_ids.end();
 }
 
 bool DuckLakeTransaction::WroteMetadata() {
@@ -3204,9 +3209,18 @@ void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 }
 
 void DuckLakeTransaction::VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
-                                             optional_ptr<const DuckLakeBranchChain> read_chain) {
-	metadata_manager->VerifyReadSnapshot(read_snapshot, read_chain);
+                                             optional_ptr<const DuckLakeBranchChain> read_chain,
+                                             const set<idx_t> &compaction_snapshots) {
+	metadata_manager->VerifyReadSnapshot(read_snapshot, read_chain, compaction_snapshots);
 	VerifyAttachedBranchRow();
+}
+
+void DuckLakeTransaction::VerifyTableRead(TableIndex table_id, const DuckLakeSnapshot &read_snapshot) {
+	if (IsTransactionLocal(table_id.index)) {
+		VerifyAttachedBranchRow();
+	} else {
+		VerifyReadSnapshot(read_snapshot);
+	}
 }
 
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {

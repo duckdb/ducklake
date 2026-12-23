@@ -809,7 +809,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                        DuckLakeSnapshot snapshot,
+                                        DuckLakeSnapshot snapshot, const set<idx_t> &compaction_snapshots,
                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                         optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
@@ -819,7 +819,8 @@ RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnaps
 
 vector<DuckLakeDeleteScanEntry>
 RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                       DuckLakeSnapshot snapshot, bool include_local_changes,
+                                       DuckLakeSnapshot snapshot, const set<idx_t> &compaction_snapshots,
+                                       bool include_local_changes,
                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));

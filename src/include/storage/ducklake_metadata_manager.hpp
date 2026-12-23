@@ -544,13 +544,15 @@ public:
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! The change readers read the chain they are given, the attached chain when they are given none
+	//! The compaction snapshots of the range are looked up ahead of its files
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                   const set<idx_t> &compaction_snapshots,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                  bool include_local_changes = true,
+	                  const set<idx_t> &compaction_snapshots, bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
@@ -562,8 +564,8 @@ public:
 	set<idx_t> GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
 	                                       DuckLakeSnapshot snapshot,
 	                                       optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! Forgets the memoized compaction snapshots, as an expiry of the transaction removes some of them
-	void ClearCompactionSnapshotsMemo();
+	//! Forgets the memoized compaction snapshots that the transaction expired itself
+	void ForgetCompactionSnapshots(const set<idx_t> &expired_ids);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -869,11 +871,13 @@ public:
 	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
 	//! Fails for an AT clause that names no snapshot
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
-	//! Fails when an expiry of this transaction, or one that its reads show, took the snapshot
-	void VerifyReadSnapshot(const DuckLakeSnapshot &snapshot, optional_ptr<const DuckLakeBranchChain> read_chain);
-	//! Fails when the catalog does not hold the snapshot any more
+	//! Fails when an expiry of this transaction, or one that its reads show, took the snapshot or a compaction
+	void VerifyReadSnapshot(const DuckLakeSnapshot &snapshot, optional_ptr<const DuckLakeBranchChain> read_chain,
+	                        const set<idx_t> &compaction_snapshots);
+	//! Fails when the catalog does not hold the snapshot or one of the compactions of a change feed any more
 	void VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
-	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                          const set<idx_t> &compaction_snapshots = set<idx_t>());
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
@@ -1514,7 +1518,7 @@ protected:
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
 	bool read_file_counts = false;
-	//! The compaction snapshots of a (table, snapshot range), valid for the transaction as they are committed
+	//! The compaction snapshots of a (table, snapshot range) that the change feeds of the transaction agree on
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> compaction_snapshots_memo;
 	//! Guards the memo, held across a lookup
 	mutex compaction_snapshots_memo_lock;

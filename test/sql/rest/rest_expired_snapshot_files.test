@@ -108,6 +108,22 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"s
 ----
 400	true
 
+# a range that begins behind that end holds no change
+statement ok
+SET VARIABLE newest = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+foreach changes insertions deletions
+
+query II
+SELECT status, json_array_length(response->'$.{changes}')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"snapshot": ' || getvariable('gone')
+    || ', "start_snapshot": ' || getvariable('newest') || ', "changes": "{changes}"}')
+----
+200	0
+
+endloop
+
 # a server whose catalog another server serves counts the rows without metadata queries of its own
 statement ok relay_db:relay_con
 ATTACH 'ducklake:rest:{rest_server}' AS relay
