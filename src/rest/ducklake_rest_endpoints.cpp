@@ -1266,7 +1266,7 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
 			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
 			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name),
+			                       metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
 			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
 			                       SQLIdentifier::ToString(col_names.begin_snapshot),
 			                       SQLIdentifier::ToString(col_names.end_snapshot),
