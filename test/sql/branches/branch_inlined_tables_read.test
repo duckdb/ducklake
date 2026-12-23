@@ -482,6 +482,24 @@ FROM statements('dl')
 ----
 1	0	0
 
+# dev holds a snapshot with the id of the fork of sib, behind a read sib still finds its own first inlined row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3]
+
+statement ok
+INSERT INTO sib.t VALUES (60)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3, 60]
+
 # the snapshot row dev continues from is gone, dev still reads the table main registered below it
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = {dev_fork}
