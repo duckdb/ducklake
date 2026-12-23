@@ -286,7 +286,7 @@ WHERE b.catalog = 'dev' AND b.query LIKE '%INSERT INTO %ducklake_snapshot %'
 statement error across
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 statement ok
 DETACH dev
