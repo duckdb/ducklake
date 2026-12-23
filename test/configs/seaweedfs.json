@@ -79,6 +79,12 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
       ]
+    },
+    {
+      "reason": "Removes a delete file with a COPY over it, which removes local files only.",
+      "paths": [
+        "test/sql/data_inlining/flush_replaced_delete_file.test"
+      ]
     }
   ]
 }
