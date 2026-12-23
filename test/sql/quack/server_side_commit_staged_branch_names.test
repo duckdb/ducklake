@@ -103,6 +103,19 @@ SELECT * FROM ducklake_commit(''main'', 1)')
 ----
 <REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_0 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
 
+# the table of a branch staged behind the table of main fails the commit as well
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_flushed_inlined;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1'', 1, 2);
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
 # no commit left a snapshot or an end, the two tables hold their rows
 query IIII
 CALL quack_query_by_name('__ducklake_metadata_lake', '
@@ -128,5 +141,60 @@ SELECT committed_snapshot_id, committed_schema_version, had_flushes FROM ducklak
 
 query I
 SELECT list(i ORDER BY i) FROM lake.t
+----
+[2]
+
+# a delete from the table of a branch fails the commit behind one from the table of main as well
+statement ok
+CREATE TABLE lake.u(i INTEGER)
+
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_inlined_delete;
+TRUNCATE ducklake_staged_tables_deleted_from;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 1);
+INSERT INTO ducklake_staged_inlined_delete VALUES (2, ''ducklake_inlined_data_1_1_7'', 0);
+INSERT INTO ducklake_staged_tables_deleted_from VALUES (1), (2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[2]
+
+# a catalog before 2.0 holds the inlined rows under any name, the commit on the server deletes from it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/server_side_commit_staged_branch_names_old',
+    METADATA_SCHEMA 'old', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE old.t(i INTEGER)
+
+statement ok
+INSERT INTO old.t VALUES (1), (2)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_old', 'ALTER TABLE old.ducklake_inlined_data_1_1 RENAME TO rows_of_t')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_old',
+    'UPDATE old.ducklake_inlined_data_tables SET table_name = ''rows_of_t''')
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (METADATA_SCHEMA 'old')
+
+statement ok
+DELETE FROM old.t WHERE i = 1
+
+query I
+SELECT list(i ORDER BY i) FROM old.t
 ----
 [2]

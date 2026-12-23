@@ -341,9 +341,25 @@ inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this 
 statement ok
 DETACH dev
 
+# so does one whose name has a part behind the branch part
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_7_8'
+WHERE table_name = 'ducklake_inlined_data_1_1_7'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+inlined data table ducklake_inlined_data_1_1_7_8 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+statement ok
+DETACH dev
+
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
-WHERE table_name = 'ducklake_inlined_data_1_1_7'
+WHERE table_name = 'ducklake_inlined_data_1_1_7_8'
 
 # with every registration put right dev reads the rows of its fork
 statement ok
