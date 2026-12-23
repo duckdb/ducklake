@@ -218,6 +218,13 @@ static set<PositionWithSnapshot> GetWrittenFileDeletes(ClientContext &context, c
 	return result;
 }
 
+//! Names the newest snapshot id that a delete file holds, a deletion vector of one date holds none
+static void SetNewestSnapshot(DuckLakeDeleteFile &delete_file, idx_t max_snapshot) {
+	if (delete_file.format != DeleteFileFormat::PUFFIN || delete_file.footer_size > 0) {
+		delete_file.max_snapshot = max_snapshot;
+	}
+}
+
 SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                              OperatorSinkFinalizeInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
@@ -250,6 +257,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 					if (deletes.empty()) {
 						return;
 					}
+					auto max_snapshot = MaxSnapshotId(deletes);
 					// write single file, begin_snapshot is the minimum snapshot
 					WriteDeleteFileWithSnapshotsInput file_input {context,
 					                                              transaction,
@@ -263,6 +271,9 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 						                                              tasks.AddFile(path);
 					                                              }};
 					auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
+					if (catalog.OnBranch()) {
+						SetNewestSnapshot(delete_file, max_snapshot);
+					}
 					file.delete_files.push_back(std::move(delete_file));
 				});
 			}
@@ -475,10 +486,7 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 		                                              }};
 		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 		delete_file.data_file_id = file_entry.file_id;
-		if (delete_file.format != DeleteFileFormat::PUFFIN || delete_file.footer_size > 0) {
-			// the row names the newest snapshot id of the file, a deletion vector of one date holds none
-			delete_file.max_snapshot = max_snapshot;
-		}
+		SetNewestSnapshot(delete_file, max_snapshot);
 		// the file begins at its first moved deletion, the writer would take a date an ancestor wrote
 		idx_t begin_snapshot = max_snapshot;
 		for (auto &deletion : moved_deletions) {

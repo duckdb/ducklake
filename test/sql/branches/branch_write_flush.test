@@ -385,7 +385,7 @@ FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USI
 WHERE v.branch_id = {dev} ORDER BY ALL
 ----
 14	0	1	12	12	false
-15	13	2	NULL	10	false
+15	13	2	11	10	false
 
 statement ok
 SET VARIABLE delete_file = (SELECT delete_file_path('t', path) FROM meta.ducklake_delete_file
@@ -1006,7 +1006,7 @@ FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USI
 WHERE v.branch_id = {dev} + 2 ORDER BY ALL
 ----
 0	1	15	15	3	false
-24	1	NULL	14	3	false
+24	1	14	14	3	false
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = {dev} + 2 AND snapshot_id = 16
@@ -1173,8 +1173,8 @@ FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USI
 JOIN meta.ducklake_file_partition_value pv USING (data_file_id)
 WHERE d.table_id = 2 ORDER BY ALL
 ----
-1	1	NULL	21
-2	1	NULL	23
+1	1	21	21
+2	1	23	23
 
 foreach k 1 2
 

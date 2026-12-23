@@ -1599,6 +1599,7 @@
         "test/sql/branches/branch_merge_reset_tags.test",
         "test/sql/branches/branch_merge_reset_twice.test",
         "test/sql/branches/branch_merge_reset_undone_compaction.test",
+        "test/sql/branches/branch_merge_reset_undone_flush_ended.test",
         "test/sql/branches/branch_merge_reset_undone_rows.test",
         "test/sql/branches/branch_merge_reset_variant.test",
         "test/sql/branches/branch_merge_reset_version_texts.test"

@@ -411,7 +411,7 @@ SELECT d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id, v.branch_id
 FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
 WHERE v.branch_id = 2 ORDER BY ALL
 ----
-8	1	NULL	7	2
+8	1	7	7	2
 
 statement ok
 SET VARIABLE two_file = (SELECT max(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 2)

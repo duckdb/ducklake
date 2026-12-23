@@ -1788,6 +1788,7 @@ string DuckLakeMetadataManager::UnmergedKeptFilesQuery(const DuckLakeBranchChain
 			}
 			auto cap = kept.last_snapshot.GetIndex();
 			// a file names the newest date it holds, one without that name counts when it was written behind the cap
+			// a deletion vector without a footer holds the date of its event alone
 			arms.push_back(StringUtil::Format("(event.branch_id = %llu AND event.snapshot_id <= %llu AND "
 			                                  "(file.partial_max > %llu OR (file.partial_max IS NULL AND file.%s >= "
 			                                  "%llu)))",
@@ -1804,7 +1805,7 @@ UNION ALL
 SELECT 'undone', COUNT(*)
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
-WHERE event.is_delete = FALSE AND (%s)
+WHERE event.is_delete = FALSE AND COALESCE(file.footer_size, 1) > 0 AND (%s)
 UNION ALL
 SELECT 'replaced', COUNT(*)
 FROM (SELECT file.data_file_id
