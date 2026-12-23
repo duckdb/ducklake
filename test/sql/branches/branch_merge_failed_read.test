@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_merge_failed_read.test
+# description: an error of a read behind the branch listing of a merge keeps its text where the second listing fails
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and inserts as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# from here on the list of the inlined tables fails, which a merge reads behind its listing of the branches
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows
+
+statement ok
+CREATE VIEW meta.ducklake_inlined_data_tables AS SELECT * FROM meta.ducklake_inlined_data_tables_rows
+UNION ALL SELECT error('merge_probe_failure'), NULL, NULL
+
+# the failed read ends the metadata transaction, the second listing fails in it and the commit keeps the first error
+statement error con1
+COMMIT
+----
+merge_probe_failure
+
+# a dry run and a call keep it as well
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+merge_probe_failure
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+merge_probe_failure
+
+statement ok
+DROP VIEW meta.ducklake_inlined_data_tables
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables_rows RENAME TO ducklake_inlined_data_tables
+
+# nothing of a merge landed, with the list back the branch merges
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 10]
