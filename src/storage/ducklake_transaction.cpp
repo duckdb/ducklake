@@ -102,6 +102,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	pending_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -180,11 +181,17 @@ optional_ptr<const LocalTableDataChanges> LocalTableChanges::Find(TableIndex tab
 	return entry->second;
 }
 
+void LocalTableChanges::AddPendingFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	pending_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, true);
 	}
+	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -232,27 +239,26 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 	}
 	auto &table_changes = *entry;
 	auto &table_files = table_changes.new_data_files;
-	auto &fs = FileSystem::GetFileSystem(context);
 	for (idx_t i = 0; i < table_files.size(); i++) {
 		auto &file = table_files[i];
 		if (file.file_name == path) {
 			if (file.max_partial_file_snapshot.IsValid()) {
 				return LocalFileDropResult::KEEPS_HISTORY;
 			}
-			auto created_by_ducklake = file.created_by_ducklake;
+			vector<string> dropped_files;
 			for (auto &del_file : file.delete_files) {
-				fs.RemoveFile(del_file.file_name);
+				dropped_files.push_back(del_file.file_name);
 			}
-			file.delete_files.clear();
 			// found the file - delete it from the table list and from disk if DuckLake owns it
-			table_files.erase_at(i);
-			if (created_by_ducklake) {
-				fs.RemoveFile(path);
+			if (file.created_by_ducklake) {
+				dropped_files.push_back(path);
 			}
+			table_files.erase_at(i);
 			if (table_changes.IsEmpty()) {
 				// no more files remaining
 				changes.erase(table_id);
 			}
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
 			return LocalFileDropResult::DROPPED;
 		}
 	}
@@ -757,17 +763,13 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 	}
 	for (auto &file : table_changes->new_data_files) {
 		if (file.file_name == data_file_path) {
-			if (!file.delete_files.empty()) {
-				auto &fs = FileSystem::GetFileSystem(context);
-				vector<string> files_to_delete;
-				files_to_delete.reserve(file.delete_files.size());
-				for (auto &old_file : file.delete_files) {
-					files_to_delete.push_back(old_file.file_name);
-				}
-				fs.RemoveFiles(files_to_delete);
-				file.delete_files.clear();
+			vector<string> replaced_files;
+			for (auto &old_file : file.delete_files) {
+				replaced_files.push_back(old_file.file_name);
 			}
+			file.delete_files.clear();
 			file.delete_files.push_back(std::move(delete_file));
+			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
 			return;
 		}
 	}
@@ -799,6 +801,7 @@ void LocalTableChanges::Forget(TableIndex table_id) {
 
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
                                         unordered_map<string, vector<DuckLakeDeleteFile>> &table_delete_map) {
+	vector<string> replaced_files;
 	for (auto &file : new_deletes) {
 		auto &data_file_path = file.data_file_path;
 		if (data_file_path.empty()) {
@@ -812,13 +815,12 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 			auto existing_entry = table_delete_map.find(data_file_path);
 			if (existing_entry != table_delete_map.end() && !existing_entry->second.empty()) {
 				// If a file already exists we remove it
-				auto &fs = FileSystem::GetFileSystem(context);
 				for (auto &old_file : existing_entry->second) {
 					// the committed delete file that the old file replaced is the one this commit replaces
 					if (old_file.overwritten_delete_file.delete_file_id.IsValid()) {
 						file.overwritten_delete_file = old_file.overwritten_delete_file;
 					}
-					fs.RemoveFile(old_file.file_name);
+					replaced_files.push_back(old_file.file_name);
 				}
 				existing_entry->second.clear();
 			}
@@ -826,6 +828,7 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 			table_delete_map[data_file_path].push_back(std::move(file));
 		}
 	}
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
 }
 
 void LocalTableChanges::AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files) {
@@ -1088,6 +1091,12 @@ void DuckLakeTransaction::ReloadPendingConfigOptions(Context &context) {
 }
 
 void DuckLakeTransaction::Commit(ClientContext &context) {
+	if (state->picks_in_flight > 0) {
+		// a pick of this transaction began to run and was not recorded
+		Rollback();
+		throw TransactionException(
+		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
+	}
 	if (connection) {
 		GetConnection();
 	}
@@ -1182,6 +1191,8 @@ void DuckLakeTransaction::Rollback() {
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
+	state->picked_commits.clear();
+	state->picks_in_flight = 0;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1309,7 +1320,7 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
-	       removed_scheduled_files;
+	       removed_scheduled_files || HasPickedCommits();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -2454,11 +2465,14 @@ void DuckLakeTransaction::RewriteConfigOptions() {
 	}
 }
 
-DuckLakeSnapshotCommit &DuckLakeTransaction::GetCommitInfo() {
+DuckLakeSnapshotCommit DuckLakeTransaction::GetCommitInfo() {
+	lock_guard<mutex> guard(commit_info_lock);
 	return state->commit_info;
 }
 
 void DuckLakeTransaction::SetCommitMessage(const DuckLakeSnapshotCommit &option) {
+	// a cherry pick of the same statement checks and sets the info under this lock
+	lock_guard<mutex> guard(commit_info_lock);
 	state->commit_info = option;
 }
 
@@ -2639,6 +2653,16 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	state->new_branches.push_back(std::move(branch));
 }
 
+const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &name,
+                                                               vector<DuckLakeBranchInfo> &branches) {
+	branches = GetMetadataManager().LoadBranches();
+	auto committed = DuckLakeBranchChain::FindBranch(branches, name, state->dropped_branches);
+	if (!committed) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	return *committed;
+}
+
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
                                                                    vector<DuckLakeBranchInfo> &branches,
                                                                    optional_idx expected_branch_id) {
@@ -2730,6 +2754,11 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 	}
 }
 
+//! Fails for a version that names no snapshot in the lineage of a branch
+[[noreturn]] static void ThrowNoSnapshotOfBranch(idx_t snapshot_id, const string &branch_name) {
+	throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch_name);
+}
+
 void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
                                                optional_idx expected_snapshot_id) {
@@ -2757,7 +2786,7 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		CheckNotExpiredInTransaction(snapshot_id, "reset to");
 	}
 	if (!target) {
-		throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, committed.name);
+		ThrowNoSnapshotOfBranch(snapshot_id, committed.name);
 	}
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, snapshot_id);
@@ -2795,6 +2824,30 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
+	try {
+		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made,
+		                            rebase);
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransactionState::IsMergeRefusal(ErrorData(ex))) {
+			// a drop, merge, rebase or reset of the branch since its listing is told first, a failed listing tells none
+			vector<DuckLakeBranchInfo> rows;
+			auto executor = [&](string query) {
+				return GetMetadataManager().Query(std::move(query));
+			};
+			if (DuckLakeTransactionState::TryListBranches(executor, rows)) {
+				DuckLakeTransactionState::CheckMergedBranchRow(rows, committed, rebase);
+			}
+		}
+		throw;
+	}
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                                         const DuckLakeBranchInfo &committed,
+                                                                         const DuckLakeSnapshot &target_head,
+                                                                         idx_t newest_snapshot_id, bool dry_run,
+                                                                         bool changes_made, bool rebase) {
+	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
 		throw InvalidInputException("Cannot %s branch \"%s\", this transaction %ss it already", verb, committed.name,
@@ -2861,6 +2914,146 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	replayed_branches.push_back(committed);
 	return snapshots;
+}
+
+void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
+	throw InvalidInputException("Cannot cherry pick snapshot %d of branch \"%s\": %s", commit.snapshot.snapshot_id,
+	                            commit.branch_name, reason);
+}
+
+//! Whether the query runs, MAXIMUM_QUERY_ID stands for none, as no query runs while a client describes a statement
+static bool IsRunningQuery(ClientContext &context, idx_t query) {
+	return query != MAXIMUM_QUERY_ID && query == context.transaction.GetActiveQuery();
+}
+
+//! Fails for a statement that plans a cherry pick and bound a call of the function or a scan, as the name tells
+[[noreturn]] static void ThrowPickBeside(const string &function_name) {
+	// either reads or moves rows or files of a table while the pick checks, removes and writes its rows, in no order
+	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
+}
+
+shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto pending = DuckLakeBranchChain::FindBranch(state->new_branches, branch_name);
+	if (pending) {
+		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be picked from after its commit",
+		                            pending->name, state->ResetsBranch(branch_name) ? "reset" : "created");
+	}
+	vector<DuckLakeBranchInfo> branches;
+	auto &branch = LoadNamedBranch(branch_name, branches);
+	auto result = make_shared_ptr<DuckLakePickedCommit>();
+	auto &commit = *result;
+	commit.branch_name = branch.name;
+	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
+	commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	commit.snapshot.snapshot_id = snapshot_id;
+	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
+	return result;
+}
+
+//! The snapshot rows of a cherry pick that exist among the given ones
+static set<pair<idx_t, idx_t>> ReadPickedSnapshots(DuckLakeMetadataManager &metadata_manager,
+                                                   const vector<pair<idx_t, idx_t>> &snapshots) {
+	return DuckLakeTransactionState::ExistingSnapshots(
+	    [&](string query) {
+		    auto result = metadata_manager.Query(query);
+		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
+		    return result;
+	    },
+	    snapshots);
+}
+
+void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
+	auto &metadata_manager = GetMetadataManager();
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	if (!metadata_manager.ReadPickedCommit(commit)) {
+		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
+	}
+	if (commit.snapshot_expired) {
+		ThrowCannotCherryPick(commit, "the snapshot was expired");
+	}
+	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
+		ThrowCannotCherryPick(commit, "the attached branch holds it already");
+	}
+	if (snapshot_id == 0) {
+		// the first snapshot of a lineage has none before it
+		commit.snapshots_found = true;
+		return;
+	}
+	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
+	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
+	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
+	auto existing = ReadPickedSnapshots(metadata_manager, snapshots);
+	if (existing.find(snapshots.back()) == existing.end()) {
+		ThrowCannotCherryPick(commit,
+		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
+	}
+	commit.snapshots_found = true;
+}
+
+void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
+	auto &metadata_manager = GetMetadataManager();
+	set<pair<idx_t, idx_t>> existing;
+	if (commit.snapshots_found) {
+		existing = ReadPickedSnapshots(metadata_manager, DuckLakeTransactionState::PickedSnapshots(commit));
+	}
+	// the branches are listed last and told first, a drop or a merge of the branch removes its snapshot rows too
+	DuckLakeTransactionState::CheckPickedBranchRow(metadata_manager.LoadBranches(), commit);
+	if (commit.snapshots_found) {
+		DuckLakeTransactionState::CheckPickedSnapshotRows(commit, existing);
+	}
+}
+
+void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (IsRunningQuery(context, state->pick_query)) {
+		// the picks of one statement would run in no order
+		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
+	}
+	for (auto &entry : state->queries_without_pick) {
+		if (IsRunningQuery(context, entry.second)) {
+			ThrowPickBeside(entry.first);
+		}
+	}
+	state->pick_query = context.transaction.GetActiveQuery();
+}
+
+bool DuckLakeTransaction::QueryPlannedPick(ClientContext &context) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return IsRunningQuery(context, state->pick_query);
+}
+
+void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
+}
+
+void DuckLakeTransaction::BeginPick() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->picks_in_flight++;
+}
+
+void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->picked_commits.push_back(commit);
+	state->picks_in_flight--;
+	lock_guard<mutex> info_guard(commit_info_lock);
+	if (state->commit_info.is_commit_info_set) {
+		return;
+	}
+	// the info counts as set by the user when the picked commit holds an author or a message
+	auto commit_info = commit.commit_info;
+	commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
+	if (!commit_info.is_commit_info_set && !state->commit_info.commit_extra_info.IsNull()) {
+		// the extra info of an earlier pick stays until a picked commit holds an author or a message
+		return;
+	}
+	state->commit_info = commit_info;
+}
+
+bool DuckLakeTransaction::HasPickedCommits() const {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return !state->picked_commits.empty();
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
@@ -3461,6 +3654,10 @@ bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 	return state->local_changes.HasTransactionInlinedData(table_id);
 }
 
+void DuckLakeTransaction::AddPendingFile(const string &path) {
+	state->local_changes.AddPendingFile(path);
+}
+
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
 	state->GetWrittenFiles(result);
 }
@@ -4007,6 +4204,14 @@ optional_ptr<CatalogEntry> DuckLakeTransaction::GetLocalEntryById(SchemaIndex sc
 		return nullptr;
 	}
 	return state->new_schemas->GetEntryById(schema_id);
+}
+
+optional_ptr<CatalogEntry> DuckLakeTransaction::GetLatestEntryById(TableIndex table_id) {
+	auto local_entry = GetLocalEntryById(table_id);
+	if (local_entry) {
+		return local_entry;
+	}
+	return ducklake_catalog.GetEntryById(*this, GetSnapshot(), table_id);
 }
 
 optional_ptr<CatalogEntry> DuckLakeTransaction::GetLocalEntryById(TableIndex table_id) {
