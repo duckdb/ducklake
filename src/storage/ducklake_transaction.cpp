@@ -870,8 +870,13 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
 	auto client = context.TryGetClientContext();
 	if (client) {
-		// a connection that inherits its transaction runs within a query of its base client
-		starting_context = client->transaction.IsInherited() ? client->base_context : client->shared_from_this();
+		if (client->transaction.IsInherited()) {
+			// a filter query runs on a connection that is gone once the query of its base client ends
+			starting_context = client->base_context;
+		}
+		if (GetActiveQuery() == MAXIMUM_QUERY_ID) {
+			starting_context = client->shared_from_this();
+		}
 	}
 }
 

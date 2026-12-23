@@ -623,9 +623,9 @@ private:
 	const Identifier name_at_start;
 	//! Settings of the creating connection that are copied to the metadata connection
 	vector<pair<idx_t, Value>> extension_settings;
-	//! The connection that started the transaction, its metadata queries are logged against it
+	//! The client whose query started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The query the starting client is running, MAXIMUM_QUERY_ID if none
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
