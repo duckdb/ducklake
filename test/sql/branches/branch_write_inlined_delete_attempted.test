@@ -129,6 +129,24 @@ SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dev') WHERE snapsh
 9	{tables_delete_attempted=[1], inlined_insert=[1]}
 10	{tables_delete_attempted=[1], inlined_insert=[1]}
 
+# a delete of t without a match keeps its record beside an inlined delete of u, snapshot 11
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 999
+
+statement ok
+DELETE FROM dev.u WHERE i = 205
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 10
+----
+11	delete_attempted_on_table:1,inlined_delete:2
+
 query II
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
 ----
