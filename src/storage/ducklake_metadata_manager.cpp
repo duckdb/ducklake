@@ -34,6 +34,7 @@
 #include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -773,13 +774,20 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 	return FileVisibilityTableStatement("ducklake_delete_file_visibility", "delete_file_id", if_not_exists);
 }
 
+//! The conjunct that keeps the files of a list of ids or of a subquery that selects them, empty without one
+static string FileIdFilter(const string &file_id_column, const string &file_ids) {
+	return file_ids.empty() ? string() : StringUtil::Format(" AND %s IN (%s)", file_id_column, file_ids);
+}
+
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, optional_idx table_id) {
+                                   const string &file_id_column, optional_idx table_id,
+                                   const string &file_ids = string()) {
 	// the aggregate gives the planners one row per file to join
 	string table_filter;
 	if (table_id.IsValid()) {
 		table_filter = StringUtil::Format(" AND table_id = %d", table_id.GetIndex());
 	}
+	table_filter += FileIdFilter(file_id_column, file_ids);
 	return StringUtil::Format("(SELECT f.*, v.begin_snapshot, v.end_snapshot FROM %s.%s f JOIN "
 	                          "(SELECT %s, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, "
 	                          "MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot "
@@ -788,11 +796,16 @@ static string FileSourceOverEvents(const string &prefix, const string &file_tabl
 	                          file_id_column, file_id_column, file_id_column);
 }
 
-string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id) {
+string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id,
+                                               const string &file_ids) {
 	if (!file_events) {
-		return prefix + ".ducklake_data_file";
+		auto data_files = prefix + ".ducklake_data_file";
+		return file_ids.empty()
+		           ? data_files
+		           : StringUtil::Format("(SELECT * FROM %s WHERE data_file_id IN (%s))", data_files, file_ids);
 	}
-	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id);
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id,
+	                            file_ids);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id) {
@@ -804,15 +817,17 @@ string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string 
 }
 
 string DuckLakeMetadataManager::VisibilityEventRanges(const string &visibility_table, const string &file_id_column,
-                                                      const DuckLakeBranchChain &chain, const string &prefix) {
+                                                      const DuckLakeBranchChain &chain, const string &prefix,
+                                                      const string &file_ids) {
 	// the earliest add is when the file became visible to the lineage, the earliest delete ends it
 	return StringUtil::Format(
 	    "SELECT v.table_id, v.%s, MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) AS begin_snapshot, "
 	    "MIN(CASE WHEN v.is_delete = TRUE THEN v.snapshot_id END) AS end_snapshot, "
 	    "MIN(CASE WHEN v.is_delete = FALSE THEN %s END) AS begin_segment "
-	    "FROM %s.%s v WHERE %s GROUP BY v.table_id, v.%s "
+	    "FROM %s.%s v WHERE (%s)%s GROUP BY v.table_id, v.%s "
 	    "HAVING MIN(CASE WHEN v.is_delete = FALSE THEN v.snapshot_id END) IS NOT NULL",
-	    file_id_column, chain.SegmentPosition("v"), prefix, visibility_table, chain.Predicate("v"), file_id_column);
+	    file_id_column, chain.SegmentPosition("v"), prefix, visibility_table, chain.Predicate("v"),
+	    FileIdFilter("v." + file_id_column, file_ids), file_id_column);
 }
 
 //! A file table joined with the per file ranges of its visibility events
@@ -825,13 +840,13 @@ static string FileSourceOverRanges(const string &prefix, const string &file_tabl
 }
 
 string DuckLakeMetadataManager::DataFileSource(bool file_events, const DuckLakeBranchChain &chain, const string &prefix,
-                                               optional_idx table_id) {
+                                               optional_idx table_id, const string &file_ids) {
 	if (!file_events || !chain.OnBranch()) {
-		return DataFileSource(file_events, prefix, table_id);
+		return DataFileSource(file_events, prefix, table_id, file_ids);
 	}
-	return FileSourceOverRanges(prefix, "ducklake_data_file", "data_file_id",
-	                            VisibilityEventRanges("ducklake_file_visibility", "data_file_id", chain, prefix),
-	                            table_id);
+	return FileSourceOverRanges(
+	    prefix, "ducklake_data_file", "data_file_id",
+	    VisibilityEventRanges("ducklake_file_visibility", "data_file_id", chain, prefix, file_ids), table_id);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const DuckLakeBranchChain &chain,
@@ -1758,10 +1773,12 @@ string DuckLakeMetadataManager::MergedDeleteFilesQuery(idx_t branch_id) {
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
        own_file.path, own_file.partial_max, own_file.path_is_relative, own_file.format, own_file.file_size_bytes,
-       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative
+       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative, own_end.snapshot_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own
 JOIN {METADATA_CATALOG}.ducklake_delete_file own_file ON own_file.delete_file_id = own.delete_file_id
 JOIN {METADATA_CATALOG}.ducklake_data_file own_data ON own_data.data_file_id = own_file.data_file_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility own_end
+  ON own_end.delete_file_id = own.delete_file_id AND own_end.branch_id = own.branch_id AND own_end.is_delete = TRUE
 LEFT JOIN (
     SELECT their_file.delete_file_id, their_file.data_file_id, their_file.path, their_file.path_is_relative,
            their_event.snapshot_id
@@ -1807,9 +1824,19 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		ReadEncryptionKey(row, 14, file.encryption_key);
 		file.data_file_path = row.GetValue<string>(15);
 		file.data_file_path_is_relative = row.GetValue<bool>(16);
+		if (!row.IsNull(17)) {
+			file.end_snapshot = row.GetValue<idx_t>(17);
+		}
 		files.push_back(std::move(file));
 	}
 	return files;
+}
+
+string DuckLakeMetadataManager::MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor,
+                                                     DataFileIndex successor) {
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_delete_file_visibility SET delete_file_id = %llu "
+	                          "WHERE branch_id = %llu AND delete_file_id = %llu AND is_delete = TRUE;\n",
+	                          successor.index, branch_id, predecessor.index);
 }
 
 string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
@@ -4745,7 +4772,8 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 }
 
 string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
-                                                               const string &metadata_table_prefix) {
+                                                               const string &metadata_table_prefix,
+                                                               const string &file_ids) {
 	string select_list = "data_file_id";
 	for (const auto &stat : req.referenced_stats) {
 		if (stat == "value_count" || stat == "null_count") {
@@ -4758,8 +4786,9 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 	}
 	return StringUtil::Format("  SELECT %s\n"
 	                          "  FROM %s.ducklake_file_column_stats\n"
-	                          "  WHERE column_id = %d AND table_id = %d\n",
-	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index);
+	                          "  WHERE column_id = %d AND table_id = %d%s\n",
+	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index,
+	                          FileIdFilter("data_file_id", file_ids));
 }
 
 string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
@@ -4774,18 +4803,23 @@ string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequir
 
 string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements,
                                                                    TableIndex table_id,
-                                                                   const string &metadata_table_prefix) {
-	if (requirements.empty()) {
-		return "";
+                                                                   const string &metadata_table_prefix,
+                                                                   const PartitionFiles &partition_files) {
+	vector<string> ctes;
+	if (!partition_files.cte.empty()) {
+		ctes.push_back(partition_files.cte);
 	}
-
 	// a single stats join is planned well either way
 	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
-	vector<string> ctes;
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
+		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
+		auto &file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
 		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
-		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix) + ")");
+		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix, file_ids) + ")");
+	}
+	if (ctes.empty()) {
+		return "";
 	}
 	return "WITH " + StringUtil::Join(ctes, ",\n") + "\n";
 }
@@ -4854,12 +4888,15 @@ static optional_idx FoldBucketValue(ClientContext &context, const Value &constan
 	return optional_idx(1);
 }
 
-//! Walk a bound filter expression and, for each foldable equality / IN-list constant, append the
-//! resulting partition_value string to `out`. Returns true if at least one valid constant was collected.
+//! Appends the partition values that hold a constant, false when they are not known
+using partition_value_converter_t = std::function<bool(const Value &constant, vector<string> &partition_values)>;
+
+//! Walk a bound filter expression and, for each convertible equality / IN-list constant, append the
+//! resulting partition_value strings to `out`. Returns true if at least one valid constant was collected.
 //! Unsupported shapes (range comparisons, OR-conjunctions, dynamic filters, etc.) return false
 //! and pruning is skipped for this column — the existing zone-map path handles correctness.
-static bool CollectBucketEqualityValues(ClientContext &context, const Expression &expr, const LogicalType &col_type,
-                                        idx_t bucket_count, vector<string> &out) {
+static bool CollectEqualityPartitionValues(const Expression &expr, const partition_value_converter_t &convert,
+                                           vector<string> &out) {
 	// col = constant
 	if (BoundComparisonExpression::IsComparison(expr)) {
 		ExpressionType comparison_type;
@@ -4868,12 +4905,7 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 		if (!constant_expr || comparison_type != ExpressionType::COMPARE_EQUAL) {
 			return false;
 		}
-		string partition_value;
-		if (!FoldBucketValue(context, constant_expr->GetValue(), col_type, bucket_count, partition_value).IsValid()) {
-			return false;
-		}
-		out.push_back(std::move(partition_value));
-		return true;
+		return convert(constant_expr->GetValue(), out);
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_OPERATOR: {
@@ -4885,7 +4917,7 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 		if (op_expr.GetChildren().size() < 2 || !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
 			return false;
 		}
-		// an element that is not a constant can match in any bucket, a NULL constant matches no row
+		// an element that is not a constant can match in any partition, a NULL constant matches no row
 		vector<string> partition_values;
 		for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
 			auto &child = *op_expr.GetChildren()[i];
@@ -4896,11 +4928,9 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 			if (constant.IsNull()) {
 				continue;
 			}
-			string partition_value;
-			if (!FoldBucketValue(context, constant, col_type, bucket_count, partition_value).IsValid()) {
+			if (!convert(constant, partition_values)) {
 				return false;
 			}
-			partition_values.push_back(std::move(partition_value));
 		}
 		if (partition_values.empty()) {
 			return false;
@@ -4911,19 +4941,19 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 	case ExpressionClass::BOUND_CONJUNCTION: {
 		// Only AND conjunctions give a valid (tighter) prune. A child equality on this column suffices;
 		// over-inclusion from contradictory ANDs (a = 1 AND a = 2) is correctness-safe — the residual filter
-		// still runs. OR-conjunctions could miss matching buckets, so they are left to the zone-map path.
+		// still runs. OR-conjunctions could miss matching partitions, so they are left to the zone-map path.
 		if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
 			return false;
 		}
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		for (auto &child : conjunction.GetChildren()) {
-			CollectBucketEqualityValues(context, *child, col_type, bucket_count, out);
+			CollectEqualityPartitionValues(*child, convert, out);
 		}
 		return !out.empty();
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child && CollectBucketEqualityValues(context, *optional_child, col_type, bucket_count, out);
+		return optional_child && CollectEqualityPartitionValues(*optional_child, convert, out);
 	}
 	default:
 		return false;
@@ -4958,9 +4988,18 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 			// LCOV_EXCL_STOP
 		}
 
+		auto fold_bucket = [&](const Value &constant, vector<string> &partition_values) {
+			string partition_value;
+			if (!FoldBucketValue(context, constant, col_filter.column_type, field.transform.bucket_count,
+			                     partition_value)
+			         .IsValid()) {
+				return false;
+			}
+			partition_values.push_back(std::move(partition_value));
+			return true;
+		};
 		vector<string> bucket_values;
-		if (!CollectBucketEqualityValues(context, *col_filter.table_filter->expr, col_filter.column_type,
-		                                 field.transform.bucket_count, bucket_values)) {
+		if (!CollectEqualityPartitionValues(*col_filter.table_filter->expr, fold_bucket, bucket_values)) {
 			continue;
 		}
 		if (bucket_values.empty()) {
@@ -4985,6 +5024,256 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 	}
 	// partition values are only comparable for files written with the current partition spec
 	return StringUtil::Format("(data.partition_id IS DISTINCT FROM %d OR (%s))", partition_data->partition_id, result);
+}
+
+//! The condition of a partition value that is not spelled as DuckLake spells the values of the type. Older versions
+//! stored the text in the path of an imported file. Empty for a type whose partition values are not compared.
+static string PathTextCondition(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARCHAR && !type.IsJSONType() && StringType::GetCollation(type).empty()) {
+		// a path encodes special characters
+		return "STRPOS(partition_value, '%') > 0";
+	}
+	if (type.id() == LogicalTypeId::DATE) {
+		// DuckLake spells the year 0000 of a path as 0001 (BC)
+		return "partition_value NOT SIMILAR TO '[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}'";
+	}
+	if (type.id() == LogicalTypeId::UUID) {
+		return "partition_value NOT SIMILAR TO '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'";
+	}
+	if (type.IsIntegral() && GetTypeIdSize(type.InternalType()) <= sizeof(int64_t)) {
+		return "partition_value NOT SIMILAR TO '0|-?[1-9][0-9]*'";
+	}
+	return string();
+}
+
+//! Split the filter of a column into its conditions, which all have to hold
+static void CollectColumnConditions(const Expression &expr, vector<reference<const Expression>> &conditions) {
+	auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
+	if (optional_child) {
+		CollectColumnConditions(*optional_child, conditions);
+	} else if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			CollectColumnConditions(*child, conditions);
+		}
+	} else {
+		conditions.push_back(expr);
+	}
+}
+
+//! DuckDB turns a list of consecutive integers into a range, so a range with few values is a list as well.
+//! Empty for any other filter, which can accept a NULL.
+static vector<Value> ShortRangeValues(const vector<reference<const Expression>> &conditions, const LogicalType &type) {
+	static constexpr idx_t MAX_VALUES = 1000;
+	vector<Value> values;
+	if (!type.IsIntegral()) {
+		return values;
+	}
+	optional_ptr<const BoundConstantExpression> lower;
+	optional_ptr<const BoundConstantExpression> upper;
+	for (const Expression &condition : conditions) {
+		if (!BoundComparisonExpression::IsComparison(condition)) {
+			continue;
+		}
+		ExpressionType comparison_type;
+		auto constant = ExpressionFilter::TryGetColumnConstantComparison(condition.Cast<BoundFunctionExpression>(),
+		                                                                 comparison_type);
+		if (constant && ConstantFilterCombiner::IsLowerBound(comparison_type)) {
+			lower = constant;
+		} else if (constant && ConstantFilterCombiner::IsUpperBound(comparison_type)) {
+			upper = constant;
+		}
+	}
+	if (!lower || !upper) {
+		return values;
+	}
+	auto last = IntegralValue::Get(upper->GetValue());
+	auto value = IntegralValue::Get(lower->GetValue());
+	if (last - value >= hugeint_t(MAX_VALUES)) {
+		return values;
+	}
+	for (; value <= last; value += 1) {
+		values.push_back(Value::Numeric(type, value));
+	}
+	return values;
+}
+
+//! Append the partition values of the files that can pass the filter on an identity partition column, false when the
+//! filter does not limit them to a list. is_settled tells that the statistics of the column rule out no more files, as
+//! a file has only one value of it.
+static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter, vector<string> &partition_values,
+                                           bool &is_settled) {
+	auto &type = column_filter.column_type;
+	vector<reference<const Expression>> conditions;
+	CollectColumnConditions(*column_filter.table_filter->expr, conditions);
+	// the condition that lists the values, so they all pass it
+	optional_ptr<const Expression> list;
+	auto convert = [&](const Value &constant, vector<string> &values) {
+		auto cast = constant.DefaultTryCastAs(type);
+		if (!cast || cast->IsNull()) {
+			return false;
+		}
+		auto value = cast->ToString();
+		if (value.find('\0') != string::npos) {
+			// not every catalog can compare a NUL byte
+			return false;
+		}
+		auto stats = BaseStatistics::FromConstant(*cast);
+		for (const Expression &condition : conditions) {
+			if (&condition == list.get()) {
+				continue;
+			}
+			auto result = ExpressionFilter::CheckExpressionStatistics(condition, stats);
+			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				return true;
+			}
+			// the statistics are checked with a client context, so they decide more functions than the value does here,
+			// but no more of DuckDB's own filter functions, such as the bloom filter of a join
+			if (result != FilterPropagateResult::FILTER_ALWAYS_TRUE &&
+			    !ExpressionFilter::ContainsInternalTableFilterFunction(condition)) {
+				is_settled = false;
+			}
+		}
+		if (type.IsIntegral() && (value == "0" || value == "1")) {
+			// a column that was a BOOLEAN keeps the partition values of its older files
+			values.push_back(value == "1" ? "true" : "false");
+		} else if (type.id() == LogicalTypeId::DATE) {
+			// iceberg_to_ducklake stored the number of days since 1970 before DuckDB 1.5
+			values.push_back(to_string(DateValue::Get(*cast).days));
+		} else if (type.id() == LogicalTypeId::UUID) {
+			// and the bytes of a UUID
+			values.push_back(cast->DefaultCastAs(LogicalType::BLOB).ToString());
+		}
+		values.push_back(std::move(value));
+		return true;
+	};
+	for (const Expression &condition : conditions) {
+		is_settled = true;
+		list = condition;
+		if (CollectEqualityPartitionValues(*list, convert, partition_values) && !partition_values.empty()) {
+			return true;
+		}
+	}
+	is_settled = true;
+	list = nullptr;
+	for (auto &value : ShortRangeValues(conditions, type)) {
+		convert(value, partition_values);
+	}
+	return !partition_values.empty();
+}
+
+//! Erase the columns that a filter tree reads
+static void EraseFilterColumns(const DuckLakeFilterNode &node, set<idx_t> &columns) {
+	if (node.column_filter) {
+		columns.erase(node.column_filter->column_field_index);
+	}
+	for (auto &child : node.children) {
+		EraseFilterColumns(*child, columns);
+	}
+}
+
+//! Whether a key is one of several keys of a column or lies between them. Older versions stored all values of an
+//! imported file for such a column under its last key, and a compaction numbers the values of a file in the order of
+//! their keys.
+static bool CanHoldValuesOfOtherKeys(const vector<DuckLakePartitionField> &fields, idx_t key) {
+	for (idx_t first = 0; first <= key; first++) {
+		for (idx_t last = MaxValue<idx_t>(key, first + 1); last < fields.size(); last++) {
+			if (fields[first].field_id == fields[last].field_id) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//! When the snapshot has fewer file ids, listing all files takes no longer than finding the files of a partition
+static constexpr idx_t MIN_FILES_FOR_PARTITION_LOOKUP = 50000;
+
+PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                           const FilterPushdownInfo &filter_info,
+                                                           const string &metadata_table_prefix) {
+	PartitionFiles files;
+	auto partition_data = table.GetPartitionData();
+	// a transaction-local spec has no committed files written with it, so there is nothing to find
+	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id) ||
+	    snapshot.next_file_id < MIN_FILES_FOR_PARTITION_LOOKUP) {
+		return files;
+	}
+	auto &fields = partition_data->fields;
+	vector<PartitionKeyFilter> keys;
+	set<idx_t> settled_columns;
+	for (idx_t field_idx = 0; field_idx < fields.size(); field_idx++) {
+		auto &field = fields[field_idx];
+		auto entry = filter_info.column_filters.find(field.field_id.index);
+		if (field.transform.type != DuckLakeTransformType::IDENTITY || entry == filter_info.column_filters.end()) {
+			continue;
+		}
+		auto &column_filter = entry->second;
+		auto path_text = PathTextCondition(column_filter.column_type);
+		if (path_text.empty() || CanHoldValuesOfOtherKeys(fields, field_idx)) {
+			continue;
+		}
+		vector<string> partition_values;
+		bool is_settled = false;
+		if (!CollectIdentityPartitionValues(column_filter, partition_values, is_settled)) {
+			continue;
+		}
+		keys.push_back({field.partition_key_index, std::move(partition_values), path_text});
+		if (is_settled) {
+			settled_columns.insert(entry->first);
+		}
+	}
+	if (!keys.empty() && SelectPartitionFiles(table.GetTableId(), partition_data->partition_id, keys, snapshot,
+	                                          metadata_table_prefix, files)) {
+		files.settled_columns = std::move(settled_columns);
+	}
+	return files;
+}
+
+string DuckLakeMetadataManager::FileIdList(const set<idx_t> &file_ids) {
+	return GenerateIDList(file_ids);
+}
+
+bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+                                                   const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot,
+                                                   const string &metadata_table_prefix, PartitionFiles &files) {
+	// DuckDB compares a row with every value of a list inside an OR, a subquery looks it up in a hash table
+	static constexpr idx_t MAX_COMPARED_VALUES = 100;
+	// a server can compare text under another default collation
+	auto partition_value = DuckLakeUtil::WithBinaryCollation("partition_value");
+	// only a table with imported files has a name mapping
+	auto has_imports = StringUtil::Format("EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)",
+	                                      metadata_table_prefix, table_id.index);
+	string key_filter;
+	string path_text;
+	for (auto &key : keys) {
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
+		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
+			values = "SELECT UNNEST([" + values + "])";
+		}
+		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
+		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index, partition_value,
+		                                 values, key.path_text, has_imports);
+		path_text += StringUtil::Format(" WHEN %d THEN %s", key.partition_key_index, key.path_text);
+	}
+	// partition values are only comparable for files written with the current partition spec
+	files.cte = StringUtil::Format(
+	    R"(partition_files AS (
+  SELECT data_file_id, TRUE AS check_stats
+  FROM %s.ducklake_data_file
+  WHERE table_id = %d AND partition_id IS DISTINCT FROM %d
+  UNION ALL
+  SELECT data_file_id, BOOL_OR(CASE partition_key_index%s END)
+  FROM %s.ducklake_file_partition_value
+  WHERE table_id = %d AND (%s)
+  GROUP BY data_file_id
+  HAVING COUNT(*) >= %d
+))",
+	    metadata_table_prefix, table_id.index, partition_id, path_text, metadata_table_prefix, table_id.index,
+	    key_filter, keys.size());
+	files.file_ids = "SELECT data_file_id FROM partition_files";
+	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
+	return true;
 }
 
 //! Every statistics CTE adds a join to the file list query, whose planning grows fast with their number
@@ -5015,7 +5304,7 @@ bool DuckLakeMetadataManager::OrdersByStats(const vector<DuckLakeFileListOrder> 
 	return false;
 }
 
-//! The join of the file events keeps the scan order of the file table, not the id order the readers expect
+//! The joins with the file events and with the files of a partition do not keep the id order the readers expect
 static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	auto by_id = [](const DuckLakeFileListEntry &a, const DuckLakeFileListEntry &b) {
 		return a.file_id.index < b.file_id.index;
@@ -5035,7 +5324,7 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	files = std::move(ordered);
 }
 
-string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot,
+string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,
                                                       vector<idx_t> &runtime_filter_stats_columns,
@@ -5044,7 +5333,22 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	D_ASSERT(file_list_type == FileListType::SCAN || file_order.empty());
 	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
 	FilterSQLResult filter_result;
+	PartitionFiles partition_files;
+	unique_ptr<FilterPushdownInfo> unsettled_filters;
 	if (filter_info && !filter_info->Empty()) {
+		partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
+		if (partition_files.unsettled_file_ids.empty() && !partition_files.settled_columns.empty()) {
+			// these filters hold for every file of the list
+			unsettled_filters = filter_info->Copy();
+			for (auto &column_field_index : partition_files.settled_columns) {
+				unsettled_filters->column_filters.erase(column_field_index);
+			}
+			filter_info = unsettled_filters.get();
+		}
+		// statistics that serve more than the filter of their column are read for every file of the list
+		for (auto &tree : filter_info->filter_trees) {
+			EraseFilterColumns(*tree.root, partition_files.settled_columns);
+		}
 		filter_result = ConvertFilterPushdownToSQL(*filter_info);
 		if (table.GetPartitionData()) {
 			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
@@ -5065,6 +5369,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	const unordered_set<string> runtime_stats {"min_value", "max_value", "contains_nan"};
 	for (auto &column_field_index : runtime_filter_stats_columns) {
 		AddCTERequirement(filter_result.required_ctes, column_field_index, runtime_stats);
+		partition_files.settled_columns.erase(column_field_index);
 	}
 	if (filter_info && file_list_type == FileListType::SCAN) {
 		// a filter the conditions do not express is checked against the file statistics, within the budget
@@ -5092,8 +5397,10 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		    filter_result.required_ctes.emplace(order.column_field_index, CTERequirement(order.column_field_index, {}))
 		        .first;
 		entry->second.referenced_stats.insert(order.use_max ? "max_value" : "min_value");
+		partition_files.settled_columns.erase(order.column_field_index);
 	}
-	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix);
+	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
+	                                                  partition_files);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
 
@@ -5137,7 +5444,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	// the live delete files of the table, on a branch one per data file
 	auto delete_filter = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
 	                                        "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
-	                                        table_id.index);
+	                                        table_id.index) +
+	                     FileIdFilter("data_file_id", partition_files.file_ids);
 	string delete_files;
 	if (catalog.OnBranch()) {
 		delete_files = ChosenDeleteFiles(
@@ -5148,7 +5456,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		                                  file_events ? " del_src" : "", delete_filter);
 	}
 	// Add base query
-	query += StringUtil::Format(R"(
+	query += StringUtil::Format(
+	    R"(
 SELECT %s
 FROM %s data
 %s
@@ -5157,8 +5466,9 @@ LEFT JOIN (
     ) del ON del.data_file_id = data.data_file_id
 WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 		)",
-	                            select_list, DataFileSource(file_events, chain, metadata_table_prefix, table_id.index),
-	                            stats_join_list, delete_files, table_id.index);
+	    select_list,
+	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids),
+	    stats_join_list, delete_files, table_id.index);
 
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
@@ -5278,7 +5588,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 		files.push_back(std::move(file_entry));
 	}
-	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
+	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
 	return files;
@@ -7733,7 +8043,7 @@ SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snap
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
        existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes,
-       existing_del.footer_size as del_footer_size
+       existing_del.footer_size as del_footer_size, existing_del.delete_count as del_delete_count
 FROM {METADATA_CATALOG}.%s del
 JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
@@ -7766,6 +8076,7 @@ WHERE %s
 			// readers of remote storage such as Azure take the size as given instead of looking it up
 			TryReadValue(row, 11, entry.delete_file.file_size_bytes);
 			entry.delete_file.footer_size = OptIdx(row, 12);
+			entry.delete_file.row_count = OptIdx(row, 13);
 		}
 		deletions.push_back(std::move(entry));
 	}

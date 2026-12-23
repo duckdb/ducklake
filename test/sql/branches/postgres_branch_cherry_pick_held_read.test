@@ -30,7 +30,7 @@ set variable schema branch_cherry_pick_held_rr
 # the attach that picks drops and resets the branches itself
 set variable other dl
 
-set variable files {DATA_PATH}/{BASE_TEST_NAME}_files
+set variable files {BASE_TEST_NAME}_files
 
 include test/template/branch_cherry_pick_held_read.test_template
 
@@ -62,7 +62,7 @@ set variable schema branch_cherry_pick_held_rc
 # the attach at READ COMMITTED drops and resets the branches while a read of a call through dl waits
 set variable other rc
 
-set variable files {DATA_PATH}/{BASE_TEST_NAME}_read_committed_files
+set variable files {BASE_TEST_NAME}_read_committed_files
 
 include test/template/branch_cherry_pick_held_read.test_template
 
