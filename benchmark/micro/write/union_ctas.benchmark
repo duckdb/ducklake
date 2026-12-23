@@ -1,0 +1,29 @@
+# name: benchmark/micro/write/union_ctas.benchmark
+# description: CREATE TABLE AS of a CTE of 5M rows UNION ALL 1000 ordered rows, with data inlining and the commit
+# group: [write]
+
+name Union CTAS
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work union_ctas_work
+
+include benchmark/micro/fixtures/sorted.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The fixture turns inlining off. A CTE with two readers is finished before its rows are inserted
+run
+CREATE TABLE lake.unioned WITH (data_inlining_row_limit = 10) AS
+WITH c AS MATERIALIZED (FROM lake.probe)
+FROM c UNION ALL (SELECT 5000000 + k AS k, v, x FROM c WHERE k < 1000 ORDER BY k);
+
+# The ordered rows follow the rows of the CTE in the file
+result_query II
+SELECT count(*), count(*) FILTER (WHERE k >= 5000000 AND k <> file_row_number) FROM lake.unioned
+----
+5001000	0

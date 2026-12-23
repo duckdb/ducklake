@@ -40,6 +40,12 @@ CREATE MACRO issued(lake) AS TABLE
 SELECT count(*) AS queries, md5(coalesce(string_agg(fixed(query, lake), chr(10) ORDER BY timestamp), '')) AS digest
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
+# the same with the queries sorted, DuckDB decides which scan of a statement goes first
+statement ok rest_db:rest_server_con
+CREATE MACRO issued_sorted(lake) AS TABLE
+SELECT count(*) AS queries, md5(string_agg(fixed(query, lake), chr(10) ORDER BY fixed(query, lake))) AS digest
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
 # the members a client sends with a file it wrote
 statement ok rest_db:rest_server_con
 CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
@@ -352,7 +358,7 @@ SELECT snapshot_id, rowid, change_type, i, s FROM ducklake_table_changes('c', 'm
 
 statement ok rest_db:rest_server_con
 INSERT INTO wire SELECT '{version}', 34, 'a client reads the changes', NULL, queries, digest
-FROM issued(getvariable('lake'))
+FROM issued_sorted(getvariable('lake'))
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
@@ -489,7 +495,7 @@ inlined rows of the deletions	6	58ec002ecbd48607aef95f6a21c9b3c3	6	3f7853f48d1cb
 a client attaches	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b	1	9f27d40693b3daf39d4ac939a5c97b5b
 a client reads the table	14	e4ea9f32531779e61c9ce5b61070ee80	14	c0baad859c33a84db9c18336f7ead5e0	14	d7116b42cf504b0bc61673e8dde0c59e
 a client counts the rows	5	46d2def46bb74415e0f9b56880753dcc	5	b98ede319b184e52a40987cdbf57d076	5	d0da54452dfdae84cd6e69ae33114fa1
-a client reads the changes	23	28ad821856447e2b5db9038fbaf0497e	23	134d6487142514f80f4090226b925e18	23	b8e3bf4ced5a0d0f3896804b886652c2
+a client reads the changes	23	25384b454f87701daaa4b7702302b6cd	23	d5b7657a10f51990b9a1678a60dc50fc	23	c00e795c20f9060f4791cf765f27d3cf
 a client inserts	7	5f0202c509e4cea972c50807b2f1da2c	5	5d1c6d5d19fcdd6d8f72d8368b792f54	5	ea1e284fcb69fe864d86490a91953149
 
 include test/template/rest_teardown.test_template
