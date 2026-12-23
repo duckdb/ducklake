@@ -172,6 +172,37 @@ FROM ducklake_table_net_changes_since('dl', 'main', 'n', 'work') ORDER BY ALL
 0	update_postimage	1	10	main	100
 0	update_preimage	1	10	a	100
 
+# a VARIANT that a rewrite stored in another form is the same value
+statement ok
+CREATE TABLE dl.w (i INTEGER, c VARIANT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'forms')
+
+statement ok
+INSERT INTO dl.w VALUES (0, 1.5::DECIMAL(9, 2)::VARIANT), (1, 1.5::DECIMAL(9, 2)::VARIANT)
+
+statement ok
+INSERT INTO dl.w VALUES (2, 'x'::VARIANT), (3, 'x'::VARIANT)
+
+statement ok
+INSERT INTO dl.w VALUES (4, 2.5::DOUBLE::VARIANT), (5, 2.5::DOUBLE::VARIANT)
+
+statement ok
+DELETE FROM dl.w WHERE i IN (0, 2, 4)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+query TI
+SELECT change_type, i FROM ducklake_table_net_changes_since('dl', 'main', 'w', 'forms') ORDER BY ALL
+----
+insert	3
+insert	5
+
 # a call reads the steps of the side once for each of the two row functions
 statement ok
 CALL truncate_duckdb_logs()
@@ -211,7 +242,7 @@ Cannot read the row changes since snapshot
 
 include test/template/branch_write_invariants.test_template
 
-# two rows with one row id are refused, also where a filter hides one, behind the invariants that count such an id
+# two rows with one row id are refused, also where a filter hides one
 statement ok
 CREATE TABLE dl.s AS SELECT 1 AS i
 

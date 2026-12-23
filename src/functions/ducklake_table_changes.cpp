@@ -23,7 +23,7 @@ ON d.snapshot_id = i.snapshot_id AND d.rowid = i.rowid
 	                          call, call, call, call);
 }
 
-//! The body of the net change macro, it keeps the deletion a row id starts with and the insertion it ends with
+//! Keeps the deletion a row id starts with and the insertion it ends with
 static string TableNetChangesMacroBody(const string &call) {
 	// list_unique tells two images apart without the collation of the session
 	// a second window stands above the check because a filter of a caller can run ahead of QUALIFY
@@ -58,7 +58,6 @@ QUALIFY first_value(change_type) OVER row_ends = last_value(change_type) OVER ro
 	                          call, call);
 }
 
-//! One macro over a body, behind the table it takes a range of snapshots or a base branch
 static unique_ptr<CreateMacroInfo> TableChangesMacro(const char *name, const char *fourth_parameter,
                                                      const char *fifth_parameter, const string &body) {
 	DefaultTableMacro macro {DEFAULT_SCHEMA,
