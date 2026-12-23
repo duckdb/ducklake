@@ -1294,6 +1294,15 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
+	//! The creation time of the tables, probed so an interrupted step resumes
+	struct V2_0TableCreationTime {
+		bool has_column = false;
+		//! Whether the column stands under its pending name, the rename into place closes the step
+		bool has_pending = false;
+	};
+	V2_0TableCreationTime ProbeV2_0TableCreationTime();
+	//! Adds the creation time of the tables, NULL for a table whose creation snapshot was expired
+	string V2_0TableCreationTimeSql(const V2_0TableCreationTime &creation_time) const;
 	//! The record of the snapshots that merges and rebases renumbered, probed so an interrupted step resumes
 	struct V2_0SnapshotRemap {
 		bool has_table = false;
@@ -1310,6 +1319,7 @@ public:
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
 		V2_0ColumnIdCounter column_id_counter;
+		V2_0TableCreationTime creation_time;
 		V2_0SnapshotRemap remap;
 	};
 	V2_0Layout ProbeV2_0Layout();
@@ -1458,8 +1468,9 @@ private:
 	                                bool is_encrypted);
 
 	bool IsEncrypted() const;
-	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row
-	string RowTableStatement(const string &kind, string columns) const;
+	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row and the
+	//! columns that only the 2.0 row has
+	string RowTableStatement(const string &kind, string columns, const string &v2_0_columns = string()) const;
 
 protected:
 	string GetFileSelectList(const string &prefix);

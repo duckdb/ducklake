@@ -274,7 +274,8 @@ statement ok
 INSERT INTO {batch_tables}ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
     next_file_id, branch_id) VALUES (5, NOW(), 4, 4, 3, 1);
 UPDATE {batch_tables}ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 3 THEN '4' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 3;
-INSERT INTO {batch_tables}ducklake_table VALUES (3, '00000000-0000-0000-0000-000000000001', 5, 0, 'n', 'n/', true, 1);
+INSERT INTO {batch_tables}ducklake_table VALUES (3, '00000000-0000-0000-0000-000000000001', 5, 0, 'n', 'n/', true, 1,
+    NOW());
 INSERT INTO {batch_tables}ducklake_column VALUES (1, 5, 3, 1, 'i', 'int32', NULL, 'NULL', true, NULL, 'literal',
     'duckdb', 1), (2, 5, 3, 2, 'j', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1);
 INSERT INTO {batch_tables}ducklake_column_id_counter (table_id, next_column_id) VALUES (3, 3);

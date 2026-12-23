@@ -24,6 +24,14 @@
       ]
     },
     {
+      "reason": "The created_at column of ducklake_table does not exist in a DuckLake 1.0 catalog",
+      "paths": [
+        "test/sql/compaction/expire_snapshots_table_creation_time.test",
+        "test/sql/migration/v20_dev1_missing_table_creation_time.test",
+        "test/sql/rest/rest_table_creation_time.test"
+      ]
+    },
+    {
       "reason": "Parquet is statically loaded in this config, test requires missing parquet",
       "paths": [
         "test/sql/general/scan_without_parquet.test",

@@ -75,7 +75,7 @@ INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_
     VALUES ({0}, NOW(), {1}, {5}, {6}, {threadid} - 1);
 UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = {2} AND next_file_id = {3} THEN '{5}' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = {6};
 INSERT INTO ducklake_table VALUES ({2}, gen_random_uuid(), {0}, 0, 'h_{stage}_{threadid}_{round}_{i}',
-    'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1);
+    'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1, NOW());
 INSERT INTO ducklake_column VALUES (1, {0}, {2}, 1, 'k', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
     {threadid} - 1);
 INSERT INTO ducklake_schema_versions VALUES ({0}, {1}, {2}, {threadid} - 1);

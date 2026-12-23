@@ -66,7 +66,7 @@ UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalo
 onlyif threadid>1
 statement maybe
 INSERT INTO meta.ducklake_table VALUES (getvariable('pair').c, uuid(), getvariable('head').s + 1, 0,
-    'h_{stage}_{threadid}_{round}_{i}', 'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1)
+    'h_{stage}_{threadid}_{round}_{i}', 'h_{stage}_{threadid}_{round}_{i}/', true, {threadid} - 1, NOW())
 ----
 <REGEX>:.*(Conflict on update!|[Cc]urrent transaction is aborted|no transaction is active|database is locked|could not serialize access due to concurrent update|another command is already in progress).*
 

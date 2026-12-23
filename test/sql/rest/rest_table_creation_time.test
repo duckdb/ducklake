@@ -1,0 +1,28 @@
+# name: test/sql/rest/rest_table_creation_time.test
+# description: a table that a DuckLake REST client creates gets the time of the commit, which a rename keeps
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok con1
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok con1
+CREATE TABLE dl.orders(i INTEGER)
+
+statement ok con1
+ALTER TABLE dl.orders RENAME TO sales
+
+# the REST server owns the catalog, so we read the rows on its connection
+query II rest_db:rest_server_con
+SELECT t.table_name, t.created_at = s.snapshot_time
+FROM __ducklake_metadata_rest_lake.ducklake_table t, __ducklake_metadata_rest_lake.ducklake_snapshot s
+WHERE s.snapshot_id = 1 ORDER BY t.begin_snapshot
+----
+orders	true
+sales	true
+
+statement ok con1
+DETACH dl
+
+include test/template/rest_teardown.test_template
