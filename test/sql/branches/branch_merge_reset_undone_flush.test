@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_undone_flush.test
-# description: a merge of a reset branch takes the file of an undone flush and refuses a kept inlined row
+# description: a merge of a reset branch takes the file of an undone flush, refuses a kept inlined row and drops an undone one
 # group: [branches]
 
 require ducklake
@@ -170,5 +170,55 @@ query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
 ----
 3	[3, 10, 11]
+
+# late writes a file at 15 and inlines 43 at 16, the reset undoes the inlined row, which stands under the old row
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'late', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+INSERT INTO br.t VALUES (40), (41), (42)
+
+statement ok
+INSERT INTO br.t VALUES (43)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 15)
+
+statement ok
+SET VARIABLE late_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY branch_id DESC LIMIT 1)
+
+set variable late_t <variable:late_t>
+
+query I
+{table_count_begin}{late_t}{table_count_end}
+----
+1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+15	17
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late')
+----
+15	17
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 10, 11, 40, 41, 42]
+
+query I
+{table_count_begin}{late_t}{table_count_end}
+----
+0
 
 include test/template/branch_write_invariants.test_template
