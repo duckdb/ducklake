@@ -66,6 +66,30 @@ SELECT i FROM dev.t ORDER BY i
 ----
 Transaction conflict - the inlined data of table "t" kept moving to files while it was read
 
+# so does that file for a branch of dev, by hand from its snapshot 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (getvariable('dev') + 1, 'kid', getvariable('dev'), 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+statement error
+SELECT i FROM kid.t ORDER BY i
+----
+Transaction conflict - the inlined data of table "t" kept moving to files while it was read
+
+# so does a file of main below the fork
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 0, snapshot_id = 2
+
+statement error
+SELECT i FROM dev.t ORDER BY i
+----
+Transaction conflict - the inlined data of table "t" kept moving to files while it was read
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = getvariable('dev'), snapshot_id = 3
+
 # the id counter row lies above the file id and at the record the fixture wrote by hand
 statement ok
 UPDATE meta.ducklake_id_counter SET next_file_id = 1001
