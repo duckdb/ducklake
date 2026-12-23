@@ -12,7 +12,7 @@ defaults:
     shell: bash
 
 jobs:
-  ducklake-config-tests:
+  ducklake-catalog-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: DuckDB Tests with DuckLake + (Postgres/SQLite)
     runs-on: ubuntu-24.04
@@ -85,7 +85,8 @@ jobs:
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        build/release/test/unittest --test-config test/configs/sqlite.json --test-dir ./ "test/sql/*"
+        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+          --test-config test/configs/sqlite.json --test-dir ./ "test/sql/*"
 
     - name: Test Postgres
       env:

@@ -20,6 +20,29 @@ ScalarFunction DuckLakeUncallableMacroFunction();
 ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
 
+//! Refuses NULL for a setting that has a default value
+struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
+	explicit DuckLakeNotNullSetting(string name_p) : name(std::move(name_p)) {
+	}
+
+	void OnSet(ClientContext &, SetScope, Value &parameter, bool) const override {
+		if (parameter.IsNull()) {
+			throw InvalidInputException("%s setting cannot be NULL", name);
+		}
+	}
+
+	string name;
+};
+
+static void AddNotNullSetting(DBConfig &config, const string &name, string description, LogicalType type,
+                              Value default_value) {
+	D_ASSERT(!default_value.IsNull());
+	ExtensionOption option(std::move(description), std::move(type), nullptr, std::move(default_value), SetScope::GLOBAL,
+	                       false, false);
+	option.info = make_shared_ptr<DuckLakeNotNullSetting>(name);
+	config.AddExtensionOption(Identifier(name), std::move(option));
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("Adds support for DuckLake, SQL as a Lakehouse Format");
 
@@ -29,16 +52,16 @@ static void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(instance);
 	StorageExtension::Register(config, "ducklake", make_shared_ptr<DuckLakeStorageExtension>());
 
-	config.AddExtensionOption("ducklake_max_retry_count",
-	                          "The maximum amount of retry attempts for a ducklake transaction", LogicalType::UBIGINT,
-	                          Value::UBIGINT(10), nullptr, SetScope::GLOBAL);
-	config.AddExtensionOption("ducklake_retry_wait_ms", "Time between retries", LogicalType::UBIGINT,
-	                          Value::UBIGINT(100), nullptr, SetScope::GLOBAL);
-	config.AddExtensionOption("ducklake_retry_backoff", "Backoff factor for exponentially increasing retry wait time",
-	                          LogicalType::DOUBLE, Value::DOUBLE(1.5), nullptr, SetScope::GLOBAL);
-	config.AddExtensionOption("ducklake_default_data_inlining_row_limit",
-	                          "Default row limit for data inlining (0 disables inlining)", LogicalType::UBIGINT,
-	                          Value::UBIGINT(10), nullptr, SetScope::GLOBAL);
+	AddNotNullSetting(config, "ducklake_max_retry_count",
+	                  "The maximum amount of retry attempts for a ducklake transaction", LogicalType::UBIGINT,
+	                  Value::UBIGINT(10));
+	AddNotNullSetting(config, "ducklake_retry_wait_ms", "Time between retries", LogicalType::UBIGINT,
+	                  Value::UBIGINT(100));
+	AddNotNullSetting(config, "ducklake_retry_backoff", "Backoff factor for exponentially increasing retry wait time",
+	                  LogicalType::DOUBLE, Value::DOUBLE(1.5));
+	AddNotNullSetting(config, "ducklake_default_data_inlining_row_limit",
+	                  "Default row limit for data inlining (0 disables inlining)", LogicalType::UBIGINT,
+	                  Value::UBIGINT(10));
 	config.AddExtensionOption("ducklake_default_version", "Default DuckLake version for new catalogs",
 	                          LogicalType::VARCHAR, Value(), nullptr, SetScope::GLOBAL);
 	auto set_target_file_size = [](ClientContext &, SetScope, Value &parameter) {
@@ -48,26 +71,26 @@ static void LoadInternal(ExtensionLoader &loader) {
 	};
 	config.AddExtensionOption("ducklake_target_file_size", "Target file size for insertion and compaction",
 	                          LogicalType::VARCHAR, Value(), set_target_file_size, SetScope::GLOBAL);
-	config.AddExtensionOption(
-	    "ducklake_write_deletion_vectors",
+	AddNotNullSetting(
+	    config, "ducklake_write_deletion_vectors",
 	    "[EXPERIMENTAL] Write Iceberg V3 deletion vectors (puffin) instead of positional delete files (parquet)",
-	    LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
-	config.AddExtensionOption("ducklake_rest_group_commit",
-	                          "Commit through the group commit of a DuckLake REST server, where transactions that only "
-	                          "insert data can share a snapshot with other transactions. SET changes it for all "
-	                          "connections of the database, SET SESSION for the connection only",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+	AddNotNullSetting(config, "ducklake_rest_group_commit",
+	                  "Commit through the group commit of a DuckLake REST server, where transactions that only "
+	                  "insert data can share a snapshot with other transactions. SET changes it for all "
+	                  "connections of the database, SET SESSION for the connection only",
+	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
-	config.AddExtensionOption("ducklake_debug_rest_commit_hold",
-	                          "DEBUG SETTING: the number of commits that have to wait in the queue of a DuckLake REST "
-	                          "server before they run, for tests that need their commits to wait together",
-	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
+	AddNotNullSetting(config, "ducklake_debug_rest_commit_hold",
+	                  "DEBUG SETTING: the number of commits that have to wait in the queue of a DuckLake REST "
+	                  "server before they run, for tests that need their commits to wait together",
+	                  LogicalType::UBIGINT, Value::UBIGINT(0));
 
-	config.AddExtensionOption("ducklake_debug_internal_commit_error",
-	                          "DEBUG SETTING: fail the commit of the metadata with an internal error after it was "
-	                          "sent, for tests of a commit whose publication is unknown",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+	AddNotNullSetting(config, "ducklake_debug_internal_commit_error",
+	                  "DEBUG SETTING: fail the commit of the metadata with an internal error after it was "
+	                  "sent, for tests of a commit whose publication is unknown",
+	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
