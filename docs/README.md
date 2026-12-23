@@ -158,5 +158,6 @@ python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --coverage-re
   --test-config test/configs/sqlite.json "test/sql/*"
 ```
 
-CI merges the coverage of the tests of every metadata catalog (DuckDB, PostgreSQL, SQLite and Quack) into the
-`coverage-ducklake` artifact, and fails a pull request that lowers the line coverage of the latest report of `main`.
+CI merges the coverage of the tests of every metadata catalog (DuckDB, PostgreSQL, SQLite, Quack and REST) and on S3
+storage into the `coverage-ducklake` artifact, and fails a pull request that lowers the line coverage of the latest
+report of `main`.
