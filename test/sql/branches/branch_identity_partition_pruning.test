@@ -89,7 +89,7 @@ UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
 query II
 EXPLAIN ANALYZE SELECT * FROM devi.t WHERE k = 7
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*Inlined Tables Read: 1[^0-9].*
 
 query I
 SELECT x FROM devi.t WHERE k = 7 ORDER BY x

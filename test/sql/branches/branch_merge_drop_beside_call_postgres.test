@@ -57,7 +57,7 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement error open
 CALL ducklake_{function}_branch('dl', 'dev', dry_run => {dry_run})
 ----
-attempting to {function} branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+<REGEX>:.*attempting to (merge|rebase) branch with name dev - but another transaction has dropped, merged, rebased or reset it already.*
 
 statement ok open
 ROLLBACK
