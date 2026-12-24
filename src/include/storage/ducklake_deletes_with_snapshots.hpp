@@ -11,7 +11,6 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/operator/numeric_cast.hpp"
-#include "duckdb/common/set.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -54,12 +53,6 @@ public:
 			entries[unique_count++] = entries[i];
 		}
 		count = unique_count;
-		// a set, not a vector of every row's snapshot sorted after, that'd be another 8 bytes per row
-		set<idx_t> distinct;
-		for (idx_t i = 0; i < count; i++) {
-			distinct.insert(NumericCast<idx_t>(entries[i].snapshot_id));
-		}
-		snapshots.assign(distinct.begin(), distinct.end());
 		finalized = true;
 	}
 
@@ -68,18 +61,18 @@ public:
 		return count;
 	}
 
-	//! The distinct snapshots, ascending
-	const vector<idx_t> &Snapshots() const {
+	//! One past the highest position
+	idx_t RowBound() const {
 		D_ASSERT(finalized);
-		return snapshots;
-	}
-
-	idx_t MinSnapshot() const {
-		return Snapshots().empty() ? 0 : Snapshots().front();
+		return count == 0 ? 0 : NumericCast<idx_t>(Entries()[count - 1].position) + 1;
 	}
 
 	idx_t MaxSnapshot() const {
-		return Snapshots().empty() ? 0 : Snapshots().back();
+		idx_t result = 0;
+		ForEach([&](const PositionWithSnapshot &entry) {
+			result = MaxValue(result, NumericCast<idx_t>(entry.snapshot_id));
+		});
+		return result;
 	}
 
 	//! Calls the callback with every PositionWithSnapshot, by ascending position
@@ -90,23 +83,6 @@ public:
 		for (idx_t i = 0; i < count; i++) {
 			callback(entries[i]);
 		}
-	}
-
-	//! Calls the callback with every position deleted by snapshot_id or an earlier snapshot, ascending
-	template <class F>
-	void ForEachPositionUpTo(idx_t snapshot_id, F &&callback) const {
-		ForEach([&](const PositionWithSnapshot &entry) {
-			if (NumericCast<idx_t>(entry.snapshot_id) <= snapshot_id) {
-				callback(NumericCast<idx_t>(entry.position));
-			}
-		});
-	}
-
-	//! How many positions ForEachPositionUpTo(snapshot_id) gives
-	idx_t CountUpTo(idx_t snapshot_id) const {
-		idx_t result = 0;
-		ForEachPositionUpTo(snapshot_id, [&](idx_t) { result++; });
-		return result;
 	}
 
 private:
@@ -176,7 +152,6 @@ private:
 	AllocatedData storage;
 	idx_t count = 0;
 	bool finalized = true;
-	vector<idx_t> snapshots;
 };
 
 } // namespace duckdb

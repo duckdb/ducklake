@@ -1,6 +1,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
@@ -170,8 +171,7 @@ static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
 	}
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
-	auto result = DuckLakePuffinWriter::Write(BufferAllocator::Get(input.context), input.fs, delete_file_path,
-	                                          input.data_file_path, blobs);
+	auto result = DuckLakePuffinWriter::Write(input.context, input.fs, delete_file_path, input.data_file_path, blobs);
 
 	DuckLakeDeleteFile delete_file;
 	delete_file.data_file_path = input.data_file_path;
@@ -193,7 +193,7 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileInput &input, 
 	// single blob - its snapshot is the metadata begin_snapshot assigned at commit
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
 	DuckLakePuffinWriter::BlobInput blob;
-	blob.rows = &input.positions;
+	blob.positions = &input.positions;
 	blobs.push_back(blob);
 	return WritePuffinDeleteFile(input, blobs);
 }
@@ -203,24 +203,29 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 	if (!use_deletion_vectors) {
 		return WriteParquetDeleteFile(input);
 	}
-	auto &deletes = input.positions;
-	auto &snapshots = deletes.Snapshots();
-	if (snapshots.size() > 1 && !input.transaction.GetCatalog().SupportsV1_1Metadata()) {
+	// group positions into per-snapshot deltas
+	map<idx_t, DuckLakeDeletedRows> deltas;
+	auto row_bound = input.positions.RowBound();
+	input.positions.ForEach([&](const PositionWithSnapshot &entry) {
+		auto delta = deltas.try_emplace(NumericCast<idx_t>(entry.snapshot_id), input.context, row_bound).first;
+		delta->second.Add(NumericCast<idx_t>(entry.position));
+	});
+	if (deltas.size() > 1 && !input.transaction.GetCatalog().SupportsV1_1Metadata()) {
 		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
 		return WriteParquetDeleteFile(input);
 	}
-	// one cumulative deletion vector per snapshot, with pre-commit snapshot ids like the parquet writer
+	// one deletion vector per snapshot, snapshot ids are pre-commit values, matching the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
-	for (auto snapshot_id : snapshots) {
+	for (auto &entry : deltas) {
+		entry.second.Finalize();
 		DuckLakePuffinWriter::BlobInput blob;
-		blob.snapshot_id = snapshot_id;
-		blob.deletes = &deletes;
-		blob.deletes_count = deletes.CountUpTo(snapshot_id);
+		blob.snapshot_id = entry.first;
+		blob.positions = &entry.second;
 		blobs.push_back(blob);
 	}
 	auto delete_file = WritePuffinDeleteFile(input, blobs);
-	if (!snapshots.empty()) {
-		delete_file.begin_snapshot = deletes.MinSnapshot();
+	if (!deltas.empty()) {
+		delete_file.begin_snapshot = deltas.begin()->first;
 	}
 	return delete_file;
 }
@@ -279,10 +284,8 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 		if (!delete_file.data_file_moved) {
 			return DuckLakeDeleteFile();
 		}
-		idx_t row_bound = 0;
-		for (auto position : deletes.deleted_rows) {
-			row_bound = MaxValue(row_bound, position + 1);
-		}
+		// one past the highest position, a delete file holds them in ascending order
+		auto row_bound = deletes.deleted_rows.empty() ? 0 : deletes.deleted_rows.back() + 1;
 		DuckLakeDeletedRows positions(context, row_bound, deletes.deleted_rows.size());
 		for (auto position : deletes.deleted_rows) {
 			positions.Add(position);

@@ -84,10 +84,9 @@ static void StoreLE(T value, data_ptr_t ptr) {
 }
 
 //! Walks the ascending positions twice, once to size the containers and once to fill them
-template <class FOR_EACH>
-static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) {
+AllocatedData DuckLakeDeletionVectorData::ToBlob(Allocator &allocator, const DuckLakeDeletedRows &positions) {
 	vector<RoaringContainer> containers;
-	for_each([&](idx_t position) {
+	positions.ForEach([&](idx_t position) {
 		uint64_t key = static_cast<uint64_t>(position) >> 16;
 		if (containers.empty() || containers.back().key != key) {
 			containers.push_back(RoaringContainer {key, 0});
@@ -122,7 +121,7 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 	memset(blob_ptr, 0, blob_size);
 	Store<uint32_t>(BSwapIfLE(NumericCast<uint32_t>(vector_size)), blob_ptr);
 	auto checksummed_data = blob_ptr + sizeof(uint32_t);
-	memcpy(checksummed_data, DuckLakeDeletionVectorData::DELETION_VECTOR_MAGIC, DELETION_VECTOR_MAGIC_SIZE);
+	memcpy(checksummed_data, DELETION_VECTOR_MAGIC, DELETION_VECTOR_MAGIC_SIZE);
 
 	// headers, remembering where each container's data starts
 	vector<data_ptr_t> container_data(containers.size());
@@ -158,7 +157,7 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 	D_ASSERT(ptr == checksummed_data + vector_size);
 
 	idx_t container_idx = 0;
-	for_each([&](idx_t position) {
+	positions.ForEach([&](idx_t position) {
 		uint64_t key = static_cast<uint64_t>(position) >> 16;
 		while (containers[container_idx].key != key) {
 			container_idx++;
@@ -179,22 +178,13 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 #ifdef DEBUG
 	// the bytes have to be what roaring itself writes, readers check the bitmap spans vector_size exactly
 	roaring::Roaring64Map check;
-	for_each([&](idx_t position) { check.add(static_cast<uint64_t>(position)); });
+	positions.ForEach([&](idx_t position) { check.add(static_cast<uint64_t>(position)); });
 	D_ASSERT(check.getSizeInBytes(true) == bitmap_size);
 	vector<char> expected(bitmap_size);
 	check.write(expected.data(), true);
 	D_ASSERT(memcmp(expected.data(), checksummed_data + DELETION_VECTOR_MAGIC_SIZE, bitmap_size) == 0);
 #endif
 	return blob_output;
-}
-
-AllocatedData DuckLakeDeletionVectorData::ToBlob(Allocator &allocator, const DuckLakeDeletesWithSnapshots &deletes,
-                                                 idx_t snapshot_id) {
-	return PositionsToBlob(allocator, [&](auto &&callback) { deletes.ForEachPositionUpTo(snapshot_id, callback); });
-}
-
-AllocatedData DuckLakeDeletionVectorData::ToBlob(Allocator &allocator, const DuckLakeDeletedRows &positions) {
-	return PositionsToBlob(allocator, [&](auto &&callback) { positions.ForEach(callback); });
 }
 
 } // namespace duckdb

@@ -12,7 +12,6 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "storage/ducklake_deleted_rows.hpp"
-#include "storage/ducklake_deletes_with_snapshots.hpp"
 
 namespace duckdb {
 class FileSystem;
@@ -38,20 +37,11 @@ struct DuckLakePuffinWriteResult {
 struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
-		//! The bitmap of a DELETE, when the blob has no snapshot
-		optional_ptr<const DuckLakeDeletedRows> rows;
-		//! Or these deletes, cumulative as of snapshot_id
-		optional_ptr<const DuckLakeDeletesWithSnapshots> deletes;
-		//! How many positions the blob of deletes holds
-		idx_t deletes_count = 0;
-
-		idx_t Cardinality() const {
-			return rows ? rows->Count() : deletes_count;
-		}
+		//! Positions deleted since the blob before it, the written blob holds the complete deletion vector
+		optional_ptr<const DuckLakeDeletedRows> positions;
 	};
 
-	//! Blobs are encoded with allocator, one at a time
-	static DuckLakePuffinWriteResult Write(Allocator &allocator, FileSystem &fs, const string &path,
+	static DuckLakePuffinWriteResult Write(ClientContext &context, FileSystem &fs, const string &path,
 	                                       const string &data_file_path, const vector<BlobInput> &blobs);
 };
 

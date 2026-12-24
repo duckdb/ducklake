@@ -11,7 +11,6 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "storage/ducklake_deleted_rows.hpp"
-#include "storage/ducklake_deletes_with_snapshots.hpp"
 #include <roaring/roaring64map.hh>
 
 namespace duckdb {
@@ -28,8 +27,6 @@ public:
 	static unique_ptr<DuckLakeDeletionVectorData> FromBlob(data_ptr_t blob_start, idx_t blob_length);
 	//! Serialize deleted row positions into a deletion-vector-v1 puffin blob
 	static AllocatedData ToBlob(Allocator &allocator, const DuckLakeDeletedRows &positions);
-	//! Only the positions deleted by snapshot_id or earlier
-	static AllocatedData ToBlob(Allocator &allocator, const DuckLakeDeletesWithSnapshots &deletes, idx_t snapshot_id);
 
 public:
 	roaring::Roaring64Map bitmap;

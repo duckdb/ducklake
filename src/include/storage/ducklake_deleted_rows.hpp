@@ -21,8 +21,8 @@ namespace duckdb {
 //! Memory comes from the buffer allocator so it counts against memory_limit. Finalize() before reading.
 class DuckLakeDeletedRows {
 public:
-	//! row_count_p is the rows of the data file, zero if we don't know. expected is how many we're about to Add().
-	DuckLakeDeletedRows(ClientContext &context, idx_t row_count_p, idx_t expected)
+	//! row_count_p is the rows of the data file, zero if unknown. expected is the number of deletes about to be added.
+	explicit DuckLakeDeletedRows(ClientContext &context, idx_t row_count_p = 0, idx_t expected = 0)
 	    : allocator(BufferAllocator::Get(context)), row_count(row_count_p) {
 		if (row_count > 0 && expected > ValidityMask::EntryCount(row_count)) {
 			StartMask();
@@ -64,11 +64,19 @@ public:
 		}
 	}
 
+	//! Adds other deletes of the same data file
+	void Add(const DuckLakeDeletedRows &other) {
+		row_count = MaxValue(row_count, other.row_count);
+		other.ForEach([&](idx_t position) { Add(position); });
+	}
+
 	//! Sorts and drops duplicates
 	void Finalize() {
 		if (!use_mask && !finalized) {
 			auto begin = Positions();
-			std::sort(begin, begin + position_count);
+			// the positions up to count are sorted since the last call
+			std::sort(begin + count, begin + position_count);
+			std::inplace_merge(begin, begin + count, begin + position_count);
 			position_count = NumericCast<idx_t>(std::unique(begin, begin + position_count) - begin);
 			count = position_count;
 		}

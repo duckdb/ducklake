@@ -31,11 +31,6 @@ static constexpr const char *DUCKLAKE_SNAPSHOT_PROPERTY = "ducklake-snapshot-id"
 //===--------------------------------------------------------------------===//
 // Writer
 //===--------------------------------------------------------------------===//
-static AllocatedData BlobBytes(Allocator &allocator, const DuckLakePuffinWriter::BlobInput &blob) {
-	return blob.rows ? DuckLakeDeletionVectorData::ToBlob(allocator, *blob.rows)
-	                 : DuckLakeDeletionVectorData::ToBlob(allocator, *blob.deletes, blob.snapshot_id.GetIndex());
-}
-
 // BlobMetadata: type, fields, snapshot-id, sequence-number, offset, length, properties
 // snapshot-id/sequence-number must be -1 for deletion vectors
 static JSONMutableValue CreateBlobMetadata(JSONWriter &writer, const DuckLakePuffinBlob &info,
@@ -109,18 +104,21 @@ struct PuffinFileWriter {
 
 // File structure: Magic Blob1 ... BlobN Footer
 // Each blob goes to the file as soon as it's encoded so we only hold one at a time
-static void WriteBlobs(Allocator &allocator, PuffinFileWriter &file,
+static void WriteBlobs(ClientContext &context, PuffinFileWriter &file,
                        const vector<DuckLakePuffinWriter::BlobInput> &blobs, const string &data_file_path,
                        DuckLakePuffinWriteResult &result) {
 	file.WriteMagic();
 	vector<DuckLakePuffinBlob> blob_infos;
+	DuckLakeDeletedRows positions(context);
 	for (auto &blob : blobs) {
-		auto blob_data = BlobBytes(allocator, blob);
+		positions.Add(*blob.positions);
+		positions.Finalize();
+		auto blob_data = DuckLakeDeletionVectorData::ToBlob(BufferAllocator::Get(context), positions);
 		DuckLakePuffinBlob info;
 		info.snapshot_id = blob.snapshot_id;
 		info.offset = file.position;
 		info.length = blob_data.GetSize();
-		info.cardinality = blob.Cardinality();
+		info.cardinality = positions.Count();
 		blob_infos.push_back(info);
 		file.Write(blob_data);
 		// blobs are cumulative, the latest blob holds the full deletion vector
@@ -133,22 +131,22 @@ static void WriteBlobs(Allocator &allocator, PuffinFileWriter &file,
 
 // A single deletion vector is written as a bare deletion-vector-v1 blob (no puffin container/footer),
 // matching how Iceberg stores deletion vectors.
-DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(Allocator &allocator, FileSystem &fs, const string &path,
+DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(ClientContext &context, FileSystem &fs, const string &path,
                                                       const string &data_file_path, const vector<BlobInput> &blobs) {
 	bool has_footer = blobs.size() != 1;
 	AllocatedData bare_blob;
 	if (!has_footer) {
 		// built ahead of the file, so that running out of memory leaves none behind
-		bare_blob = BlobBytes(allocator, blobs[0]);
+		bare_blob = DuckLakeDeletionVectorData::ToBlob(BufferAllocator::Get(context), *blobs[0].positions);
 	}
 	DuckLakePuffinWriteResult result;
 	PuffinFileWriter file(fs, path);
 	try {
 		if (has_footer) {
-			WriteBlobs(allocator, file, blobs, data_file_path, result);
+			WriteBlobs(context, file, blobs, data_file_path, result);
 		} else {
 			file.Write(bare_blob);
-			result.delete_count = blobs[0].Cardinality();
+			result.delete_count = blobs[0].positions->Count();
 		}
 		file.handle->Close();
 	} catch (...) {
