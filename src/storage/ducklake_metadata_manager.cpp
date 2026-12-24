@@ -10837,6 +10837,13 @@ optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name)
 	return tagged->snapshot_id;
 }
 
+bool DuckLakeMetadataManager::NamesAttachedBranch(const string &name,
+                                                  const vector<DuckLakeBranchInfo> &branches) const {
+	auto &catalog = transaction.GetCatalog();
+	return catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
+	       DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId());
+}
+
 optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_t newest_snapshot_id,
                                                         bool ask_tags_again) {
 	auto &catalog = transaction.GetCatalog();
@@ -10849,8 +10856,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 	if (!StringUtil::CIEquals(name, "main")) {
 		branches = LoadBranches();
 		auto branch = DuckLakeBranchChain::FindBranch(branches, name);
-		if (catalog.OnBranch() && StringUtil::CIEquals(name, catalog.AttachedBranchName()) &&
-		    DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+		if (NamesAttachedBranch(name, branches)) {
 			// the name of the attach reads its head while the row of its id stands
 			branch_id = catalog.AttachedBranchId();
 		} else if (!branch) {
