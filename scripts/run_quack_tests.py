@@ -33,7 +33,7 @@ Exit codes:
 Usage:
     scripts/run_quack_tests.py [--filter GLOB] [--slow] [--timeout SECS]
                                [--list] [--build-dir DIR] [--port PORT]
-                               [--workers N] [--no-install]
+                               [--workers N] [--shard I/N] [--no-install]
 
 Examples:
     scripts/run_quack_tests.py
@@ -48,6 +48,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -330,6 +331,13 @@ def run_one_test(
         stop_sidecar(sidecar)
 
 
+def parse_shard(value: str) -> tuple[int, int]:
+    match = re.fullmatch(r"(\d+)/(\d+)", value)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(f"{value} is not a shard like 1/2")
+    return int(match[1]) - 1, int(match[2])
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("tests", nargs="*", help="specific test file(s) to run (e.g. test/sql/add_files/add_file_partitioned.test)")
@@ -340,6 +348,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="path to build dir containing test/unittest and duckdb")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="port of the first worker, the others have the next ports")
     p.add_argument("--workers", type=int, default=default_workers(), help="tests to run at once (default 75%% of the CPUs)")
+    p.add_argument("--shard", type=parse_shard, default=(0, 1), help="1/2 is every second selected test, 2/2 the rest")
     p.add_argument("--token", default=DEFAULT_TOKEN, help="auth token for quack_serve")
     p.add_argument("--no-skip-list", action="store_true", help="ignore skip_tests in quack.json (run them anyway)")
     p.add_argument("--stop-on-fail", action="store_true", help="stop after the first failing/timeout test")
@@ -357,33 +366,10 @@ def main() -> int:
     config_path = REPO_ROOT / "test" / "configs" / "quack.json"
     sql_dir = REPO_ROOT / "test" / "sql"
 
-    for path in (unittest_bin, duckdb_bin, config_path, sql_dir):
+    for path in (config_path, sql_dir):
         if not path.exists():
             print(f"error: missing {path}", file=sys.stderr)
             return 2
-
-    # quack is built as a loadable extension, and the unittest installs/loads extensions into a
-    # per-test temp dir (not ~/.duckdb) while quack.json disables autoloading — so on_init's
-    # `LOAD quack` can't find it. Bake an explicit install of the locally-built quack (from the
-    # build repository) into on_init so each test resolves it into its own extension dir.
-    cfg = json.loads(config_path.read_text())
-    cfg["on_init"] = f"FORCE INSTALL quack FROM '{local_extension_repo}'; " + cfg["on_init"]
-    connection = next(v["env_value"] for v in cfg["test_env"] if v["env_name"] == "DUCKLAKE_CONNECTION")
-
-    if not args.no_install:
-        if not list(local_extension_repo.rglob("quack.duckdb_extension")):
-            print(
-                f"error: no quack.duckdb_extension under {local_extension_repo}\n"
-                "       build with ENABLE_QUACK=ON (e.g. `ENABLE_QUACK=ON make release`).",
-                file=sys.stderr,
-            )
-            return 2
-        print(f"verifying locally-built quack from {local_extension_repo} ...", flush=True)
-        ok, detail = verify_local_quack(duckdb_bin, local_extension_repo)
-        if not ok:
-            print(f"error: {detail}", file=sys.stderr)
-            return 2
-        print("  ok", flush=True)
 
     skip_set = set() if args.no_skip_list else load_skip_set(config_path)
 
@@ -419,11 +405,42 @@ def main() -> int:
                     continue
             selected.append(t)
 
+    index, shards = args.shard
+    selected = selected[index::shards]
+
     if args.list:
         for t in selected:
             print(t.relative_to(REPO_ROOT))
         print(f"# {len(selected)} test(s); {skipped_by_config} skipped via quack.json", file=sys.stderr)
         return 0
+
+    for path in (unittest_bin, duckdb_bin):
+        if not path.exists():
+            print(f"error: missing {path}", file=sys.stderr)
+            return 2
+
+    # quack is built as a loadable extension, and the unittest installs/loads extensions into a
+    # per-test temp dir (not ~/.duckdb) while quack.json disables autoloading — so on_init's
+    # `LOAD quack` can't find it. Bake an explicit install of the locally-built quack (from the
+    # build repository) into on_init so each test resolves it into its own extension dir.
+    cfg = json.loads(config_path.read_text())
+    cfg["on_init"] = f"FORCE INSTALL quack FROM '{local_extension_repo}'; " + cfg["on_init"]
+    connection = next(v["env_value"] for v in cfg["test_env"] if v["env_name"] == "DUCKLAKE_CONNECTION")
+
+    if not args.no_install:
+        if not list(local_extension_repo.rglob("quack.duckdb_extension")):
+            print(
+                f"error: no quack.duckdb_extension under {local_extension_repo}\n"
+                "       build with ENABLE_QUACK=ON (e.g. `ENABLE_QUACK=ON make release`).",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"verifying locally-built quack from {local_extension_repo} ...", flush=True)
+        ok, detail = verify_local_quack(duckdb_bin, local_extension_repo)
+        if not ok:
+            print(f"error: {detail}", file=sys.stderr)
+            return 2
+        print("  ok", flush=True)
 
     workers = create_workers(max(1, min(args.workers, len(selected))), args.port, build_dir, cfg)
     for worker in workers:

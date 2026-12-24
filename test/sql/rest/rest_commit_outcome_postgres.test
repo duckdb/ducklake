@@ -1,0 +1,149 @@
+# name: test/sql/rest/rest_commit_outcome_postgres.test
+# description: A REST server on a Postgres catalog tells its clients that a failed commit is not in the catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS rest_commit_outcome CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/rest_commit_outcome', METADATA_SCHEMA 'rest_commit_outcome')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+loop i 0 2
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl{i} (DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+CREATE TABLE dl0.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl0.added (i INTEGER)
+
+# a client can name its files in any way, so a file does not prove its commit to the server, which does not repeat it
+foreach reply_error connection_lost concurrent_update
+
+statement ok
+SET ducklake_debug_commit_reply_error = '{reply_error}'
+
+statement error
+INSERT INTO dl0.t VALUES (42)
+----
+It is unknown whether the transaction was committed
+
+endloop
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query I
+SELECT i FROM dl0.t
+----
+42
+42
+
+# the server does not call a refused commit missing whose file is in the catalog, here for another table
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION rest_commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION ''the trigger refuses the commit'';
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON rest_commit_outcome.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rest_commit_outcome.fail_commit()', prepare = false)
+
+statement error
+CALL ducklake_add_data_files('dl0', 'added', '{DATA_PATH}/rest_commit_outcome/main/t/*.parquet')
+----
+It is unknown whether the transaction was committed
+
+query I
+SELECT count(*) FROM dl0.added
+----
+0
+
+# the client removes the file of a commit that the server did not find
+statement error
+INSERT INTO dl0.t VALUES (43)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/rest_commit_outcome/main/t/*.parquet')
+----
+2
+
+# the commits of a group that the server did not find run one by one
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rest_commit_outcome.attempts;
+CREATE OR REPLACE FUNCTION rest_commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	IF nextval(''rest_commit_outcome.attempts'') = 1 THEN
+		RAISE EXCEPTION ''the trigger refuses the commit'';
+	END IF;
+	RETURN NULL;
+END $$ LANGUAGE plpgsql', prepare = false)
+
+statement ok
+SET ducklake_rest_group_commit = true
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 2
+
+concurrentloop i 0 2
+
+statement ok
+INSERT INTO dl{i}.t VALUES ({i})
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold = 0
+
+query I
+SELECT i FROM dl0.t ORDER BY i
+----
+0
+1
+42
+42
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT last_value FROM rest_commit_outcome.attempts')
+----
+3
+
+loop i 0 2
+
+statement ok
+DETACH dl{i}
+
+endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA rest_commit_outcome CASCADE')

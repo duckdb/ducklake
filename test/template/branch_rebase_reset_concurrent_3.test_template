@@ -106,11 +106,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-query ITIT
-SELECT (SELECT id FROM own.current_snapshot()), (SELECT list(i ORDER BY i) FROM own.t),
-    (SELECT id FROM gone.current_snapshot()), (SELECT list(i ORDER BY i) FROM gone.t)
+query IT
+SELECT (SELECT id FROM own.current_snapshot()), (SELECT list(i ORDER BY i) FROM own.t)
 ----
-14	[2, 3]	14	[1, 2, 3]
+14	[2, 3]
+
+query IT
+SELECT (SELECT id FROM gone.current_snapshot()), (SELECT list(i ORDER BY i) FROM gone.t)
+----
+14	[1, 2, 3]
 
 foreach name own gone
 

@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_expire_delete_file_beside_dropped_branch.test
+# description: an expiry takes the delete file of a data file it removes while a later branch stands in its range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'c'), (2, 'b'), (3, 'ff')
+
+statement ok
+DELETE FROM dl.t WHERE i IN (2, 1)
+
+# early continues from a snapshot that reads the data file
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+# the update ends the data file, its delete file keeps an open range
+statement ok
+UPDATE dl.t SET v = 'xxx' WHERE i = 3
+
+# late continues from behind the end of the data file, inside the range of the delete file
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+2
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'early')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# no delete file names a data file whose row is gone
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_files AS SELECT delete_file_id, data_file_id FROM meta.ducklake_delete_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE data_files AS SELECT data_file_id FROM meta.ducklake_data_file
+
+query II
+SELECT d.delete_file_id, d.data_file_id FROM delete_files d
+WHERE NOT EXISTS (SELECT 1 FROM data_files f WHERE f.data_file_id = d.data_file_id)
+----
+
+# the file of the update stays alone, the delete file went with its row, its event and its file
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+query IT
+SELECT i, v FROM dl.t
+----
+3	xxx
+
+statement ok
+DETACH dl
+
+# late reads the table without either file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'late')
+
+query IT
+SELECT i, v FROM dl.t
+----
+3	xxx

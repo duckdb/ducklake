@@ -1,0 +1,551 @@
+# name: test/sql/branches/branch_create_from_branch_transaction.test
+# description: creations from a branch other than main in one transaction, beside reads, an expiry, drops and a reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+# dev continues from snapshot 3 of main and holds by hand its snapshots 4 and 5, numbers main holds as well
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1), (5, NULL, NULL, NULL, NULL, 1)
+
+# plain continues from snapshot 6 of main and holds no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'plain')
+
+# the name of a new branch that continues from snapshot 5 of dev does not read snapshot 5 of main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'a')
+----
+Reading branch "a" requires attaching it with the BRANCH option
+
+statement ok
+ROLLBACK
+
+# a branch this transaction creates is not branched from, the text names it as it was created
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement error
+CALL ducklake_create_branch('dl', 'b', from_branch => 'A')
+----
+Branch "a" is created by this transaction and can be branched from after its commit
+
+statement ok
+ROLLBACK
+
+# nor is a branch this transaction reset, the text says that it was reset
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+CALL ducklake_create_branch('dl', 'b', from_branch => 'DEV')
+----
+Branch "dev" is reset by this transaction and can be branched from after its commit
+
+statement ok
+ROLLBACK
+
+# nor is a branch this transaction dropped
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+----
+A branch with the name "dev" does not exist
+
+statement ok
+ROLLBACK
+
+# a branch is not dropped behind the creation of a branch that continues from it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "a" continues from it
+
+statement ok
+ROLLBACK
+
+# once the new branch is dropped again the branch it continued from is dropped as well
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	plain	0	6
+
+statement ok
+ROLLBACK
+
+# a new branch that is dropped again leaves no trace, the commit writes no snapshot
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	3
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
+
+# a rollback leaves nothing either
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_id IS NULL
+----
+NULL	a	1	4
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT max(snapshot_id) FROM dl.snapshots()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	3
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
+
+# a read only transaction creates no branch
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# a snapshot of main that this transaction expired is not branched from through dev either
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', version => 2)
+----
+Cannot branch from snapshot 2, it is expired by this transaction
+
+statement ok
+ROLLBACK
+
+# the time of a snapshot of main that this transaction expired is refused through dev too, Quack keeps it to the commit
+statement ok
+SET VARIABLE main2 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 2)
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+statement error
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', timestamp => getvariable('main2'))
+----
+<REGEX>:.*(snapshot 2 was expired and its commit time is not kept|snapshot 2, it is expired by this transaction).*
+
+statement ok
+ROLLBACK
+
+# heir continues from the snapshot of main that plain continues from, so plain is dropped beside it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'heir', from_branch => 'plain')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'plain')
+
+statement ok
+COMMIT
+
+# the commit wrote a snapshot of main and none of dev, the new branch under dev was dropped again
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+8	{branches_created=[heir], branches_dropped=[plain]}
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+5
+
+# by hand heir holds its snapshot 7
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 3
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 6 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 3)
+
+# several creations in one transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b', from_branch => 'dev', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'c', version => 2)
+
+# the listing shows them behind the committed rows in the order of the calls, without an id
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	3
+3	heir	0	6
+NULL	a	1	5
+NULL	b	1	4
+NULL	c	0	2
+
+# the name of a new branch that continues from a snapshot of main reads that snapshot
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'c')
+----
+[2]
+
+# an expiry of main keeps snapshot 2 for c, its snapshots 4 and 5 are not the snapshots a and b continue from
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2, 4, 5]) ORDER BY snapshot_id
+----
+4
+5
+
+# version 4 of the chain of dev is a snapshot of dev, which the expiry of snapshot 4 of main did not remove
+statement ok
+CALL ducklake_create_branch('dl', 'd', from_branch => 'dev', version => 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'e', from_branch => 'heir')
+
+statement ok
+COMMIT
+
+# the ids follow the order of the calls
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	3
+3	heir	0	6
+4	a	1	5
+5	b	1	4
+6	c	0	2
+7	d	1	4
+8	e	3	7
+
+# one snapshot of main holds the creations and the expiry
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+9	{branches_created=[a, b, c, d, e], snapshots_expired=[4, 5]}
+
+# dev and heir got one snapshot each, the changes of dev name the three branches that were created under it
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made IS NOT NULL ORDER BY branch_id
+----
+1	6	created_branch:"a",created_branch:"b",created_branch:"d"
+3	8	created_branch:"e"
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
+----
+0	[0, 1, 2, 3, 6, 7, 8, 9]
+1	[4, 5, 6]
+3	[7, 8]
+
+# a branch its transaction resets takes no snapshot for the branch created under it, the reset alone takes its next key
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'f', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+COMMIT
+
+# f continues from the row that lost the name, at its head, and dev from its snapshot 4
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_id IN (1, 9, 10) ORDER BY branch_id
+----
+1	(empty)	0	3
+9	f	1	6
+10	dev	1	4
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND snapshot_id > 6)
+----
+[4, 5, 6]	[NULL]
+
+# kept names snapshot 7 of main, g continues from snapshot 11 and reads the tag, main drops it at 13
+statement ok
+CALL ducklake_create_tag('dl', 'kept', version => 7)
+
+statement ok
+CALL ducklake_create_branch('dl', 'g')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'kept')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_g (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'g')
+
+# g commits its snapshot 12 and drops the tag at 13, no branch reads it and snapshot 7 of main is free
+statement ok
+INSERT INTO at_g.t VALUES (12)
+
+statement ok
+CALL ducklake_drop_tag('at_g', 'kept')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+# h continues from snapshot 12 of g and reads the tag, the expiry of its transaction keeps the snapshot the tag names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'h', from_branch => 'g', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_h (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'h')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
+----
+kept	7	false
+
+# h drops the tag at its snapshot 13, no branch reads it and snapshot 7 of main is free again
+statement ok
+CALL ducklake_drop_tag('at_h', 'kept')
+
+statement ok
+DETACH at_h
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+# a reset of h to snapshot 12 of g reads the tag again, the expiry of its transaction keeps the snapshot the tag names
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_h (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'h')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_h')
+----
+kept	7	false
+
+# h drops the tag again, its reset beside a reset of g in one transaction keeps the snapshot the tag names as well
+statement ok
+CALL ducklake_drop_tag('at_h', 'kept')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'g', version => 13)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+ROLLBACK
+
+# once g is reset its old row holds no name, the expiry beside the same reset of h takes the snapshot
+statement ok
+CALL ducklake_reset_branch('dl', 'g', version => 13)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 12)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+7
+
+statement ok
+ROLLBACK
+
+# no branch reads the tag until k continues from the row without a name, the expiry beside it keeps the snapshot
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7], dry_run => true)
+----
+7
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'k', from_branch => 'h', version => 12)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+0
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k')
+
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_k')
+----
+kept	7	false

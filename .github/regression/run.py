@@ -21,10 +21,15 @@ RUNNER = REPOSITORY / "duckdb" / "scripts" / "regression" / "test_runner.py"
 COMPARE = Path(__file__).resolve().with_name("compare.py")
 REGRESSED = re.compile(r"^(?:confirm|samples): (\S+): .*\| regression$", re.MULTILINE)
 COLOR = re.compile(r"\x1b\[[0-9;]*m")
+# The seconds that the slow benchmarks take with PostgreSQL in CI, both runners together
+SLOW_BENCHMARKS = Path(__file__).resolve().with_name("slow_benchmarks.csv")
+# What every other benchmark takes on average
+DEFAULT_SECONDS = 28
 # Rendered benchmarks name a database that never exists, so a runner without its wrapper fails instead
 UNSET_DATABASE = "pg_database_not_set"
 # These retry fixtures' shared metadata attach is unsupported on SQLite.
 SQLITE_UNSUPPORTED = {
+    "benchmark/micro/maintenance/expire_snapshots_retry.benchmark",
     "benchmark/micro/write/delete_commits_retry.benchmark",
     "benchmark/micro/write/delete_commits_inlined_retry.benchmark",
     "benchmark/micro/write/delete_commits_rewrite_retry.benchmark",
@@ -33,6 +38,31 @@ SQLITE_UNSUPPORTED = {
 
 sys.path.append(str(RUNNER.parent))
 from benchmark import EXTENSION_DIRECTORY_ENV, find_extension_directory  # noqa: E402
+
+
+def parse_shard(value):
+    """Returns the index of a shard and the number of shards, of an argument like 1/2"""
+    match = re.fullmatch(r"(\d+)/(\d+)", value)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(f"{value} is not a shard like 1/2")
+    return int(match[1]) - 1, int(match[2])
+
+
+def read_slow_benchmarks():
+    lines = SLOW_BENCHMARKS.read_text(encoding="utf-8").splitlines()
+    return {benchmark: int(seconds) for benchmark, seconds in (line.split(",") for line in lines)}
+
+
+def select_shard(benchmarks, index, shards, seconds):
+    """Returns the benchmarks of a shard, where the slowest go first and each to the shard with the least to do"""
+    totals = [0] * shards
+    selected = set()
+    for benchmark in sorted(benchmarks, key=lambda name: -seconds.get(name, DEFAULT_SECONDS)):
+        shard = totals.index(min(totals))
+        totals[shard] += seconds.get(benchmark, DEFAULT_SECONDS)
+        if shard == index:
+            selected.add(benchmark)
+    return [benchmark for benchmark in benchmarks if benchmark in selected]
 
 
 def run(script, root, passthrough, benchmarks):
@@ -155,6 +185,7 @@ def main(argv=None):
         help="database prefix (ASCII letters, digits, _ or -; first 25 characters used before a unique suffix)",
     )
     parser.add_argument("--benchmark-argument", action="append", default=[], help="NAME=VALUE for both runners")
+    parser.add_argument("--shard", type=parse_shard, default=(0, 1), help="1/2 is half of the benchmarks by their duration, 2/2 the rest")
     known, passthrough = parser.parse_known_args(argv)
     for argument in known.benchmark_argument:
         if argument.split("=", 1)[0] == "pg_database":
@@ -176,6 +207,7 @@ def main(argv=None):
         benchmarks = [benchmark for benchmark in benchmarks if benchmark not in SQLITE_UNSUPPORTED]
         if not benchmarks:
             raise SystemExit("No benchmarks support the SQLite catalog in the supplied list")
+    benchmarks = select_shard(benchmarks, *known.shard, read_slow_benchmarks())
     suite = Path(known.benchmarks).stem
     if known.catalog != "duckdb":
         suite += "_" + known.catalog

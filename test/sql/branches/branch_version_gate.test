@@ -35,6 +35,12 @@ CALL ducklake_create_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
+# the version answers ahead of the branch to create from
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => '')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
@@ -218,7 +224,22 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement error
+FROM ducklake_table_net_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
 FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
 ----
 DuckLake 1.1 does not support branches
 

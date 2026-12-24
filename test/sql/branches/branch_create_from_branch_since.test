@@ -1,0 +1,295 @@
+# name: test/sql/branches/branch_create_from_branch_since.test
+# description: what a branch created from a branch changed since the snapshot it shares with another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# old continues from snapshot 1 of main and dev from snapshot 4, their creations are the snapshots 3 and 5 of main
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid continues from snapshot 5 of dev, its snapshot 6 inserts a row and its snapshot 7 updates a row of main
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+UPDATE at_kid.t SET i = 21 WHERE i = 1
+
+# dev goes on above the snapshot the creation of kid left on it, its 7 inserts and its 8 deletes
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+# kid2 continues from snapshot 8 of dev and gk from snapshot 7 of kid, gk inserts in its 8 and main in its 9
+statement ok
+CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'gk')
+
+statement ok
+INSERT INTO at_gk.t VALUES (30)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	old	0	1
+2	dev	0	4
+3	kid	2	5
+4	kid2	2	8
+5	gk	3	7
+
+# the snapshot an attach shares with each of the six branches, the attached branch among them
+statement ok
+CREATE TEMP MACRO shared(lake) AS TABLE
+    SELECT 'main' AS base, * FROM ducklake_shared_snapshot(lake, 'main') UNION ALL
+    SELECT 'old', * FROM ducklake_shared_snapshot(lake, 'old') UNION ALL
+    SELECT 'dev', * FROM ducklake_shared_snapshot(lake, 'dev') UNION ALL
+    SELECT 'kid', * FROM ducklake_shared_snapshot(lake, 'kid') UNION ALL
+    SELECT 'kid2', * FROM ducklake_shared_snapshot(lake, 'kid2') UNION ALL
+    SELECT 'gk', * FROM ducklake_shared_snapshot(lake, 'gk')
+
+# main shares with dev and with every branch under it the snapshot dev continues from
+query TII
+FROM shared('dl') ORDER BY base
+----
+dev	0	4
+gk	0	4
+kid	0	4
+kid2	0	4
+main	0	9
+old	0	1
+
+# dev shares with a child the snapshot that child continues from, and with gk the one kid continues from
+query TII
+FROM shared('at_dev') ORDER BY base
+----
+dev	2	9
+gk	2	5
+kid	2	5
+kid2	2	8
+main	0	4
+old	0	1
+
+# kid shares with kid2 the older of the two snapshots of dev they continue from, and with gk its own snapshot 7
+query TII
+FROM shared('at_kid') ORDER BY base
+----
+dev	2	5
+gk	3	7
+kid	3	8
+kid2	2	5
+main	0	4
+old	0	1
+
+# gk shares with kid the snapshot of kid it continues from, and with dev, kid2, main and old what kid shares with them
+query TII
+FROM shared('at_gk') ORDER BY base
+----
+dev	2	5
+gk	5	8
+kid	3	7
+kid2	2	5
+main	0	4
+old	0	1
+
+# dev against kid, the snapshot the creation of kid left on dev is the first step of the side
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('at_dev', 'kid')
+----
+6	{branches_created=[kid]}	2
+7	{tables_inserted_into=[1]}	2
+8	{tables_deleted_from=[1]}	2
+9	{branches_created=[kid2]}	2
+
+# main against kid, a creation under dev or under kid is a step of main as well
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dl', 'kid')
+----
+5	{branches_created=[dev]}	0
+6	{branches_created=[kid]}	0
+7	{branches_created=[kid2]}	0
+8	{branches_created=[gk]}	0
+9	{tables_inserted_into=[1]}	0
+
+# kid against dev, the rows of its own snapshots and none that dev wrote above the snapshot kid continues from
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('at_kid', 'main', 't', 'dev') ORDER BY ALL
+----
+6	3	20
+7	0	21
+
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('at_kid', 'main', 't', 'dev')
+----
+7	0	1
+
+query IITI
+FROM ducklake_table_changes_since('at_kid', 'main', 't', 'dev') ORDER BY ALL
+----
+6	3	insert	20
+7	0	update_postimage	21
+7	0	update_preimage	1
+
+# dev against kid, the rows dev wrote above that snapshot and none of kid, the two creations changed no row
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('at_dev', 'main', 't', 'kid')
+----
+7	5	11
+
+query III
+SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('at_dev', 'main', 't', 'kid')
+----
+8	1	2
+
+query IITI
+FROM ducklake_table_changes_since('at_dev', 'main', 't', 'kid') ORDER BY ALL
+----
+7	5	insert	11
+8	1	delete	2
+
+# gk against main, a side across three branches, snapshot 5 of dev, the two snapshots of kid below gk and its own
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('at_gk', 'main')
+----
+5	{tables_inserted_into=[1]}	2
+6	{tables_inserted_into=[1]}	3
+7	{tables_inserted_into=[1], tables_deleted_from=[1]}	3
+8	{tables_inserted_into=[1]}	5
+
+query IITI
+FROM ducklake_table_changes_since('at_gk', 'main', 't', 'main') ORDER BY ALL
+----
+5	2	insert	10
+6	3	insert	20
+7	0	update_postimage	21
+7	0	update_preimage	1
+8	6	insert	30
+
+# the table counts the snapshots of the side alone, kid against dev, dev against kid and gk across three branches
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_kid', 'dev')
+----
+t	2	1	2
+
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_dev', 'kid')
+----
+t	1	1	2
+
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_gk', 'main')
+----
+t	4	1	4
+
+# kid and gk are read through the row of dev in the transaction that resets dev
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query II
+FROM ducklake_shared_snapshot('dl', 'kid')
+----
+0	4
+
+query IIII
+SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'gk')),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_insertions_since('dl', 'main', 't', 'gk')),
+    (SELECT count(*) FROM ducklake_table_deletions_since('dl', 'main', 't', 'gk')),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('dl', 'main', 't', 'gk'))
+----
+[5, 6, 7, 8, 9]	[3]	0	[3]
+
+statement ok
+ROLLBACK
+
+# an expiry takes snapshot 2 of main, old continues from below it and dev from above it
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+# the side of kid against old lists the expired snapshot of main without a time, its rows are refused
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('at_kid', 'old')
+----
+2	true	NULL	{tables_inserted_into=[1]}	0
+3	false	1	{branches_created=[old]}	0
+4	false	1	{tables_inserted_into=[1]}	0
+5	false	1	{tables_inserted_into=[1]}	2
+6	false	1	{tables_inserted_into=[1]}	3
+7	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	3
+8	false	1	{branches_created=[gk]}	3
+
+statement error
+FROM ducklake_table_insertions_since('at_kid', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 1: snapshot 2 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_deletions_since('at_kid', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 1: snapshot 2 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_changes_since('at_kid', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 1: snapshot 2 was expired and the rows it changed are not all kept
+
+# against main the side of kid begins above the expired snapshot, its rows are read
+query IITI
+FROM ducklake_table_changes_since('at_kid', 'main', 't', 'main') ORDER BY ALL
+----
+5	2	insert	10
+6	3	insert	20
+7	0	update_postimage	21
+7	0	update_preimage	1

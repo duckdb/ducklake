@@ -1,0 +1,38 @@
+# name: benchmark/micro/maintenance/expire_snapshots_retry.benchmark
+# description: Commit 5 expirations that each retry after a concurrent expiration, in a lake with 1006 snapshots
+# group: [maintenance]
+
+name Expire Snapshots Retry
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work expire_retry_work
+
+include benchmark/micro/fixtures/snap1000.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Retries do not sleep, so the timing has no random backoff
+init
+SET ducklake_retry_wait_ms = 0;
+
+# lake2 shares the metadata catalog of lake and commits first, so each expiration of lake retries
+run
+@attach ${work} AS lake2 (METADATA_CATALOG '__ducklake_metadata_lake')
+@for k in range(5)
+BEGIN;
+CALL ducklake_expire_snapshots('lake', versions => [@{500 + k}]);
+CALL ducklake_expire_snapshots('lake2', versions => [@{600 + k}]);
+COMMIT;
+@end
+DETACH lake2;
+
+# A missed reset leaves nothing to expire, so no snapshot would be added
+result_query III
+SELECT count(*), max(snapshot_id), count(*) FILTER (snapshot_id BETWEEN 500 AND 699) FROM lake.snapshots()
+----
+1006	1015	190
