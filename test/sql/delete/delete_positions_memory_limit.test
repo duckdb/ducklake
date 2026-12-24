@@ -44,7 +44,7 @@ DELETE FROM dl.t WHERE id % 4 = 1
 ----
 failed to allocate data
 
-# the new rows of an UPDATE take another 40MB
+# an UPDATE also remembers which rows it has updated, another 40MB
 statement ok
 SET memory_limit='72MB'
 

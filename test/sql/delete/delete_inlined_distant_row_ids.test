@@ -41,7 +41,7 @@ SELECT rowid, i FROM dl.t ORDER BY ALL
 1	2
 4294967296	3
 
-# a bit for every row id up to the last one takes 512MB
+# a bit for every row id up to the last one takes 512MiB
 statement ok
 SET memory_limit='128MB'
 
