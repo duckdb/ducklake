@@ -72,3 +72,15 @@ query II
 SELECT count(*), count(*) FILTER (WHERE i IN (5, 6)) FROM ducklake.t
 ----
 98	0
+
+# a checkpoint flushes the table
+statement ok
+INSERT INTO ducklake_meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok
+CHECKPOINT ducklake
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0
