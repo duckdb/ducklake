@@ -8202,7 +8202,7 @@ LEFT JOIN %s existing_del
        AND {SNAPSHOT_ID} >= existing_del.begin_snapshot
        AND (existing_del.end_snapshot IS NULL
             OR existing_del.end_snapshot >= COALESCE(data.end_snapshot, {SNAPSHOT_ID} + 1))
-WHERE %s
+WHERE %s OR data.data_file_id IS NULL
 	)",
 	                                                 inlined_table_name, data_files, DeleteFiles(table_id),
 	                                                 table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));

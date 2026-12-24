@@ -544,11 +544,10 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	// Register the delete files
 	for (auto &table_info : table_deletes) {
 		auto table_id = table_info->table.GetTableId();
+		if (table_info->has_unlisted_files) {
+			transaction.MarkUnlistedFileDeletions(table_id);
+		}
 		if (table_info->delete_files.empty()) {
-			// the commit of a flush with delete files deletes every inlined deletion that the flush read
-			if (table_info->has_unlisted_files) {
-				transaction.MarkUnlistedFileDeletions(table_id);
-			}
 			continue;
 		}
 		transaction.AddDeletes(context, table_id, std::move(table_info->delete_files));
