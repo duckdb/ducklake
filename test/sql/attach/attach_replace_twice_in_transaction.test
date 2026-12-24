@@ -98,6 +98,45 @@ Database name "lake" was already used by a different database in this transactio
 statement ok
 ROLLBACK
 
+# so does a flush that finds only the inlined deletion of a removed file, in a table without inlined rows
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_removed.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.t WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_removed.db' AS lake
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
 # the refused expiry is not committed
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake

@@ -336,6 +336,7 @@ struct TableDeleteInfo {
 	DuckLakeTableEntry &table;
 	string encryption_key;
 	bool use_deletion_vectors = false;
+	bool has_unlisted_files = false;
 	unordered_map<idx_t, FileDeleteInfo> files_to_flush;
 	vector<DuckLakeDeleteFile> delete_files;
 };
@@ -346,7 +347,8 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto result = make_uniq<TableDeleteInfo>(table);
 	auto &files_to_flush = result->files_to_flush;
-	for (auto &deletion : metadata_manager.GetInlinedFileDeletionsForFlush(table, snapshot)) {
+	for (auto &deletion :
+	     metadata_manager.GetInlinedFileDeletionsForFlush(table, snapshot, result->has_unlisted_files)) {
 		auto file_id = deletion.file_id.index;
 		auto begin_snapshot = deletion.begin_snapshot;
 
@@ -467,10 +469,13 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 
 	// Register the delete files
 	for (auto &table_info : table_deletes) {
+		auto table_id = table_info->table.GetTableId();
+		if (table_info->has_unlisted_files) {
+			transaction.MarkUnlistedFileDeletions(table_id);
+		}
 		if (table_info->delete_files.empty()) {
 			continue;
 		}
-		auto table_id = table_info->table.GetTableId();
 		transaction.AddDeletes(context, table_id, std::move(table_info->delete_files));
 		transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 	}

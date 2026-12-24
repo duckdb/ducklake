@@ -84,3 +84,52 @@ query I
 SELECT count(*) FROM glob('{DATA_PATH}/expire_retry_keeps_tagged_files/main/t/*.parquet')
 ----
 2
+
+# after the expiry the flush finds nothing to write for w, the retry keeps its file and with it the inlined deletion
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+foreach table w x
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 5
+
+endloop
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'x')
+
+# the deletion an earlier release left for a file that an expiry removed
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_delete_5 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok a
+BEGIN
+
+statement ok a
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok a
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok b
+CALL ducklake_create_tag('dl', 'keep_deletion', version => 11)
+
+statement ok a
+COMMIT
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_inlined_delete_5
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM dl.w AT (VERSION => 'keep_deletion')), (SELECT count(*) FROM dl.x)
+----
+99	99

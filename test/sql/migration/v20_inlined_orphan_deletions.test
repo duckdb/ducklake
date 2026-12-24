@@ -35,14 +35,18 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 5, 2)
 
-# the flush skips the deletion, its data file is gone
+# the flush deletes it, its data file is gone
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1
 ----
-1
+0
+
+# the migration does not need the flush
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 5, 2)
 
 statement ok
 DETACH dl
