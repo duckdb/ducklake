@@ -871,11 +871,8 @@ public:
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
 	                                              const string &head_predicate, idx_t commit_branch_id,
 	                                              idx_t first_snapshot_id = 0);
-	//! Where the reads of the head start, the next read only runs when the one before it finds no snapshot
-	vector<idx_t> HeadReadBounds(idx_t known_snapshot_id) const;
-	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
-	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
-	                                                  idx_t first_snapshot_id) const;
+	//! The queries of the conflict check, the next one only runs when the one before it finds no snapshot
+	vector<string> GetSnapshotAndStatsAndChangesQueries(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The head stays unset when the query finds no snapshot
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
@@ -1366,8 +1363,13 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
+	//! Where the reads of the head start, the next read only runs when the one before it finds no snapshot
+	vector<idx_t> HeadReadBounds(idx_t known_snapshot_id) const;
 	//! The query for the newest snapshot a chain reads, from the first snapshot id on
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, idx_t first_snapshot_id) const;
+	//! A query of the conflict check, which must read the latest snapshot and the table stats consistently
+	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
+	                                                  idx_t first_snapshot_id) const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

@@ -41,8 +41,6 @@ public:
 	}
 
 	string GetColumnTypeInternal(const LogicalType &type) override;
-	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
-	                                          idx_t first_snapshot_id) const override;
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
@@ -65,6 +63,8 @@ public:
 
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, idx_t first_snapshot_id) const override;
+	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
+	                                          idx_t first_snapshot_id) const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

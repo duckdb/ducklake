@@ -9311,6 +9311,16 @@ string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	                                       catalog.AttachedBranchId(), first_snapshot_id);
 }
 
+vector<string> DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQueries(DuckLakeSnapshot snapshot,
+                                                                             bool include_exactness) const {
+	vector<string> queries;
+	// the head is not older than the transaction snapshot, unless the catalog or the branch lost that snapshot
+	for (auto first_snapshot_id : HeadReadBounds(snapshot.snapshot_id)) {
+		queries.push_back(GetSnapshotAndStatsAndChangesQuery(snapshot, include_exactness, first_snapshot_id));
+	}
+	return queries;
+}
+
 SnapshotChangeInfo
 DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
                                                        const std::function<unique_ptr<QueryResult>(string)> &executor,
