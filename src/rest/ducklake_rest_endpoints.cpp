@@ -1339,7 +1339,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				    own_delete_file && existing->second.delete_file_id.index >= transaction.GetSnapshot().next_file_id;
 				if (catalog.OnBranch() && !flushed_since && !file.max_snapshot.IsValid()) {
 					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
-					                                                         : "rows that main deleted inline";
+					                                                         : "inherited inlined deletions";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
 					                            "branch a delete file over %s carries the snapshot of each deleted row",
 					                            file.data_file_path, deletes);

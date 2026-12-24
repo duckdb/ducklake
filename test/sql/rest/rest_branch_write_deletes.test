@@ -95,7 +95,7 @@ query II
 SELECT status, replace(response->>'$.error.message', '{u_file}', 'u_file')
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', getvariable('body'))
 ----
-400	The delete file of data file "u_file" names no max_snapshot: at a branch a delete file over rows that main deleted inline carries the snapshot of each deleted row
+400	The delete file of data file "u_file" names no max_snapshot: at a branch a delete file over inherited inlined deletions carries the snapshot of each deleted row
 
 # the client deletes a third row of u at dev, the attachment of the server at other deletes the same row
 statement ok
