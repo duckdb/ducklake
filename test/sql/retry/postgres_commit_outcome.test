@@ -1,0 +1,231 @@
+# name: test/sql/retry/postgres_commit_outcome.test
+# description: a COMMIT that fails on Postgres succeeds if it is in the catalog and leaves no file behind if it is not
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS commit_outcome CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/commit_outcome', METADATA_SCHEMA 'commit_outcome', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the server carries the commits out and their replies are lost or hold a word of a conflict
+foreach reply_error connection_lost concurrent_update
+
+statement ok
+SET ducklake_debug_commit_reply_error = '{reply_error}'
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# this writes a delete file
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query I
+SELECT i FROM dl.t
+----
+2
+
+statement ok
+TRUNCATE dl.t
+
+endloop
+
+statement ok
+SET ducklake_debug_commit_reply_error = 'connection_lost'
+
+# a commit is found while another transaction writes to the snapshots
+statement ok writer
+BEGIN
+
+statement ok writer
+CALL postgres_execute('pg', 'LOCK TABLE commit_outcome.ducklake_snapshot IN ROW EXCLUSIVE MODE')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok writer
+ROLLBACK
+
+# a commit without a file cannot be told from another commit of the same snapshot
+statement error
+CREATE TABLE dl.no_file (i INTEGER)
+----
+It is unknown whether the transaction was committed
+
+query I
+SELECT count(*) FROM dl.no_file
+----
+0
+
+# neither can a commit whose lookup fails
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE commit_outcome.ducklake_delete_file RENAME TO hidden')
+
+statement error
+INSERT INTO dl.t VALUES (4)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE commit_outcome.hidden RENAME TO ducklake_delete_file')
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+3
+4
+
+# a branch whose snapshots are older than those of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev
+(DATA_PATH '{DATA_PATH}/commit_outcome', METADATA_SCHEMA 'commit_outcome', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+loop i 6 9
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# the server ends the connection of a commit before it carried the commit out
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE commit_outcome.attempts;
+CREATE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	PERFORM pg_terminate_backend(pg_backend_pid());
+	RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON commit_outcome.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit()', prepare = false)
+
+foreach lake dl dev
+
+statement error
+INSERT INTO {lake}.t VALUES (10)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*
+
+endloop
+
+# the server refuses a commit
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION ''the trigger refuses the commit'';
+END $$ LANGUAGE plpgsql', prepare = false)
+
+statement error
+INSERT INTO dl.t VALUES (10)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# a commit that the server refuses once for a conflict is retried
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	IF nextval(''commit_outcome.attempts'') = 1 THEN
+		RAISE EXCEPTION ''could not serialize access due to concurrent update'';
+	END IF;
+	RETURN NULL;
+END $$ LANGUAGE plpgsql', prepare = false)
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+3
+4
+6
+7
+8
+9
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+3
+4
+5
+
+# the lookup waits for a commit that still runs, here one that takes a later snapshot than the refused commit
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	IF EXISTS (SELECT 1 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = NEW.snapshot_id - 1)
+	THEN
+		RAISE EXCEPTION ''the trigger refuses the commit'';
+	END IF;
+	RETURN NULL;
+END $$ LANGUAGE plpgsql', prepare = false)
+
+concurrentloop client 0 2
+
+onlyif client=0
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO commit_outcome.ducklake_snapshot
+SELECT snapshot_id + 2, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id
+FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1;
+SELECT pg_sleep(4)', prepare = false)
+
+onlyif client=1
+statement ok
+CALL postgres_execute('pg', 'SELECT pg_sleep(1)')
+
+onlyif client=1
+statement error
+INSERT INTO dl.t VALUES (10)
+----
+It is unknown whether the transaction was committed
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA commit_outcome CASCADE')

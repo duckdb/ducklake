@@ -544,6 +544,55 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+                                                                 const vector<string> &created_files) {
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	string is_created_file = "FALSE";
+	if (!created_files.empty()) {
+		is_created_file = "path LIKE " + SQLString::ToString("%" + StringUtil::GetFileName(created_files[0]));
+	}
+	// the newest snapshot of a branch does not expire, a branch that was merged or dropped has none
+	auto remote_query =
+	    StringUtil::Format(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s)
+       OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file WHERE %s),
+       COALESCE(MAX(snapshot_id) < %llu, FALSE)
+FROM {METADATA_CATALOG}.ducklake_snapshot WHERE TRUE%s)",
+	                       is_created_file, is_created_file, commit_snapshot.snapshot_id, AttachedSnapshotFilter());
+	SubstituteCatalogPlaceholders(remote_query, schema);
+	auto read_outcome = [&](const string &lock) {
+		auto batch = lock + PostgresQuery(remote_query) + ";";
+		auto result = ExecuteInTransaction(batch);
+		if (result->HasError()) {
+			return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+		}
+		while (result->next) {
+			result = std::move(result->next);
+		}
+		for (auto &row : *result) {
+			if (row.GetValue<bool>(0)) {
+				return DuckLakeCommitOutcome::PUBLISHED;
+			}
+			if (row.GetValue<bool>(1)) {
+				return DuckLakeCommitOutcome::NOT_PUBLISHED;
+			}
+		}
+		// another commit can have written the snapshot
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	};
+	auto outcome = read_outcome("");
+	if (outcome != DuckLakeCommitOutcome::NOT_PUBLISHED) {
+		return outcome;
+	}
+	// the server can still run the commit and holds its lock on the table until it ended the commit, so the read behind
+	// the lock sees the outcome. SET TRANSACTION fails if the transaction read before the lock
+	string lock = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = '10s'; "
+	              "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE MODE";
+	SubstituteCatalogPlaceholders(lock, schema);
+	return read_outcome(StringUtil::Format(
+	    "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n", SQLString(lock)));
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);

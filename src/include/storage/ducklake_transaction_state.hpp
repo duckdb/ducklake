@@ -78,6 +78,10 @@ struct DuckLakeCommitContext {
 	// LCOV_EXCL_START
 	std::function<void()> commit_connection = []() {
 	};
+	//! Asks the catalog whether a commit of the snapshot that was sent and failed is in it.
+	std::function<DuckLakeCommitOutcome(const DuckLakeSnapshot &)> read_commit_outcome = [](const DuckLakeSnapshot &) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	};
 	//! Rolls back the metadata connection if a transaction is active.
 	std::function<void()> try_rollback = []() {
 	};
