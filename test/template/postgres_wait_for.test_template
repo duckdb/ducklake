@@ -1,4 +1,4 @@
-# wait_for('<relation> WHERE <condition>') is true once the Postgres catalog has such a row, false after half a minute
+# wait_for('<relation> WHERE <condition>') is true once the Postgres catalog has such a row, and fails after half a minute
 statement ok
 CALL postgres_execute('meta', 'CREATE FUNCTION wait_for(event VARCHAR) RETURNS boolean LANGUAGE plpgsql AS $f$
 DECLARE
@@ -6,8 +6,10 @@ DECLARE
 BEGIN
     FOR tick IN 1..3000 LOOP
         EXECUTE ''SELECT EXISTS (SELECT FROM '' || event || '')'' INTO happened;
-        EXIT WHEN happened;
+        IF happened THEN
+            RETURN true;
+        END IF;
         PERFORM pg_sleep(0.01);
     END LOOP;
-    RETURN happened;
+    RAISE EXCEPTION ''waited in vain for %'', event;
 END $f$')

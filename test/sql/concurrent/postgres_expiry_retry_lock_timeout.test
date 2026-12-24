@@ -48,8 +48,9 @@ DECLARE
 BEGIN
     IF sent = 1 THEN
         RAISE EXCEPTION ''conflict'';
-    ELSIF sent = 2 AND NOT (wait_for(''insert_waits'') AND wait_for(''insert_gave_up'')) THEN
-        RAISE EXCEPTION ''the INSERT has not given up'';
+    ELSIF sent = 2 THEN
+        PERFORM wait_for(''insert_waits'');
+        PERFORM wait_for(''insert_gave_up'');
     END IF;
     RETURN NEW;
 END $f$')
