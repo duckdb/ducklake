@@ -5170,7 +5170,7 @@ static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommit
 		} else {
 			auto outcome = commit_snapshot ? context.read_commit_outcome(*commit_snapshot)
 			                               : DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-			// a commit that is not in the catalog fails like one that was not sent
+			// a commit that is not in the catalog published nothing, like one that was not sent
 			commit_sent = outcome != DuckLakeCommitOutcome::NOT_PUBLISHED;
 			if (outcome != DuckLakeCommitOutcome::PUBLISHED) {
 				throw;
