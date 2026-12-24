@@ -16,6 +16,7 @@ namespace duckdb {
 class DuckLakeMultiFileList;
 struct DuckLakeDeleteMap;
 class DuckLakeFieldData;
+struct DuckLakeInlinedTableInfo;
 
 struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	DuckLakeMultiFileReaderGlobalState(const MultiFileList &file_list_p, optional_idx deletion_scan_snapshot_col_p,
@@ -32,6 +33,8 @@ struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	const optional_idx deletion_scan_snapshot_col;
 	//! Position of the appended file_row_number expression, which looks up the snapshot of each deleted row
 	const optional_idx deletion_scan_file_row_number_col;
+	//! The columns of the committed inlined tables, set before the files are opened
+	identifier_map_t<vector<MultiFileColumnDefinition>> inlined_table_columns;
 };
 
 struct DuckLakeMultiFileReader : public MultiFileReader {
@@ -106,7 +109,7 @@ public:
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
 	//! The columns an inlined data reader reads from a committed inlined table, false if its schema is gone
-	static bool GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
+	static bool GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table,
 	                                   vector<MultiFileColumnDefinition> &columns);
 
 private:

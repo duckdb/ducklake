@@ -358,8 +358,16 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 			}
 		}
 	}
-	return make_uniq<DuckLakeMultiFileReaderGlobalState>(file_list, deletion_scan_snapshot_col,
-	                                                     deletion_scan_file_row_number_col);
+	auto result = make_uniq<DuckLakeMultiFileReaderGlobalState>(file_list, deletion_scan_snapshot_col,
+	                                                            deletion_scan_file_row_number_col);
+	// the columns of the inlined tables too, an open task cannot wait for a metadata query
+	for (auto &inlined_table : file_list.Cast<DuckLakeMultiFileList>().GetInlinedDataTables()) {
+		vector<MultiFileColumnDefinition> columns;
+		if (GetInlinedTableColumns(read_info, inlined_table, columns)) {
+			result->inlined_table_columns[inlined_table.table_name] = std::move(columns);
+		}
+	}
+	return std::move(result);
 }
 
 ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderData &reader_data,
@@ -369,10 +377,21 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
                                                                optional_ptr<TableFilterSet> table_filters,
                                                                ClientContext &context, MultiFileGlobalState &gstate) {
 	auto &file_list = gstate.file_list.Cast<DuckLakeMultiFileList>();
+	auto &global_state = gstate.multi_file_reader_state->Cast<DuckLakeMultiFileReaderGlobalState>();
 	auto &reader = *reader_data.reader;
 	auto file_idx = reader.file_list_idx.GetIndex();
 
 	auto &file_entry = file_list.GetFileEntry(file_idx);
+	if (file_entry.data_type == DuckLakeDataType::INLINED_DATA) {
+		// the reader of a committed inlined table is created without its columns
+		auto entry = global_state.inlined_table_columns.find(Identifier(file_entry.file.path));
+		if (entry == global_state.inlined_table_columns.end()) {
+			// LCOV_EXCL_START
+			throw InternalException("Failed to find the columns of inlined table %s", file_entry.file.path);
+			// LCOV_EXCL_STOP
+		}
+		reader.columns = entry->second;
+	}
 	if (file_entry.inlined_rows) {
 		reader.Cast<DuckLakeInlinedDataReader>().SetCommittedRows(file_entry.inlined_rows);
 	}
@@ -461,7 +480,6 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 		}
 	}
 
-	auto &global_state = gstate.multi_file_reader_state->Cast<DuckLakeMultiFileReaderGlobalState>();
 	FinalizeBind(reader_data, bind_data.file_options, bind_data.reader_bind, global_columns, global_column_ids, context,
 	             global_state);
 	auto result =
@@ -520,15 +538,16 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	return result;
 }
 
-bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
+bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
+                                                     const DuckLakeInlinedTableInfo &inlined_table,
                                                      vector<MultiFileColumnDefinition> &columns) {
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
-	if (schema_version.IsValid()) {
+	if (inlined_table.schema_version != DConstants::INVALID_INDEX) {
 		// read the table at the specified version
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
 		auto entry =
-		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), schema_version.GetIndex());
+		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), inlined_table.schema_version);
 		if (!entry) {
 			// LCOV_EXCL_START
 			return false;
@@ -569,20 +588,8 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 		}
 		return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, transaction_local_data, std::move(columns));
 	}
-	idx_t schema_version;
-	optional_idx table_schema_version;
-	if (file.extended_info->TryGetOption("schema_version", schema_version)) {
-		table_schema_version = schema_version;
-	}
 	// we are reading from a table - set up the inlined data reader that will read this data when requested
-	vector<MultiFileColumnDefinition> columns;
-	if (!GetInlinedTableColumns(read_info, table_schema_version, columns)) {
-		// LCOV_EXCL_START
-		return nullptr;
-		// LCOV_EXCL_STOP
-	}
-	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)),
-	                                                  std::move(columns));
+	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)));
 }
 
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,

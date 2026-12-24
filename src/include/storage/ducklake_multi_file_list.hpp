@@ -47,6 +47,8 @@ public:
 	//! managers that return the inlined rows with the file list only have to return these columns
 	void SetProjection(vector<DuckLakeProjectedColumn> columns) const;
 	const DuckLakeFileListEntry &GetFileEntry(idx_t file_idx) const;
+	//! The committed inlined tables that the scan reads
+	const vector<DuckLakeInlinedTableInfo> &GetInlinedDataTables() const;
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;

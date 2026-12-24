@@ -12,10 +12,8 @@
 namespace duckdb {
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
-                                                     Identifier table_name_p,
-                                                     vector<MultiFileColumnDefinition> columns_p)
+                                                     Identifier table_name_p)
     : BaseFileReader(info), read_info(read_info), table_name(std::move(table_name_p)) {
-	columns = std::move(columns_p);
 }
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
@@ -131,14 +129,17 @@ static shared_ptr<DuckLakeInlinedData> ProjectCommittedRows(ClientContext &conte
 
 bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
                                                   LocalTableFunctionState &lstate) {
-	{
-		// check if we are the reader responsible for scanning
-		lock_guard<mutex> guard(lock);
-		if (initialized_scan) {
-			return false;
-		}
-		initialized_scan = true;
+	// check if we are the reader responsible for scanning
+	lock_guard<mutex> guard(lock);
+	if (initialized_scan) {
+		return false;
 	}
+	initialized_scan = true;
+	return true;
+}
+
+void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
+                                            LocalTableFunctionState &lstate) {
 	if (!data) {
 		// scanning data from a table - read it from the metadata catalog
 		auto transaction = read_info.GetTransaction();
@@ -265,7 +266,6 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		auto &expression = *expression_data.expression;
 		expression_executors[column_id] = make_uniq<ExpressionExecutor>(context, expression);
 	}
-	return true;
 }
 
 bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx,
