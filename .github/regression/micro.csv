@@ -18,6 +18,7 @@ benchmark/micro/time_travel/at_version_history.benchmark
 benchmark/micro/time_travel/table_changes_incremental_poll.benchmark
 benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
+benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
@@ -41,6 +42,9 @@ benchmark/micro/write/delete_fanout_commits.benchmark
 benchmark/micro/write/sorted_insert.benchmark
 benchmark/micro/write/sorted_insert_inlined.benchmark
 benchmark/micro/write/sorted_ctas.benchmark
+benchmark/micro/write/ordered_ctas.benchmark
+benchmark/micro/write/union_ctas.benchmark
+benchmark/micro/write/window_ctas.benchmark
 benchmark/micro/write/big_lake_insert_commits.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
@@ -74,6 +78,7 @@ benchmark/micro/read/float_bounded_pruning_added_files.benchmark
 benchmark/micro/compaction/rewrite_data_files_timestamptz.benchmark
 benchmark/micro/write/delete_commits_v10_history.benchmark
 benchmark/micro/maintenance/expire_one_snapshot.benchmark
+benchmark/micro/maintenance/expire_snapshots_retry.benchmark
 benchmark/micro/maintenance/remove_data_files_16000.benchmark
 benchmark/micro/maintenance/remove_data_files_8000.benchmark
 benchmark/micro/maintenance/expire_inlined_ends_many_tables.benchmark
@@ -104,4 +109,5 @@ benchmark/micro/time_travel/table_changes_over_rewrite.benchmark
 benchmark/micro/maintenance/merge_branch_many_commits.benchmark
 benchmark/micro/read/partition_pruning_many_files.benchmark
 benchmark/micro/read/rest_point_lookups.benchmark
+benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
