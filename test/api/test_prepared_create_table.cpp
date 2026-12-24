@@ -1,7 +1,15 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
+
+static idx_t GetCatalogVersion(Connection &con) {
+	idx_t version = 0;
+	con.context->RunFunctionInTransaction(
+	    [&]() { version = Catalog::GetCatalog(*con.context, "lake").GetCatalogVersion(*con.context).GetIndex(); });
+	return version;
+}
 
 // Named like an SQL test, so a pattern such as test/* selects it too
 TEST_CASE("test/api/test_prepared_create_table.cpp", "[ducklake]") {
@@ -22,13 +30,14 @@ TEST_CASE("test/api/test_prepared_create_table.cpp", "[ducklake]") {
 	// PREPARE does not take these statements, a client can prepare them
 	for (auto &statement : {"CREATE TABLE lake.s.created (i INTEGER)",
 	                        "CREATE TABLE lake.s.created_as AS SELECT range AS i FROM range(1000)"}) {
+		// After an insert the latest schema version has two snapshots, expiring the first one drops the cached schema
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO lake.t VALUES (1)"));
 		auto prepared = con.Prepare(statement);
 		REQUIRE(!prepared->HasError());
-		// The snapshot before the insert has the latest schema version too, its expiry drops the cached schema
-		auto expired = other.Query("SELECT max(schema_version) = (SELECT max(schema_version) FROM lake.snapshots()) "
-		                           "FROM ducklake_expire_snapshots('lake', older_than => now())");
-		REQUIRE(CHECK_COLUMN(expired, 0, {true}));
+		auto prepared_version = GetCatalogVersion(con);
+		REQUIRE_NO_FAIL(other.Query("CALL ducklake_expire_snapshots('lake', older_than => now())"));
+		// The schema that is loaded again has a version of its own, so DuckDB binds the statement again
+		REQUIRE(GetCatalogVersion(con) != prepared_version);
 		REQUIRE_NO_FAIL(prepared->Execute());
 	}
 
