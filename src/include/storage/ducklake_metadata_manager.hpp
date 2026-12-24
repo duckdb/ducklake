@@ -518,7 +518,7 @@ protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
 	void SubstituteCatalogPlaceholders(string &query, const string &metadata_catalog) const;
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;
-	//! The snapshot time of a commit, the current time when its batch runs
+	//! The snapshot time of a commit, the current time when its batch runs, equal in every statement of the batch
 	virtual string SnapshotTimeSql() const;
 	//! Whether an isolation level of a metadata catalog is READ COMMITTED
 	static bool IsReadCommitted(const Value &isolation_level);
