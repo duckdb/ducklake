@@ -33,22 +33,8 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, DuckLa
 	}
 }
 
-//! Without snapshots the input borrows the DELETE's positions, with them it owns them
-template <typename PositionType>
-struct DeleteFilePositions;
-
-template <>
-struct DeleteFilePositions<idx_t> {
-	using type = const DuckLakeDeletedRows &;
-};
-
-template <>
-struct DeleteFilePositions<PositionWithSnapshot> {
-	using type = DuckLakeDeletesWithSnapshots;
-};
-
 //! Input parameters for writing a delete file
-template <typename PositionType>
+template <class POSITIONS>
 struct WriteDeleteFileInputBase {
 	ClientContext &context;
 	DuckLakeTransaction &transaction;
@@ -56,17 +42,17 @@ struct WriteDeleteFileInputBase {
 	string data_path;
 	string encryption_key;
 	string data_file_path;
-	typename DeleteFilePositions<PositionType>::type positions;
+	const POSITIONS &positions;
 	DeleteFileSource source;
 	//! Told the path of the file ahead of its creation, by a writer whose file no local change names
 	std::function<void(const string &)> on_create;
 };
 
 //! Input for writing a delete file without per-position snapshot IDs, used for deletion
-using WriteDeleteFileInput = WriteDeleteFileInputBase<idx_t>;
+using WriteDeleteFileInput = WriteDeleteFileInputBase<DuckLakeDeletedRows>;
 
 //! Input for writing a delete file with per-position snapshot IDs, used for flushing
-using WriteDeleteFileWithSnapshotsInput = WriteDeleteFileInputBase<PositionWithSnapshot>;
+using WriteDeleteFileWithSnapshotsInput = WriteDeleteFileInputBase<DuckLakeDeletesWithSnapshots>;
 
 //! Util class for writing delete files
 struct DuckLakeDeleteFileWriter {

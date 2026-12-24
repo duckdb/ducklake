@@ -170,7 +170,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 					                                              table.DataPath(),
 					                                              encryption_key,
 					                                              file.file_name,
-					                                              std::move(deletes),
+					                                              deletes,
 					                                              DeleteFileSource::FLUSH,
 					                                              [&](const string &path) {
 						                                              tasks.AddFile(path);
@@ -415,10 +415,12 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	                                              table.DataPath(),
 	                                              table_info.encryption_key,
 	                                              file_info.file_path,
-	                                              std::move(deletions),
+	                                              deletions,
 	                                              source,
 	                                              on_create};
 	auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, table_info.use_deletion_vectors);
+	// the deletes of the other files are still in memory
+	file_info.deletions.reset();
 	delete_file.data_file_id = DataFileIndex(data_file_id);
 	delete_file.max_snapshot = file_info.max_snapshot;
 

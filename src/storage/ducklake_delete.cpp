@@ -256,7 +256,7 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 	                                         StringUtil::GetFilePath(file_name),
 	                                         delete_file.encryption_key,
 	                                         delete_file.data_file_path,
-	                                         std::move(positions),
+	                                         positions,
 	                                         delete_file.source};
 	auto written_file = Write(input, delete_file.format == DeleteFileFormat::PUFFIN);
 	fs.TryRemoveFile(file_name);
@@ -313,19 +313,18 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &contex
 	DuckLakeDeletesWithSnapshots positions(context, deletes.deleted_rows.size());
 	MergeDeletesWithSnapshots(deletes, 0, positions);
 	positions.Finalize();
-	auto max_snapshot = positions.MaxSnapshot();
 	WriteDeleteFileWithSnapshotsInput input {context,
 	                                         transaction,
 	                                         fs,
 	                                         StringUtil::GetFilePath(delete_file.path),
 	                                         delete_file.encryption_key,
 	                                         delete_file.data_file_path,
-	                                         std::move(positions),
+	                                         positions,
 	                                         DeleteFileSource::REGULAR,
 	                                         on_create};
 	auto written_file = Write(input, delete_file.format == DeleteFileFormat::PUFFIN);
 	written_file.data_file_id = delete_file.data_file_id;
-	written_file.max_snapshot = max_snapshot;
+	written_file.max_snapshot = positions.MaxSnapshot();
 	return written_file;
 }
 
@@ -490,15 +489,15 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 	return true;
 }
 
-//! Writes the delete file, positions with snapshots are moved in since they're the biggest thing a DELETE holds
-template <class POSITION, class POSITIONS>
+//! Writes the delete file of a data file of the table, which takes over the pending state of delete_file
+template <class POSITIONS>
 static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientContext &context,
                                                DuckLakeTransaction &transaction, DeleteFileTasks &tasks,
-                                               const string &filename, POSITIONS &&positions,
+                                               const string &filename, const POSITIONS &positions,
                                                const DuckLakeDeleteFile &delete_file) {
-	WriteDeleteFileInputBase<POSITION> input {
-	    context,           transaction, FileSystem::GetFileSystem(context), op.table.DataPath(),
-	    op.encryption_key, filename,    std::forward<POSITIONS>(positions), DeleteFileSource::REGULAR};
+	WriteDeleteFileInputBase<POSITIONS> input {
+	    context,  transaction, FileSystem::GetFileSystem(context), op.table.DataPath(), op.encryption_key,
+	    filename, positions,   DeleteFileSource::REGULAR};
 	input.on_create = [&](const string &path) {
 		tasks.AddFile(path);
 	};
@@ -557,9 +556,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 		return;
 	}
 
-	auto max_snapshot = deletes.MaxSnapshot();
-	auto written_file = WriteTableDeleteFile<PositionWithSnapshot>(*this, context, transaction, tasks, filename,
-	                                                               std::move(deletes), delete_file);
+	auto written_file = WriteTableDeleteFile(*this, context, transaction, tasks, filename, deletes, delete_file);
 	// track the old delete file for deletion from metadata
 	if (!catalog.OnBranch()) {
 		written_file.overwritten_delete_file.delete_file_id = data_file_info.delete_file_id;
@@ -569,7 +566,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 		written_file.overwritten_delete_file = committed_delete_file;
 	}
 
-	written_file.max_snapshot = max_snapshot;
+	written_file.max_snapshot = deletes.MaxSnapshot();
 
 	global_state.written_files.emplace(filename, std::move(written_file));
 }
@@ -687,8 +684,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		return;
 	}
 
-	auto written_file =
-	    WriteTableDeleteFile<idx_t>(*this, context, transaction, tasks, filename, new_deletes, delete_file);
+	auto written_file = WriteTableDeleteFile(*this, context, transaction, tasks, filename, new_deletes, delete_file);
 	global_state.written_files.emplace(filename, std::move(written_file));
 }
 
