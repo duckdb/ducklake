@@ -853,6 +853,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
+		base_context = client->base_context;
 	}
 }
 
@@ -869,7 +870,9 @@ static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
-	return RunningQuery(starting_context);
+	auto query = RunningQuery(starting_context);
+	// a filter query runs on a connection of its own, which is gone while the query of its base client goes on
+	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
