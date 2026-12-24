@@ -433,7 +433,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
 					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True. If the data files were moved to "
 					    "this DATA_PATH, detach the DuckLake in every other client, and then store the path in the "
-					    "catalog with set_option('data_path', ...).",
+					    "catalog with set_option('data_path', ...). Files that were added from outside the folder of "
+					    "their table keep their path and have to stay in place.",
 					    options.data_path, tag.value);
 				}
 			}

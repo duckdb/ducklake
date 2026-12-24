@@ -19,7 +19,7 @@ CREATE TABLE lake.t AS SELECT 1000 AS i
 statement ok
 SET VARIABLE old_file = (SELECT filename FROM lake.t)
 
-# a file outside the folder of its table is added with an absolute path
+# a file that is added from outside the folder of its table keeps its path
 statement ok
 COPY (SELECT 1 AS i) TO '{DATA_PATH}/set_option_data_path_old/added.parquet'
 
@@ -33,7 +33,7 @@ CALL ducklake_add_data_files('lake', 'added', '{DATA_PATH}/set_option_data_path_
 statement error
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
 ----
-To change it, detach the DuckLake in every client, move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option. Files that were added with an absolute path keep it and have to stay in place.
+To change it, detach the DuckLake in every client, move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option. Files that were added from outside the folder of their table keep their path and have to stay in place.
 
 statement ok
 DETACH lake
@@ -41,7 +41,7 @@ DETACH lake
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
 ----
-If the data files were moved to this DATA_PATH, detach the DuckLake in every other client, and then store the path in the catalog with set_option('data_path', ...)
+If the data files were moved to this DATA_PATH, detach the DuckLake in every other client, and then store the path in the catalog with set_option('data_path', ...). Files that were added from outside the folder of their table keep their path and have to stay in place.
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
