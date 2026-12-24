@@ -25,6 +25,6 @@ SELECT count(*) = (SELECT count(*) FROM 'data/parquet/float16.parquet') FROM duc
 true
 
 query I
-SELECT starts_with(path, 'debugfs:///') FROM metadata.ducklake_data_file
+SELECT replace(path, '\', '/') LIKE 'debugfs://%/data/parquet/float16.parquet' FROM metadata.ducklake_data_file
 ----
 true
