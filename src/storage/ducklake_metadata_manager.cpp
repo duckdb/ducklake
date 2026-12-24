@@ -11140,17 +11140,14 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
 
 //! Deletes the inlined deletions of the data files that left the catalog
 static string DeleteUnlistedFileDeletionsSql(const Identifier &deletion_table) {
+	// OFFSET 0 keeps Postgres from planning a join, which can lock the rows in another order than a flush and deadlock
 	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
-	                          "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+	                          "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id OFFSET 0);\n",
 	                          deletion_table);
 }
 
 void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(TableIndex table_id) {
-	auto deletion_table = InlinedFileDeletionTableName(table_id);
-	if (!CommittedInlinedDeletionTableExists(deletion_table)) {
-		return;
-	}
-	auto query = DeleteUnlistedFileDeletionsSql(deletion_table);
+	auto query = DeleteUnlistedFileDeletionsSql(InlinedFileDeletionTableName(table_id));
 	auto result = Execute(transaction.GetSnapshot(), query);
 	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
 }

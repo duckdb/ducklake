@@ -545,7 +545,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	for (auto &table_info : table_deletes) {
 		auto table_id = table_info->table.GetTableId();
 		if (table_info->delete_files.empty()) {
-			// the commit of a flush with delete files deletes every inlined deletion of the table
+			// the commit of a flush with delete files deletes every inlined deletion that the flush read
 			if (table_info->has_unlisted_files) {
 				transaction.MarkUnlistedFileDeletions(table_id);
 			}
