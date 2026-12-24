@@ -48,7 +48,8 @@ CALL truncate_duckdb_logs()
 
 # one registration and one table for a, the schema version of dev raised once
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	6	1	{dev_a}	5
 
@@ -113,7 +114,8 @@ CALL truncate_duckdb_logs()
 
 # one registration and one table for each data table, the commit that created two raised the schema version twice
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY table_id
 ----
 1	6	1	{dev_a}	5
@@ -121,7 +123,7 @@ ORDER BY table_id
 1	8	3	{dev_c}	7
 
 query II
-SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 3	3
 

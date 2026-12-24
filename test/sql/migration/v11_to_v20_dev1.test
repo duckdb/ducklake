@@ -69,9 +69,9 @@ SELECT COUNT(*) FROM meta.ducklake_snapshot_tag
 ----
 0
 
-# the migration creates the table that registers the inlined data tables of the branches, which holds no row
+# the migration gives each registered inlined data table the snapshot it began at and the branch of main
 query I
-SELECT COUNT(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables WHERE begin_snapshot IS NULL OR branch_id IS DISTINCT FROM 0
 ----
 0
 

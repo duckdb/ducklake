@@ -112,7 +112,8 @@ u	1	5	9	2
 
 # the tables end_t and end_w registered hold no row behind the expiries
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY branch_id
 ----
 3	10	1	ducklake_inlined_data_1_4_3	4
@@ -308,7 +309,7 @@ FROM dl.w
 
 # the merged end_w left no registration, no end of an inlined row and no table
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 4),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 4),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 4)
 ----
 0	0
@@ -333,7 +334,8 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 0	6	9	1
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 3	10	1	ducklake_inlined_data_1_4_3	4
 

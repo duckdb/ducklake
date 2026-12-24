@@ -71,7 +71,8 @@ SELECT count(*), count(DISTINCT id), count(DISTINCT rowid), sum(v) FROM dev.t
 
 # every row of the loop stands in the one table dev registered, no commit wrote a data file
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_data_file)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
 ----
 1	0
 
@@ -109,7 +110,7 @@ SELECT count(*), list(record_count ORDER BY record_count) FROM meta.ducklake_dat
 2	[28, 29]
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1
 

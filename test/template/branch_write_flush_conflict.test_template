@@ -787,7 +787,7 @@ LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE 
 endloop
 
 statement ok
-SET VARIABLE dev2_c8 = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2)
+SET VARIABLE dev2_c8 = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
 
 set variable dev2_c8 <variable:dev2_c8>
 

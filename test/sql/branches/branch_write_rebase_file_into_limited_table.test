@@ -34,7 +34,8 @@ statement ok
 INSERT INTO dev.n SELECT * FROM range(50, 61)
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_data_file)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
 ----
 0	1
 
@@ -110,7 +111,8 @@ statement ok
 INSERT INTO dev.n VALUES (70)
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_data_file)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
 ----
 1	1
 

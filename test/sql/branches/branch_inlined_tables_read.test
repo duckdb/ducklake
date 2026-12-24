@@ -117,7 +117,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, 6, 2, '{dev_table}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_table}', 3, 6, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -165,7 +165,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {late})
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({late}, 7, 2, '{late_table}', 4)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{late_table}', 4, 7, {late})
 
 statement ok
 CREATE TABLE meta."{late_table}" AS FROM meta.ducklake_inlined_data_2_2 LIMIT 0
@@ -211,19 +211,20 @@ CALL disable_logging()
 
 # the load caps the tables its parent registered at the fork of early
 query II
-SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_branch_inlined_data_tables r WHERE ((r.branch_id = 0 AND ' ||
-    'r.begin_snapshot <= {dev_fork}) OR (r.branch_id = {dev} AND r.begin_snapshot <= 5) OR r.branch_id = {early}) ) ' ||
-    'inlined_data_tables WHERE inlined_data_tables.table_id = tbl.table_id ) AS inlined_data_tables,%')
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND ((inlined_data_tables.branch_id = 0 AND ' ||
+    'inlined_data_tables.begin_snapshot <= {dev_fork}) OR (inlined_data_tables.branch_id = {dev} AND ' ||
+    'inlined_data_tables.begin_snapshot <= 5) OR inlined_data_tables.branch_id = {early}) ) AS inlined_data_tables,%')
 FROM statements('early') WHERE query LIKE '%AS inlined_data_tables%'
 ----
 true	true
 
 # so does the listing of its scan
 query II
-SELECT count(*), bool_and(query LIKE '%UNION ALL SELECT r.table_id, r.table_name, r.schema_version FROM ' ||
-    '%ducklake_branch_inlined_data_tables r WHERE r.table_id = 2 AND ((r.branch_id = 0 AND r.begin_snapshot <= ' ||
-    '{dev_fork}) OR (r.branch_id = {dev} AND r.begin_snapshot <= 5) OR r.branch_id = {early}) ) idt WHERE %')
-FROM statements('early') WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM %'
+SELECT count(*), bool_and(query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 2 AND ' ||
+    '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR (branch_id = {dev} AND begin_snapshot <= 5) OR ' ||
+    'branch_id = {early})%')
+FROM statements('early') WHERE query LIKE '%SELECT DISTINCT table_name FROM %'
 ----
 1	true
 
@@ -284,11 +285,10 @@ CALL disable_logging()
 # its load reads the registrations of main and those of its chain, each with the branch that registered it
 query II
 SELECT count(*) > 0, bool_and(query LIKE '%SELECT LIST({''name'': table_name, ''schema_version'': schema_version, ' ||
-    '''branch_id'': branch_id}) FROM ( SELECT idt.table_id, idt.table_name, idt.schema_version, 0 AS branch_id ' ||
-    'FROM %ducklake_inlined_data_tables idt UNION ALL SELECT r.table_id, r.table_name, r.schema_version, ' ||
-    'r.branch_id FROM %ducklake_branch_inlined_data_tables r WHERE ((r.branch_id = 0 AND r.begin_snapshot <= ' ||
-    '{dev_fork}) OR r.branch_id = {dev}) ) inlined_data_tables WHERE inlined_data_tables.table_id = ' ||
-    'tbl.table_id ) AS inlined_data_tables,%')
+    '''branch_id'': branch_id}) FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND ((inlined_data_tables.branch_id = 0 AND ' ||
+    'inlined_data_tables.begin_snapshot <= {dev_fork}) OR inlined_data_tables.branch_id = {dev}) ) ' ||
+    'AS inlined_data_tables,%')
 FROM statements('dev') WHERE query LIKE '%AS inlined_data_tables%'
 ----
 true	true
@@ -307,13 +307,11 @@ SELECT count(*) FROM dev.t
 statement ok
 CALL disable_logging()
 
-# the listing of the scan with its second arm, its bindings of the numbers 2 and 3 and its row reads of both tables
+# the listing of the scan over the chain, its bindings of the numbers 2 and 3 and its row reads of both tables
 statement ok
 CREATE MACRO dev_scan() AS TABLE
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM ( SELECT %UNION ALL SELECT ' ||
-           'r.table_id, r.table_name, r.schema_version FROM %ducklake_branch_inlined_data_tables r WHERE ' ||
-           'r.table_id = 2 AND ((r.branch_id = 0 AND r.begin_snapshot <= {dev_fork}) OR r.branch_id = {dev}) ) idt ' ||
-           'WHERE idt.table_id = 2%'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %ducklake_inlined_data_tables WHERE ' ||
+           'table_id = 2 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
            'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
@@ -324,7 +322,7 @@ FROM statements('dev')
 
 foreach catalog <variable:catalog_type>
 
-# a scan lists once with the arm of the chain, it binds and reads each listed table once
+# a scan lists the tables of the chain once, it binds and reads each listed table once
 skipif catalog=quack
 query IIIII
 FROM dev_scan()
@@ -434,7 +432,7 @@ FROM statements('sib')
 statement ok
 DETACH sib
 
-# main reads at its snapshot 7, its load names the registration table of main alone
+# main reads at its snapshot 7, its load lists the registrations of main alone
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -454,10 +452,11 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*) > 0, bool_or(query LIKE '%ducklake_branch_inlined_data_tables%')
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND inlined_data_tables.branch_id = 0 ) AS inlined_data_tables,%')
 FROM statements('dl') WHERE query LIKE '%AS inlined_data_tables%'
 ----
-true	false
+true	true
 
 # its scan reads its own table and names no table and no registration of a branch
 statement ok
@@ -477,7 +476,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2 inlined_data %'),
        count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+')),
-       count(*) FILTER (WHERE query LIKE '%ducklake_branch_inlined_data_tables%')
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%' AND query NOT LIKE '% branch_id = 0%')
 FROM statements('dl')
 ----
 1	0	0

@@ -336,7 +336,7 @@ JOIN meta.ducklake_branch USING (branch_id) WHERE parent_id = {dev} GROUP BY ALL
 
 # the table each of the four children registered for z carries its data table, its schema version and its branch
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 2	ducklake_inlined_data_9_10_2
 4	ducklake_inlined_data_9_10_4

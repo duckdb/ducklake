@@ -163,7 +163,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0, 1);%'),
     count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -239,7 +239,7 @@ ORDER BY ordinality
 26	ducklake_inlined_data_visibility
 27	ducklake_schema_versions
 28	ducklake_snapshot_remap
-29	ducklake_branch_inlined_data_tables
+29	ducklake_inlined_data_tables
 30	ducklake_snapshot
 31	ducklake_branch
 32	ducklake_snapshot_tag_visibility

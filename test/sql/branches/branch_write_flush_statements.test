@@ -110,11 +110,11 @@ statement ok
 INSERT INTO dev.u VALUES (7)
 
 statement ok
-SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables
     WHERE branch_id = {dev} AND table_id = 1)
 
 statement ok
-SET VARIABLE dev_u = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+SET VARIABLE dev_u = (SELECT table_name FROM meta.ducklake_inlined_data_tables
     WHERE branch_id = {dev} AND table_id = 2)
 
 set variable dev_t <variable:dev_t>
@@ -222,8 +222,8 @@ FROM (SELECT position,
 
 # the registered names are listed for the two tables whose entry holds one, each table of dev is bound twice
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM %'),
-       count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM %idt WHERE idt.table_id = 3'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %_inlined_data_tables WHERE table_id = 3 %'),
        count(*) FILTER (WHERE query LIKE '%SELECT begin_snapshot, schema_version, 2 FROM %ducklake_schema_versions %')
 FROM attach_statements('dev')
 ----
@@ -349,7 +349,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %inlined_data LEFT JOIN %ducklak
        count(*) FILTER (WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %'),
        count(*) FILTER (WHERE query LIKE '%SELECT file_id, row_id, begin_snapshot, branch_id FROM %'),
        count(*) FILTER (WHERE query LIKE '%data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snap%'),
-       count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT idt.table_name FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %ducklake_inlined_data_tables %'),
        count(*) FILTER (WHERE query LIKE '%SELECT begin_snapshot, schema_version, 2 FROM %ducklake_schema_versions %')
 FROM attach_statements('dev')
 ----
@@ -380,7 +380,7 @@ SELECT count(*) FROM meta."{dev_u}"
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {dev}
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev}
 ----
 2
 

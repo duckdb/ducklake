@@ -50,7 +50,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
 4
 
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1	ducklake_inlined_data_1_3_1
 
@@ -77,7 +77,7 @@ SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 
 # the registration and the table went with the old id
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
@@ -106,7 +106,7 @@ statement ok
 INSERT INTO dev.t VALUES (300)
 
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 2	ducklake_inlined_data_1_4_2
 

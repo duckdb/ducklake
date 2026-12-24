@@ -76,12 +76,13 @@ WITH RECURSIVE chain(branch_id, member, cap) AS (
     FROM chain c JOIN meta.ducklake_branch b ON b.branch_id = c.member
     WHERE b.parent_id IS NOT NULL
 )
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
-        WHERE branch_id = 0
-           OR table_name <> 'ducklake_inlined_data_' || table_id || '_' || schema_version || '_' || branch_id),
-       (SELECT count(*) FROM (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
+        WHERE begin_snapshot IS NULL OR branch_id IS NULL
+           OR table_name <> 'ducklake_inlined_data_' || table_id || '_' || schema_version
+              || CASE WHEN branch_id = 0 THEN '' ELSE '_' || branch_id END),
+       (SELECT count(*) FROM (SELECT table_name FROM meta.ducklake_inlined_data_tables
                               GROUP BY table_name HAVING count(*) > 1)),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables r
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables r
         JOIN meta.ducklake_branch b USING (branch_id) WHERE r.begin_snapshot <= b.parent_branch_snapshot),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE row_branch_id <> branch_id),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility v
@@ -94,16 +95,16 @@ SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
                                   branch_id ORDER BY snapshot_id) AS v
                               FROM meta.ducklake_snapshot WHERE branch_id <> 0) s
         WHERE v IS NOT NULL AND (schema_version < v OR (schema_version > v AND NOT EXISTS (SELECT 1 FROM
-            meta.ducklake_branch_inlined_data_tables r WHERE r.branch_id = s.branch_id AND r.begin_snapshot =
+            meta.ducklake_inlined_data_tables r WHERE r.branch_id = s.branch_id AND r.begin_snapshot =
             s.snapshot_id)))),
        (SELECT count(*)
-        FROM meta.ducklake_branch_inlined_data_tables r
+        FROM meta.ducklake_inlined_data_tables r
         LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
-        WHERE s.schema_version IS NULL OR s.schema_version <= (
+        WHERE r.branch_id <> 0 AND (s.schema_version IS NULL OR s.schema_version <= (
             SELECT p.schema_version
             FROM chain c JOIN meta.ducklake_snapshot p ON p.branch_id = c.member
                 AND (c.cap IS NULL OR p.snapshot_id <= c.cap)
             WHERE c.branch_id = r.branch_id AND p.snapshot_id < r.begin_snapshot
-            ORDER BY p.snapshot_id DESC LIMIT 1))
+            ORDER BY p.snapshot_id DESC LIMIT 1)))
 ----
 0	0	0	0	0	0	0	0

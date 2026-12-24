@@ -41,7 +41,7 @@ statement ok
 INSERT INTO dev.t VALUES (10)
 
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1	ducklake_inlined_data_1_2_1
 

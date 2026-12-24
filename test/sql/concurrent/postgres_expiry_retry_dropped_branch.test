@@ -114,7 +114,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 # the retry dropped the inlined rows of the table and those of the branch
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name LIKE 'ducklake_inlined_data_2_%'),
-       (SELECT list(DISTINCT branch_id) FROM meta.ducklake_branch_inlined_data_tables)
+       (SELECT list(DISTINCT branch_id) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
 ----
 0	[1]
 

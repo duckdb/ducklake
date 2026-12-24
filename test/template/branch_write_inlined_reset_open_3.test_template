@@ -14,7 +14,7 @@ true
 
 # dev registered no inlined data table and holds no delete file, the reset took its deletion row
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
@@ -65,7 +65,7 @@ DELETE FROM dev.t WHERE i = 1
 
 # the row stands in an inlined data table the new id registered, the deletion in a row of the new id
 statement ok
-SET VARIABLE fresh_table = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2)
+SET VARIABLE fresh_table = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
 
 set variable fresh_table <variable:fresh_table>
 

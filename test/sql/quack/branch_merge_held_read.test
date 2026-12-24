@@ -41,10 +41,15 @@ UPDATE at_dev.t SET i = i + 100 WHERE i < 5
 statement ok
 CREATE TABLE dl.u (j INTEGER)
 
-# the data files of the branch are read five statements behind the read of its head, no commit here writes them
-set variable gated ducklake_data_file
+# the read that waits is the first one behind an arming
+set variable read 1
 
 include test/template/quack_read_gate.test_template
+
+# the data files of the branch are read five statements behind the read of its head, no commit here writes them
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
+    CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows WHERE ' || gated() || '; COMMIT')
 
 # the commit of a merge of dev reads the head of dev, then dev deletes a row of the same data file as its snapshot 4
 concurrentloop threadid 0 2
@@ -102,7 +107,7 @@ COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
 
 onlyif threadid=1
 statement ok
-SELECT read_paused()
+{began}
 
 onlyif threadid=1
 statement ok

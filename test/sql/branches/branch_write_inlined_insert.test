@@ -103,7 +103,8 @@ CREATE MACRO misplaced_statements() AS TABLE
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'CREATE TABLE [^(]*inlined_data_[0-9]+_[0-9]+("|\()')
                         OR regexp_matches(query, 'CREATE TABLE [^(]*inlined_data_[0-9]+_[0-9]+_([02-9]|1[0-9])')
                         OR query LIKE '%DROP TABLE%'
-                        OR regexp_matches(query, '(INSERT INTO|UPDATE|DELETE FROM) \S*\.ducklake_inlined_data_tables')),
+                        OR regexp_matches(query, '(UPDATE|DELETE FROM) \S*\.ducklake_inlined_data_tables')
+                        OR regexp_matches(query, 'inlined_data_tables VALUES [^;]*, ([02-9]|1[0-9]+)\)[,;]')),
        count(*)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog <> 'dl'
 
@@ -119,7 +120,7 @@ SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
       UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
       UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 query III
 SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
@@ -155,7 +156,7 @@ SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
       UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
       UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # the commit wrote no data file, it registered a table of dev for t under the schema version it raised to
 query I
@@ -165,7 +166,7 @@ SELECT count(*) FROM meta.ducklake_data_file
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_t}', schema_version
-FROM meta.ducklake_branch_inlined_data_tables
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1	7	1	true	5
 
@@ -229,9 +230,9 @@ SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork}
 query IIIII
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
        count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'),
-       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables %'
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'
                         AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
-                        AND query LIKE '%ducklake_branch_inlined_data_tables WHERE table_id = 1 AND branch_id = 1)%'),
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1)%'),
        min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
            < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %'),
        min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
@@ -284,7 +285,7 @@ SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
       UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
       UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 statement ok
 INSERT INTO misplaced FROM misplaced_statements()
@@ -309,8 +310,8 @@ FROM attach_statements('dev', 6)
 
 # the commit looks the table up once more and neither registers nor creates a table
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables %'),
-       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_branch_inlined_data_tables %'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_tables %'),
        count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
 FROM attach_statements('dev', 6)
 ----
@@ -325,7 +326,7 @@ ORDER BY snapshot_id
 8	5	5	5
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1
 
@@ -353,7 +354,7 @@ SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2
 # the commit registered a second table of dev and raised the schema version once more
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_u}', schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE table_id = 2
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 2
 ----
 1	9	2	true	6
 
@@ -466,7 +467,7 @@ SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
       UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
       UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # the commits of dev since the insert of main changed no row of main, no stats row with a count and no table of main
 query III
@@ -524,7 +525,7 @@ COMMIT
 # its commit issues no lookup, the row is a row of a data file of dev
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_branch_inlined_data_tables%')
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%')
 FROM attach_statements('dev', 6)
 ----
 1	0
@@ -595,7 +596,7 @@ INSERT INTO dev.gone VALUES (50), (51)
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_gone}', schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE table_id = 4
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 4
 ----
 1	18	4	true	7
 
@@ -623,7 +624,7 @@ SELECT * FROM meta."{dev_gone}" ORDER BY ALL
 2	18	51	1
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE table_id = 4
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 4
 ----
 1
 
@@ -651,8 +652,8 @@ SELECT sum(statements), sum(logged) > 0 FROM misplaced
 
 # the three registrations of dev stand, each row of each attach has a row id of its own
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
-WHERE table_name IN ('{dev_t}', '{dev_u}', '{dev_gone}')
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_name IN ('{dev_t}', '{dev_u}', '{dev_gone}')
 ----
 3
 

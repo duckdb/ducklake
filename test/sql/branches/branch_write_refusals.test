@@ -705,7 +705,7 @@ statement ok
 INSERT INTO dev.w VALUES (2), (3)
 
 statement ok
-SET VARIABLE dev_w = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1)
+SET VARIABLE dev_w = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 
 set variable dev_w <variable:dev_w>
 

@@ -129,7 +129,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl
 [11, 30]	[1, 2, 3]
 
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
     (SELECT count(*) FROM meta.ducklake_delete_file f JOIN meta.ducklake_data_file d USING (data_file_id)
      WHERE d.table_id = 2),
     (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)

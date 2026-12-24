@@ -120,7 +120,7 @@ SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data
            < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %'),
        min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %')
            < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
-       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_branch_inlined_data_tables VALUES (1, 4, 1, %')
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables VALUES (1, %, 3, 4, 1)%')
            < min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_3_1%')
 FROM batch_statements('dev', 3)
 ----
@@ -258,7 +258,7 @@ include test/template/branch_write_invariants.test_template
 
 # a registration of dev for u by hand, its name carries another branch than its row, a state no writer makes
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, 7, 2, 'ducklake_inlined_data_2_3_9', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, 'ducklake_inlined_data_2_3_9', 3, 7, {dev})
 
 include test/template/branch_lake_state.test_template
 
@@ -296,14 +296,14 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 
 # without the row by hand the insert lands, dev registers and creates its own table for u
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_2_3_9'
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_2_3_9'
 
 statement ok
 INSERT INTO dev.u VALUES (1)
 
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables ORDER BY table_id
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	8	2	ducklake_inlined_data_2_4_1	4

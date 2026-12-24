@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test
-# description: concurrent attaches that create the registration table of the branches on a Postgres catalog all succeed
+# description: concurrent attaches that add the branch of the inlined data tables on a Postgres catalog all succeed
 # group: [migration]
 
 require ducklake
@@ -23,7 +23,7 @@ CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_inlined_tables_concurr
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_inlined_tables_concurrent_migration',
     METADATA_SCHEMA 'branch_inlined_tables_concurrent_migration', DUCKLAKE_VERSION '2.0-dev1',
-    DATA_INLINING_ROW_LIMIT 0)
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -34,23 +34,17 @@ INSERT INTO dl.t VALUES (1), (2)
 statement ok
 DETACH dl
 
-# the catalog as a 2.0-dev1 build without the table leaves it
+# the catalog as a 2.0-dev1 build without the two columns leaves it
 statement ok
-CALL postgres_execute('pg', 'DROP TABLE branch_inlined_tables_concurrent_migration.ducklake_branch_inlined_data_tables')
-
-query I
-SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
-    WHERE schemaname = ''branch_inlined_tables_concurrent_migration''
-    AND tablename = ''ducklake_branch_inlined_data_tables''')
-----
-0
+CALL postgres_execute('pg', 'ALTER TABLE branch_inlined_tables_concurrent_migration.ducklake_inlined_data_tables
+    DROP COLUMN branch_id, DROP COLUMN begin_snapshot')
 
 # the attach that loses the step loads the catalog the other one migrated
 concurrentloop i 0 4
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_{i} (DATA_PATH '{DATA_PATH}/branch_inlined_tables_concurrent_migration',
-    METADATA_SCHEMA 'branch_inlined_tables_concurrent_migration', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    METADATA_SCHEMA 'branch_inlined_tables_concurrent_migration', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 query I
 SELECT count(*) FROM dl_{i}.t
@@ -59,19 +53,12 @@ SELECT count(*) FROM dl_{i}.t
 
 endloop
 
-# the table exists once and holds no row
-query I
-SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
-    WHERE schemaname = ''branch_inlined_tables_concurrent_migration''
-    AND tablename LIKE ''ducklake_branch_inlined_data_tables%''')
+# the registration of main carries its snapshot and its branch
+query ITIII
+SELECT * FROM postgres_query('pg', 'SELECT *
+    FROM branch_inlined_tables_concurrent_migration.ducklake_inlined_data_tables')
 ----
-1
-
-query I
-SELECT * FROM postgres_query('pg', 'SELECT count(*)
-    FROM branch_inlined_tables_concurrent_migration.ducklake_branch_inlined_data_tables')
-----
-0
+1	ducklake_inlined_data_1_1	1	1	0
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA branch_inlined_tables_concurrent_migration CASCADE')

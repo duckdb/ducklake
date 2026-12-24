@@ -85,7 +85,8 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FILTE
 4	[1, 2]	22
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	2	1	ducklake_inlined_data_1_2_1	2
 
@@ -197,7 +198,8 @@ statement ok
 UPDATE dev.t SET i = 50 WHERE i = 5
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	2	1	ducklake_inlined_data_1_2_1	2
 2	6	1	ducklake_inlined_data_1_3_2	3

@@ -354,14 +354,14 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # the creation lists the inlined tables as a drop does, deletes by the swept id and takes no key for it
 query IIII
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%'),
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0, 20);%'),
     sum(len(regexp_extract_all(query, 'branch_id"? = 20\b'))),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES')),
     count(*) FILTER (WHERE query LIKE '%ducklake_branch (branch_id, branch_name, parent_id, ' ||
         'parent_branch_snapshot) VALUES (21, %fresh%, 0, 14);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	47	0	1
+1	46	0	1
 
 query IIII
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 20),

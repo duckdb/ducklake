@@ -17,11 +17,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_ver
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 
-# a new catalog of that version holds no table of the branches
+# the registrations of inlined data tables of that version name no branch
 statement error
-FROM __ducklake_metadata_dl.ducklake_branch_inlined_data_tables
+SELECT branch_id FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
 ----
-Table with name ducklake_branch_inlined_data_tables does not exist
+Referenced column "branch_id" not found
 
 statement ok
 DETACH dl

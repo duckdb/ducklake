@@ -68,7 +68,8 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 0	3	6	1
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_delete_file)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_delete_file)
 ----
 0	1
 

@@ -59,7 +59,8 @@ statement ok
 INSERT INTO live.t VALUES (40), (41)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	5	1	ducklake_inlined_data_1_3_1	3
 
@@ -261,7 +262,7 @@ statement ok
 INSERT INTO again.t VALUES (61)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 3
 ----
 3	9	1	ducklake_inlined_data_1_3_3	3
@@ -298,7 +299,7 @@ statement ok
 INSERT INTO two.z VALUES (71)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 4 ORDER BY table_id
 ----
 4	10	1	ducklake_inlined_data_1_3_4	3
@@ -368,7 +369,7 @@ query I
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
-    (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 5)
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5)
 ----
 0	1
 
@@ -395,7 +396,7 @@ statement ok
 DETACH files
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 6
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 6
 ----
 0
 
@@ -466,7 +467,7 @@ SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 10
 true	[1, 2, 3, 90, 92]
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 9
 ----
 9	15	1	ducklake_inlined_data_1_3_9	3
@@ -495,7 +496,7 @@ ORDER BY source_snapshot
 
 # the merged branch left no registration and no table
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 9
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
 ----
 0
 

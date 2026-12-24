@@ -67,7 +67,7 @@ UNION ALL
 ORDER BY ALL
 ----
 ducklake_branch	branch_id
-ducklake_branch_inlined_data_tables	branch_id
+ducklake_inlined_data_tables	branch_id
 ducklake_snapshot_changes	branch_id
 ducklake_snapshot_remap	branch_id
 ducklake_snapshot_remap	old_branch_id
@@ -119,9 +119,9 @@ DELETE FROM ducklake_branch WHERE branch_id = 7
 
 query T
 SELECT regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') FROM batch
-WHERE statement LIKE 'DELETE FROM %ducklake_branch_inlined_data_tables WHERE%'
+WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_tables WHERE%'
 ----
-DELETE FROM ducklake_branch_inlined_data_tables WHERE branch_id = 7
+DELETE FROM ducklake_inlined_data_tables WHERE branch_id = 7
 
 # a branch with a delete file that stands in for one of main and a data file of its own
 statement ok

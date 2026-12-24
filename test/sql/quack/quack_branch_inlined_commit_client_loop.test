@@ -90,9 +90,9 @@ SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
        count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
        count(*) FILTER (WHERE position = 3 AND query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats %'),
-       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %_branch_inlined_data_tables WHERE table_id = 1 %'
+       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 1 %'
                         AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
-                        AND query LIKE '%_branch_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%'),
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%'),
        count(*) FILTER (WHERE position = 5 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
        count(*) FILTER (WHERE position = 6 AND query LIKE 'CALL quack_clear_cache()%')
 FROM statements('dev')
@@ -113,7 +113,7 @@ WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%_branch_inlined_data_tables VALUES (1, 3, 1, ''ducklake_inlined_data_1_2_1'', 2);%CREATE %'
+  AND query LIKE '%ducklake_inlined_data_tables VALUES (1, ''ducklake_inlined_data_1_2_1'', 2, 3, 1);%CREATE %'
   AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_2_1%(%_ducklake_branch_id% BIGINT DEFAULT 0);%'
   AND query LIKE '%DEFAULT 0);%INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (3, 3, 41, 1), (4, 3, 42, 1);%'
   AND query LIKE '%(4, 3, 42, 1);%INSERT INTO %ducklake_snapshot_changes %'
@@ -121,11 +121,13 @@ WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
 ----
 1
 
-# no statement of the attempt names a stats column, the registrations of main or the table of main for t
+# no statement of the attempt names a stats column or the table of main for t, the registry is named with branch 1
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
                         OR query LIKE '%file_size_bytes%'),
-       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'),
+       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables%table_id = 1 AND branch_id = 1%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables VALUES (1, %, 2, 3, 1);%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%')
 FROM statements('dev')
 ----
@@ -159,7 +161,8 @@ SELECT (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {de
 0	0
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	{dev_table}	2
 
@@ -336,7 +339,7 @@ SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query
        count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
        count(*) FILTER (WHERE position = 3 AND query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats %'),
-       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %_branch_inlined_data_tables WHERE table_id = 1 %'
+       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 1 %'
                         AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'),
        count(*) FILTER (WHERE position = 5 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%')
 FROM statements('dev')
@@ -359,7 +362,7 @@ WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
 # it registers and creates no table
 query I
 SELECT count(*) FROM statements('dev')
-WHERE query LIKE '%INSERT INTO %ducklake_branch_inlined_data_tables%' OR query LIKE '%CREATE TABLE%'
+WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_tables%' OR query LIKE '%CREATE TABLE%'
 ----
 0
 
@@ -389,7 +392,7 @@ query IIIII
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query LIKE '%quack_clear_cache%'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
        count(*) FILTER (WHERE position = 3 AND query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats %'),
-       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %_branch_inlined_data_tables WHERE table_id = 1 %')
+       count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 1 %')
 FROM statements('dev')
 ----
 5	0	1	1	1

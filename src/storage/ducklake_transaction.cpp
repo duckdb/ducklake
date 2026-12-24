@@ -1774,6 +1774,7 @@ void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_i
 
 void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	DuckLakeCommitContext context;
+	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.query_metadata = [&](string q) {
 		return metadata_manager->Query(q);
 	};

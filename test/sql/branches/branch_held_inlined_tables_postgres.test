@@ -61,7 +61,8 @@ CALL ducklake_expire_snapshots('{branch}', versions => [{version}])
 endloop
 
 query IT
-SELECT branch_id, table_name FROM meta.branch_held_inlined_tables.ducklake_branch_inlined_data_tables ORDER BY branch_id
+SELECT branch_id, table_name FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY branch_id
 ----
 1	ducklake_inlined_data_1_3_1
 2	ducklake_inlined_data_1_3_2
@@ -133,7 +134,7 @@ SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
 [main, rebased, reset]
 
 query II
-SELECT (SELECT count(*) FROM meta.branch_held_inlined_tables.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
             WHERE schemaname = ''branch_held_inlined_tables'' AND tablename LIKE ''ducklake_inlined_data_1_3_%'''))
 ----

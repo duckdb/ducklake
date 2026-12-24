@@ -71,12 +71,13 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snap
 
 # main registered one table for t and dev one
 query T
-SELECT table_name FROM meta.ducklake_inlined_data_tables
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 ducklake_inlined_data_1_1
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	4	1	ducklake_inlined_data_1_2_1	2
 
@@ -103,9 +104,9 @@ statement ok
 CREATE MACRO cleanup_log(attach, branch, branch_table) AS TABLE
 SELECT list(kind ORDER BY position) AS kinds
 FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position, CASE
-          WHEN query LIKE '%FROM %ducklake_inlined_data_tables;%' THEN 'tables of main'
-          WHEN query LIKE '%FROM %ducklake_branch_inlined_data_tables WHERE branch_id = ' || branch || ';%'
-              THEN 'tables of the branch'
+          WHEN query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0);%' THEN 'tables of main'
+          WHEN query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0, ' || branch || ');%'
+              THEN 'tables of both'
           WHEN query LIKE '%DELETE FROM %"ducklake_inlined_data_1_1" AS r WHERE r._ducklake_branch_id = ' || branch ||
               ' %' THEN 'versions in the table of main'
           WHEN query LIKE '%DELETE FROM %"' || branch_table || '" AS r WHERE r._ducklake_branch_id = ' || branch ||
@@ -182,11 +183,11 @@ SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_
 1	2	2
 2	2	3
 
-# the cleanup lists the tables of main and then those of dev and deletes in both before it deletes the ends
+# the cleanup lists the tables of main and of dev in one statement and deletes in both before it deletes the ends
 query T
 SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
 ----
-[tables of main, tables of the branch, versions in the table of main, versions in the table of the branch, ends]
+[tables of both, versions in the table of main, versions in the table of the branch, ends]
 
 # the one DELETE on the ends that dev logged probes the table of main and the table of dev
 query II
@@ -300,7 +301,7 @@ DELETE FROM dev.t WHERE i = 30
 
 # by hand the registration of dev names a schema version that its table name does not carry
 statement ok
-UPDATE meta.ducklake_branch_inlined_data_tables SET schema_version = 9 WHERE branch_id = 1
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 9 WHERE branch_id = 1
 
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
@@ -336,7 +337,7 @@ CALL disable_logging()
 query T
 SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
 ----
-[tables of main, tables of the branch, versions in the table of main]
+[tables of both, versions in the table of main]
 
 foreach catalog <variable:catalog_type>
 

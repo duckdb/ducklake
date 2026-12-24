@@ -1,6 +1,6 @@
 # Appends to dev_rows the rows of each table with a branch column that name the branch 1, under the stage of the test
 
-foreach table branch snapshot snapshot_changes schema_versions branch_inlined_data_tables file_visibility delete_file_visibility
+foreach table branch snapshot snapshot_changes schema_versions inlined_data_tables file_visibility delete_file_visibility
 
 statement ok
 INSERT INTO dev_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*) FROM meta.ducklake_{table}

@@ -87,7 +87,7 @@ statement ok
 INSERT INTO island.t VALUES (30)
 
 query I
-SELECT branch_id FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 4
 

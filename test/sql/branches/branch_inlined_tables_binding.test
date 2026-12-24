@@ -76,7 +76,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, 5, 1, '{a_table}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{a_table}', 3, 5, {dev})
 
 statement ok
 CREATE TABLE meta."{a_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -86,7 +86,7 @@ statement ok
 INSERT INTO meta."{a_table}" VALUES (2, 5, 40, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, 5, 2, '{b_first}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_first}', 3, 5, {dev})
 
 statement ok
 CREATE TABLE meta."{b_first}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -140,7 +140,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, 7, 2, '{b_table}', 4)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_table}', 4, 7, {dev})
 
 statement ok
 CREATE TABLE meta."{b_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "k" INTEGER,

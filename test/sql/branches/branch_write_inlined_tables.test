@@ -106,7 +106,7 @@ COMMIT
 # the commit registers a table for each data table, each under a schema version of its own
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables ORDER BY table_id
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
 ----
 1	4	1	{dev_a}	3
 1	4	2	{dev_b}	4
@@ -162,7 +162,8 @@ SELECT * FROM meta."{dev_a}" ORDER BY ALL
 4	5	41	1
 
 query ITI
-SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY table_id
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+ORDER BY table_id
 ----
 1	ducklake_inlined_data_1_1	1
 2	ducklake_inlined_data_2_2	2
@@ -189,7 +190,7 @@ INSERT INTO kid.a VALUES (60)
 # kid registers a table of its own under the schema version it raised to, the table of dev holds no row of kid
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {kid}
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {kid}
 ----
 2	6	1	{kid_a}	5
 
@@ -252,7 +253,7 @@ INSERT INTO dev.a VALUES (43)
 
 query ITI
 SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
-WHERE table_id = 1 AND schema_version IN (1, 4) ORDER BY ALL
+WHERE branch_id = 0 AND table_id = 1 AND schema_version IN (1, 4) ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1	1
 1	ducklake_inlined_data_1_4	4
@@ -290,7 +291,7 @@ UPDATE dev_fresh.a SET i = 400 WHERE i = 40
 
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {dev} ORDER BY table_id
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} ORDER BY table_id
 ----
 1	4	1	{dev_a}	3
 1	4	2	{dev_b}	4
@@ -340,7 +341,7 @@ INSERT INTO late.a VALUES (5, 500, 5000)
 # its table carries the schema version of the last alter beside the table of main of that number, the commit raised once
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {late}
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {late}
 ----
 3	9	1	{late_a}	4
 
@@ -399,7 +400,7 @@ query I
 4
 
 query II
-SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 4	4
 
@@ -455,7 +456,7 @@ query I
 4
 
 query II
-SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 4	4
 
@@ -474,7 +475,7 @@ query I
 4
 
 query II
-SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 4	4
 

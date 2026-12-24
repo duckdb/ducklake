@@ -220,9 +220,10 @@
       ]
     },
     {
-      "reason": "Reads or writes the branch column of the 2.0 snapshot and schema versions tables, absent in 1.0",
+      "reason": "Reads or writes the branch column of the 2.0 snapshot, schema versions and inlined data tables, absent in 1.0",
       "paths": [
-        "test/sql/branches/schema_versions_branch_column.test"
+        "test/sql/branches/schema_versions_branch_column.test",
+        "test/sql/branches/branchless_registration_texts.test"
       ]
     },
     {
@@ -1092,7 +1093,8 @@
         "test/sql/branches/branch_write_inlined_attach_replace_stale.test",
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
-        "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test"
+        "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
+        "test/sql/branches/branch_superseded_inlined_tables.test"
       ]
     }
   ]

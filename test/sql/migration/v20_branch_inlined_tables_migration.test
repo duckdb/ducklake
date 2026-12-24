@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_branch_inlined_tables_migration.test
-# description: the 2.0-dev1 migration creates the table that registers the inlined data tables of the branches
+# description: the 2.0-dev1 migration adds the snapshot and the branch of each registered inlined data table
 # group: [migration]
 
 require ducklake
@@ -10,10 +10,10 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# a 2.0-dev1 catalog with a table of two rows and a branch at its head
+# main registers a table of t at snapshot 1, one of u at 3 and behind the fork of dev one more of t at 5
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -22,7 +22,28 @@ statement ok
 INSERT INTO dl.t VALUES (1), (2)
 
 statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
 CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+query I
+SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+3
+
+query ITIII
+SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1	1	0
+1	ducklake_inlined_data_1_3	3	5	0
+2	ducklake_inlined_data_2_2	2	3	0
 
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
@@ -30,12 +51,18 @@ SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 statement ok
 DETACH dl
 
-# the catalog as a 2.0-dev1 build without the table leaves it
+# the catalog as a 2.0-dev1 build without the two columns leaves it, the version of u has lost its row as well
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-DROP TABLE meta.ducklake_branch_inlined_data_tables
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN begin_snapshot
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 2
 
 statement ok
 DETACH meta
@@ -46,9 +73,9 @@ CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 # a plain attach is refused by the name of the step
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 0)
+    DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the inlined data tables of the branches. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
 statement ok
 CALL disable_logging()
@@ -59,48 +86,50 @@ SET VARIABLE refused_statements = (SELECT count(*) FROM duckdb_logs_parsed('Duck
 # so is a read only attach
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
+    READ_ONLY, DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the inlined data tables of the branches. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
 # and a branch attach, whether its branch exists or not
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the inlined data tables of the branches. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'missing', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'missing', DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the inlined data tables of the branches. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
 # with the option a read only attach cannot migrate
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    READ_ONLY, AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    READ_ONLY, AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 ----
 Cannot write to "dl", which is attached in read-only mode
 
 # and a branch attach migrates no catalog
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'dev', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 ----
 A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
 
-# none of the refused attaches created the table
+# none of the refused attaches added a column
 statement ok
 DETACH DATABASE IF EXISTS meta
 
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
-statement error
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+query ITI
+SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
-does not exist
+1	ducklake_inlined_data_1_1	1
+1	ducklake_inlined_data_1_3	3
+2	ducklake_inlined_data_2_2	2
 
 statement ok
 DETACH meta
@@ -114,7 +143,7 @@ CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 # a writable attach of main with the option runs the step
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL disable_logging()
@@ -122,16 +151,18 @@ CALL disable_logging()
 statement ok
 SET VARIABLE migrating_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# the attach logged the statement of the step once, in its one batch and directly in front of the version update
+# one batch adds each column and fills it, the branch behind the snapshot and directly in front of the version update
 query II
-SELECT sum(len(regexp_extract_all(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\('))),
+SELECT sum(len(regexp_extract_all(query, 'ALTER TABLE \S+ducklake_inlined_data_tables ADD COLUMN'))),
     count(*) FILTER (WHERE regexp_matches(query,
-        'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\(branch_id BIGINT, ' ||
-        'begin_snapshot BIGINT, table_id BIGINT, table_name VARCHAR, schema_version BIGINT\);\s+' ||
+        'ducklake_inlined_data_tables ADD COLUMN begin_snapshot BIGINT;\s+' ||
+        'UPDATE \S+ducklake_inlined_data_tables AS idt SET begin_snapshot = [^;]+ WHERE begin_snapshot IS NULL;\s+' ||
+        'ALTER TABLE \S+ducklake_inlined_data_tables ADD COLUMN branch_id BIGINT DEFAULT 0;\s+' ||
+        'UPDATE \S+ducklake_inlined_data_tables SET branch_id = 0 WHERE branch_id IS NULL;\s+' ||
         'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1
+2	1
 
 statement ok
 DETACH dl
@@ -145,13 +176,21 @@ CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 # the next plain attach passes
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 0)
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL disable_logging()
 
 statement ok
 SET VARIABLE plain_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+# a complete layout is probed with the one statement that binds the branch of the registrations
+query II
+SELECT count(*) FILTER (WHERE contains(query, 'ducklake_inlined_data_tables')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables probed_%' AND query LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
 
 # the statements of the refused attach, of the migrating attach and of the plain attach behind it
 foreach catalog <variable:catalog_type>
@@ -185,61 +224,86 @@ SELECT getvariable('refused_statements'), getvariable('migrating_statements'), g
 
 endloop
 
-# the table has the columns of a new catalog and holds no row
+# the table has the columns of a new catalog
 query II
 SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
-    WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
-    AND table_name = 'ducklake_branch_inlined_data_tables')
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_tables')
 ORDER BY column_index
 ----
-branch_id	BIGINT
-begin_snapshot	BIGINT
 table_id	BIGINT
 table_name	VARCHAR
 schema_version	BIGINT
+begin_snapshot	BIGINT
+branch_id	BIGINT
+
+# a registration begins with the first snapshot of its schema version and belongs to main
+query ITIII
+SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1	1	0
+1	ducklake_inlined_data_1_3	3	5	0
+2	ducklake_inlined_data_2_2	2	3	0
+
+# main commits on the migrated catalog and registers a table of a new version
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40, 400)
+
+query ITIII
+SELECT * FROM meta.ducklake_inlined_data_tables WHERE begin_snapshot > 5
+----
+1	ducklake_inlined_data_1_4	4	7	0
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL	NULL
+2	NULL	NULL
+3	30	NULL
+4	40	400
+
+# dev lists the two tables registered up to its fork and reads its rows
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT * FROM dev.t ORDER BY i
+----
+1
+2
+
+query I
+SELECT count(*) FROM dev.u
 ----
 0
 
-# the table has no key, it takes a second row for the same branch and name
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES (1, 4, 1, 'ducklake_inlined_data_1_1_1', 1)
-
-statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES (1, 4, 1, 'ducklake_inlined_data_1_1_1', 1)
+CALL disable_logging()
 
 query II
-SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_1\b')) > 0,
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_[34]\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
-2	1
+true	0
 
-# the two rows name no table, so they go before a reader meets them
+# and registers a table of its own
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+INSERT INTO dev.t VALUES (10)
 
-# main commits on the migrated catalog
-statement ok
-INSERT INTO dl.t VALUES (3)
-
-query I
-SELECT i FROM dl.t ORDER BY i
+query ITIII
+SELECT * FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-1
-2
-3
-
-# the branch attaches and reads the rows of its fork
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
-
-query I
-SELECT i FROM dev.t ORDER BY i
-----
-1
-2
+1	ducklake_inlined_data_1_3_1	3	4	1
 
 statement ok
 DETACH dev
@@ -247,77 +311,133 @@ DETACH dev
 statement ok
 DETACH dl
 
-# a complete layout is probed with the one statement that binds the table, no attach of it creates a table
-statement ok
-CALL truncate_duckdb_logs()
+# a stop behind the first column or behind the snapshots leaves a state the step resumes from
+foreach filled NULL begin_snapshot
 
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage = 'memory')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-CALL disable_logging()
-
-query III
-SELECT count(*) FILTER (WHERE contains(query, 'ducklake_branch_inlined_data_tables')),
-    count(*) FILTER (WHERE query LIKE '%ducklake_branch_inlined_data_tables probed_%' AND query LIKE '%LIMIT 0%'),
-    count(*) FILTER (WHERE contains(query, 'CREATE TABLE'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-----
-1	1	0
-
-statement ok
-DETACH dl
-
-# with the column id counter gone as well the refusal names that step, which stands in front of this one
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
+# the version rows of t share a begin, as the migration of DuckDB 1.5.1 wrote them, and the snapshots of version 3 expired
 statement ok
-DROP TABLE meta.ducklake_column_id_counter
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
 
 statement ok
-DROP TABLE meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND schema_version = 3
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET begin_snapshot = {filled}
 
 statement ok
 DETACH meta
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 0)
+    DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
-# one migrating attach creates both tables
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query ITIII
+SELECT table_id, table_name, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1	1	0
+1	ducklake_inlined_data_1_3	3	7	0
+1	ducklake_inlined_data_1_4	4	7	0
+2	ducklake_inlined_data_2_2	2	3	0
+
+statement ok
+DETACH dl
+
+endloop
+
+# with the branch of the tagged snapshots and the id counter gone as well the refusals name the three steps in turn
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN snapshot_branch_id
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
+
+statement ok
+DROP TABLE meta.ducklake_id_counter
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the tagged snapshots. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag ADD COLUMN snapshot_branch_id BIGINT DEFAULT 0
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+
+# one migrating attach runs both steps that are left
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 query II
-SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter
+SELECT (SELECT count(*) FROM meta.ducklake_id_counter),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0)
 ----
-1	2
+1	4
 
-query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+# main replaces its empty table of u, dev registers one of its own for u, then another step is missing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+statement ok
+CREATE TEMP TABLE registrations AS
+SELECT table_id, table_name, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
+
+query IT
+SELECT branch_id, table_name FROM registrations WHERE schema_version = 5 OR branch_id <> 0 ORDER BY ALL
 ----
-0
+0	ducklake_inlined_data_2_5
+1	ducklake_inlined_data_2_4_1
+
+statement ok
+DETACH dev
 
 statement ok
 DETACH dl
 
-# and the next plain attach passes
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 0)
-
-statement ok
-DETACH dl
-
-# on a catalog that holds the table the step issues nothing, the batch of another step does not name the table
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
@@ -333,33 +453,41 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
+# its migration takes the table of the branch as it is and changes no registration
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*), count(*) FILTER (WHERE contains(query, 'ducklake_branch_inlined_data_tables'))
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_tables ADD COLUMN'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
 ----
 1	0
 
+statement ok
+CREATE TEMP TABLE registrations_after AS
+SELECT table_id, table_name, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
+
+query I
+SELECT count(*) FROM ((FROM registrations EXCEPT ALL FROM registrations_after)
+    UNION ALL (FROM registrations_after EXCEPT ALL FROM registrations))
+----
+0
+
 # main and the branch read the migrated catalog
 query I
-SELECT i FROM dl.t ORDER BY i
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-1
-2
-3
+[1, 2, 3, 4]
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 query I
-SELECT i FROM dev.t ORDER BY i
+SELECT i FROM dev.u
 ----
-1
-2
+20

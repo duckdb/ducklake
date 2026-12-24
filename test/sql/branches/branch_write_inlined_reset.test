@@ -71,19 +71,17 @@ CREATE VIEW sent AS
 SELECT regexp_replace(query, 'SET LOCAL lock_timeout\b[^;]*;\s*', '', 'g') AS query
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
-# the reads of an attempt that changes branch rows by kind, each with the branch it names, and its batch
+# the reads of an attempt that changes branch rows by kind, each with the branches it names, and its batch
 statement ok
 CREATE MACRO branch_statements() AS (
 SELECT list(kind ORDER BY timestamp) FROM (
     SELECT timestamp,
            CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
                     THEN 'head ' || regexp_extract(query, 'ducklake_snapshot WHERE branch_id = (\d+);', 1)
-                WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version FROM ' ||
-                                           '\S+ducklake_branch_inlined_data_tables WHERE branch_id = \d+;')
+                WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+                                           '\S+ducklake_inlined_data_tables WHERE branch_id IN ')
                     THEN 'registrations ' ||
-                         regexp_extract(query, 'ducklake_branch_inlined_data_tables WHERE branch_id = (\d+);', 1)
-                WHEN query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%'
-                    THEN 'tables of main'
+                         replace(regexp_extract(query, '_tables WHERE branch_id IN \(([\d, ]+)\);', 1), ',', '')
                 WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
                 WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
                 WHEN regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(') THEN 'batch'
@@ -133,7 +131,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # the row of the id 1 keeps its two registrations, also the one above snapshot 6
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	8	2	ducklake_inlined_data_2_4_1	4
@@ -225,11 +224,11 @@ CALL disable_logging()
 # its commit looks up the registrations of the id 3, registers a table of the id 3 and creates it
 query III
 SELECT CASE WHEN counted() THEN count(*) FILTER (
-               WHERE query LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables %'
+               WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'
                AND query LIKE '%WHERE table_id = 1 AND branch_id = 3 AND schema_version = (%') ELSE 1 END,
        CASE WHEN counted() THEN count(*) FILTER (
-               WHERE query LIKE '%INSERT INTO %ducklake_branch_inlined_data_tables VALUES (3, 7, 1, ' ||
-                                '%ducklake_inlined_data_1_4_3%, 4);%') ELSE 1 END,
+               WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_tables VALUES (1, ' ||
+                                '%ducklake_inlined_data_1_4_3%, 4, 7, 3);%') ELSE 1 END,
        CASE WHEN counted() THEN count(*) FILTER (
                WHERE regexp_matches(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_inlined_data_1_4_3"?\(')) ELSE 1 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
@@ -254,7 +253,8 @@ statement ok
 INSERT INTO dev.u VALUES (8)
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	8	2	ducklake_inlined_data_2_4_1	4
@@ -363,9 +363,9 @@ CALL disable_logging()
 
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['head 3', 'tables of main', 'registrations 3', 'data files', 'delete files', 'batch'] END
+            ELSE ['head 3', 'registrations 0 3', 'data files', 'delete files', 'batch'] END
 ----
-[head 3, tables of main, registrations 3, data files, delete files, batch]
+[head 3, registrations 0 3, data files, delete files, batch]
 
 # its batch drops the two tables of the id 3 at the head of its block, takes its key behind and names no id 1
 query TIII
@@ -394,7 +394,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 2	kid	1	8
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_3_1	3
 1	8	2	ducklake_inlined_data_2_4_1	4
@@ -446,10 +447,9 @@ CALL disable_logging()
 # the registrations are read for both ids
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['head 2', 'tables of main', 'registrations 1', 'registrations 2', 'data files', 'delete files',
-                  'batch'] END
+            ELSE ['head 2', 'registrations 0 1 2', 'data files', 'delete files', 'batch'] END
 ----
-[head 2, tables of main, registrations 1, registrations 2, data files, delete files, batch]
+[head 2, registrations 0 1 2, data files, delete files, batch]
 
 # the batch drops the tables of the id 1 at the head of its block and takes the key of the id 2 alone
 query TIII
@@ -472,7 +472,7 @@ CALL truncate_duckdb_logs()
 # no branch row, no registration, no end, no snapshot and no table of a branch is left
 query IIII
 SELECT (SELECT list(branch_id) FROM meta.ducklake_branch),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
@@ -510,7 +510,8 @@ statement ok
 INSERT INTO dev.t VALUES (60)
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 4	8	1	ducklake_inlined_data_1_3_4	3
 

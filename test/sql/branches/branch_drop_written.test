@@ -253,8 +253,8 @@ SELECT list(kind ORDER BY timestamp) FROM (
 	SELECT timestamp,
 	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
 	                THEN 'head'
-	            WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version FROM ' ||
-	                                       '\S+ducklake_branch_inlined_data_tables WHERE branch_id = \d+;')
+	            WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+	                                       '\S+ducklake_inlined_data_tables WHERE branch_id IN \(0, [1-9]\d*\);')
 	                THEN 'registrations'
 	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
 	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'

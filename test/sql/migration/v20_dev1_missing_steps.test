@@ -1250,7 +1250,7 @@ CREATE TABLE meta.ducklake_inlined_data_1_1(_ducklake_row_id BIGINT, _ducklake_b
     _ducklake_end_snapshot BIGINT, i INTEGER)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1', 1)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1', 1, 1, 0)
 
 statement ok
 DROP TABLE meta.ducklake_inlined_data_visibility

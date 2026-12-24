@@ -133,7 +133,7 @@ SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id =
 8	5
 
 query IITI
-SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 2
 ----
 2	8	ducklake_inlined_data_2_4_2	4

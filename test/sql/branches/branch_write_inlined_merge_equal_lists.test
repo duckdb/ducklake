@@ -42,7 +42,8 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 
 # it wrote no delete file and registered no table
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
 ----
 0	0
 

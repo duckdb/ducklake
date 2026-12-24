@@ -51,7 +51,7 @@ set variable table_count_end <variable:table_count_end>
 statement ok
 CREATE MACRO commit_log(attach) AS TABLE
 SELECT count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches,
-       count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_branch_inlined_data_tables %CREATE TABLE IF NOT EXISTS %')
+       count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_inlined_data_tables %CREATE TABLE IF NOT EXISTS %')
            AS registering_batches,
        count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS conflict_reads,
        count(*) FILTER (WHERE q LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %')
@@ -76,7 +76,8 @@ statement ok
 INSERT INTO ar.t VALUES (11)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -129,7 +130,7 @@ WHERE branch_id IN (1, 2) ORDER BY branch_id
 # the retired row keeps its two snapshots, its registration and the key of the reset above its changes rows
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
 ----
@@ -187,7 +188,7 @@ statement ok
 INSERT INTO ad.t VALUES (20)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 3
 ----
 3	5	1	ducklake_inlined_data_1_2_3	2
@@ -225,7 +226,7 @@ WHERE branch_id IN (3, 4) ORDER BY branch_id
 # no snapshot, no registration and no end of the id 3 is left, its changes rows are its commit and the key of the reset
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 3),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
 ----
@@ -311,7 +312,7 @@ SELECT * FROM commit_log('br')
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 5),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5)
 ----
@@ -390,7 +391,7 @@ WHERE branch_id IN (7, 8) ORDER BY branch_id
 # the one changes row of the id 7 is the key of the reset
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 7),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 7),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 7)
 ----
@@ -435,7 +436,7 @@ Failed to commit DuckLake transaction.
 # no end is left, the retired row keeps its two snapshots and its registration
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 9),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
 ----
@@ -487,7 +488,7 @@ Failed to commit DuckLake transaction.
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 11),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 11),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 11),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 11)
 ----
@@ -558,7 +559,7 @@ SELECT * FROM commit_log('dr')
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 13),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 13),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 13),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 13)
 ----
@@ -619,7 +620,7 @@ SELECT * FROM commit_log('dd')
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 15),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 15),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 15),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 15),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 15)
 ----
@@ -681,16 +682,14 @@ statement ok
 CALL disable_logging()
 
 # the drop lists the registrations of the row that holds the name and of the retired row it sweeps, and drops the table
-query III
-SELECT count(*) FILTER (WHERE q LIKE '%SELECT table_id, table_name, schema_version FROM %' ||
-                                 'ducklake_branch_inlined_data_tables WHERE branch_id = 17;%'),
-       count(*) FILTER (WHERE q LIKE '%SELECT table_id, table_name, schema_version FROM %' ||
-                                 'ducklake_branch_inlined_data_tables WHERE branch_id = 18;%'),
+query II
+SELECT count(*) FILTER (WHERE q LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                 'ducklake_inlined_data_tables WHERE branch_id IN (0, 17, 18);%'),
        count(*) FILTER (WHERE q LIKE '%DROP TABLE IF EXISTS %ducklake_inlined_data_1_2_17%')
 FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
 ----
-1	1	1
+1	1
 
 statement error con_writer
 COMMIT
@@ -711,7 +710,7 @@ SELECT count(*) FROM meta.ducklake_branch WHERE branch_id IN (17, 18)
 # the changes rows of the id 17 are its two commits and the key of the reset, the id 18 holds the key of the drop
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 17),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 17),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 17),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 17),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 17)
 ----
@@ -719,7 +718,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 17),
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 18),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 18),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 18),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 18),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 18)
 ----
@@ -799,7 +798,7 @@ WHERE branch_id IN (19, 20) ORDER BY branch_id
 20	h	19	22
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id IN (19, 20) ORDER BY branch_id
 ----
 19	22	1	ducklake_inlined_data_1_2_19	2
@@ -855,7 +854,7 @@ WHERE branch_id >= 21 ORDER BY branch_id
 21	lb	0	23
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 21
 ----
 21	24	1	ducklake_inlined_data_1_2_21	2
@@ -924,7 +923,7 @@ Failed to commit DuckLake transaction.
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 22),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 22),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 22),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 22),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 22)
 ----
@@ -981,7 +980,7 @@ WHERE branch_id >= 24 ORDER BY branch_id
 
 query IIII
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 24),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 24),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 24),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 24),
        (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 24)
 ----
@@ -1004,6 +1003,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 [1, 2, 3]
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_tables)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0)
 ----
 3	1

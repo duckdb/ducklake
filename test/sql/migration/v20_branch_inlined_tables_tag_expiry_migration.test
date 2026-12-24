@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_branch_inlined_tables_tag_expiry_migration.test
-# description: a 2.0-dev1 catalog without the expiry time of tags and the table of the branches migrates in one batch
+# description: a 2.0-dev1 catalog without the expiry time of tags and the branch of inlined tables migrates in one batch
 # group: [migration]
 
 require ducklake
@@ -36,7 +36,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
-# the catalog loses the expiry time of tags and the registration table of the branches
+# the catalog loses the expiry time of tags and the lineage of the inlined data tables
 statement ok
 ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
 
@@ -47,7 +47,10 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-DROP TABLE meta.ducklake_branch_inlined_data_tables
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN begin_snapshot
 
 statement ok
 DETACH meta
@@ -89,7 +92,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 ----
 Cannot write to "dl", which is attached in read-only mode
 
-# no refused attach added the column or created the table
+# no refused attach added a column
 statement ok
 DETACH DATABASE IF EXISTS meta
 
@@ -102,9 +105,9 @@ SELECT expires_at FROM meta.ducklake_snapshot_tag
 expires_at
 
 statement error
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id FROM meta.ducklake_inlined_data_tables
 ----
-does not exist
+branch_id
 
 statement ok
 DETACH meta
@@ -126,12 +129,12 @@ CALL disable_logging()
 statement ok
 SET VARIABLE migrating_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# one batch adds the column and creates the table, each once and in that order, in front of the version update
+# one batch adds both columns, each once and in that order, in front of the version update
 query III
 SELECT sum(len(regexp_extract_all(query, 'ducklake_snapshot_tag ADD COLUMN expires_at'))),
-       sum(len(regexp_extract_all(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\('))),
+       sum(len(regexp_extract_all(query, 'ducklake_inlined_data_tables ADD COLUMN branch_id'))),
        count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot_tag ADD COLUMN expires_at [A-Z ]+;.*' ||
-           'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\(.*' ||
+           'ducklake_inlined_data_tables ADD COLUMN branch_id .*' ||
            'UPDATE \S+ducklake_metadata SET value', 's'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -142,16 +145,16 @@ SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
 2.0-dev1
 
-# the tag of the old catalog has no expiry time, the table of the registrations holds no row
+# the tag of the old catalog has no expiry time, the registration of main has its snapshot and its branch
 query II
 SELECT tag_name, expires_at IS NULL FROM ducklake_tags('dl')
 ----
 first	true
 
-query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+query TII
+SELECT table_name, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
 ----
-0
+ducklake_inlined_data_1_1	1	0
 
 # a branch attach inlines a row into a table of its own, which the migrated catalog registers
 statement ok
@@ -164,7 +167,8 @@ statement ok
 INSERT INTO dev.t VALUES (10)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_2_1	2
@@ -251,7 +255,7 @@ CALL disable_logging()
 statement ok
 SET VARIABLE plain_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# its layout probe binds 39 columns, the expiry time of tags fifth, the merge record and the table of the branches last
+# its layout probe binds 39 columns, the expiry time of tags fifth and the branch of the inlined data tables twelfth
 query T
 SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_3 LIMIT', 1) || '.' ||
@@ -260,31 +264,31 @@ SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                    regexp_extract(query, 'SELECT probed_4\.(\w+) FROM', 1),
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_5 LIMIT', 1) || '.' ||
                    regexp_extract(query, 'SELECT probed_5\.(\w+) FROM', 1),
-               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_36 LIMIT', 1) || '.' ||
-                   regexp_extract(query, 'SELECT probed_36\.(\w+) FROM', 1),
-               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_37 LIMIT', 1) || '.' ||
-                   regexp_extract(query, 'SELECT probed_37\.(\w+) FROM', 1),
-               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_38 LIMIT', 1) || '.' ||
-                   regexp_extract(query, 'SELECT probed_38\.(\w+) FROM', 1)])
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_branch_inlined_data_tables probed_')
+               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_10 LIMIT', 1) || '.' ||
+                   regexp_extract(query, 'SELECT probed_10\.(\w+) FROM', 1),
+               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_11 LIMIT', 1) || '.' ||
+                   regexp_extract(query, 'SELECT probed_11\.(\w+) FROM', 1),
+               regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_12 LIMIT', 1) || '.' ||
+                   regexp_extract(query, 'SELECT probed_12\.(\w+) FROM', 1)])
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_inlined_data_tables probed_')
 ----
 39
 ducklake_snapshot_tag.tag_name
 ducklake_snapshot_tag.expires_at
 ducklake_file_visibility.branch_id
-ducklake_column_id_counter.next_column_id
-ducklake_snapshot_remap.branch_id
-ducklake_branch_inlined_data_tables.branch_id
+ducklake_snapshot_tag.snapshot_branch_id
+ducklake_inlined_data_tables.branch_id
+ducklake_files_scheduled_for_deletion.file_size_bytes
 
 statement ok
 DETACH dl
 
-# with the expiry time in place and the table of the branches gone the refusal names the step of the branches
+# with the expiry time in place and the branch of the inlined data tables gone the refusal names that branch
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-DROP TABLE meta.ducklake_branch_inlined_data_tables
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
 
 statement ok
 DETACH meta
@@ -293,7 +297,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 ----
-DuckLake catalog version is 2.0-dev1, but the catalog lacks the inlined data tables of the branches. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
+DuckLake catalog version is 2.0-dev1, but the catalog lacks the branch of the inlined data tables. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
 # the statements of the refused attach, of the migrating attach and of the plain attach behind it
 foreach catalog <variable:catalog_type>

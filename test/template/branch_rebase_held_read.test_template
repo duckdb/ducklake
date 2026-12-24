@@ -1,4 +1,4 @@
-# Rebases whose branch commits inside held reads of the commit, needs dl, meta, gate_wait, a read gate, {writer_catalog}
+# Rebases whose branch commits inside held reads, needs dl, meta, gate_wait, a read gate, gated_read, {writer_catalog}
 
 # t and n hold twenty rows in one data file each, a row has the id of its i, main keeps the deletes of n inlined
 statement ok
@@ -262,24 +262,24 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
 6	[4, 5, 6, 7, 8, 9]
 
-# an attempt reads by the id of its branch alone behind each of its two reads of the inlined data tables
+# an attempt reads by the id of its branch alone between its two reads of the inlined data tables
 query T
 SELECT DISTINCT regexp_replace(steps, '(by branch id, )+', 'by branch id, ', 'g') FROM (
     SELECT string_agg(step, ', ' ORDER BY timestamp) AS steps FROM (
         SELECT timestamp, CASE WHEN query LIKE '%MAX(schema_version) FROM %' THEN 'head'
-                WHEN query LIKE '%FROM %ducklake_inlined_data_tables;%' THEN 'inlined tables'
+                WHEN query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (%' THEN 'inlined tables'
                 WHEN query LIKE '%ducklake_snapshot_remap%' THEN 'batch'
                 WHEN regexp_matches(query, 'branch_id = ' || getvariable('old_id') || '\b')
                     AND query NOT LIKE '%snapshot_id <= %' THEN 'by branch id' END AS step,
             count(*) FILTER (WHERE query LIKE '%MAX(schema_version) FROM %') OVER (ORDER BY timestamp) AS attempt
         FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl') WHERE step IS NOT NULL GROUP BY attempt)
 ----
-head, inlined tables, by branch id, inlined tables, by branch id, batch
+head, inlined tables, by branch id, inlined tables, batch
 
-# each commit of the branch landed behind the two reads of every attempt before it and ahead of the held one
+# each commit of the branch landed behind the two gated reads of every attempt before it and ahead of the held one
 query T
 SELECT list((SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') l WHERE l.catalog = 'dl'
-        AND l.query LIKE '%FROM %ducklake_inlined_data_tables;%' AND l.timestamp < b.timestamp) - ({read} - 1)
+        AND l.query LIKE getvariable('gated_read') AND l.timestamp < b.timestamp) - ({read} - 1)
     ORDER BY b.timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') b
 WHERE b.catalog = 'dev' AND b.query LIKE '%INSERT INTO %ducklake_snapshot %'

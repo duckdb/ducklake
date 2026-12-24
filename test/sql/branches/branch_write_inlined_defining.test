@@ -105,12 +105,13 @@ SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_t
 
 # main registered one table for t and dev one, each holds the rows of its lineage
 query ITI
-SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 1	ducklake_inlined_data_1_1	1
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -328,12 +329,13 @@ FROM meta.ducklake_table_stats s, meta.ducklake_data_file f
 1	4	5	true
 
 query ITI
-SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 1	ducklake_inlined_data_1_1	1
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -565,7 +567,8 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1"
 0
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -665,7 +668,7 @@ query I
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 

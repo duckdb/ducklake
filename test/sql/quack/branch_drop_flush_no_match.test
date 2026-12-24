@@ -40,7 +40,7 @@ CALL ducklake_flush_inlined_data('dev')
 main	t	1
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1
 

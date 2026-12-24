@@ -57,7 +57,7 @@ INSERT INTO held.t VALUES (40)
 
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM meta.branch_drop_inlined_tables.ducklake_branch_inlined_data_tables
+FROM meta.branch_drop_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 
@@ -72,8 +72,8 @@ UPDATE branch_drop_inlined_tables.ducklake_id_counter SET next_catalog_id = CAST
 UPDATE branch_drop_inlined_tables.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 4 THEN ''5''
     ELSE ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT)
     WHERE table_id = 1;
-INSERT INTO branch_drop_inlined_tables.ducklake_branch_inlined_data_tables
-    VALUES (2, 4, 1, ''ducklake_inlined_data_1_2_2'', 2);
+INSERT INTO branch_drop_inlined_tables.ducklake_inlined_data_tables
+    VALUES (1, ''ducklake_inlined_data_1_2_2'', 2, 4, 2);
 CREATE TABLE IF NOT EXISTS branch_drop_inlined_tables."ducklake_inlined_data_1_2_2"("_ducklake_row_id" BIGINT,
     "_ducklake_begin_snapshot" BIGINT, "i" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0);
 INSERT INTO branch_drop_inlined_tables."ducklake_inlined_data_1_2_2" VALUES (4, 4, 50, 2);
@@ -182,8 +182,8 @@ CREATE VIEW attempts AS
 SELECT list(kind ORDER BY timestamp) AS statements FROM (
     SELECT timestamp,
            CASE WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%' THEN 'head'
-                WHEN query LIKE '%SELECT table_id, table_name, schema_version FROM %' ||
-                                'ducklake_branch_inlined_data_tables WHERE branch_id = 1;%' THEN 'registrations'
+                WHEN query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                'ducklake_inlined_data_tables WHERE branch_id IN (0, 1);%' THEN 'registrations'
                 WHEN query LIKE '%f.path_is_relative%branch_id NOT IN (1)%' THEN 'files'
                 WHEN query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%' THEN 'batch' END AS kind
     FROM duckdb_logs_parsed('DuckLakeMetadata'))
@@ -266,7 +266,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DELETE FROM %duck
 query IIII
 SELECT (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
             WHERE schemaname = ''branch_drop_inlined_tables'' AND tablename = ''ducklake_inlined_data_1_2_1''')),
-       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_branch_inlined_data_tables WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_inlined_data_tables WHERE branch_id = 1),
        (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_snapshot WHERE branch_id = 1),
        (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_branch WHERE branch_id = 1)
 ----
@@ -285,7 +285,7 @@ WHERE branch_id = 1 ORDER BY snapshot_id
 query II
 SELECT (SELECT * FROM postgres_query('pg',
             'SELECT count(*) FROM branch_drop_inlined_tables."ducklake_inlined_data_1_2_2"')),
-       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_branch_inlined_data_tables)
+       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0)
 ----
 1	1
 
@@ -299,7 +299,7 @@ INSERT INTO dl.t VALUES (4)
 query IIII
 SELECT (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
             WHERE schemaname = ''branch_drop_inlined_tables'' AND tablename = ''ducklake_inlined_data_1_2_2''')),
-       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_branch_inlined_data_tables),
+       (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_branch WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.branch_drop_inlined_tables.ducklake_snapshot WHERE branch_id <> 0)
 ----

@@ -606,8 +606,9 @@ const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex t
 	if (it != inlined_table_name_cache.end()) {
 		return it->second;
 	}
-	auto result =
-	    RunQuery(DuckLakeMetadataManager::LatestInlinedTableQuery(table_id.index) + ";", "lookup inlined table name");
+	auto query =
+	    DuckLakeMetadataManager::LatestInlinedTableQuery(table_id.index, SupportsRowVisibility(catalog_version)) + ";";
+	auto result = RunQuery(query, "lookup inlined table name");
 	Identifier name;
 	for (auto &row : *result) {
 		name = row.GetValue<Identifier>(0);

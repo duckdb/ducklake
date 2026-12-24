@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_inlined_registration_without_version_row.test
-# description: a payload main registers without a version row of its number binds at the creation version on a branch
+# description: a payload main registers behind the fork is not read on a branch that minted its version number too
 # group: [branches]
 
 require ducklake
@@ -85,7 +85,7 @@ SELECT column_name FROM (DESCRIBE dev.t)
 ----
 k
 
-# the payload holds the column i of the creation, the branch binds it there and none of its rows is in its view
+# the payload of main begins behind the fork, the branch reads the row of the fork under its own name
 query I
 SELECT k FROM dev.t
 ----
@@ -101,7 +101,7 @@ SELECT i FROM dev.t AT (VERSION => 2)
 ----
 42
 
-# the feed reads the payload at the creation version too, the row main inlined at its 3 is not in the view of dev
+# the feed leaves the payload out too, the row main inlined at its 3 is not in the view of dev
 query IIII
 SELECT snapshot_id, rowid, change_type, k FROM dev.table_changes('t', 2, 3)
 ----
@@ -120,7 +120,7 @@ SELECT COUNT(*) FROM feature.t
 statement ok
 DETACH feature
 
-# pinned at its rename, whose version number the payload carries, dev binds the payload at the creation version as well
+# pinned at its rename, whose version number the payload carries, dev does not read the payload either
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
 

@@ -60,11 +60,11 @@ statement ok
 INSERT INTO dev.flush_1 VALUES (-3), (-3)
 
 statement ok
-SET VARIABLE dev_0 = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+SET VARIABLE dev_0 = (SELECT table_name FROM meta.ducklake_inlined_data_tables
     WHERE branch_id = 1 AND table_id = 1)
 
 statement ok
-SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables
+SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables
     WHERE branch_id = 1 AND table_id = 2)
 
 set variable dev_0 <variable:dev_0>
@@ -172,7 +172,7 @@ SELECT count(*) FROM meta."{dev_t}"
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
 ----
 2
 

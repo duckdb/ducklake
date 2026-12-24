@@ -236,7 +236,7 @@ set variable other <variable:other>
 
 # a registration of dev whose name has no branch part refuses a read of dev
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_3', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3', 3, {own}, {dev})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -250,11 +250,11 @@ statement ok
 DETACH dev
 
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 # so does a name whose branch part is another branch
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_3_{other}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_{other}', 3, {own}, {dev})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -268,11 +268,11 @@ statement ok
 DETACH dev
 
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 # and a name that carries another table
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_2_3_{dev}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_2_3_{dev}', 3, {own}, {dev})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -286,11 +286,11 @@ statement ok
 DETACH dev
 
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 # and a name that carries another schema version
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_4_{dev}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_4_{dev}', 3, {own}, {dev})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -304,12 +304,12 @@ statement ok
 DETACH dev
 
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 # and a name whose branch part is no number of 64 bits
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables
-VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_3_18446744073709551616', 3)
+INSERT INTO meta.ducklake_inlined_data_tables
+VALUES (1, 'ducklake_inlined_data_1_3_18446744073709551616', 3, {own}, {dev})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -323,7 +323,7 @@ statement ok
 DETACH dev
 
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 # a registration of main whose name carries a branch part refuses a read of dev with the text of main
 statement ok
@@ -375,7 +375,7 @@ DETACH dev
 
 # a registration of dev whose name carries another branch, with a table of that name and a row, each by hand
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {own}, 1, 'ducklake_inlined_data_1_3_{other}', 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_{other}', 3, {own}, {dev})
 
 statement ok
 CREATE TABLE meta."ducklake_inlined_data_1_3_{other}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT,
@@ -421,7 +421,7 @@ DETACH dev
 
 # the registration by hand and its table go, no row of a branch is left in a table of a name by hand
 statement ok
-DELETE FROM meta.ducklake_branch_inlined_data_tables
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 
 statement ok
 DROP TABLE meta."ducklake_inlined_data_1_3_{other}"
@@ -457,7 +457,8 @@ CREATE TABLE meta."ducklake_inlined_data_{s}_{s_version}_9"("_ducklake_row_id" B
     "_ducklake_begin_snapshot" BIGINT, "k" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES ({s}, 'ducklake_inlined_data_{s}_{s_version}_9', {s_version})
+INSERT INTO meta.ducklake_inlined_data_tables
+VALUES ({s}, 'ducklake_inlined_data_{s}_{s_version}_9', {s_version}, 10, 0)
 
 # files takes the id 2 and continues from snapshot 10, the head of main in front of its creation
 statement ok

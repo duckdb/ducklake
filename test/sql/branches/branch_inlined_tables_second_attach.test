@@ -75,7 +75,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {fork} + 1, 1, '{dev_table}', 2)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 2, {fork} + 1, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -144,7 +144,7 @@ INSERT INTO late.t VALUES (50)
 
 query IIITI
 SELECT branch_id, begin_snapshot - {late_fork}, table_id, table_name, schema_version
-FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {late}
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {late}
 ----
 {late}	1	1	{late_table}	2
 

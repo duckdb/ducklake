@@ -75,10 +75,10 @@ CREATE MACRO commit_log() AS TABLE
 SELECT count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS conflict_reads,
        count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
        count(*) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_counter_reads,
-       count(*) FILTER (WHERE q LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables %')
+       count(*) FILTER (WHERE q LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %')
            AS lookups,
        count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches,
-       COALESCE(arg_max(q LIKE '%ducklake_branch_inlined_data_tables VALUES %' OR q LIKE '%CREATE TABLE%', position)
+       COALESCE(arg_max(q LIKE '%ducklake_inlined_data_tables VALUES %' OR q LIKE '%CREATE TABLE%', position)
                     FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %'), false) AS last_creates
 FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
              regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q

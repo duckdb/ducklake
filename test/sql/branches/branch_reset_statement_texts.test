@@ -225,7 +225,7 @@ FROM (SELECT timestamp, CASE WHEN query LIKE '%c.snapshot_id > 3 AND c.branch_id
         WHEN query LIKE '%SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE branch_id = 1;%'
             THEN 'head of the old id'
         WHEN query LIKE '%SELECT MAX(branch_id) FROM %ducklake_snapshot_changes;%' THEN 'highest id'
-        WHEN query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%' THEN 'inlined tables'
+        WHEN query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0, 1);%' THEN 'inlined tables'
         WHEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') THEN 'batch' END AS kind
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE timestamp >= attempt_start())
 ----

@@ -392,8 +392,8 @@ FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, n
 
 # the branch registers an inlined data table of its own for f, the name main holds with the branch behind it
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables (branch_id, begin_snapshot, table_id, table_name, schema_version)
-SELECT b, getvariable('own'), table_id, table_name || '_' || b, schema_version
+INSERT INTO meta.ducklake_inlined_data_tables (table_id, table_name, schema_version, begin_snapshot, branch_id)
+SELECT table_id, table_name || '_' || b, schema_version, getvariable('own'), b
 FROM meta.ducklake_inlined_data_tables, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 WHERE table_id = 7
 
@@ -440,7 +440,7 @@ CREATE TEMP TABLE branch_rows(stage VARCHAR, table_name VARCHAR, total BIGINT, f
 statement ok
 SET VARIABLE stage = 'before'
 
-foreach table file_visibility delete_file_visibility schema_versions branch_inlined_data_tables snapshot_changes snapshot branch inlined_delete_7
+foreach table file_visibility delete_file_visibility schema_versions inlined_data_tables snapshot_changes snapshot branch inlined_delete_7
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
@@ -521,7 +521,7 @@ CALL disable_logging()
 statement ok
 SET VARIABLE stage = 'after'
 
-foreach table file_visibility delete_file_visibility schema_versions branch_inlined_data_tables snapshot_changes snapshot branch inlined_delete_7
+foreach table file_visibility delete_file_visibility schema_versions inlined_data_tables snapshot_changes snapshot branch inlined_delete_7
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),

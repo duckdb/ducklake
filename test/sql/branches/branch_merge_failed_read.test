@@ -50,7 +50,7 @@ ALTER TABLE meta.ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_ta
 
 statement ok
 CREATE VIEW meta.ducklake_inlined_data_tables AS SELECT * FROM meta.ducklake_inlined_data_tables_rows
-UNION ALL SELECT error('merge_probe_failure'), NULL, NULL
+UNION ALL SELECT error('merge_probe_failure'), NULL, NULL, NULL, 0
 
 # the failed read ends the metadata transaction, the second listing fails in it and the commit keeps the first error
 statement error con1

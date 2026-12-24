@@ -81,7 +81,7 @@ statement ok
 DELETE FROM dev.t WHERE i = 101
 
 statement ok
-SET VARIABLE old_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1)
+SET VARIABLE old_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 
 set variable old_t <variable:old_t>
 
@@ -197,7 +197,7 @@ SELECT count(*) FROM meta."{old_t}"
 3
 
 query III
-SELECT branch_id, begin_snapshot, table_name = '{old_t}' FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_name = '{old_t}' FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 1	4	1
 
@@ -215,7 +215,7 @@ statement ok
 DELETE FROM dev.t WHERE i = 102
 
 statement ok
-SET VARIABLE new_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 3)
+SET VARIABLE new_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3)
 
 set variable new_t <variable:new_t>
 
@@ -334,7 +334,7 @@ SELECT count(*) FROM meta."{new_t}"
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 3 AND table_id = 1
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3 AND table_id = 1
 ----
 1
 
@@ -368,7 +368,7 @@ statement ok
 DELETE FROM two.t WHERE i = 61
 
 statement ok
-SET VARIABLE two_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2)
+SET VARIABLE two_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
 
 set variable two_t <variable:two_t>
 
@@ -390,7 +390,7 @@ SELECT count(*) FROM meta."{two_t}"
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 2 AND table_id = 1
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2 AND table_id = 1
 ----
 1
 
@@ -453,7 +453,7 @@ SELECT id FROM two.current_snapshot()
 8
 
 statement ok
-SET VARIABLE new_z = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 4)
+SET VARIABLE new_z = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 4)
 
 set variable new_z <variable:new_z>
 
@@ -515,7 +515,7 @@ query I
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id IN (1, 3)
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 3)
 ----
 0
 

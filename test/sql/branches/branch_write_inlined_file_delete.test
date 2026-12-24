@@ -931,7 +931,7 @@ UPDATE dev.a SET i = i + 1000 WHERE i = 17
 1
 
 statement ok
-SET VARIABLE dev_a = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1)
+SET VARIABLE dev_a = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 
 set variable dev_a <variable:dev_a>
 

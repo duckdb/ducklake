@@ -68,7 +68,7 @@ SELECT list((i, v) ORDER BY i)::VARCHAR FROM dev.t
 
 # two inlined rows and two deletion rows of dev and no data file
 statement ok
-SET VARIABLE dev_inlined = (SELECT 'meta.' || table_name FROM meta.ducklake_branch_inlined_data_tables
+SET VARIABLE dev_inlined = (SELECT 'meta.' || table_name FROM meta.ducklake_inlined_data_tables
     WHERE branch_id = 1 AND table_id = 1)
 
 statement ok

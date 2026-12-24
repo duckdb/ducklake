@@ -74,7 +74,8 @@ SELECT count(*), count(mapping_id) FROM meta.ducklake_data_file
 4	4
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY ALL
 ----
 1	6	1	ducklake_inlined_data_1_2_1	2

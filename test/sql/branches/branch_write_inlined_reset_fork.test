@@ -54,19 +54,17 @@ CREATE VIEW sent AS
 SELECT regexp_replace(query, 'SET LOCAL lock_timeout\b[^;]*;\s*', '', 'g') AS query
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
-# the reads of an attempt that changes branch rows by kind, each with the branch it names, and its batch
+# the reads of an attempt that changes branch rows by kind, each with the branches it names, and its batch
 statement ok
 CREATE MACRO branch_statements() AS (
 SELECT list(kind ORDER BY timestamp) FROM (
     SELECT timestamp,
            CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
                     THEN 'head ' || regexp_extract(query, 'ducklake_snapshot WHERE branch_id = (\d+);', 1)
-                WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version FROM ' ||
-                                           '\S+ducklake_branch_inlined_data_tables WHERE branch_id = \d+;')
+                WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+                                           '\S+ducklake_inlined_data_tables WHERE branch_id IN ')
                     THEN 'registrations ' ||
-                         regexp_extract(query, 'ducklake_branch_inlined_data_tables WHERE branch_id = (\d+);', 1)
-                WHEN query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%'
-                    THEN 'tables of main'
+                         replace(regexp_extract(query, '_tables WHERE branch_id IN \(([\d, ]+)\);', 1), ',', '')
                 WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
                 WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
                 WHEN regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(') THEN 'batch'
@@ -133,7 +131,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # each of the three rows holds a registration, a table and an end
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 2	5	1	ducklake_inlined_data_1_3_2	3
@@ -170,10 +169,9 @@ CALL disable_logging()
 # its attempt reads the registrations of each row it deletes
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['head 3', 'tables of main', 'registrations 1', 'registrations 2', 'registrations 3', 'data files',
-                  'delete files', 'batch'] END
+            ELSE ['head 3', 'registrations 0 1 2 3', 'data files', 'delete files', 'batch'] END
 ----
-[head 3, tables of main, registrations 1, registrations 2, registrations 3, data files, delete files, batch]
+[head 3, registrations 0 1 2 3, data files, delete files, batch]
 
 # the batch drops the table of each id at the head of the block of that id and updates no row
 query TIIII
@@ -196,7 +194,7 @@ WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 # it deletes the registrations of each id, gives the name the id 4 and takes the key of the id 3 alone behind them
 query IIT
 SELECT CASE WHEN counted() THEN len(regexp_extract_all(query,
-           'DELETE FROM \S+ducklake_branch_inlined_data_tables WHERE branch_id = \d+;')) ELSE 3 END,
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = \d+;')) ELSE 3 END,
        CASE WHEN counted() THEN regexp_matches(query, 'ducklake_branch WHERE branch_id = 3;.*' ||
            'VALUES \(4, ''+dev''+, 0, 2\);.*VALUES \(9, 3\);', 's') ELSE true END,
        CASE WHEN counted() THEN regexp_extract_all(query,
@@ -217,7 +215,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # no registration, no end, no snapshot and no table of the three ids is left
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
@@ -259,7 +257,8 @@ INSERT INTO dev.t VALUES (41)
 
 # its table carries the id 4, its rows follow every row id the deleted rows gave out
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 4	3	1	ducklake_inlined_data_1_2_4	2
 
@@ -299,7 +298,8 @@ statement ok
 DETACH dev
 
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 4	3	1	ducklake_inlined_data_1_2_4	2
 5	4	1	ducklake_inlined_data_1_3_5	3
@@ -316,10 +316,9 @@ CALL disable_logging()
 
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['head 5', 'tables of main', 'registrations 4', 'registrations 5', 'data files', 'delete files',
-                  'batch'] END
+            ELSE ['head 5', 'registrations 0 4 5', 'data files', 'delete files', 'batch'] END
 ----
-[head 5, tables of main, registrations 4, registrations 5, data files, delete files, batch]
+[head 5, registrations 0 4 5, data files, delete files, batch]
 
 # the table of the swept id leads its block, the table of the id 5 follows that block, the one key stands behind both
 query TIIT
@@ -342,7 +341,7 @@ CALL truncate_duckdb_logs()
 
 query IIII
 SELECT (SELECT list(branch_id) FROM meta.ducklake_branch),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
@@ -415,9 +414,9 @@ CALL disable_logging()
 # its attempt reads the registrations of the id it deletes and none of the id it retires
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['head 6', 'head 7', 'tables of main', 'registrations 7', 'data files', 'delete files', 'batch'] END
+            ELSE ['head 6', 'head 7', 'registrations 0 7', 'data files', 'delete files', 'batch'] END
 ----
-[head 6, head 7, tables of main, registrations 7, data files, delete files, batch]
+[head 6, head 7, registrations 0 7, data files, delete files, batch]
 
 # the update of the retired row stands in front of the one table the batch drops, both ids take their key
 query TIIT
@@ -447,7 +446,8 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # the retired row keeps its registration and its table, nothing of the dropped row is left
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 6	9	1	ducklake_inlined_data_1_2_6	2
 
@@ -500,7 +500,8 @@ DETACH lost
 
 # the id 9 holds a registration, a table, an end and two snapshots
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 6	9	1	ducklake_inlined_data_1_2_6	2
 9	12	1	ducklake_inlined_data_1_2_9	2
@@ -541,9 +542,9 @@ CALL disable_logging()
 # its attempt reads the registrations of the id it sweeps and none of the retired row keep continues from
 query T
 SELECT CASE WHEN counted() THEN branch_statements()
-            ELSE ['tables of main', 'registrations 9', 'data files', 'delete files', 'batch'] END
+            ELSE ['registrations 0 9', 'data files', 'delete files', 'batch'] END
 ----
-[tables of main, registrations 9, data files, delete files, batch]
+[registrations 0 9, data files, delete files, batch]
 
 # the batch drops the table of that id, deletes its registration and takes no key for it
 query TIIT
@@ -552,7 +553,7 @@ SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS 
        CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_1_2_9";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 9;') ELSE true END,
        CASE WHEN counted() THEN len(regexp_extract_all(query,
-           'DELETE FROM \S+ducklake_branch_inlined_data_tables WHERE branch_id = 9;')) ELSE 1 END,
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 9;')) ELSE 1 END,
        CASE WHEN counted() THEN regexp_extract_all(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, (\d+)\)', 1) ELSE [] END
 FROM sent
@@ -573,7 +574,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 # no registration, no end, no snapshot and no table of the swept id is left, its changes rows stay
 query IIIT
-SELECT (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 9),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 9),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
        (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
@@ -587,7 +588,8 @@ query I
 
 # the retired row that keep continues from holds its registration and its table
 query IIIII
-SELECT * FROM meta.ducklake_branch_inlined_data_tables ORDER BY ALL
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
 ----
 6	9	1	ducklake_inlined_data_1_2_6	2
 

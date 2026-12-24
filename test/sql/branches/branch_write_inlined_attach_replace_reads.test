@@ -377,7 +377,8 @@ SELECT list((i, j) ORDER BY i) FILTER (WHERE i < 100 AND j IS NOT NULL) FROM dev
 
 # each branch registered one table under the version number 2, which on main names the added column
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY ALL
 ----
 1	4	1	ducklake_inlined_data_1_2_1	2

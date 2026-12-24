@@ -432,7 +432,7 @@ SELECT (SELECT list(i ORDER BY i) FROM t),
 # dev and feat registered one inlined data table each, the refused commits of sub left none
 query IIITI con1
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
-FROM __ducklake_metadata_lake.ducklake_branch_inlined_data_tables ORDER BY ALL
+FROM __ducklake_metadata_lake.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2
 2	5	1	ducklake_inlined_data_1_2_2	2

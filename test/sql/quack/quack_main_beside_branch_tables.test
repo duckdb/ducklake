@@ -79,7 +79,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES ({dev}, {fork} + 1, 1, '{dev_table}', 2)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 2, {fork} + 1, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -109,7 +109,7 @@ SELECT * FROM meta."{dev_table}"
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
-FROM meta.ducklake_branch_inlined_data_tables
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 {dev}	5	1	true	2
 
@@ -157,23 +157,25 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
 3
 
-# the server listed the inlined data tables of t once and looked its latest table up once, both in the table of main
+# the server listed the inlined data tables of t once and looked its latest table up once, both among those of main
 query II
 SELECT * FROM quack_query_by_name('meta', '
 SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "main".ducklake_inlined_data_tables '' ||
-           ''WHERE table_id = 1''),
+           ''WHERE table_id = 1 AND branch_id = 0''),
        count(*) FILTER (WHERE statement = ''SELECT table_name, schema_version FROM '' ||
-           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND schema_version = ( SELECT '' ||
-           ''MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1);'')
+           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 AND schema_version = ( '' ||
+           ''SELECT MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1 AND '' ||
+           ''branch_id = 0);'')
 FROM (SELECT trim(regexp_replace(message, ''\s+'', '' '', ''g'')) AS statement
       FROM duckdb_logs WHERE type = ''QueryLog'')')
 ----
 1	1
 
-# no statement of the server names the registration table of the branches or the table of dev
+# every statement of the server over the registrations names main, none names the table of dev
 query I
 SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_logs WHERE type = ''QueryLog''
-    AND (message LIKE ''%ducklake_branch_inlined_data_tables%'' OR message LIKE ''%{dev_table}%'')')
+    AND ((message LIKE ''%ducklake_inlined_data_tables%'' AND message NOT LIKE ''%branch_id = 0%'')
+         OR message LIKE ''%{dev_table}%'')')
 ----
 0
 
@@ -191,6 +193,6 @@ SELECT * FROM meta."{dev_table}"
 
 query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
-FROM meta.ducklake_branch_inlined_data_tables
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 {dev}	5	1	true	2

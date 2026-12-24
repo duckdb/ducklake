@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_branch_inlined_tables_scheduled_size_migration.test
-# description: a 2.0-dev1 catalog without the scheduled file size and the table of the branches migrates in one batch
+# description: a 2.0-dev1 catalog without the scheduled file size and the branch of inlined tables migrates in one batch
 # group: [migration]
 
 require ducklake
@@ -30,7 +30,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	2
 
-# the catalog loses the size of the files scheduled for deletion and the registration table of the branches
+# the catalog loses the size of the files scheduled for deletion and the lineage of the inlined data tables
 statement ok
 ALTER TABLE meta.ducklake_files_scheduled_for_deletion DROP COLUMN file_size_bytes
 
@@ -41,7 +41,10 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-DROP TABLE meta.ducklake_branch_inlined_data_tables
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN branch_id
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_tables DROP COLUMN begin_snapshot
 
 statement ok
 DETACH meta
@@ -60,7 +63,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 ----
 DuckLake catalog version is 2.0-dev1, but the catalog lacks the size of the files scheduled for deletion. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.
 
-# no refused attach added the column or created the table
+# no refused attach added a column
 statement ok
 DETACH DATABASE IF EXISTS meta
 
@@ -73,9 +76,9 @@ SELECT file_size_bytes FROM meta.ducklake_files_scheduled_for_deletion
 file_size_bytes
 
 statement error
-SELECT * FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id FROM meta.ducklake_inlined_data_tables
 ----
-does not exist
+branch_id
 
 statement ok
 DETACH meta
@@ -91,13 +94,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CALL disable_logging()
 
-# one batch adds the column and creates the table, each once and in that order, in front of the version update
+# one batch adds both columns, each once and in that order, in front of the version update
 query III
 SELECT sum(len(regexp_extract_all(query, 'ducklake_files_scheduled_for_deletion ADD COLUMN file_size_bytes'))),
-       sum(len(regexp_extract_all(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\('))),
+       sum(len(regexp_extract_all(query, 'ducklake_inlined_data_tables ADD COLUMN branch_id'))),
        count(*) FILTER (WHERE regexp_matches(query,
            'ducklake_files_scheduled_for_deletion ADD COLUMN file_size_bytes [A-Z]+;.*' ||
-           'CREATE TABLE IF NOT EXISTS \S+ducklake_branch_inlined_data_tables\(.*' ||
+           'ducklake_inlined_data_tables ADD COLUMN branch_id .*' ||
            'UPDATE \S+ducklake_metadata SET value', 's'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -108,12 +111,13 @@ SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
 2.0-dev1
 
-# the schedule holds its size column again and the table of the registrations holds no row
-query II
-SELECT (SELECT count(file_size_bytes) FROM meta.ducklake_files_scheduled_for_deletion),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables)
+# the schedule holds its size column again and the registration of main its snapshot and its branch
+query ITII
+SELECT (SELECT count(file_size_bytes) FROM meta.ducklake_files_scheduled_for_deletion), table_name, begin_snapshot,
+       branch_id
+FROM meta.ducklake_inlined_data_tables
 ----
-0	0
+0	ducklake_inlined_data_1_1	1	0
 
 statement ok
 DETACH dl
@@ -134,7 +138,8 @@ statement ok
 INSERT INTO dev.t VALUES (10)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ORDER BY ALL
 ----
 1	3	1	ducklake_inlined_data_1_2_1	2

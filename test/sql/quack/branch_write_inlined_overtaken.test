@@ -51,7 +51,7 @@ statement ok
 INSERT INTO late.u VALUES (-1), (-1)
 
 query II
-SELECT branch_id, table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY branch_id
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY branch_id
 ----
 1	ducklake_inlined_data_1_3_1
 2	ducklake_inlined_data_2_3_2
@@ -335,7 +335,7 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 

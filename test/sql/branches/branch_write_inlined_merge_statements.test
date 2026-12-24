@@ -67,15 +67,16 @@ statement ok
 DETACH live
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 2	6	1	ducklake_inlined_data_1_3_2	3
 
 # the listings of the registrations of a branch, the probes over a table of a branch and the batches that main logged
 statement ok
 CREATE MACRO merge_log(branch, branch_table) AS TABLE
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, table_name, schema_version FROM ' ||
-                        '\S+ducklake_branch_inlined_data_tables WHERE branch_id = ' || branch || ';')) AS listings,
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+                        '\S+ducklake_inlined_data_tables WHERE branch_id IN \(0, ' || branch || '\);')) AS listings,
        count(*) FILTER (WHERE regexp_matches(query, 'SELECT EXISTS \(SELECT 1 FROM \S+"' || branch_table ||
                         '" WHERE "_ducklake_branch_id" = ' || branch || '\);')) AS branch_probes,
        count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+')) AS branch_tables,
@@ -131,7 +132,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND query LIKE 
 
 # the batch deletes the registrations of files and drops no table
 query II
-SELECT len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_branch_inlined_data_tables WHERE branch_id = 1;')),
+SELECT len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 1;')),
        len(regexp_extract_all(query, 'DROP TABLE'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
@@ -201,7 +202,7 @@ SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 10
 true	[90, 92]
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 9
 ----
 9	9	1	ducklake_inlined_data_1_3_9	3
@@ -248,7 +249,7 @@ WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
 
 # the merged branch left no registration and no table, the table of live stands
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 9
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
 ----
 0
 

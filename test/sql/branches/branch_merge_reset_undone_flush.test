@@ -45,7 +45,7 @@ statement ok
 DETACH br
 
 statement ok
-SET VARIABLE old_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = 1)
+SET VARIABLE old_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 
 set variable old_t <variable:old_t>
 
@@ -85,7 +85,7 @@ query I
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
 0
 
@@ -192,7 +192,8 @@ statement ok
 CALL ducklake_reset_branch('dl', 'late', version => 15)
 
 statement ok
-SET VARIABLE late_t = (SELECT table_name FROM meta.ducklake_branch_inlined_data_tables ORDER BY branch_id DESC LIMIT 1)
+SET VARIABLE late_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+    ORDER BY branch_id DESC LIMIT 1)
 
 set variable late_t <variable:late_t>
 

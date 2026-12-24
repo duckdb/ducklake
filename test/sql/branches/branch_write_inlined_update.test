@@ -119,7 +119,7 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # dev updates its own inlined row, the commit of the update is logged alone
 statement ok
@@ -145,7 +145,7 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r)
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1
 query IIIII
@@ -153,7 +153,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent
        count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
        count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
                         AND query LIKE '%WHERE table_id IN (1)%'),
-       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %_branch_inlined_data_tables %'
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'
                         AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'),
        min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
            < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
@@ -547,7 +547,7 @@ endloop
 # the table of dev is empty and registered, its versions stand in a file of dev that begins at the first of them
 query II
 SELECT (SELECT count(*) FROM meta."{dev_t}"),
-       (SELECT count(*) FROM meta.ducklake_branch_inlined_data_tables WHERE branch_id = {dev} AND table_id = 1)
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} AND table_id = 1)
 ----
 0	1
 

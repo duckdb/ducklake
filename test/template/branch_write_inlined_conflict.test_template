@@ -71,7 +71,8 @@ statement ok
 INSERT INTO dev.t VALUES (41), (42), (43), (44), (45), (46), (47), (48)
 
 query IIITI
-SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_branch_inlined_data_tables
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
 ----
 1	4	1	{dev_t}	2
 
@@ -262,7 +263,7 @@ INSERT INTO kept (checksum)
 SELECT md5(string_agg(r, chr(10) ORDER BY r))
 FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
       UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
-      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_branch_inlined_data_tables t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
       UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
       UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
       UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
@@ -362,7 +363,7 @@ INSERT INTO kept (checksum)
 SELECT md5(string_agg(r, chr(10) ORDER BY r))
 FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
       UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
-      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_branch_inlined_data_tables t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
       UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
       UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
       UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
