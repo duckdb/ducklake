@@ -175,7 +175,7 @@ AllocatedData DuckLakeDeletionVectorData::ToBlob(Allocator &allocator, const Duc
 	});
 
 	Store<uint32_t>(BSwapIfLE(ComputeChecksum(checksummed_data, vector_size)), checksummed_data + vector_size);
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 	// the bytes have to be what roaring itself writes, readers check the bitmap spans vector_size exactly
 	roaring::Roaring64Map check;
 	positions.ForEach([&](idx_t position) { check.add(static_cast<uint64_t>(position)); });
