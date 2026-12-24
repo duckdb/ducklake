@@ -1,0 +1,219 @@
+# name: test/sql/delete/delete_positions_bitmap.test
+# description: A DELETE collects the positions of each data file in a bitmap, check it on 64 row word edges and when merging deletes the file has already
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# no inlining, so every delete below writes a delete file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_positions_bitmap', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1: one data file of 10000 rows
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(10000) t(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+1
+
+statement ok
+BEGIN
+
+# sparse rows plus runs over the edges of the words holding rows 0-63, 64-127, 4032-4095 and 4096-4159
+query I
+DELETE FROM dl.t WHERE id % 7 = 0 OR id BETWEEN 60 AND 69 OR id BETWEEN 4090 AND 4099
+----
+1447
+
+# the file has deletes of this transaction already, so they are merged into the new bitmap
+query I
+DELETE FROM dl.t WHERE id % 11 = 0
+----
+778
+
+query II
+SELECT count(*), sum(id) FILTER (WHERE id % 7 = 0 OR id % 11 = 0 OR id BETWEEN 60 AND 69 OR id BETWEEN 4090 AND 4099) FROM dl.t
+----
+7775	NULL
+
+# snapshot 2
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+7775
+
+# snapshot 3: the file has a committed delete file, so this goes through the path that keeps snapshots per row
+query I
+DELETE FROM dl.t WHERE id % 13 = 0 OR id >= 9990
+----
+606
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+7169	35842796
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 2, 3) GROUP BY ALL ORDER BY ALL
+----
+2	2225
+3	606
+
+# the rows are still all there at the start
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 1)
+----
+10000
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 2)
+----
+7775
+
+# a 10000 row file has a mask of 157 words, so fewer deletes than that stay a sorted vector of positions
+statement ok
+CREATE TABLE dl.u AS SELECT i AS id FROM range(10000) t(i)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM dl.u WHERE id % 100 = 0
+----
+100
+
+# merged with the 100 deletes this transaction already has, that's 200 and the mask is smaller now
+query I
+DELETE FROM dl.u WHERE id % 100 = 1
+----
+100
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id % 100 IN (0, 1)) FROM dl.u
+----
+9800	0
+
+# one more row, kept with snapshots next to the committed delete file
+query I
+DELETE FROM dl.u WHERE id = 5050
+----
+1
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.u WHERE id BETWEEN 5000 AND 5100
+----
+97	5002	5099
+
+# a file with the deletes of deletion_vector_containers.test, three more DELETEs of it follow
+statement ok
+CREATE TABLE dl.v AS SELECT i AS id FROM range(300000) t(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'v')
+----
+1
+
+query I
+DELETE FROM dl.v WHERE (id < 65536 AND id % 3 = 0) OR (id BETWEEN 65536 AND 131071 AND id % 100 = 7)
+	OR id BETWEEN 196608 AND 196608 + 4095 OR id BETWEEN 262144 AND 262144 + 4096
+----
+30694
+
+query II
+SELECT id // 65536 AS container, count(*) FROM dl.v GROUP BY ALL ORDER BY ALL
+----
+0	43690
+1	64881
+2	65536
+3	61440
+4	33759
+
+query I
+SELECT sum(id) FROM dl.v
+----
+42323532558
+
+# Three more DELETEs of v, each its own snapshot. The file has a committed delete file now, so each one rewrites it
+# with the snapshot of every delete: one cumulative deletion vector per snapshot, or a parquet file with a snapshot
+# column. The existing deletes and the new ones merge into one sorted list.
+query I
+DELETE FROM dl.v WHERE id % 5 = 1
+----
+53993
+
+query I
+DELETE FROM dl.v WHERE id BETWEEN 131072 AND 140000
+----
+7144
+
+query I
+DELETE FROM dl.v WHERE id % 7 = 2
+----
+29738
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 'v', 8, 11) GROUP BY ALL ORDER BY ALL
+----
+8	30694
+9	53993
+10	7144
+11	29738
+
+query II
+SELECT count(*), sum(id) FROM dl.v AT (VERSION => 8)
+----
+269306	42323532558
+
+query II
+SELECT count(*), sum(id) FROM dl.v AT (VERSION => 9)
+----
+215313	33845848905
+
+query II
+SELECT count(*), sum(id) FROM dl.v AT (VERSION => 10)
+----
+208169	32877579721
+
+query II
+SELECT count(*), sum(id) FROM dl.v
+----
+178431	28180898770
+
+# A 6400 row file has a mask of 100 words. The 50 new deletes stay sorted positions until merging the 6300 this
+# transaction already has switches them to the mask. Counting the 50 twice there makes 6400 and drops the whole file.
+statement ok
+CREATE TABLE dl.w AS SELECT i AS id FROM range(6400) t(i)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM dl.w WHERE id < 6300
+----
+6300
+
+query I
+DELETE FROM dl.w WHERE id BETWEEN 6300 AND 6349
+----
+50
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.w
+----
+50	6350	6399
