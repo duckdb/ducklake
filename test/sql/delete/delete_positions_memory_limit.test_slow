@@ -17,13 +17,17 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_pos
 statement ok
 SET threads=1
 
+# one data file of 640MB, so that no other delete file is written first
+statement ok
+CALL dl.set_option('target_file_size', '1GB')
+
 # positions take at most a bit per row, so it takes this many rows to need more than the rest of the DELETE
 statement ok
 CREATE TABLE dl.t AS SELECT i AS id FROM range(160000000) t(i)
 
 # one in 65 stays a sorted list, 8 bytes a position, about 20MB
 statement ok
-SET memory_limit='18MB'
+SET memory_limit='14MB'
 
 statement error
 DELETE FROM dl.t WHERE id % 65 = 0
