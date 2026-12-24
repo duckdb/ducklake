@@ -103,6 +103,7 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_during_delete.test",
         "test/sql/remove_orphans/orphan_cleanup_during_flush.test",
         "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
@@ -302,6 +303,7 @@
         "test/sql/cleanup/scheduled_file_size.test",
         "test/sql/cleanup/scheduled_file_size_flush.test",
         "test/sql/cleanup/scheduled_file_size_dev1.test",
+        "test/sql/delete/delete_same_transaction_mask_count.test",
         "test/sql/remove_files/remove_data_files_stats.test",
         "test/sql/data_inlining/inlined_companion_layout.test",
         "test/sql/data_inlining/inlined_shared_visibility_layout.test",
@@ -414,10 +416,13 @@
         "test/sql/default/default_expressions.test",
         "test/sql/delete/delete_add_files_creates_delete_dir.test",
         "test/sql/delete/delete_file_stats.test",
+        "test/sql/delete/delete_inlined_distant_row_ids.test",
         "test/sql/delete/delete_legacy_missing_mapping_after_rename_add_files.test",
         "test/sql/delete/delete_mixed_formats.test",
+        "test/sql/delete/delete_positions_record_count.test",
         "test/sql/delete/deletion_vector.test",
         "test/sql/delete/deletion_vector_inlined_flush.test",
+        "test/sql/delete/deletion_vector_large_positions.test",
         "test/sql/delete/deletion_vector_multi_snapshot.test",
         "test/sql/delete/deletion_vector_v10_history.test",
         "test/sql/delete/full_file_delete_stats.test",
@@ -428,6 +433,7 @@
         "test/sql/delete/test_delete_partial_max_snapshot.test",
         "test/sql/deletion_inlining/flush_inlined_file_deletes_after_delete_concurrent.test",
         "test/sql/deletion_inlining/flush_inlined_file_deletes_after_delete_transaction.test",
+        "test/sql/deletion_inlining/flush_overlapping_deletes.test",
         "test/sql/deletion_inlining/inlined_deletions_expire_after_rewrite.test",
         "test/sql/deletion_inlining/inlined_deletions_expire_open_transaction.test",
         "test/sql/deletion_inlining/inlined_deletions_expire_prepared_rewrite.test",
@@ -765,16 +771,18 @@
       ]
     },
     {
-      "reason": "Inspects the log of a flush, which runs on the REST server",
+      "reason": "Inspects the log of a flush or of a commit, which runs on the REST server",
       "paths": [
         "test/sql/data_inlining/flush_delete_files_in_parallel.test",
-        "test/sql/data_inlining/flush_delete_files_memory_limit.test"
+        "test/sql/data_inlining/flush_delete_files_memory_limit.test",
+        "test/sql/retry/delete_files_commit_retry_memory_limit.test"
       ]
     },
     {
       "reason": "Retries a commit that rewrites delete files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
-        "test/sql/delete/delete_retry_many_delete_files.test"
+        "test/sql/delete/delete_retry_many_delete_files.test",
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     },
     {
@@ -805,6 +813,7 @@
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/concurrent/postgres_concurrent_attach_other_catalogs.test",
+        "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/data_inlining/postgres_identifier_limit.test",
@@ -1021,6 +1030,7 @@
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
+        "test/sql/quack/branch_open_attach_filter_query.test",
         "test/sql/quack/branch_rebase_concurrent.test",
         "test/sql/quack/branch_rebase_concurrent_functions.test",
         "test/sql/quack/branch_rebase_delete_files_retried.test",
@@ -1196,7 +1206,9 @@
         "test/sql/branches/branch_since_main_writes.test",
         "test/sql/branches/branch_since_maintained_branch.test",
         "test/sql/branches/branch_since_names.test",
+        "test/sql/branches/branch_since_net_changes.test",
         "test/sql/branches/branch_since_statement_texts.test",
+        "test/sql/branches/branch_since_tables.test",
         "test/sql/branches/branch_snapshot_changes_key.test",
         "test/sql/branches/branch_snapshot_tag_rows.test",
         "test/sql/branches/branch_spec_rows.test",
@@ -1351,6 +1363,8 @@
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_attach_replace_written.test",
+        "test/sql/branches/branch_attached_branch.test",
+        "test/sql/branches/branch_attached_branch_transactions.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
