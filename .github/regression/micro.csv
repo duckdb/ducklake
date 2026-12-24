@@ -46,6 +46,7 @@ benchmark/micro/write/ordered_ctas.benchmark
 benchmark/micro/write/union_ctas.benchmark
 benchmark/micro/write/window_ctas.benchmark
 benchmark/micro/write/big_lake_insert_commits.benchmark
+benchmark/micro/write/big_lake_first_inlined_inserts.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
 benchmark/micro/write/ddl_commits_inlined.benchmark
@@ -113,3 +114,4 @@ benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
 benchmark/micro/write/delete_deletion_vector.benchmark
 benchmark/micro/write/delete_deletion_vector_history.benchmark
+benchmark/micro/read/attach_many_tables.benchmark
