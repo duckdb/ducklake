@@ -48,14 +48,17 @@ SET storage_block_prefetch = 'debug_force_always';
 statement ok
 SET async_threads = 1;
 
-# no other thread can run the reads of the pool
-statement ok
-SET threads = 1;
-
 # all the inlined tables are opened at once
 statement ok
 SET read_ahead_depth = 100;
 
+# four threads look up the columns at once, a single one leaves nobody else to run the reads of the pool
+foreach query_threads 4 1
+
+statement ok
+SET threads = {query_threads};
+
+# none of the blocks are in memory after an attach
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', READ_ONLY);
 
@@ -64,10 +67,12 @@ SELECT count(*), sum(id), sum(length(note)), sum(c1), sum(c6), sum(c11) FROM duc
 ----
 10012	49995066	640000	1	6	11
 
-# the change feed too, with none of the blocks in memory
 statement ok
 DETACH ducklake;
 
+endloop
+
+# the change feed too
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', READ_ONLY);
 
