@@ -588,7 +588,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 
 	if (data_file_info.data_type == DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA ||
 	    data_file_info.data_type == DuckLakeDataType::INLINED_DATA) {
-		// the inlined delete paths take a set of row ids
+		// the row ids of inlined rows can be too far apart for a mask, the transaction takes them as a set
 		set<idx_t> sorted_deletes;
 		for (auto &chunk : deleted_rows.Chunks()) {
 			auto row_data = FlatVector::GetData<uint64_t>(chunk.data[0]);
