@@ -1,5 +1,5 @@
 # name: benchmark/micro/write/create_tags_many_snapshots.benchmark
-# description: Create 50 tags in a lake with 20001 snapshots, where each commit checks for conflicts on its first attempt
+# description: Create 50 tags on a branch of a lake with 20001 snapshots, each checks for conflicts on its first attempt
 # group: [write]
 
 name Create Tags Many Snapshots
@@ -15,12 +15,16 @@ include benchmark/micro/fixtures/snap20k.benchmark.in
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 
 run
+CALL ducklake_create_branch('lake', 'dev');
+DETACH lake;
+@attach ${work} AS lake (BRANCH 'dev')
+INSERT INTO lake.t VALUES (1, 'a');
 @for k in range(50)
 CALL ducklake_create_tag('lake', 'tag_@{k}');
 @end
 
-# A missed reset makes the first tag fail because it already exists
+# A missed reset makes the branch fail because it already exists
 result_query II
 SELECT count(*), max(created_snapshot_id) FROM ducklake_tags('lake')
 ----
-50	20050
+50	20051
