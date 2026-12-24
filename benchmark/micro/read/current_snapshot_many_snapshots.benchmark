@@ -1,0 +1,21 @@
+# name: benchmark/micro/read/current_snapshot_many_snapshots.benchmark
+# description: Read the newest snapshot in 100 transactions on a lake with 100001 snapshots
+# group: [read]
+
+name Current Snapshot Many Snapshots
+group micro
+subgroup read
+
+require ducklake
+
+include benchmark/micro/fixtures/snap100k.benchmark.in
+
+run
+@for k in range(100)
+FROM lake.current_snapshot();
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+100000

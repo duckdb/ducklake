@@ -836,6 +836,8 @@
         "test/sql/metadata/postgres_materialized_stats_ctes.test",
         "test/sql/metadata/postgres_metadata_no_remote_pushdown.test",
         "test/sql/metadata/postgres_text_protocol.test",
+        "test/sql/metadata/head_read_from_last_head_sqlite.test",
+        "test/sql/metadata/head_read_from_last_head_postgres.test",
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
         "test/sql/migration/postgres_row_companions_index_names.test",

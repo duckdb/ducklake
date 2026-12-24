@@ -1,0 +1,55 @@
+# name: test/sql/metadata/head_read_from_last_head_postgres.test
+# description: A transaction on a branch of a Postgres catalog looks for the newest snapshot from the last one it read on
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1')
+
+include test/template/head_read_from_last_head.test_template
+
+# main keeps its reads, Postgres takes their MAX from the key
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 3
+
+statement ok
+FROM dl.t
+
+endloop
+
+query IIIII
+SELECT *, count(*) FROM reads GROUP BY ALL
+----
+dl	head	0	[0]	3
+
+# main loses every snapshot before the retry
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot
+
+statement error con1
+COMMIT
+----
+No snapshot found in DuckLake

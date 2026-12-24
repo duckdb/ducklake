@@ -130,6 +130,16 @@ DuckLakeBranchChain DuckLakeBranchChain::AboveRoot() const {
 	return DuckLakeBranchChain(std::move(above));
 }
 
+DuckLakeBranchChain DuckLakeBranchChain::FromSnapshot(idx_t first_snapshot_id) const {
+	vector<DuckLakeBranchSegment> remaining;
+	for (auto &segment : segments) {
+		if (!segment.last_snapshot.IsValid() || segment.last_snapshot.GetIndex() >= first_snapshot_id) {
+			remaining.push_back(segment);
+		}
+	}
+	return DuckLakeBranchChain(std::move(remaining));
+}
+
 optional_idx DuckLakeBranchChain::ForkSnapshot() const {
 	if (segments.size() < 2) {
 		return optional_idx();

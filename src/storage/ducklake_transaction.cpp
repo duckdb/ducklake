@@ -2158,8 +2158,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			VerifyAttachedChain(branch_check_failed);
 		};
 	}
-	context.snapshot_and_stats_query =
-	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
+	context.snapshot_and_stats_queries =
+	    metadata_manager->GetSnapshotAndStatsAndChangesQueries(transaction_snapshot, context.SupportsV1_1Metadata());
 	state->Commit(transaction_changes, retry_config, context);
 	if (!committed_expiry.empty()) {
 		try {

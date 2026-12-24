@@ -54,6 +54,7 @@
       "paths": [
         "test/sql/metadata/ducklake_settings_sqlite.test",
         "test/sql/metadata/sqlite_all_varchar.test",
+        "test/sql/metadata/head_read_from_last_head_sqlite.test",
         "test/sql/data_inlining/sqlite_column_limit.test",
         "test/sql/data_inlining/sqlite_system_column_names.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
@@ -132,6 +133,7 @@
         "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
+        "test/sql/metadata/head_read_from_last_head_postgres.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",

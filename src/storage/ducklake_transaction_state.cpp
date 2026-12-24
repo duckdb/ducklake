@@ -4936,8 +4936,8 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	SnapshotAndStats snapshot_and_stats;
 	// get all changes made to the system after the current snapshot was started
 	auto changes_made = DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
-	    snapshot_and_stats, context.conflict_query_executor, context.snapshot_and_stats_query,
-	    context.SupportsFileVisibilityEvents(), context.commit_chain);
+	    snapshot_and_stats, context.conflict_query_executor, context.snapshot_and_stats_queries,
+	    context.SupportsFileVisibilityEvents());
 	// parse changes made by other transactions
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made.changes_made);
 
@@ -5222,8 +5222,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				                            "it continues from does not hold",
 				                            context.commit_chain.BranchId(), fork_snapshot.GetIndex());
 			}
-			if (!head_read && context.commit_chain.OnBranch()) {
-				// a branch without a parent has no fork to name
+			if (!head_read) {
+				// main and a branch without a parent have no fork to name
 				throw InvalidInputException("No snapshot found in DuckLake");
 			}
 			commit_snapshot.snapshot_id++;

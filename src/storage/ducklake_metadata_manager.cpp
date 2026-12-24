@@ -9296,8 +9296,18 @@ string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo
 	                          DuckLakeUtil::TextLiteralOrNull(commit_info.commit_extra_info));
 }
 
+//! The WHERE clause of the snapshots that a head read takes the MAX of, empty when it takes all of them
+static string HeadCandidatesClause(const string &head_predicate, idx_t first_snapshot_id) {
+	if (first_snapshot_id == 0) {
+		return head_predicate.empty() ? string() : " WHERE " + head_predicate;
+	}
+	auto bound = StringUtil::Format("snapshot_id >= %llu", first_snapshot_id);
+	return " WHERE " + (head_predicate.empty() ? bound : "(" + head_predicate + ") AND " + bound);
+}
+
 string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-                                                                const string &head_predicate, idx_t commit_branch_id) {
+                                                                const string &head_predicate, idx_t commit_branch_id,
+                                                                idx_t first_snapshot_id) {
 	// both UNION arms must stay column-aligned - extend them together
 	string snapshot_arm_padding;
 	string stats_arm_columns;
@@ -9311,13 +9321,14 @@ string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exa
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE snapshot_id = (
         SELECT MAX(snapshot_id)
-        FROM {METADATA_CATALOG}.ducklake_snapshot))";
+        FROM {METADATA_CATALOG}.ducklake_snapshot)" +
+	                           HeadCandidatesClause(string(), first_snapshot_id) + ")";
 	if (branch_aware) {
 		changes_filter = StringUtil::Format("c.snapshot_id > {SNAPSHOT_ID} AND c.branch_id = %llu", commit_branch_id);
 		snapshot_arm_tail = StringUtil::Format(R"(
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE (%s) AND %s)",
-		                                       head_predicate, HeadSnapshotFilter(head_predicate));
+		                                       head_predicate, HeadSnapshotFilter(head_predicate, first_snapshot_id));
 	}
 	return R"(
 SELECT
@@ -9368,15 +9379,14 @@ ORDER BY table_id ASC NULLS FIRST;
 }
 
 SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(QueryResult &result,
-                                                                            SnapshotAndStats &current_snapshot,
-                                                                            const DuckLakeBranchChain &chain) {
+                                                                            SnapshotAndStats &current_snapshot) {
 	SnapshotChangeInfo change_info;
 	bool has_exactness = ResultHasColumn(result, "min_is_exact");
 	bool first_row = true;
 	for (auto &row : result) {
 		if (first_row) {
-			if (chain.OnBranch() && !row.IsNull(5)) {
-				// a stats row comes first when the lineage of the branch holds no snapshot, the head stays unset
+			if (!row.IsNull(5)) {
+				// a stats row comes first when the query finds no snapshot, the head stays unset
 				return change_info;
 			}
 			current_snapshot.snapshot.snapshot_id = row.GetValue<idx_t>(0);
@@ -9392,17 +9402,36 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 	return change_info;
 }
 
-string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness) const {
+string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness,
+                                                                   idx_t first_snapshot_id) const {
 	auto &catalog = transaction.GetCatalog();
-	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	auto head_predicate = catalog.AttachedChain().FromSnapshot(first_snapshot_id).Predicate("");
+	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(), head_predicate,
+	                                       catalog.AttachedBranchId(), first_snapshot_id);
 }
 
-SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
-    SnapshotAndStats &current_snapshot, const std::function<unique_ptr<QueryResult>(string)> &executor,
-    const string &query, bool file_events, const DuckLakeBranchChain &chain) {
-	auto result = executor(query);
-	auto change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot, chain);
+vector<string> DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQueries(DuckLakeSnapshot snapshot,
+                                                                             bool include_exactness) const {
+	vector<string> queries;
+	// the head is not older than the transaction snapshot, unless the catalog or the branch lost that snapshot
+	for (auto first_snapshot_id : HeadReadBounds(snapshot.snapshot_id)) {
+		queries.push_back(GetSnapshotAndStatsAndChangesQuery(snapshot, include_exactness, first_snapshot_id));
+	}
+	return queries;
+}
+
+SnapshotChangeInfo
+DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
+                                                       const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                                       const vector<string> &queries, bool file_events) {
+	SnapshotChangeInfo change_info;
+	for (auto &query : queries) {
+		auto result = executor(query);
+		change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot);
+		if (current_snapshot.snapshot.snapshot_id != DConstants::INVALID_INDEX) {
+			break;
+		}
+	}
 	FillMissingTableSizes(current_snapshot.stats, executor, DataFileSource(file_events, "{METADATA_CATALOG}"));
 	return change_info;
 }
@@ -9429,25 +9458,26 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult 
 	return snapshot;
 }
 
-string DuckLakeMetadataManager::LatestSnapshotQuery() {
+string DuckLakeMetadataManager::LatestSnapshotQuery(idx_t first_snapshot_id) {
 	return R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
 (SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version')
 FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)";
+WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot)" +
+	       HeadCandidatesClause(string(), first_snapshot_id) + ");";
 }
 
-string DuckLakeMetadataManager::HeadSnapshotFilter(const string &head_predicate) {
+string DuckLakeMetadataManager::HeadSnapshotFilter(const string &head_predicate, idx_t first_snapshot_id) {
 	// MAX is the head, the ids of a chain are unique
-	return StringUtil::Format(
-	    "snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s)", head_predicate);
+	return StringUtil::Format("snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot%s)",
+	                          HeadCandidatesClause(head_predicate, first_snapshot_id));
 }
 
-string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate) {
+string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate, idx_t first_snapshot_id) {
 	return StringUtil::Format(R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
 (SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'), branch_id
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE (%s) AND %s;)",
-	                          head_predicate, HeadSnapshotFilter(head_predicate));
+	                          head_predicate, HeadSnapshotFilter(head_predicate, first_snapshot_id));
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const {
@@ -9469,12 +9499,27 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
 }
 
-string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+bool DuckLakeMetadataManager::BoundsHeadReads() const {
+	// the scanner of another database passes on a filter but by default no MAX, DuckDB is faster without a bound
+	return transaction.GetCatalog().HasMetadataProfile();
+}
+
+vector<idx_t> DuckLakeMetadataManager::HeadReadBounds(idx_t known_snapshot_id) const {
+	vector<idx_t> bounds;
+	if (known_snapshot_id > 0 && BoundsHeadReads()) {
+		bounds.push_back(known_snapshot_id);
+	}
+	bounds.push_back(0);
+	return bounds;
+}
+
+string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
+                                                       idx_t first_snapshot_id) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
-		return LatestSnapshotQuery();
+		return LatestSnapshotQuery(first_snapshot_id);
 	}
-	return HeadSnapshotQuery(chain.Predicate(""));
+	return HeadSnapshotQuery(chain.FromSnapshot(first_snapshot_id).Predicate(""), first_snapshot_id);
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9497,7 +9542,7 @@ string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) co
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
-	auto result = Query(GetLatestSnapshotQuery(chain));
+	auto result = Query(GetLatestSnapshotQuery(chain, 0));
 	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
 	return ParseSnapshot(*result);
 }
@@ -9553,11 +9598,18 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto result = Query(GetLatestSnapshotQuery(transaction.GetCatalog().AttachedChain()));
-	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
-	string catalog_version;
-	auto snapshot = ParseSnapshot(*result, &catalog_version);
 	auto &catalog = transaction.GetCatalog();
+	string catalog_version;
+	unique_ptr<DuckLakeSnapshot> snapshot;
+	// the metadata transaction can be older than the last head, and a restored catalog can have lost it
+	for (auto first_snapshot_id : HeadReadBounds(catalog.LastReadHead())) {
+		auto result = Query(GetLatestSnapshotQuery(catalog.AttachedChain(), first_snapshot_id));
+		result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
+		snapshot = ParseSnapshot(*result, &catalog_version);
+		if (snapshot) {
+			break;
+		}
+	}
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
 		catalog.VerifyAttachedBranch(LoadBranches());
@@ -9565,6 +9617,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
+	catalog.SetLastReadHead(snapshot->snapshot_id);
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "

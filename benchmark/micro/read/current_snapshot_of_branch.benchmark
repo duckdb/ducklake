@@ -1,0 +1,44 @@
+# name: benchmark/micro/read/current_snapshot_of_branch.benchmark
+# description: Read the newest snapshot in 100 transactions on a branch of a lake with 100001 snapshots
+# group: [read]
+
+name Current Snapshot Of Branch
+group micro
+subgroup read
+
+require ducklake
+
+cache_file branch_snapshots_ready.marker
+
+# Snapshots 2 to 100000 copy snapshot 1 with a distinct time, dev forks at the last one and commits once, main goes on
+load
+@create branch_snapshots
+@attach branch_snapshots AS lake (DATA_PATH '${BENCHMARK_DIR}/branch_snapshots_files')
+CREATE TABLE lake.t (i INTEGER);
+INSERT INTO __ducklake_metadata_lake.ducklake_snapshot
+(snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+SELECT i, to_timestamp(i), schema_version, next_catalog_id, next_file_id
+FROM range(2, 100001) r(i), __ducklake_metadata_lake.ducklake_snapshot
+WHERE snapshot_id = 1;
+CALL ducklake_create_branch('lake', 'dev');
+INSERT INTO lake.t VALUES (0);
+DETACH lake;
+@attach branch_snapshots AS lake (BRANCH 'dev')
+INSERT INTO lake.t VALUES (1);
+DETACH lake;
+@seal branch_snapshots
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/branch_snapshots_ready.marker' (FORMAT CSV);
+@attach branch_snapshots AS lake (READ_ONLY, BRANCH 'dev')
+
+reload
+@attach branch_snapshots AS lake (READ_ONLY, BRANCH 'dev')
+
+run
+@for k in range(100)
+FROM lake.current_snapshot();
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+100001
