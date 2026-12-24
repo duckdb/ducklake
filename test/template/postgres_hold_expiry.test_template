@@ -1,0 +1,41 @@
+# an expiry sends its snapshot twice, the second time it waits for another commit to give way
+# the other commit then sends its own snapshot twice
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE commit_seen')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF TG_OP = ''INSERT'' THEN
+        IF nextval(''snapshots_sent'') IN (1, 3) THEN
+            RAISE EXCEPTION ''conflict'';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NOT (SELECT is_called FROM snapshots_sent) THEN
+        RETURN OLD;
+    END IF;
+    FOR tick IN 1..3000 LOOP
+        IF EXISTS (SELECT FROM pg_locks
+                   WHERE relation = ''ducklake_snapshot''::regclass AND pid <> pg_backend_pid()) THEN
+            PERFORM nextval(''commit_seen'');
+        ELSIF (SELECT is_called FROM commit_seen) THEN
+            -- a retry of the other commit that does not wait for this one sends the same snapshot id meanwhile
+            PERFORM pg_sleep(0.5);
+            RETURN OLD;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RAISE EXCEPTION ''the other commit did not give way'';
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER send_snapshot BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION hold_expiry()')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_expiry BEFORE DELETE ON ducklake_snapshot
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_expiry()')

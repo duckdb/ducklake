@@ -1,0 +1,51 @@
+# name: test/sql/concurrent/postgres_lock_timeout_without_tags.test
+# description: A lock timeout of an expiry is reported on a 1.1 Postgres catalog, which does not try the expiry again
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=100ms''' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+# the commit of the INSERT updates this table
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('meta', 'LOCK TABLE ducklake_table_stats IN SHARE MODE')
+
+statement error con1
+COMMIT
+----
+canceling statement due to lock timeout
+
+statement ok con2
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.snapshots())
+----
+1	2

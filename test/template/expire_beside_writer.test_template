@@ -1,0 +1,98 @@
+# Expires snapshots of dl while another connection keeps executing a prepared INSERT into the same table of {writer}
+
+# the log carries the signals between the two connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# a commit that lost its snapshot id tries again at once, so the INSERTs leave no pause to an expiry
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+concurrentloop threadid 0 2
+
+# it has rows until the other connection is done with its expiries
+onlyif threadid=0
+statement ok
+PREPARE insert_rows AS INSERT INTO {writer}.t SELECT $1::BIGINT, $1::BIGINT FROM range(4)
+WHERE NOT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'expiries done')
+
+loop i 0 500
+
+onlyif threadid=0
+statement ok
+EXECUTE insert_rows({i})
+
+# after 200 rounds they get slow, so the INSERTs go on for half a minute unless the expiries are done
+onlyif threadid=0
+statement ok
+SELECT write_log('inserted'), sleep_ms(CASE WHEN {i} > 200 AND NOT EXISTS (
+	SELECT 1 FROM duckdb_logs() WHERE message = 'expiries done') THEN 100 ELSE 0 END)
+
+endloop
+
+# the INSERTs outlasted the expiries
+onlyif threadid=0
+query I
+EXECUTE insert_rows(500)
+----
+0
+
+# the retry of an expiry keeps the other commits away, a second one is for a lock that an autovacuum holds
+onlyif threadid=1
+statement ok
+SET SESSION ducklake_max_retry_count = 2
+
+loop i 0 5
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+# the read sets the snapshot of the transaction, on a Quack catalog the expiry alone does not
+onlyif threadid=1
+statement ok
+SELECT count(*) FROM dl.t
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the INSERTs that commit meanwhile take its snapshot id, so the expiry needs a retry if its catalog has version 2.0
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, seen, i, z) AS (
+	SELECT false, count(*), 0, sleep_ms(0) FROM duckdb_logs() WHERE message = 'inserted'
+	UNION ALL
+	SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = 'inserted') >= seen + 2, seen, i + 1, sleep_ms(1)
+	FROM gate
+	WHERE NOT done AND i < 20000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('expiries done')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the first snapshots are gone, and every INSERT up to the last one is there with its four rows
+query I
+SELECT count(*) FROM dl.snapshots() WHERE snapshot_id < 2
+----
+0
+
+query II
+SELECT count(DISTINCT a) = max(a) + 1, count(*) = 4 * count(DISTINCT a) FROM dl.t
+----
+true	true
