@@ -317,10 +317,11 @@ foreach filled NULL begin_snapshot
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
-# the version rows of t share a begin, as the migration of DuckDB 1.5.1 wrote them, and the snapshots of version 3 expired
+# the version rows of t share a begin, as the migration of DuckDB 1.5.1 wrote them
 statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
 
+# an expiry left main no snapshot of version 3, the table of that version begins with the first one behind it
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND schema_version = 3
 
