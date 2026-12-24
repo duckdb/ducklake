@@ -1,0 +1,175 @@
+# A transaction of main that read main before a merge of a branch landed commits behind that merge
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (20)
+
+# dev continues from 4, deletes from t and inserts into u
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+DETACH dev
+
+# an insert of main meets the delete the merge copied
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+3
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+5	6
+6	7
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+statement error con2
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# a delete of main meets the insert the merge copied
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev2.u VALUES (11)
+
+statement ok
+DETACH dev2
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.u
+----
+2
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev2')
+----
+9	10
+
+statement ok con2
+DELETE FROM dl.u WHERE i = 20
+
+statement error con2
+COMMIT
+----
+attempting to delete from table with index "2" - but another transaction has inserted into it
+
+# an insert of main beside an insert the merge copied lands behind the record of the merge
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev3.u VALUES (12)
+
+statement ok
+DETACH dev3
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.u
+----
+3
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev3')
+----
+12	13
+
+statement ok con2
+INSERT INTO dl.u VALUES (30)
+
+statement ok con2
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inserted_into_table:2
+14	merged_branch:"dev3"
+15	inserted_into_table:2
+
+# a delete of main meets the delete from the same file that the merge copied
+statement ok
+CALL ducklake_create_branch('dl', 'dev4')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev4', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev4.t WHERE i = 2
+
+statement ok
+DETACH dev4
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+2
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev4')
+----
+16	17
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 3
+
+statement error con2
+COMMIT
+----
+attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# main holds the rows of the merges and of the one commit that landed
+query TTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT id FROM dl.current_snapshot())
+----
+[3]	[10, 11, 12, 20, 30]	18

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_branch_attach.test
-# description: a cherry pick called on a writable attach of a branch is refused before a row or a file is written
+# description: a cherry pick called on a writable attach of a branch lands on its branch, a refused call writes nothing
 # group: [branches]
 
 require ducklake
@@ -45,55 +45,59 @@ INSERT INTO sib.t VALUES (20, 20)
 statement ok
 INSERT INTO dev.t VALUES (10, 10)
 
-# the state of the lake is recorded here and behind the refused statements
+# the state of the lake is recorded here and behind each group of statements
 include test/template/branch_lake_state.test_template
 
-# a commit of main and a commit of a sibling are not picked onto dev, the text ends in the way out
-statement error
+# a commit of main and a commit of a sibling are picked onto dev, as its snapshots 4 and 5
+query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+main	t	1	0	0
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('dev', 'sib', 3)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+main	t	1	0	0
 
 include test/template/branch_lake_state.test_template
 
-# the refusal answers ahead of the checks of the branch and of the snapshot
+# the checks of the branch and of the snapshot answer as on an attach of main
 statement error
 CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Cannot cherry pick snapshot 3 of branch "dev": the attached branch holds it already
 
 statement error
 CALL ducklake_cherry_pick('dev', 'nope', 3)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+A branch with the name "nope" does not exist
 
 statement error
 CALL ducklake_cherry_pick('dev', NULL, NULL)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Branch name cannot be NULL or empty
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', -1)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
 
 include test/template/branch_lake_state.test_template
 
-# also for a call that is explained or described and in a transaction that cannot write
-statement error
+# a call that is explained or described picks no commit, nor does one in a transaction that cannot write
+query II
 EXPLAIN CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+physical_plan	<REGEX>:.*Ducklake Cherry Pick.*
 
-statement error
+query TTTTTT
 DESCRIBE SELECT * FROM ducklake_cherry_pick('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+schema_name	VARCHAR	YES	NULL	NULL	NULL
+table_name	VARCHAR	YES	NULL	NULL	NULL
+rows_inserted	BIGINT	YES	NULL	NULL	NULL
+rows_updated	BIGINT	YES	NULL	NULL	NULL
+rows_deleted	BIGINT	YES	NULL	NULL	NULL
 
 statement ok
 BEGIN TRANSACTION READ ONLY
@@ -101,26 +105,28 @@ BEGIN TRANSACTION READ ONLY
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+transaction is launched in read-only mode
 
 statement ok
 ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# a call prepared with its arguments is refused when it is prepared, one with parameters when it is executed
-statement error
+# a call prepared with its arguments picks no commit, one with parameters picks when it is executed, as snapshot 6
+statement ok
 PREPARE pick_fixed AS SELECT * FROM ducklake_cherry_pick('dev', 'main', 5)
-----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
 
 statement ok
 PREPARE pick_bound AS SELECT * FROM ducklake_cherry_pick(?, ?, ?)
 
-statement error
+include test/template/branch_lake_state.test_template
+
+query TTIII
 EXECUTE pick_bound('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+main	t	1	0	0
+
+include test/template/branch_lake_state.test_template
 
 # the same prepared call picks on the attach of main, its transaction is rolled back
 statement ok
@@ -136,47 +142,48 @@ ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# a statement that joins a call on main with a call on dev is refused for the call on dev, main picks nothing
+# a statement that joins a call on main with a call on dev writes two attached databases, neither picks
 statement error
-SELECT * FROM ducklake_cherry_pick('lake', 'sib', 3), ducklake_cherry_pick('dev', 'sib', 3)
+SELECT * FROM ducklake_cherry_pick('lake', 'sib', 3) p, ducklake_cherry_pick('dev', 'sib', 3) q
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+a single transaction can only write to a single attached database
 
-# inside a DELETE of the branch the refusal of the call answers
+# inside a DELETE of the branch the call is refused as on an attach of main
 statement error
 DELETE FROM dev.t WHERE id IN (SELECT rows_inserted FROM ducklake_cherry_pick('dev', 'main', 5))
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
 
 include test/template/branch_lake_state.test_template
 
-# the metadata catalog and the data path held the same behind every statement above
-query II
-SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+# the two calls and the executed one moved the metadata catalog and the data path, no other statement above did
+query I
+SELECT list(first_step ORDER BY step) FROM (
+    SELECT rowid AS step, min(rowid) OVER (PARTITION BY meta, files) AS first_step FROM lake_state)
 ----
-6	1
+[0, 1, 1, 1, 1, 5, 5, 5]
 
-# a refused call ends its transaction, as every error does
+# a call behind an insert of its transaction lands in it, the rollback takes both
 statement ok
 BEGIN
 
 statement ok
 INSERT INTO dev.t VALUES (11, 11)
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+main	t	1	0	0
 
-statement error
+query I
 SELECT count(*) FROM dev.t
 ----
-Current transaction is aborted
+9
 
 statement ok
 ROLLBACK
 
-# the attach stays writable and commits its snapshot 4
+# the attach commits its snapshot 7, behind the rows of the three picks
 statement ok
 INSERT INTO dev.t VALUES (12, 12)
 
@@ -187,7 +194,10 @@ SELECT rowid, id, a FROM dev.t ORDER BY rowid
 1	2	2
 2	3	3
 5	10	10
-6	12	12
+6	4	4
+7	20	20
+8	4	4
+9	12	12
 
 # an attach that names main is an attach of main and picks the commit of sib
 statement ok
@@ -202,14 +212,14 @@ main	t	1	0	0
 statement ok
 DETACH named_main
 
-# main picks the two commits of dev
+# main picks the two commits that statements of dev made
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 main	t	1	0	0
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 4)
+CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
 main	t	1	0	0
 
@@ -220,18 +230,56 @@ SELECT rowid, id, a FROM lake.t ORDER BY rowid
 1	2	2
 2	3	3
 3	4	4
-7	20	20
-8	10	10
-9	12	12
+10	20	20
+11	10	10
+12	12	12
 
-# the three picks are snapshots of main, dev and sib hold the snapshots their own statements committed
+# the three picks of main are snapshots of main, the three picks of dev stand between its two own commits
 query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
 ORDER BY branch_id
 ----
 0	[0, 1, 2, 3, 4, 5, 6, 7, 8]
-1	[3, 4]
+1	[3, 4, 5, 6, 7]
 2	[3]
+
+include test/template/branch_write_invariants.test_template
+
+# snapshot 9 of main updates a row that dev holds with the values of the fork
+statement ok
+UPDATE lake.t SET a = 30 WHERE id = 3
+
+# a call prepared with its arguments binds again at every execution, behind an update of dev it is refused
+statement ok
+PREPARE pick_update AS SELECT * FROM ducklake_cherry_pick('dev', 'main', 9)
+
+statement ok
+UPDATE dev.t SET a = 33 WHERE id = 3
+
+statement error
+EXECUTE pick_update
+----
+snapshot 9 of branch "main": it updates row 2 of table "t", which the attached branch holds with other values
+
+# once the row holds the old value the same statement lands, as snapshot 10 of dev
+statement ok
+UPDATE dev.t SET a = 3 WHERE id = 3
+
+query TTIII
+EXECUTE pick_update
+----
+main	t	0	1	0
+
+# executed again it is refused, the row holds the value the pick gave it
+statement error
+EXECUTE pick_update
+----
+snapshot 9 of branch "main": it updates row 2 of table "t", which the attached branch holds with other values
+
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), rowid, id, a FROM dev.t WHERE id = 3
+----
+10	2	3	30
 
 include test/template/branch_write_invariants.test_template
 
@@ -244,7 +292,7 @@ DETACH dev
 statement ok
 DETACH lake
 
-# a read only attach of the branch answers as any read only attach, ahead of the refusal of a branch attach
+# a read only attach of the branch answers as any read only attach
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)

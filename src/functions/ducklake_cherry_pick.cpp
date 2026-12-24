@@ -688,10 +688,6 @@ static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableF
                                                   TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
 	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA);
-	if (catalog.OnBranch()) {
-		// a pick is a commit of main
-		catalog.ThrowUnsupportedOnBranch("cherry picking", "cherry pick on an attach of main");
-	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
 		// a file listing of the commit is several statements there, each reads the rows of its own moment

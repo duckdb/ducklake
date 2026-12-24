@@ -2,6 +2,7 @@
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -375,6 +376,25 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) {
+	// the long wait outlasts the default deadlock_timeout, after which an autovacuum of the table gives way
+	string lock = short_wait ? "SET LOCAL lock_timeout = '200ms';" : "SET LOCAL lock_timeout = '1500ms';";
+	// every commit inserts into the table, a transaction that begins with the lock sees the commits it waited for
+	lock += "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
+	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
+	lock += "SET LOCAL lock_timeout = 1;";
+	// the server does not see a wait inside this process, so it ends the session after this long without a statement
+	lock += "SET LOCAL idle_in_transaction_session_timeout = '10s';";
+	return Execute(DuckLakeSnapshot(), lock);
+}
+
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
+	// the server can translate the text of an error, and an older postgres_scanner does not report the code
+	auto code = error.ExtraInfo().find("sqlstate");
+	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
+	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
@@ -474,6 +494,23 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
+	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
+		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
+		auto &catalog = transaction.GetCatalog();
+		auto &context = *transaction.GetConnection().context;
+		try {
+			context.RunFunctionInTransaction([&]() {
+				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+				metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+			});
+		} catch (std::exception &ex) {
+			return make_uniq<QueryResult>(ErrorData(ex));
+		}
+	}
+	return DuckLakeMetadataManager::Query(query);
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();
@@ -485,8 +522,18 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	return transaction.ExecuteRaw(
+	auto result = transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
+	if (!result->HasError()) {
+		// DuckDB does not know that the batch writes, and large tables are read over other connections until it does
+		auto &context = *transaction.GetConnection().context;
+		context.RunFunctionInTransaction([&]() {
+			auto &metadata_catalog = Catalog::GetCatalog(context, ducklake_catalog.MetadataDatabaseName());
+			MetaTransaction::Get(context).ModifyDatabase(context, metadata_catalog.GetAttached(),
+			                                             DatabaseModificationType::UPDATE_DATA);
+		});
+	}
+	return result;
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
@@ -544,9 +591,9 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
-string PostgresMetadataManager::GetLatestSnapshotQuery() const {
-	// the chain head query is standard SQL, so the server runs it
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();
+string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+	// one statement of the server reads the head of the chain from one state at any isolation level
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
@@ -575,6 +622,67 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
+	return true;
+}
+
+bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+                                                   const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
+                                                   const string &metadata_table_prefix, PartitionFiles &files) {
+	if (MetadataCatalogIsReadCommitted()) {
+		// a compaction that commits before the file list is read replaces the files found here
+		return false;
+	}
+	// Postgres cannot estimate how many files a subquery selects and joins them with nested loops, so the few files of
+	// a partition are read first and listed by id
+	static constexpr idx_t MAX_FILES = 10000;
+	auto max_files = MinValue<idx_t>(snapshot.next_file_id / 100, MAX_FILES);
+	string path_text;
+	string matching_files;
+	for (auto &key : keys) {
+		path_text += StringUtil::Format("%s(partition_key_index = %d AND %s)", path_text.empty() ? "" : " OR ",
+		                                key.partition_key_index, key.path_text);
+		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
+		matching_files +=
+		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
+		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
+		                       key.partition_key_index, values);
+	}
+	// many files of another partition spec end the lookup early, an index on the partition id can serve the comparisons
+	// only a table with imported files has a name mapping
+	auto remote_query = StringUtil::Format(R"(
+SELECT data_file_id, check_stats FROM (
+SELECT data_file_id, TRUE AS check_stats FROM %s.ducklake_data_file
+WHERE table_id = %d AND (partition_id < %d OR partition_id > %d OR partition_id IS NULL)
+UNION ALL
+SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
+WHERE table_id = %d AND (%s) AND EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)
+UNION ALL
+SELECT data_file_id, FALSE FROM (
+%s
+) matching_files
+) partition_files LIMIT %d)",
+	                                       metadata_table_prefix, table_id.index, partition_id, partition_id,
+	                                       metadata_table_prefix, table_id.index, path_text, metadata_table_prefix,
+	                                       table_id.index, matching_files, max_files + 1);
+	auto result = Query(PostgresQuery(remote_query));
+	result->ThrowIfError("Failed to get the files of a partition from DuckLake: ");
+	idx_t row_count = 0;
+	set<idx_t> file_ids;
+	set<idx_t> unsettled_file_ids;
+	for (auto &row : *result) {
+		auto file_id = row.GetValue<idx_t>(0);
+		file_ids.insert(file_id);
+		if (row.GetValue<bool>(1)) {
+			unsettled_file_ids.insert(file_id);
+		}
+		row_count++;
+	}
+	if (row_count > max_files) {
+		return false;
+	}
+	files.file_ids = file_ids.empty() ? "NULL" : FileIdList(file_ids);
+	files.unsettled_file_ids = FileIdList(unsettled_file_ids);
 	return true;
 }
 

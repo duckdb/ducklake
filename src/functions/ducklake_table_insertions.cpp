@@ -88,6 +88,7 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
 	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3]);
 	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*transaction.GetMetadataManager().QueryBranchSteps(side));
+	transaction.VerifyAttachedBranchRow();
 	auto expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
 	if (expired.count > 0) {
 		// the feed over a range with expired snapshots can miss changes without an error
