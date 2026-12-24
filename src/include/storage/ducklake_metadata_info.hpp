@@ -116,7 +116,7 @@ struct DuckLakeTableInfo {
 	vector<DuckLakeColumnInfo> columns;
 	vector<DuckLakeTag> tags;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
-	//! The next free column id, if known
+	//! The next free column id, if known, a commit sets it only for the tables it creates
 	optional_idx next_column_id;
 };
 
