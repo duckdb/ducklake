@@ -413,8 +413,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	VerifySwitchBranch(*context);
-	RegisterCatalog(*context);
+	RegisterCatalog(*context, VerifySwitchBranch(*context));
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
@@ -2010,7 +2009,7 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
+void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_branch) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -2037,7 +2036,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
 	vector<shared_ptr<AttachedDatabase>> lookups;
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	FindMetadataCatalog(lookups);
+	FindMetadataCatalog(lookups, switches_branch);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
@@ -2072,7 +2071,7 @@ static pair<optional_idx, optional_idx> GetFileIdentity(AttachedDatabase &databa
 	return stats ? make_pair(stats->device_id, stats->file_id) : pair<optional_idx, optional_idx>();
 }
 
-void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups) {
+void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		// a DETACH takes the registry lock and a rollback drops the name, each before it closes the database
@@ -2088,7 +2087,7 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
 		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
 		if (!(same_name || (options.hide_metadata_catalog && !database->IsReadOnly())) ||
-		    !DuckLakeInitializer::IsMetadataDatabase(*this, *database)) {
+		    !(switches_branch || DuckLakeInitializer::IsMetadataDatabase(*this, *database))) {
 			continue;
 		}
 		if (options.hide_metadata_catalog && (!same_name || other.options.takes_metadata_catalog)) {

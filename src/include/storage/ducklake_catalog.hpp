@@ -627,9 +627,9 @@ private:
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
-	void RegisterCatalog(ClientContext &context);
-	//! Finds the metadata database that this DuckLake shares with an attached one
-	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
+	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
 	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
 	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
