@@ -223,6 +223,12 @@ CREATE TABLE dl.refused (i INTEGER)
 ----
 <REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
 
+# files that a commit only adds prove nothing about it, these are in the catalog already
+statement error
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/commit_outcome/main/no_file/*.parquet')
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
+
 statement ok writer
 ROLLBACK
 
