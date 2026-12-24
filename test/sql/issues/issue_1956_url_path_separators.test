@@ -30,9 +30,16 @@ FROM lake.t
 ----
 42
 
+# the path is stored as it was resolved, with backslashes on Windows
+query I
+SELECT contains(path, '\') = (right(data_path, 1) = '\')
+FROM meta.ducklake_data_file, ducklake_settings('lake')
+----
+true
+
 # other writers store the URL of a local file
 statement ok
-UPDATE meta.ducklake_data_file SET path = regexp_replace(replace(path, '\', '/'), '^debugfs:/+', 'file:///')
+UPDATE meta.ducklake_data_file SET path = replace(replace(path, '\', '/'), 'debugfs://', 'file:///')
 
 query I
 FROM lake.t
