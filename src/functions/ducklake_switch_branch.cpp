@@ -11,11 +11,10 @@
 namespace duckdb {
 
 struct DuckLakeSwitchBranchData : public TableFunctionData {
-	//! The ATTACH OR REPLACE that attaches the DuckLake again at the branch
 	unique_ptr<AttachInfo> info;
 };
 
-//! The ATTACH OR REPLACE with the options of the attached DuckLake and another branch
+//! The ATTACH OR REPLACE with the options of the attached DuckLake and the given branch
 static unique_ptr<AttachInfo> AttachAtBranch(ClientContext &context, const DuckLakeCatalog &catalog,
                                              const string &branch_name) {
 	auto &db = catalog.GetAttached();
