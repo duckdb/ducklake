@@ -189,7 +189,7 @@ DETACH lake
 
 endloop
 
-# the same on a branch, at its fork and behind its first commit
+# the same on a branch, at its fork and behind its first commits
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS lake (METADATA_CATALOG 'lake_meta',
     DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch_files', DUCKLAKE_VERSION '2.0-dev1',
@@ -197,6 +197,13 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS lake 
 
 statement ok
 CREATE TABLE lake.t (i INTEGER)
+
+# snapshots 2 to 99 copy snapshot 1, in a very small lake DuckDB may read all of them for the row of the head
+statement ok
+INSERT INTO lake_meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+SELECT i, snapshot_time, schema_version, next_catalog_id, next_file_id
+FROM lake_meta.ducklake_snapshot, range(2, 100) r(i) WHERE snapshot_id = 1
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
@@ -208,20 +215,19 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS dev_l
 query I
 SELECT id FROM dev_lake.current_snapshot()
 ----
-1
+99
 
 statement ok
 SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
 
-query II
-SELECT count(*), (SELECT id FROM dev_lake.current_snapshot()) FROM dev_lake.t
+foreach first_snapshot,head 99,101 101,103
+
+query I
+SELECT id = {first_snapshot} FROM dev_lake.current_snapshot()
 ----
-0	1
+true
 
-# a retried commit still reads every snapshot as long as the branch has none of its own
-statement ok
-INSERT INTO dev_lake.t VALUES (0)
-
+# the second commit is retried
 statement ok con1
 BEGIN
 
@@ -241,6 +247,8 @@ statement ok con2
 COMMIT
 
 query II
-SELECT count(*), (SELECT id FROM dev_lake.current_snapshot()) FROM dev_lake.t
+SELECT count(*) = {head} - 99, (SELECT id = {head} FROM dev_lake.current_snapshot()) FROM dev_lake.t
 ----
-3	4
+true	true
+
+endloop
