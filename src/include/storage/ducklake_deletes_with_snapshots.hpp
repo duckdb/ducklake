@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/operator/numeric_cast.hpp"
 #include "storage/ducklake_deleted_rows.hpp"
 
@@ -39,17 +38,7 @@ public:
 	}
 
 	//! Sorts by position and keeps the earliest snapshot of each
-	void Finalize() {
-		if (finalized) {
-			return;
-		}
-		SortCounted(entries);
-		auto same_position = [](const PositionWithSnapshot &left, const PositionWithSnapshot &right) {
-			return left.position == right.position;
-		};
-		entries.erase(std::unique(entries.begin(), entries.end(), same_position), entries.end());
-		finalized = true;
-	}
+	void Finalize();
 
 	idx_t Count() const {
 		D_ASSERT(finalized);

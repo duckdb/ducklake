@@ -8,32 +8,18 @@
 
 #pragma once
 
-#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/set.hpp"
-#include "duckdb/common/sorting/buffered_merge.hpp"
 #include "duckdb/common/stl_allocator.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/vector.hpp"
-#include "vergesort.h"
 
 namespace duckdb {
 
 //! A vector with memory from the buffer allocator, so that it counts against memory_limit
 template <class T>
 using counted_vector = vector<T, true, stl_allocator<T>>;
-
-//! Sorts as DuckDB does, the buffer that merges sorted runs counts against memory_limit too
-template <class T>
-void SortCounted(counted_vector<T> &entries) {
-	auto sort_unordered = [](T *begin, T *end) {
-		std::sort(begin, end);
-	};
-	SortMergeBuffer buffer(entries.get_allocator().GetAllocator(), entries.size(), sizeof(T));
-	duckdb_vergesort::vergesort(entries.data(), entries.data() + entries.size(), std::less<T>(), sort_unordered,
-	                            BufferedMergePolicy<T>(buffer));
-}
 
 //! Deleted positions of one data file, as a sorted list or a row mask, whichever is smaller.
 //! Memory comes from the buffer allocator so it counts against memory_limit. Finalize() before reading.
@@ -84,14 +70,7 @@ public:
 	}
 
 	//! Sorts and drops duplicates
-	void Finalize() {
-		if (!use_mask && !finalized) {
-			SortCounted(storage);
-			storage.erase(std::unique(storage.begin(), storage.end()), storage.end());
-			count = storage.size();
-		}
-		finalized = true;
-	}
+	void Finalize();
 
 	idx_t Count() const {
 		D_ASSERT(finalized);
