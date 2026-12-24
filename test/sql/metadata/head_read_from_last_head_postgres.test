@@ -8,6 +8,8 @@ require parquet
 
 require postgres_scanner
 
+require-env DUCKLAKE_CI
+
 require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
