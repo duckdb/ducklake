@@ -34,7 +34,7 @@ endloop
 query IIIII
 SELECT *, count(*) FROM reads GROUP BY ALL
 ----
-dl	head	0	true	3
+dl	head	0	[0]	3
 
 # main loses every snapshot before the retry
 statement ok con1

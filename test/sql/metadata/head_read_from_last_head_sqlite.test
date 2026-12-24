@@ -21,7 +21,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_
 include test/template/head_read_from_last_head.test_template
 
 # main on every catalog version, the rows are inlined under every config as a 1.x catalog takes lost file ids again
-foreach version,names_main 1.0,false 1.1,false 2.0-dev1,true
+foreach version,branches 1.0,[] 1.1,[] 2.0-dev1,[0]
 
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (METADATA_CATALOG 'lake_meta',
@@ -60,7 +60,7 @@ COMMIT
 
 # a catalog of 1.x has no branch to name
 query II
-SELECT kind, bool_and(first_snapshot = 1 AND names_main = {names_main}) FROM reads GROUP BY ALL ORDER BY ALL
+SELECT kind, bool_and(first_snapshot = 1 AND branches = {branches}) FROM reads GROUP BY ALL ORDER BY ALL
 ----
 conflict	true
 head	true
