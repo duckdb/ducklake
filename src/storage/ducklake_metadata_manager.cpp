@@ -10657,17 +10657,17 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 	}
 }
 
-//! Selects the files that the filter matches or whose range no remaining snapshot lies in, minus the retained ones
+//! Selects the files that a filter matches or whose range no remaining snapshot lies in, minus the retained ones
 static string UnusedFilesQuery(const string &file_source, const string &file_id_column, const string &filter,
                                const string &retained_filter, const string &visibility_guard,
-                               const string &snapshot_filter) {
+                               const string &snapshot_filter, const string &removed_filter = string()) {
 	// only the first remaining snapshot of the branch at or after begin_snapshot matters
-	string unused = filter +
-	                "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot)" +
-	                retained_filter + ")";
+	string range = "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot)" +
+	               retained_filter + ")";
+	string unused = filter + removed_filter + range;
 	if (!visibility_guard.empty()) {
-		// the guard keeps what branches read, over every arm of the filter
-		unused = visibility_guard + " AND (" + unused + ")";
+		// the guard keeps what branches read, the delete files of a removed data file go with it
+		unused = removed_filter + visibility_guard + " AND (" + filter + range + ")";
 	}
 	string snapshots = "{METADATA_CATALOG}.ducklake_snapshot";
 	if (!snapshot_filter.empty()) {
@@ -11302,9 +11302,9 @@ WHERE data_file_id IN (%s);
 		file_id_filter = StringUtil::Format("f.data_file_id IN (%s) OR ", deleted_file_ids);
 	}
 
-	result = Query(
-	    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,
-	                     FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), snapshot_filter));
+	result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter, rewritten_files_filter,
+	                                FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"),
+	                                snapshot_filter, file_id_filter));
 	vector<TableIndex> delete_file_tables;
 	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
 	if (!cleanup_deletes.empty()) {
