@@ -342,7 +342,8 @@ public:
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
 	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
-	string GeneratePathFromName(const string &uuid, const string &name);
+	//! The path of a new directory in the parent path, which ends in the separator of the parent path
+	string GeneratePathFromName(const string &parent_path, const string &uuid, const string &name);
 
 	bool InMemory() override;
 	string GetDBPath() override;
