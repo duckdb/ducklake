@@ -363,20 +363,16 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 	                                                            deletion_scan_file_row_number_col);
 	// the columns of the inlined tables too, in tasks on the regular pool since their queries can need the async pool
 	auto &inlined_tables = file_list.Cast<DuckLakeMultiFileList>().GetInlinedDataTables();
-	vector<vector<MultiFileColumnDefinition>> columns(inlined_tables.size());
+	result->inlined_table_columns.resize(inlined_tables.size());
 	vector<unique_ptr<AsyncTask>> lookups;
 	for (idx_t i = 0; i < inlined_tables.size(); i++) {
 		lookups.push_back(make_uniq<CallbackAsyncTask>([&, i]() {
 			context.InterruptCheck();
-			columns[i] = GetInlinedTableColumns(read_info, inlined_tables[i]);
+			result->inlined_table_columns[i] = GetInlinedTableColumns(read_info, inlined_tables[i]);
 		}));
 	}
 	if (!lookups.empty()) {
 		AsyncResult(std::move(lookups), TaskSchedulerType::REGULAR).ExecuteTasksSynchronously(context);
-	}
-	for (idx_t i = 0; i < inlined_tables.size(); i++) {
-		// not in the tasks since a damaged catalog can list an inlined table twice
-		result->inlined_table_columns[inlined_tables[i].table_name] = std::move(columns[i]);
 	}
 	return std::move(result);
 }
@@ -395,7 +391,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	auto &file_entry = file_list.GetFileEntry(file_idx);
 	if (file_entry.data_type == DuckLakeDataType::INLINED_DATA) {
 		// the reader of a committed inlined table is created without its columns
-		reader.columns = global_state.inlined_table_columns.at(Identifier(file_entry.file.path));
+		reader.columns = global_state.inlined_table_columns[file_idx - file_list.GetInlinedDataFileStart()];
 	}
 	if (file_entry.inlined_rows) {
 		reader.Cast<DuckLakeInlinedDataReader>().SetCommittedRows(file_entry.inlined_rows);

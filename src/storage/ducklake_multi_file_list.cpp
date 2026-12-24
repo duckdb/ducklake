@@ -476,10 +476,7 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	auto &file = file_entry.file;
 	OpenFileInfo result(file.path);
 	auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	idx_t inlined_data_file_start = files.size() - inlined_data_tables.size();
-	if (transaction_local_data) {
-		inlined_data_file_start--;
-	}
+	auto inlined_data_file_start = GetInlinedDataFileStart();
 	if (transaction_local_data && i + 1 == files.size()) {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
@@ -560,6 +557,12 @@ const vector<DuckLakeInlinedTableInfo> &DuckLakeMultiFileList::GetInlinedDataTab
 	// the inlined tables are read with the files
 	GetFiles();
 	return inlined_data_tables;
+}
+
+idx_t DuckLakeMultiFileList::GetInlinedDataFileStart() const {
+	// only the transaction local data comes after the inlined tables
+	auto start = GetFiles().size() - inlined_data_tables.size();
+	return transaction_local_data ? start - 1 : start;
 }
 
 const DuckLakeFileListEntry &DuckLakeMultiFileList::GetFileEntry(idx_t file_idx) const {

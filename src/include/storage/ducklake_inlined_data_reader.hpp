@@ -23,7 +23,8 @@ enum class InlinedVirtualColumn { NONE, COLUMN_ROW_ID, COLUMN_FILE_ROW_NUMBER, C
 
 class DuckLakeInlinedDataReader : public BaseFileReader {
 public:
-	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog
+	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog, without its
+	//! columns
 	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name);
 	//! Initialize an inlined data reader over a set of data
 	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
