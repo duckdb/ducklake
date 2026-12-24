@@ -37,7 +37,8 @@ INSERT INTO lake.t (i) VALUES (@{k});
 COMMIT; BEGIN;
 @end
 COMMIT;
-SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables) < 50
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables
+WHERE table_id IN (SELECT table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 't')) < 50
 THEN error('every INSERT must write to an inlined table of its own') END;
 DETACH lake;
 @seal inlined_schema_versions
