@@ -8420,6 +8420,7 @@ FROM {METADATA_CATALOG}.ducklake_schema
 WHERE schema_id = %d;)",
 	                                schema_id.index);
 	auto result = query_executor(query);
+	result->ThrowIfError("Failed to get the path of a schema from DuckLake: ");
 	for (auto &row : *result) {
 		return ReadPathOrParent(row, 0, base_data_path, separator);
 	}

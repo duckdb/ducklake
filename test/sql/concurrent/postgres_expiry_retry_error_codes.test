@@ -97,6 +97,35 @@ CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_inli
 statement ok
 CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
+# a CREATE TABLE of the same transaction reads the path of its schema, and the expiry deletes by the ctid of a row
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_schema RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_schema AS
+    SELECT ctid, * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_schema')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_schema')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
 # the reads of the expiry itself, a cancellation ends it
 foreach table ducklake_table ducklake_data_file
 
