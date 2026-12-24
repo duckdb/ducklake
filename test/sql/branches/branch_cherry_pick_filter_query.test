@@ -364,6 +364,27 @@ COMMENT ON COLUMN lake.v_{target}.id IS 'read beside a pick'
 
 endloop
 
+# a view whose table is gone has no columns beside a pick either, and the pick lands
+statement ok
+CREATE TABLE lake.gone (id INTEGER)
+
+statement ok
+CREATE VIEW lake.v_gone AS FROM lake.gone
+
+statement ok
+DROP TABLE lake.gone
+
+# snapshot 7 of dev
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*), NULL::BIT FROM pragma_table_info(''lake.v_gone'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 7) p
+----
+1	0
+
 statement ok
 DETACH dev
 
