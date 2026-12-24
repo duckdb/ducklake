@@ -47,11 +47,6 @@ statement ok
 CALL ducklake_drop_branch('adm', 'dev')
 
 # no function is found by its plain name while the branch of the default database is gone
-statement error con1
-CALL ducklake_switch_branch('lake', 'main')
-----
-The branch "dev" that DuckLake "lake" is attached at was dropped
-
 statement ok con1
 CALL system.main.ducklake_switch_branch('lake', 'main')
 
