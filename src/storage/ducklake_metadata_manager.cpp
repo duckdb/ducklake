@@ -6776,6 +6776,10 @@ bool DuckLakeMetadataManager::IsDuckDBMetadataType(const string &metadata_type) 
 	return type.empty() || type == "duckdb" || type == "quack" || type == "quack_scanner";
 }
 
+bool DuckLakeMetadataManager::IsMotherDuckMetadataType(const string &metadata_type) {
+	return metadata_type == "md" || metadata_type == "motherduck" || metadata_type == "md_server";
+}
+
 string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const LogicalType &type) {
 	auto &metadata_type = transaction.GetCatalog().MetadataType();
 	// a column created with an overridden type is cast back like on any other database
@@ -9391,9 +9395,11 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 }
 
 vector<idx_t> DuckLakeMetadataManager::HeadReadBounds(idx_t known_snapshot_id) const {
+	auto &metadata_type = transaction.GetCatalog().MetadataType();
+	bool runs_on_duckdb = IsDuckDBMetadataType(metadata_type) || IsMotherDuckMetadataType(metadata_type);
 	vector<idx_t> bounds;
 	// SQLite reads every snapshot for a MAX without a bound and Postgres does on a branch, DuckDB is faster without one
-	if (known_snapshot_id > 0 && !IsDuckDBMetadataType(transaction.GetCatalog().MetadataType())) {
+	if (known_snapshot_id > 0 && !runs_on_duckdb) {
 		bounds.push_back(known_snapshot_id);
 	}
 	bounds.push_back(0);
