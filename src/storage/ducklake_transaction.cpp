@@ -1838,15 +1838,14 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
 		};
-		if (!metadata_manager->SnapshotLockSql(false).empty()) {
-			context.lock_snapshots = [&]() {
-				// every other commit waits behind the request, so it is short once this lock was not free in time
-				auto lock = metadata_manager->SnapshotLockSql(snapshot_lock_failed);
-				auto result = metadata_manager->Execute(DuckLakeSnapshot(), lock);
+		context.lock_snapshots = [&]() {
+			// every other commit waits behind the request, so it is short once this lock was not free in time
+			auto result = metadata_manager->LockSnapshots(snapshot_lock_failed);
+			if (result) {
 				snapshot_lock_failed = snapshot_lock_failed || result->HasError();
 				result->ThrowIfError("Failed to lock the snapshots: ");
-			};
-		}
+			}
+		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
 				metadata_manager->DeleteUnreachableInlinedRows();

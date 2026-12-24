@@ -1,0 +1,79 @@
+# name: test/sql/concurrent/postgres_expiry_retry_staleness_check.test
+# description: The retry of an expiry does not wait on another connection for a transaction that waits for the retry
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# every statement checks on another connection whether its tables have changed, which reads the system tables
+statement ok
+SET GLOBAL pg_staleness_query_enabled = true
+
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+# the first attempt meets a conflict, the retry goes on once another transaction waits for a table that it has read
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION hold_retry() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 1 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    PERFORM wait_for(''pg_locks WHERE relation = ''''pg_description''''::regclass AND NOT granted'');
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_retry BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION hold_retry()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE last_value > 1'')')
+----
+true
+
+# it gets the lock once the expiry has ended
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SET LOCAL lock_timeout = ''10s''; LOCK TABLE pg_description IN ACCESS EXCLUSIVE MODE',
+    prepare = false)
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 1
+----
+2	{snapshots_expired=[0]}
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION hold_retry() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')

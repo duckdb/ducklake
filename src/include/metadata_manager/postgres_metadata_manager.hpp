@@ -48,7 +48,7 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
-	string SnapshotLockSql(bool short_wait) const override;
+	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;

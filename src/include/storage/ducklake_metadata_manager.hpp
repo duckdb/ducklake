@@ -320,9 +320,9 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
-	//! SQL that locks out the commits of other processes until the transaction ends, empty for a catalog without it
-	virtual string SnapshotLockSql(bool short_wait) const {
-		return string();
+	//! Locks out the commits of other processes until the transaction ends, null for a catalog without such a lock
+	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
+		return nullptr;
 	}
 	//! Whether an attempt failed as a lock was not free in time
 	virtual bool IsLockTimeout(const ErrorData &error) const {
