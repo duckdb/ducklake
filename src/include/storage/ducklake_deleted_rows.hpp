@@ -109,10 +109,6 @@ public:
 		return result;
 	}
 
-	bool UsesMask() const {
-		return use_mask;
-	}
-
 private:
 	idx_t *Positions() {
 		return reinterpret_cast<idx_t *>(storage.get());

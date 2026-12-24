@@ -1,7 +1,6 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/map.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
@@ -33,16 +32,6 @@
 #include "common/ducklake_util.hpp"
 
 namespace duckdb {
-
-template <class F>
-static void ForEachPosition(const DuckLakeDeletesWithSnapshots &positions, F &&callback) {
-	positions.ForEach(callback);
-}
-
-template <class F>
-static void ForEachPosition(const DuckLakeDeletedRows &positions, F &&callback) {
-	positions.ForEach(callback);
-}
 
 static void SetDeleteRow(idx_t position, idx_t row, int64_t *pos_data, int64_t *, optional_idx &) {
 	pos_data[row] = NumericCast<int64_t>(position);
@@ -132,7 +121,7 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 		snapshot_data = FlatVector::GetDataMutable<int64_t>(write_chunk.data[2]);
 	}
 
-	ForEachPosition(input.positions, [&](const auto &entry) {
+	input.positions.ForEach([&](const auto &entry) {
 		SetDeleteRow(entry, row_count, pos_data, snapshot_data, begin_snapshot);
 		row_count++;
 		if (row_count >= STANDARD_VECTOR_SIZE) {

@@ -59,8 +59,7 @@ unique_ptr<DuckLakeDeletionVectorData> DuckLakeDeletionVectorData::FromBlob(data
 	return result;
 }
 
-// Writes the bytes of Roaring64Map::write(portable) straight from the positions, without a Roaring64Map whose
-// allocations don't count against memory_limit. No run containers, arrays up to 4096 deletes, bitmaps past that.
+// Writes the bytes of Roaring64Map::write(portable), whose allocations do not count against memory_limit
 // https://github.com/RoaringBitmap/RoaringFormatSpec
 static constexpr uint32_t ROARING_NO_RUN_COOKIE = 12346;
 static constexpr idx_t ROARING_ARRAY_MAX = 4096;
@@ -79,21 +78,9 @@ struct RoaringContainer {
 	}
 };
 
-static void StoreLE16(uint16_t value, data_ptr_t ptr) {
-	ptr[0] = static_cast<data_t>(value);
-	ptr[1] = static_cast<data_t>(value >> 8);
-}
-
-static void StoreLE32(uint32_t value, data_ptr_t ptr) {
-	for (idx_t i = 0; i < sizeof(uint32_t); i++) {
-		ptr[i] = static_cast<data_t>(value >> (8 * i));
-	}
-}
-
-static void StoreLE64(uint64_t value, data_ptr_t ptr) {
-	for (idx_t i = 0; i < sizeof(uint64_t); i++) {
-		ptr[i] = static_cast<data_t>(value >> (8 * i));
-	}
+template <class T>
+static void StoreLE(T value, data_ptr_t ptr) {
+	Store<T>(BSwapIfBE(value), ptr);
 }
 
 //! Walks the ascending positions twice, once to size the containers and once to fill them
@@ -140,26 +127,26 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 	// headers, remembering where each container's data starts
 	vector<data_ptr_t> container_data(containers.size());
 	auto ptr = checksummed_data + DELETION_VECTOR_MAGIC_SIZE;
-	StoreLE64(bucket_starts.size() - 1, ptr);
+	StoreLE<uint64_t>(bucket_starts.size() - 1, ptr);
 	ptr += sizeof(uint64_t);
 	for (idx_t b = 0; b + 1 < bucket_starts.size(); b++) {
 		auto first = bucket_starts[b];
 		auto container_count = bucket_starts[b + 1] - first;
-		StoreLE32(NumericCast<uint32_t>(containers[first].key >> 16), ptr);
+		StoreLE(NumericCast<uint32_t>(containers[first].key >> 16), ptr);
 		ptr += sizeof(uint32_t);
 		auto roaring_start = ptr;
-		StoreLE32(ROARING_NO_RUN_COOKIE, ptr);
-		StoreLE32(NumericCast<uint32_t>(container_count), ptr + sizeof(uint32_t));
+		StoreLE(ROARING_NO_RUN_COOKIE, ptr);
+		StoreLE(NumericCast<uint32_t>(container_count), ptr + sizeof(uint32_t));
 		ptr += 2 * sizeof(uint32_t);
 		for (idx_t i = first; i < bucket_starts[b + 1]; i++) {
-			StoreLE16(static_cast<uint16_t>(containers[i].key), ptr);
-			StoreLE16(NumericCast<uint16_t>(containers[i].cardinality - 1), ptr + sizeof(uint16_t));
+			StoreLE(static_cast<uint16_t>(containers[i].key), ptr);
+			StoreLE(NumericCast<uint16_t>(containers[i].cardinality - 1), ptr + sizeof(uint16_t));
 			ptr += 2 * sizeof(uint16_t);
 		}
 		// offsets are from the start of this bucket's roaring, past the offsets themselves
 		auto offset = NumericCast<idx_t>(ptr - roaring_start) + container_count * sizeof(uint32_t);
 		for (idx_t i = first; i < bucket_starts[b + 1]; i++) {
-			StoreLE32(NumericCast<uint32_t>(offset), ptr);
+			StoreLE(NumericCast<uint32_t>(offset), ptr);
 			ptr += sizeof(uint32_t);
 			offset += containers[i].Bytes();
 		}
@@ -183,7 +170,7 @@ static AllocatedData PositionsToBlob(Allocator &allocator, FOR_EACH &&for_each) 
 			data[low / 8] |= static_cast<data_t>(1 << (low % 8));
 		} else {
 			// arrays fill in order since the positions come in ascending
-			StoreLE16(low, data);
+			StoreLE(low, data);
 			data += sizeof(uint16_t);
 		}
 	});

@@ -15,7 +15,6 @@
 #include "storage/ducklake_deletes_with_snapshots.hpp"
 
 namespace duckdb {
-class Allocator;
 class FileSystem;
 struct DuckLakeDeletionVectorData;
 
