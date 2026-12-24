@@ -909,3 +909,150 @@ shared_main	2
 shared_own	2
 NULL	2
 NULL	2
+
+# ducklake_tables_changed_since waits the same way across each move of its branch
+foreach event rebase reset drop merge
+
+statement ok
+CALL ducklake_create_branch('dl', 'tables_{event}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tables_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'tables_{event}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tables_{event}.t VALUES (10)
+
+statement ok
+DETACH tables_{event}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tables_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'tables_{event}')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TI
+SELECT table_name, inserted_into FROM ducklake_tables_changed_since('tables_{event}_reader', 'main')
+----
+t	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_tables_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_tables_{event}.csv', 1, {wait})
+
+endloop
+
+# the second listing of the statement returns the row of the branch, the listing behind the tables finds it gone
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT table_name, inserted_into FROM ducklake_tables_changed_since('tables_rebase_reader', 'main')
+----
+The branch "tables_rebase" that DuckLake "tables_rebase_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+statement error
+SELECT table_name, inserted_into FROM ducklake_tables_changed_since('tables_reset_reader', 'main')
+----
+The branch "tables_reset" that DuckLake "tables_reset_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=drop
+statement error
+SELECT table_name, inserted_into FROM ducklake_tables_changed_since('tables_drop_reader', 'main')
+----
+The branch "tables_drop" that DuckLake "tables_drop_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+statement error
+SELECT table_name, inserted_into FROM ducklake_tables_changed_since('tables_merge_reader', 'main')
+----
+The branch "tables_merge" that DuckLake "tables_merge_reader" is attached at was dropped
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_tables_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_side}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_tables_{event}.csv'
+
+# the move commits once the second listing of the statement waits
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'tables_rebase')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'tables_reset', version => 3)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'tables_drop')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'tables_merge')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# behind the move the call read its steps, the schemas and the tables, then it listed once
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tables_{event}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, steps, read, read, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH tables_{event}_reader
+
+endloop

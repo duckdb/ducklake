@@ -1,5 +1,5 @@
 # name: test/sql/transaction/postgres_failed_commit_outcome.test
-# description: A COMMIT that loses its connection asks Postgres for its outcome, a COMMIT that Postgres fails does not
+# description: A COMMIT that Postgres did not carry out leaves no file, one without a snapshot to look for stays unknown
 # group: [transaction]
 
 require ducklake
@@ -37,18 +37,18 @@ END $$ LANGUAGE plpgsql;
 CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON failed_commit_outcome.ducklake_snapshot
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION failed_commit_outcome.fail_commit()', prepare = false)
 
-# the catalog is asked for the file of the commit and does not show it, so the outcome stays unknown
+# the catalog has neither the snapshot nor the file of the commit
 statement error
 INSERT INTO dl.t VALUES (1)
 ----
-whether it carried the commit out is unknown
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*
 
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/failed_commit_outcome/main/t/*.parquet')
 ----
-1
+0
 
-# an error the catalog answers the COMMIT with is not a lost connection, the catalog is not asked
+# nor does it have them after an error that it answers the COMMIT with
 statement ok
 CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION failed_commit_outcome.fail_commit() RETURNS trigger AS $$
 BEGIN
@@ -58,16 +58,33 @@ END $$ LANGUAGE plpgsql', prepare = false)
 statement error
 INSERT INTO dl.t VALUES (2)
 ----
-its commit was sent and failed without a rejection
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
 
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/failed_commit_outcome/main/t/*.parquet')
 ----
-2
+0
+
+# a commit of an option has no snapshot to look for
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER fail_commit ON failed_commit_outcome.ducklake_snapshot;
+CREATE OR REPLACE FUNCTION failed_commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	PERFORM pg_terminate_backend(pg_backend_pid());
+	RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON failed_commit_outcome.ducklake_metadata
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION failed_commit_outcome.fail_commit()', prepare = false)
+
+statement error
+CALL dl.set_option('require_commit_message', true)
+----
+whether it carried the commit out is unknown
 
 statement ok
-CALL postgres_execute('pg', 'DROP TRIGGER fail_commit ON failed_commit_outcome.ducklake_snapshot')
+CALL postgres_execute('pg', 'DROP TRIGGER fail_commit ON failed_commit_outcome.ducklake_metadata')
 
+# the cached option follows the catalog, so this commit needs no message
 statement ok
 INSERT INTO dl.t VALUES (3)
 
@@ -76,11 +93,10 @@ SELECT i FROM dl.t
 ----
 3
 
-# neither failed commit is in the catalog, so their kept files are orphans
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
 ----
-2
+0
 
 statement ok
 DETACH dl

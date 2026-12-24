@@ -150,7 +150,22 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 DuckLake REST catalogs do not support branches
 
 statement error
+FROM ducklake_table_net_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
 DESCRIBE SELECT * FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
@@ -178,6 +193,12 @@ DuckLake REST catalogs do not support branches
 
 statement error
 FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+DuckLake REST catalogs do not support branches
+
+# the listing of the changed tables is refused ahead of the check of the branch name too
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
 ----
 DuckLake REST catalogs do not support branches
 

@@ -1,0 +1,34 @@
+# name: test/sql/rest/rest_lost_commit_reply.test
+# description: A server that lost the reply to a COMMIT does not take the file of its client as proof of the commit
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# the catalog of the server carries the COMMIT out, only its reply is lost
+statement ok rest_db:rest_server_con
+SET GLOBAL ducklake_debug_lose_commit_reply = 'after'
+
+statement error
+INSERT INTO dl.t VALUES (42)
+----
+It is unknown whether the transaction was committed
+
+statement ok rest_db:rest_server_con
+RESET GLOBAL ducklake_debug_lose_commit_reply
+
+# the client kept its file, which the published commit names
+query I
+SELECT i FROM dl.t
+----
+42
+
+include test/template/rest_teardown.test_template
+
+statement ok
+DETACH dl

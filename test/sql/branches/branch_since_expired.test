@@ -115,6 +115,14 @@ SELECT * FROM ducklake_snapshots_since('dl', 'dev') WHERE snapshot_id = 5
 ----
 5	NULL	NULL	{tables_inserted_into=[1]}	ada	add 5	ticket 5	0
 
+# the expired step still counts for the table it inserted into
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	t	NULL	NULL	false	false	0	0	4	2	0	0	5
+
 # the steps that are not expired are the rows of ducklake_snapshots above the shared snapshot
 query II
 SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dl', 'dev')
@@ -333,6 +341,14 @@ SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'dev')
 ----
 [4, 6, 7, 8, 9, 10, 11, 12]
 
+# its insert is in no count of the table
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	t	NULL	NULL	false	false	0	0	3	2	0	0	4
+
 # the refusal counts the ids of the side without a snapshot row, it still names 5
 statement error
 FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
@@ -363,6 +379,14 @@ FROM ducklake_snapshots_since('dl', 'late')
 10	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	0
 11	false	1	{snapshots_expired=[5]}	NULL	NULL	NULL	0
 12	false	1	{snapshots_expired=[4]}	NULL	NULL	NULL	0
+
+# a step without its changes counts no write, the update of snapshot 9 is missing from three counts
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'late')
+----
+1	main	t	NULL	NULL	false	false	0	0	2	0	0	0	2
 
 # that snapshot is not expired, the rows of the side are read
 query IIIT

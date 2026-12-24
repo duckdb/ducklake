@@ -111,3 +111,5 @@ benchmark/micro/read/partition_pruning_many_files.benchmark
 benchmark/micro/read/rest_point_lookups.benchmark
 benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
+benchmark/micro/write/delete_deletion_vector.benchmark
+benchmark/micro/write/delete_deletion_vector_history.benchmark
