@@ -366,7 +366,7 @@ BEGIN
 statement ok con1
 CALL ducklake_merge_branch('dl', 'host')
 
-# no function creates a branch on a branch yet, kid continues from snapshot 19 of host by hand
+# kid is a row by hand that continues from snapshot 19 of host
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (60, 'kid', 10, 19)
 

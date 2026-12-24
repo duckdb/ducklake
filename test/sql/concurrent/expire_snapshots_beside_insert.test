@@ -1,0 +1,60 @@
+# name: test/sql/concurrent/expire_snapshots_beside_insert.test
+# description: Two connections that expire snapshots and one that inserts all commit beside each other
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the snapshots that the two connections expire one by one, and one more as the latest never expires
+loop i 0 41
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# a commit that lost its snapshot id tries again at once, so the connections leave each other no pause
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+concurrentloop threadid 0 3
+
+# the retry of an expiry keeps the other commits away, a second one is for a lock that an autovacuum holds
+onlyif threadid<2
+statement ok
+SET SESSION ducklake_max_retry_count = 2
+
+loop i 0 20
+
+onlyif threadid<2
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2 * {i} + {threadid} + 2])
+
+onlyif threadid=2
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM dl.snapshots() WHERE snapshot_id BETWEEN 2 AND 41
+----
+0
+
+query I
+SELECT count(*) FROM dl.t WHERE i = 100
+----
+20

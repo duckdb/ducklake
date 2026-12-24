@@ -1,0 +1,170 @@
+# name: test/sql/branches/branch_cherry_pick_shared_transaction.test
+# description: a cherry pick is refused in a transaction that other connections share
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev deletes a row of main
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+DETACH dev
+
+# a pick is refused where it is planned in a transaction that was shared, also where no connection has joined it
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+# a statement that binds a pick and plans none passes there as in every transaction
+statement ok
+PREPARE shared_pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
+
+statement error
+EXECUTE shared_pick
+----
+Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
+
+# the refusal is a binder error, under the policy of the engine it ends the transaction
+statement error
+FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# so is a pick of a connection that joined the transaction
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement error con2
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
+
+statement ok con2
+ROLLBACK
+
+statement ok
+ROLLBACK
+
+# where a binder error leaves a transaction open the refused pick wrote nothing, the transaction reads main as it stood
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
+----
+3	[1, 2, 3]
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
+----
+3	[1, 2, 3]
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+1	0
+
+# a pick ahead of the share stays, a connection that joined reads its rows once the first has left, its commit lands it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	0	1
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+query I con2
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2]
+
+statement ok
+COMMIT
+
+query I con2
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2]
+
+statement ok con2
+COMMIT
+
+# main holds the rows without the row of the pick, whose delete file is the one of its data file
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), list(id ORDER BY id) FROM lake.t
+----
+4	[1, 2]
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+1	1
+
+statement ok
+DETACH lake

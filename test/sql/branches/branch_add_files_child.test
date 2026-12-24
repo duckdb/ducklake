@@ -34,7 +34,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
 
-# no function creates a branch on a branch yet, kid continues from the add of dev by hand
+# kid is a row by hand that continues from the add of dev
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'kid', 1, 3)
 
