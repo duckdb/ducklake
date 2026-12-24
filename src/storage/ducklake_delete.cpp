@@ -450,6 +450,10 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 		}
 		local_state.file_row_numbers.push_back(file_row_numbers.GetValueUnsafe(i));
 	}
+	// only the global state counts against memory_limit
+	if (local_state.file_row_numbers.size() >= DEFAULT_ROW_GROUP_SIZE) {
+		global_state.Flush(context.client, local_state);
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -486,7 +490,7 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 	return true;
 }
 
-//! Writes the delete file, moving the positions in since they're the biggest thing a DELETE holds
+//! Writes the delete file, positions with snapshots are moved in since they're the biggest thing a DELETE holds
 template <class POSITION, class POSITIONS>
 static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientContext &context,
                                                DuckLakeTransaction &transaction, DeleteFileTasks &tasks,
