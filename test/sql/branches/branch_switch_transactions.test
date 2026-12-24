@@ -1,0 +1,69 @@
+# name: test/sql/branches/branch_switch_transactions.test
+# description: ducklake_switch_branch in an open transaction, at a branch that was dropped and at a snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_switch_branch('lake', 'dev')
+----
+Cannot switch the branch of DuckLake "lake" inside a transaction: call ducklake_switch_branch outside of BEGIN and COMMIT
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+statement ok con1
+USE lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS adm (METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_drop_branch('adm', 'dev')
+
+# no function is found by its plain name while the branch of the default database is gone
+statement error con1
+CALL ducklake_switch_branch('lake', 'main')
+----
+The branch "dev" that DuckLake "lake" is attached at was dropped
+
+statement ok con1
+CALL system.main.ducklake_switch_branch('lake', 'main')
+
+query II con1
+SELECT current_database(), list(i ORDER BY i) FROM t
+----
+lake	[1, 2]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'main', SNAPSHOT_VERSION 1)
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", it is attached at a snapshot: attach it again with ATTACH OR REPLACE, its other options and a BRANCH

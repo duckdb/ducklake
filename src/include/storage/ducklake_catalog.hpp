@@ -426,6 +426,14 @@ public:
 	const string &AttachedBranchName() const {
 		return options.branch_name;
 	}
+	//! The options as the ATTACH gave them
+	const case_insensitive_map_t<Value> &GivenAttachOptions() const {
+		return options.attach_options;
+	}
+	//! Whether the path is the endpoint of an external resource
+	bool AttachedToExternalResource() const {
+		return options.external_resource;
+	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;

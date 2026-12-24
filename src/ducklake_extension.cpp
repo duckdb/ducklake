@@ -133,6 +133,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeRebaseBranchFunction rebase_branch;
 	loader.RegisterFunction(rebase_branch);
 
+	DuckLakeSwitchBranchFunction switch_branch;
+	loader.RegisterFunction(switch_branch);
+
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
 
