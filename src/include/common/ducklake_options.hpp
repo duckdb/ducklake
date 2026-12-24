@@ -14,6 +14,7 @@
 #include "duckdb/common/enums/on_create_conflict.hpp"
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_version.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "common/index.hpp"
@@ -31,10 +32,8 @@ struct DuckLakeOptions {
 	AccessMode access_mode = AccessMode::AUTOMATIC;
 	//! Whether the ATTACH names its access mode
 	bool names_access_mode = false;
-	//! The options as the ATTACH gave them
-	case_insensitive_map_t<Value> attach_options;
-	//! Whether the path is the endpoint of an external resource
-	bool external_resource = false;
+	//! The ATTACH with its options, those of a main database come from the configuration
+	unique_ptr<AttachInfo> attach_info;
 	OnCreateConflict on_conflict = OnCreateConflict::ERROR_ON_CONFLICT;
 	DuckLakeEncryption encryption = DuckLakeEncryption::AUTOMATIC;
 	bool create_if_not_exists = true;

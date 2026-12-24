@@ -1,8 +1,6 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
-#include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -15,10 +13,13 @@ struct DuckLakeSwitchBranchData : public TableFunctionData {
 };
 
 //! The ATTACH OR REPLACE with the options of the attached DuckLake and the given branch
-static unique_ptr<AttachInfo> AttachAtBranch(ClientContext &context, const DuckLakeCatalog &catalog,
-                                             const string &branch_name) {
-	auto &db = catalog.GetAttached();
-	auto options = catalog.GivenAttachOptions();
+static unique_ptr<AttachInfo> AttachAtBranch(const DuckLakeCatalog &catalog, const string &branch_name) {
+	auto info = catalog.GetAttachInfo().Copy();
+	info->name = catalog.GetName();
+	info->on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+	auto &options = info->options;
+	// DuckDB hands the path over without its prefix
+	options["type"] = Value("ducklake");
 	options["branch"] = Value(branch_name);
 	// a path that leads elsewhere by now creates no DuckLake
 	options["create_if_not_exists"] = Value::BOOLEAN(false);
@@ -28,17 +29,10 @@ static unique_ptr<AttachInfo> AttachAtBranch(ClientContext &context, const DuckL
 		options["default_table"] = Value(default_table.ToString());
 	}
 	// an alias that was renamed keeps the metadata catalog of its first name
-	Identifier metadata_catalog("__ducklake_metadata_" + db.GetName().GetIdentifierName());
+	Identifier metadata_catalog("__ducklake_metadata_" + catalog.GetName().GetIdentifierName());
 	if (catalog.MetadataDatabaseName() != metadata_catalog) {
 		options["metadata_catalog"] = Value(catalog.MetadataDatabaseName().GetIdentifierName());
 	}
-	auto info = make_uniq<AttachInfo>();
-	info->name = db.GetName();
-	info->on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
-	// a DuckLake that is the main database was attached without a statement
-	auto &attach_path = db.GetOriginalPath();
-	info->path = attach_path ? *attach_path : "ducklake:" + DBConfig::GetConfig(context).options.database_path;
-	info->options.insert(options.begin(), options.end());
 	return info;
 }
 
@@ -46,7 +40,7 @@ static unique_ptr<FunctionData> SwitchBranchBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
-	if (catalog.AttachedToExternalResource()) {
+	if (catalog.GetAttachInfo().external_resource) {
 		throw BinderException("Cannot switch the branch of DuckLake %s, it is attached to an external resource: attach "
 		                      "its path under another name with METADATA_CATALOG %s and a BRANCH",
 		                      catalog.GetName(), catalog.MetadataDatabaseName());
@@ -67,7 +61,7 @@ static unique_ptr<FunctionData> SwitchBranchBind(ClientContext &context, TableFu
 		                      catalog.GetName());
 	}
 	auto result = make_uniq<DuckLakeSwitchBranchData>();
-	result->info = AttachAtBranch(context, catalog, branch_name);
+	result->info = AttachAtBranch(catalog, branch_name);
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return std::move(result);
 }
