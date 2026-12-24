@@ -92,7 +92,6 @@ struct DuckLakeCommitContext {
 	std::function<void()> verify_retry = []() {
 	};
 	//! Joins the attempts of other connections before the batch, false while an expiry retries or waits to.
-	//! The retry of an expiry joins none of them, it runs alone or holds nothing.
 	std::function<bool(idx_t attempt)> try_join_attempts = [](idx_t) {
 		return true;
 	};
