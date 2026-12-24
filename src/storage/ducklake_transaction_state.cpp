@@ -5060,7 +5060,7 @@ static string DebugCommitReplyError(DatabaseInstance &db) {
 
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error
 //! is kept for the end of the commit, as nothing can be rolled back, retried or cleaned up after it.
-//! After any other error the catalog is asked whether the snapshot of the commit is in it
+//! After any other error the catalog is asked whether the snapshot and the files of the commit are in it
 static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommitContext &context,
                            ErrorData &error_after_commit, bool &commit_sent,
                            optional_ptr<const DuckLakeSnapshot> commit_snapshot = nullptr) {
