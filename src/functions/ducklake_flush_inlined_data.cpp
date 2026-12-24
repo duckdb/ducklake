@@ -684,6 +684,14 @@ public:
 		return planner.CreatePlan(*children[0]);
 	}
 
+	string GetName() const override {
+		return "DUCKLAKE_BRANCH_FLUSH";
+	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
+
 	vector<ColumnBinding> GetColumnBindings() override {
 		return children[0]->GetColumnBindings();
 	}
