@@ -29,7 +29,7 @@ CREATE TABLE ducklake.t(i INTEGER)
 statement ok
 CALL ducklake.set_commit_message('review', 'test')
 
-# a commit without a file is found in no catalog, so its outcome stays unknown
+# no catalog can confirm a commit without a file, so its outcome stays unknown
 statement error
 COMMIT
 ----

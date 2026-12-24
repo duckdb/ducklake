@@ -23,7 +23,7 @@ BEGIN
 statement ok
 CREATE TABLE ducklake.t(i INTEGER) WITH (data_inlining_row_limit = 20)
 
-# a commit without a file is found in no catalog, so its outcome stays unknown
+# no catalog can confirm a commit without a file, so its outcome stays unknown
 statement error
 COMMIT
 ----

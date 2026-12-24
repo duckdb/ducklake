@@ -1,5 +1,5 @@
 # name: test/sql/transaction/postgres_failed_commit_outcome.test
-# description: A commit of an option alone that fails at its COMMIT on Postgres stays unknown, the cached option follows the catalog
+# description: A commit of an option alone whose COMMIT fails on Postgres stays unknown, the cache follows the catalog
 # group: [transaction]
 
 require ducklake

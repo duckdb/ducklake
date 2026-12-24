@@ -13,7 +13,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/lost_commit_reply_lost_table_option', METADATA_CATALOG 'metadata', DATA_INLINING_ROW_LIMIT 0)
 
-# the catalog never carries the commits out and cannot be read while their outcome is checked
+# the catalog never carries the commits out and cannot be read for the reload
 statement ok
 SET ducklake_debug_lose_commit_reply = 'before_unreadable'
 
