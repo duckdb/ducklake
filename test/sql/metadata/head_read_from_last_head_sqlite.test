@@ -146,17 +146,17 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_{version}.db' AS la
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 
-loop i 0 5
-
+# snapshots 2 to 99 copy snapshot 1, in a very small lake DuckDB may read all of them for the row of the head
 statement ok
-INSERT INTO lake.t VALUES ({i})
-
-endloop
+INSERT INTO lake_meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+SELECT i, snapshot_time, schema_version, next_catalog_id, next_file_id
+FROM lake_meta.ducklake_snapshot, range(2, 100) r(i) WHERE snapshot_id = 1
 
 query II
 SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
 ----
-5	6
+0	99
 
 statement ok
 SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
@@ -169,7 +169,7 @@ Invalid type in column "snapshot_id"
 query II
 SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
 ----
-5	6
+0	99
 
 # the second commit is retried
 statement ok con1
@@ -179,10 +179,10 @@ statement ok con2
 BEGIN
 
 statement ok con1
-INSERT INTO lake.t VALUES (5)
+INSERT INTO lake.t VALUES (1)
 
 statement ok con2
-INSERT INTO lake.t VALUES (6)
+INSERT INTO lake.t VALUES (2)
 
 statement ok con1
 COMMIT
@@ -193,7 +193,7 @@ COMMIT
 query II
 SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
 ----
-7	8
+2	101
 
 statement ok
 DETACH lake
@@ -209,7 +209,7 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS lake 
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 
-# snapshots 2 to 99 copy snapshot 1, in a very small lake DuckDB may read all of them for the row of the head
+# snapshots 2 to 99 copy snapshot 1 here too
 statement ok
 INSERT INTO lake_meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
