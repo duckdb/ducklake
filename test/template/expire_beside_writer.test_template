@@ -37,10 +37,10 @@ EXECUTE insert_rows(500)
 ----
 0
 
-# the retry of an expiry keeps the other commits away, so one is enough
+# the retry of an expiry keeps the other commits away, a second one is for a lock that an autovacuum holds
 onlyif threadid=1
 statement ok
-SET SESSION ducklake_max_retry_count = 1
+SET SESSION ducklake_max_retry_count = 2
 
 loop i 0 5
 
