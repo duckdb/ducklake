@@ -971,6 +971,7 @@
         "test/sql/concurrent/postgres_expiry_retry_waits_for_retry.test",
         "test/sql/concurrent/postgres_expiry_retry_writes_before_batch.test",
         "test/sql/concurrent/postgres_expiry_retry_zero_retries.test",
+        "test/sql/concurrent/postgres_lock_timeout_without_tags.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/quack/column_id_counter_concurrent.test",
         "test/sql/quack/id_counter_concurrent.test",

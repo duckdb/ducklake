@@ -5256,18 +5256,16 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			RollbackKeepingError(context);
-			if (context.is_lock_timeout(error)) {
-				if (locks_snapshots && !commit_sent) {
-					// without the lock on the snapshots the next attempt can wait for the one that was not free in time
-					locks_snapshots = false;
-					context.prepare_retry();
-					continue;
-				}
-				// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
-				retryable_metadata_error = true;
+			bool lock_timeout = context.is_lock_timeout(error);
+			if (lock_timeout && locks_snapshots && !commit_sent) {
+				// without the lock on the snapshots the next attempt can wait for the one that was not free in time
+				locks_snapshots = false;
+				context.prepare_retry();
+				continue;
 			}
+			// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
 			retryable_metadata_error =
-			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
+			    retryable_metadata_error || lock_timeout || context.is_retryable_metadata_error(error.RawMessage());
 			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
@@ -5293,7 +5291,10 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				try {
 					context.verify_retry();
 				} catch (std::exception &retry_ex) {
-					error = ErrorData(retry_ex);
+					// a lock timeout does not mean that another commit preceded this one
+					if (!lock_timeout) {
+						error = ErrorData(retry_ex);
+					}
 					retry_on_error = false;
 				}
 			}
