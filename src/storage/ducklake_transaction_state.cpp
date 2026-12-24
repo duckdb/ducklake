@@ -885,8 +885,8 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 	return files;
 }
 
-void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result) const {
-	local_changes.GetWrittenFiles(result);
+void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
+	local_changes.GetWrittenFiles(result, include_added_files);
 	lock_guard<mutex> guard(merged_files_lock);
 	result.insert(result.end(), merged_files.begin(), merged_files.end());
 }

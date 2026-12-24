@@ -594,8 +594,9 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	if (outcome != DuckLakeCommitOutcome::NOT_PUBLISHED) {
 		return outcome;
 	}
-	// the server can still run the commit, which keeps its lock on the changes until it ended
-	return read_outcome("LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot_changes IN SHARE MODE");
+	// the server can still run the commit, this waits for its lock on the changes and blocks no commit during the read
+	return read_outcome("SAVEPOINT commit_ended; LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot_changes IN SHARE "
+	                    "MODE; ROLLBACK TO SAVEPOINT commit_ended");
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {

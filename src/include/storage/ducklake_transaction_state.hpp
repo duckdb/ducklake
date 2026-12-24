@@ -368,8 +368,8 @@ public:
 	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged and rebased branches
 	void KeepMergedFiles();
-	//! The files this transaction wrote that no committed snapshot names yet
-	void GetWrittenFiles(vector<string> &result) const;
+	//! The files this transaction wrote that no committed snapshot names yet, and on request those it only adds
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
