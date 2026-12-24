@@ -34,6 +34,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wreturn-std-move)
 endif()
 
+# On Windows the bundle would have a DuckDB of its own, without this extension
+if(BUILD_UNITTESTS AND NOT WIN32)
+  add_subdirectory(test/api)
+endif()
+
 # Instruments only the DuckLake sources, DuckDB itself is built as usual
 option(DUCKLAKE_COVERAGE
        "Enable clang source-based code coverage instrumentation of DuckLake."

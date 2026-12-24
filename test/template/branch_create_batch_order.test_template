@@ -1,0 +1,249 @@
+# A creation under dev beside open commits of dev on dl and meta of Postgres, needs {hold}, {level}, gate_wait
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev commits its snapshot 3 through a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s
+----
+2	2	3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# dev opens a commit by hand with its snapshot row alone, the first statement of a commit batch
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 1, 2, 3, 1)', prepare=FALSE)
+
+# dev tells main with a file that its batch is open and holds it until the batch of main waits for it
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+# the batch of main waits for the transaction of dev at the key both insert, it holds no row and wrote no other table
+onlyif threadid=0
+query III
+SELECT * FROM postgres_query('meta', 'SELECT count(*) FILTER (WHERE l.locktype = ''transactionid'' AND NOT l.granted),
+    count(*) FILTER (WHERE l.locktype = ''tuple'' AND l.granted),
+    string_agg(c.relname, '','' ORDER BY c.relname) FILTER (WHERE l.mode = ''RowExclusiveLock'' AND c.relkind = ''r'')
+    FROM pg_locks l LEFT JOIN pg_class c ON c.oid = l.relation WHERE pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+1	0	ducklake_snapshot
+
+# dev moves the id counter and the row counter of t in the order of a commit batch, main holds neither row
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2
+    AND next_file_id = 2 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT),
+    next_file_id = 3; UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 3 THEN ''5'' ELSE
+    ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+    INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (4, ''inserted_into_table:1'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 0
+
+# main inserts a row, which takes a file id and a row id, and creates kid from dev in the same transaction
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# its commit comes once the batch of dev is open
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_no_retry.csv', 1, {wait})
+
+endloop
+
+# the one attempt of main ends behind the commit of dev on the key of the snapshot dev committed
+onlyif threadid=1
+statement error
+COMMIT
+----
+duplicate key value violates unique constraint "ducklake_snapshot_pkey"
+
+endloop
+
+statement ok
+RESET ducklake_max_retry_count
+
+# nothing of main stays, dev holds its two commits and the counters are where dev left them
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id > 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT [c.next_catalog_id, c.next_file_id, s.record_count, s.next_row_id]
+        FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s)
+----
+0	[3, 4]	3	[2, 3, 2, 5]
+
+# with the default retry count the first attempt of main ends behind the next commit of dev and the second lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (5, NOW(), 1, 2, 4, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv'
+
+onlyif threadid=0
+statement ok
+{hold}
+
+# the first attempt of main waits at the key above the head of dev that it read
+onlyif threadid=0
+query III
+SELECT * FROM postgres_query('meta', 'SELECT count(*) FILTER (WHERE l.locktype = ''transactionid'' AND NOT l.granted),
+    count(*) FILTER (WHERE l.locktype = ''tuple'' AND l.granted),
+    string_agg(c.relname, '','' ORDER BY c.relname) FILTER (WHERE l.mode = ''RowExclusiveLock'' AND c.relkind = ''r'')
+    FROM pg_locks l LEFT JOIN pg_class c ON c.oid = l.relation WHERE pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')
+----
+1	0	ducklake_snapshot
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'UPDATE ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2
+    AND next_file_id = 3 THEN ''2'' ELSE ''Transaction conflict - another commit moved the id counter'' END AS BIGINT),
+    next_file_id = 4; UPDATE ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 5 THEN ''7'' ELSE
+    ''Transaction conflict - another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1;
+    INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (5, ''inserted_into_table:1'', NULL, NULL, NULL, 1)', prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_{level}_retry.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# each attempt inserts the snapshot of main, the snapshot above the head of dev it read, then moves the two counters
+query II
+SELECT list(regexp_extract(query, 'ducklake_snapshot \([^;]*\) VALUES \(\d+, [^;]*, 0\); ?INSERT INTO ' ||
+        '\S*ducklake_snapshot \([^;]*\) VALUES \((\d+), [^;]*, 1\); ?UPDATE \S*ducklake_id_counter SET', 1)::BIGINT
+        ORDER BY timestamp),
+    list(strpos(query, 'ducklake_id_counter SET') < strpos(query, 'ducklake_table_stats SET') ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
+----
+[4, 5, 6]	[true, true, true]
+
+# kid continues from the head of dev that its call read, the creation is the snapshot of dev above its three commits
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	4
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	created_branch:"kid"
+
+# the snapshot of the creation holds the counters of the head of dev, main those its commit ended at
+query IIII
+SELECT branch_id, snapshot_id, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id > 2
+ORDER BY branch_id, snapshot_id
+----
+0	3	2	1
+0	4	2	5
+1	3	2	2
+1	4	2	3
+1	5	2	4
+1	6	2	4
+
+# the row of main takes its file id and its row id behind those dev took
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, s.record_count, s.next_row_id FROM meta.ducklake_id_counter c,
+    meta.ducklake_table_stats s
+----
+2	5	3	8
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+7	3
