@@ -385,6 +385,27 @@ FROM ducklake_cherry_pick('lake', 'dev', 7) p
 ----
 1	0
 
+# a view over a call that is refused beside a pick keeps its column as well
+statement ok
+CREATE VIEW lake.v_flush AS SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+
+# snapshot 8 of dev
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_flush'''}]))
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+1	1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_flush'
+----
+rows_flushed
+
 statement ok
 DETACH dev
 
