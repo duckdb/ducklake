@@ -506,7 +506,7 @@ public:
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
-	//! Uses a fresh transaction to observe committed flushes
+	//! Deletes the inlined rows and file deletions that no snapshot reads after the commit, in fresh transactions
 	void DeleteUnreachableInlinedRowsAfterCommit();
 	void ReportPostCommitError(const string &message);
 
