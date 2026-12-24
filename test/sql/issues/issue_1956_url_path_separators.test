@@ -54,7 +54,7 @@ FROM lake.u
 
 # both paths are stored as they were resolved, with backslashes on Windows
 query II
-SELECT path_is_relative, contains(path, '\') = starts_with(platform, 'windows')
+SELECT path_is_relative::BOOLEAN, contains(path, '\') = starts_with(platform, 'windows')
 FROM meta.ducklake_data_file, pragma_platform() ORDER BY ALL
 ----
 false	true
