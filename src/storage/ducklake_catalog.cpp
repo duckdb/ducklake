@@ -1648,6 +1648,8 @@ bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
 	auto &attached = switch_branch->catalog;
 	// the open transactions of the DuckLake go on over the same metadata connection
 	metadata_query_lock = attached.metadata_query_lock;
+	// a switch names the metadata catalog also where the ATTACH of the alias took it
+	options.takes_metadata_catalog = attached.options.takes_metadata_catalog;
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
 	// the transaction still finds a metadata database that another connection has detached or replaced
