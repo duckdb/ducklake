@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require debug_fs
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -19,13 +21,18 @@ CREATE TABLE lake.t(i INTEGER)
 statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
 
-# a file outside of the data path is stored with its absolute path
+# DuckDB does not list debugfs:// as a remote scheme
 statement ok
-CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+CALL ducklake_add_data_files('lake', 't', 'debugfs://{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query I
+FROM lake.t
+----
+42
 
 # other writers store the URL of a local file
 statement ok
-UPDATE meta.ducklake_data_file SET path = 'file:///' || ltrim(path, '/')
+UPDATE meta.ducklake_data_file SET path = regexp_replace(replace(path, '\', '/'), '^debugfs:/+', 'file:///')
 
 query I
 FROM lake.t
@@ -61,7 +68,7 @@ endloop
 
 # a relative path is resolved against the path of its table
 statement ok
-UPDATE meta.ducklake_data_file SET path = 'x.parquet', path_is_relative = true
+UPDATE meta.ducklake_data_file SET path = 'p/x.parquet', path_is_relative = true
 
 statement ok
 UPDATE meta.ducklake_table SET path = 'abfs://container@account/t/', path_is_relative = false
@@ -75,7 +82,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 query I
 SELECT data_file FROM ducklake_list_files('lake', 't')
 ----
-abfs://container@account/t/x.parquet
+abfs://container@account/t/p/x.parquet
 
 statement ok
 UPDATE meta.ducklake_table SET path = '//server/share/t/'
@@ -87,7 +94,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
 
 query I
-SELECT data_file = replace('//server/share/t/x.parquet', '/', right(data_path, 1))
+SELECT data_file = replace('//server/share/t/p/x.parquet', '/', right(data_path, 1))
 FROM ducklake_list_files('lake', 't'), ducklake_settings('lake')
 ----
 true
