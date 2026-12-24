@@ -441,6 +441,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
+	//! The table the row of the data file names
+	TableIndex data_file_table_id;
 	//! The delete file of the target that the file of the branch stands in for
 	DuckLakeOverwrittenDeleteFile replaced;
 	bool replaced_path_is_relative = false;

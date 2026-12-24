@@ -968,7 +968,8 @@
         "test/sql/branches/branch_snapshot_tags_checkpoint.test",
         "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
         "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
-        "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test"
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]

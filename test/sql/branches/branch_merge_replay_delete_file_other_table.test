@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_merge_replay_delete_file_other_table.test
+# description: a merge refuses a delete file of the branch whose row names another table than the row of its data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2 with a data file each, main deletes a row of t at its snapshot 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO dl.u VALUES (10), (20)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# by hand a branch at the head of main, a state no creation by the function reaches
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'hand', 0, 5)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query ITIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot,
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_branch WHERE branch_name = 'hand'
+----
+9	hand	0	5	5
+
+# hand deletes a second row of t at its snapshot 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hand', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM hand.t WHERE i = 2
+
+statement ok
+DETACH hand
+
+# both delete files stand on the data file of t, the file of hand holds the deletion of main as well
+query III
+SELECT f.table_id, f.data_file_id, v.branch_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) ORDER BY v.branch_id
+----
+1	0	0
+1	0	9
+
+# by hand the row of the delete file of hand names u, a state no statement of DuckLake writes
+statement ok
+UPDATE meta.ducklake_delete_file SET table_id = 2
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 9)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# main has not committed since the fork: the dry run reads no delete file and plans the branch, the commit refuses it
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'hand', dry_run => true)
+----
+6	6	{tables_deleted_from=[1]}	NULL	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'hand')
+----
+<REGEX>:.*Cannot merge branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+5	[2, 3, 4]	[main, hand]
+
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM files_before)
+----
+0
+
+# above a commit of main the plan reads the delete files of the branch, the dry run and the call refuse it
+statement ok
+INSERT INTO dl.u VALUES (30)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'hand', dry_run => true)
+----
+<REGEX>:.*Cannot merge branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'hand')
+----
+<REGEX>:.*Cannot merge branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+# a rebase reads the same delete files and is refused in its own words
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'hand', dry_run => true)
+----
+<REGEX>:.*Cannot rebase branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+statement error
+CALL ducklake_rebase_branch('dl', 'hand')
+----
+<REGEX>:.*Cannot rebase branch "hand", its delete file \S+ is registered for table 2 and its data file for table 1.*
+
+# the refusals wrote no file and left main and the branch as they were
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM files_before)
+----
+0
+
+query ITT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+6	[2, 3, 4]	[main, hand]
+
+# with the row back under its table the same merge lands and main reads t without both rows
+statement ok
+UPDATE meta.ducklake_delete_file SET table_id = 1
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 9)
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'hand')
+----
+6	7	{tables_deleted_from=[1]}	NULL	1
+
+query ITTT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+8	[3, 4]	[10, 20, 30]	[main]
+
+statement ok
+DETACH dl

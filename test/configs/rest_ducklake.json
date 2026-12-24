@@ -1578,7 +1578,8 @@
         "test/sql/branches/branch_merge_reset_undone_compaction.test",
         "test/sql/branches/branch_merge_reset_undone_rows.test",
         "test/sql/branches/branch_merge_reset_variant.test",
-        "test/sql/branches/branch_merge_reset_version_texts.test"
+        "test/sql/branches/branch_merge_reset_version_texts.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
