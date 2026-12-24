@@ -1570,6 +1570,14 @@ string DuckLakeMetadataManager::NewestOwnSnapshotQuery(idx_t branch_id) {
 	    "SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;", branch_id);
 }
 
+string DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(idx_t branch_id) {
+	// the version column of the head query is not read here, the branch follows it
+	return StringUtil::Format("SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, NULL, branch_id "
+	                          "FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
+	                          "ORDER BY snapshot_id DESC LIMIT 1;",
+	                          branch_id);
+}
+
 vector<DuckLakeMetadataManager::BranchKeyedTable> DuckLakeMetadataManager::BranchKeyedTables() {
 	vector<BranchKeyedTable> tables;
 	tables.push_back({"ducklake_file_visibility", {"branch_id"}, {"snapshot_id"}});
@@ -2144,6 +2152,13 @@ string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge
 	    merge.moved_to, moved, target, source);
 }
 
+static string SQLStringOrNull(const string &str) {
+	if (str.empty()) {
+		return "NULL";
+	}
+	return SQLString::ToString(str);
+}
+
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
                                                   const DuckLakeInlinedTables &inlined_tables) {
 	auto source = merge.branch.branch_id;
@@ -2187,7 +2202,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		return result;
 	}
 	for (auto &snapshot : merge.snapshots) {
-		// a snapshot the branch expired is named by the id it would have behind the move
+		// the copies list no created branch, an expired snapshot is named by its id behind the move
 		auto changes_made =
 		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
 		if (changes_made == snapshot.changes_made) {
@@ -2195,7 +2210,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		}
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
-		                             SQLString(changes_made), merge.moved_to, snapshot.snapshot);
+		                             SQLStringOrNull(changes_made), merge.moved_to, snapshot.snapshot);
 	}
 	return result;
 }
@@ -2247,7 +2262,8 @@ set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 }
 
 set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
-                                                                const set<idx_t> &pending_forks) {
+                                                                const set<idx_t> &pending_forks,
+                                                                const set<pair<idx_t, idx_t>> &parent_forks) {
 	set<idx_t> result;
 	if (!HasBranches() && pending_forks.empty()) {
 		return result;
@@ -2272,7 +2288,8 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 		                                    branch_id, cutoff,
 		                                    RowVisibility(chain, "t", RowKind("snapshot_tag"), read_snapshot)));
 	};
-	for (auto &chain : LoadBranchChains()) {
+	auto chains = LoadBranchChains();
+	for (auto &chain : chains) {
 		if (chain.BranchId() == branch_id) {
 			continue;
 		}
@@ -2286,6 +2303,14 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	auto &attached_chain = transaction.GetCatalog().AttachedChain();
 	for (auto &fork : pending_forks) {
 		tagged_in_view(attached_chain, to_string(fork));
+	}
+	// one it creates from another branch reads the tags of the chain of that branch up to that snapshot
+	for (auto &fork : parent_forks) {
+		for (auto &chain : chains) {
+			if (chain.BranchId() == fork.first) {
+				tagged_in_view(chain, to_string(fork.second));
+			}
+		}
 	}
 	if (tagged.empty()) {
 		return result;
@@ -6589,6 +6614,10 @@ void DuckLakeMetadataManager::SubstituteSnapshotPlaceholders(const DuckLakeSnaps
 	query = DuckLakeUtil::ReplacePlaceholders(query, replacements);
 }
 
+string DuckLakeMetadataManager::FillSnapshotIds(const DuckLakeSnapshot &snapshot, const string &statement) {
+	return DuckLakeUtil::ReplacePlaceholders(statement, SnapshotReplacements(snapshot));
+}
+
 string DuckLakeMetadataManager::SnapshotTimeSql() const {
 	return CurrentTimeLiteral();
 }
@@ -9171,13 +9200,6 @@ string DuckLakeMetadataManager::InsertSnapshotSql(bool write_branch_id) {
 	return "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, "
 	       "next_catalog_id, next_file_id, branch_id) VALUES ({SNAPSHOT_ID}, {SNAPSHOT_TIME}, {SCHEMA_VERSION}, "
 	       "{NEXT_CATALOG_ID}, {NEXT_FILE_ID}, {BRANCH_ID});";
-}
-
-static string SQLStringOrNull(const string &str) {
-	if (str.empty()) {
-		return "NULL";
-	}
-	return SQLString::ToString(str);
 }
 
 string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,

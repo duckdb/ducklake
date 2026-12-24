@@ -423,6 +423,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
+	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
+	void CreateBranch(const string &name, const string &from_branch, optional_ptr<const BoundAtClause> at_clause);
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
@@ -564,14 +566,21 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The branch rows, refuses a new branch name that is main or taken
+	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
 	void ForgetSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
-	//! Queues a branch that continues from the snapshot of its parent
-	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
+	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
+	                    const vector<DuckLakeBranchInfo> &branches);
+	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
+	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
+	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
+	                                                unique_ptr<DuckLakeSnapshot> &head);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id

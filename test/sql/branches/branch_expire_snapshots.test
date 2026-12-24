@@ -146,7 +146,7 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
 ----
 [1, 2, 3]
 
-# a branch that continues from dev at 6 keeps that snapshot, only a row written by hand names such a parent
+# a branch that continues from dev at 6 keeps that snapshot, child is a row by hand
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'child', 1, 6)
 

@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_create_from_branch_tags.test
+# description: the snapshot tags through a chain of branches created from a branch, read, written and kept by an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# tm names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'tm', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# td names snapshot 4 of dev, kid continues from snapshot 5 of dev
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'td')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# tk names snapshot 6 of kid, grand continues from snapshot 7 of kid
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'tk')
+
+statement ok
+CALL ducklake_create_branch('dl', 'grand', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_grand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'grand')
+
+# a tag of grand names a snapshot of grand alone, before its first commit its head is snapshot 7 of kid
+statement error
+CALL ducklake_create_tag('at_grand', 'tg')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+statement ok
+INSERT INTO at_grand.t VALUES (30)
+
+# tg names snapshot 8 of grand, a move to snapshot 6 of kid is refused and a move to snapshot 9 of grand lands
+statement ok
+CALL ducklake_create_tag('at_grand', 'tg')
+
+statement error
+CALL ducklake_replace_tag('at_grand', 'tg', version => 6)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+statement ok
+CALL ducklake_replace_tag('at_grand', 'tg', version => 9)
+
+query I
+SELECT snapshot_id FROM ducklake_tags('at_grand') WHERE tag_name = 'tg'
+----
+9
+
+statement ok
+CALL ducklake_drop_tag('at_grand', 'tg')
+
+# kid drops the tag it reads from dev, dev still lists it
+statement ok
+CALL ducklake_drop_tag('at_kid', 'td')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('at_dev') ORDER BY tag_name
+----
+td	4
+tm	2
+
+# kid drops its own tag, its expiry keeps the snapshot the tag names for grand one branch below
+statement ok
+CALL ducklake_drop_tag('at_kid', 'tk')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('at_kid', versions => [6])
+----
+0
+
+# dev drops its own tag, its expiry keeps the snapshot the tag names for grand two branches below
+statement ok
+CALL ducklake_drop_tag('at_dev', 'td')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('at_dev', versions => [4])
+----
+0
+
+# grand lists the tags each branch above it held at the snapshot the next one continues from and reads by them
+query III
+SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_grand') ORDER BY tag_name
+----
+td	4	false
+tk	6	false
+tm	2	false
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'tm')),
+    (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'td')),
+    (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'tk'))
+----
+[1]	[1, 10]	[1, 10, 20]
+
+# grand drops td as the last branch that reads it, the expiry of dev takes the snapshot
+statement ok
+CALL ducklake_drop_tag('at_grand', 'td')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [4])
+----
+4

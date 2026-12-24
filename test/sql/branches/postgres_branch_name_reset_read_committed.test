@@ -116,7 +116,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 2	dev	0	3
 
-# no function creates a branch on a branch yet, kid continues from dev by hand
+# kid is a row by hand that continues from dev
 statement ok
 CALL postgres_execute('pg', 'INSERT INTO branch_name_reset_rc.ducklake_branch_rows VALUES (9, ''kid'', 2, 3)')
 

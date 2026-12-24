@@ -351,6 +351,15 @@ public:
 	void RecheckBranchConflicts(const DuckLakeCommitContext &context) const;
 	//! Fails when a new branch continues from a snapshot that was expired, or dropped with its branch, meanwhile
 	void CheckBranchForksExist(const DuckLakeCommitContext &context) const;
+	//! The newest snapshot row of each parent other than main that can take a snapshot for a new branch
+	map<idx_t, unique_ptr<DuckLakeSnapshot>> ParentHeads(const DuckLakeCommitContext &context) const;
+	//! The next snapshot of each such parent that holds a name, with the counters of its newest snapshot row
+	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
+	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
+	//! The snapshot rows of the batch for those snapshots
+	string WriteParentRecordSnapshots() const;
+	//! Their changes rows, each names the new branches under its parent in the order of the calls
+	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
@@ -595,6 +604,8 @@ public:
 	set<idx_t> deleted_branches;
 	//! Whether the commit attempt read a snapshot of its own for a dropped or reset branch whose rows it deletes
 	bool deleted_branch_holds_snapshot = false;
+	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
+	map<idx_t, DuckLakeSnapshot> parent_records;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

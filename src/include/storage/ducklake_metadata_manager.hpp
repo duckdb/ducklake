@@ -533,6 +533,8 @@ protected:
 
 public:
 	static void SubstituteSnapshotPlaceholders(const DuckLakeSnapshot &snapshot, string &query);
+	//! Fills the ids of a snapshot into a statement of the commit batch and leaves its other placeholders
+	static string FillSnapshotIds(const DuckLakeSnapshot &snapshot, const string &statement);
 	//! Pure SQL templates (use `{METADATA_CATALOG}` placeholder) — caller substitutes + executes.
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
@@ -1084,6 +1086,8 @@ public:
 	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
 	static string NewestOwnSnapshotQuery(idx_t branch_id);
+	//! The statement that reads the newest snapshot row a branch holds itself, no row when it holds none
+	static string NewestOwnSnapshotRowQuery(idx_t branch_id);
 	//! A catalog table with the columns that hold the id of a branch
 	struct BranchKeyedTable {
 		string table;
@@ -1185,7 +1189,8 @@ public:
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches
-	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time, const set<idx_t> &pending_forks);
+	set<idx_t> GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time, const set<idx_t> &pending_forks,
+	                                       const set<pair<idx_t, idx_t>> &parent_forks);
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
 	string FileVisibilityGuard(const string &visibility_table, const string &file_id_column, const string &alias = "f",
 	                           bool include_inherited = true);
