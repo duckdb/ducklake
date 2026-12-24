@@ -7017,7 +7017,7 @@ string DuckLakeMetadataManager::InsertValuesIntoSql(const string &qualified_tabl
 }
 
 //! Copies the creation time of renamed tables from their earlier rows to the rows this commit adds
-static string RenamedTablesCreationTimeSql(const vector<TableIndex> &renamed_tables) {
+static string RenamedTablesCreationTimeSql(const vector<TableIndex> &renamed_tables, idx_t branch_id) {
 	if (renamed_tables.empty()) {
 		return string();
 	}
@@ -7027,8 +7027,8 @@ FROM (
 	SELECT table_id, MIN(created_at) AS created_at
 	FROM {METADATA_CATALOG}.ducklake_table WHERE table_id IN (%s) GROUP BY table_id
 ) AS created
-WHERE tbl.table_id = created.table_id AND tbl.begin_snapshot = {SNAPSHOT_ID};)",
-	                          GenerateIDList(renamed_tables));
+WHERE tbl.table_id = created.table_id AND tbl.branch_id = %d AND tbl.begin_snapshot = {SNAPSHOT_ID};)",
+	                          GenerateIDList(renamed_tables), branch_id);
 }
 
 string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &new_tables,
@@ -7075,7 +7075,7 @@ string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &
 		table_name += " (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative, "
 		              "created_at, branch_id)";
 	}
-	return InsertValuesSql(table_name, table_values) + RenamedTablesCreationTimeSql(renamed_tables) +
+	return InsertValuesSql(table_name, table_values) + RenamedTablesCreationTimeSql(renamed_tables, branch_id) +
 	       InsertValuesSql(ColumnInsertColumns(row_visibility), column_values) +
 	       InsertValuesSql("ducklake_column_id_counter (table_id, next_column_id)", column_counter_values);
 }
