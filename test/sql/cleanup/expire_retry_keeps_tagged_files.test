@@ -124,8 +124,12 @@ CALL ducklake_create_tag('dl', 'keep_deletion', version => 11)
 statement ok a
 COMMIT
 
-query III
-SELECT (SELECT count(*) FROM __ducklake_metadata_dl.ducklake_inlined_delete_5),
-	(SELECT count(*) FROM dl.w AT (VERSION => 'keep_deletion')), (SELECT count(*) FROM dl.x)
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_inlined_delete_5
 ----
-0	99	99
+0
+
+query II
+SELECT (SELECT count(*) FROM dl.w AT (VERSION => 'keep_deletion')), (SELECT count(*) FROM dl.x)
+----
+99	99
