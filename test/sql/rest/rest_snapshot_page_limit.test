@@ -1,0 +1,42 @@
+# name: test/sql/rest/rest_snapshot_page_limit.test
+# description: The REST server caps snapshot pages even for a larger configured default
+# group: [rest]
+
+require ducklake
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# Populate a catalog with more than the maximum number of snapshots in one transaction.
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+    SELECT i, NOW(), schema_version, next_catalog_id, next_file_id
+    FROM meta.ducklake_snapshot, range(1, 10001) r(i) WHERE snapshot_id = 0
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl', page_size := 10001))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+query III
+SELECT status, json_array_length(response->'$.snapshots'), response->>'$.next_page_token'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots', '')
+----
+200	10000	9999
+
+query III
+SELECT status, json_array_length(response->'$.snapshots'), response->>'$.next_page_token' IS NULL
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_token=9999', '')
+----
+200	1	true
+
+query III
+SELECT status, json_array_length(response->'$.snapshots'), response->>'$.next_page_token'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size=10001', '')
+----
+200	10000	9999
+
+include test/template/rest_teardown.test_template

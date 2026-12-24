@@ -174,7 +174,7 @@ public:
 	void SetFilesPerPage(idx_t files_per_page_p) {
 		files_per_page = files_per_page_p;
 	}
-	//! The number of entries of a page if the request does not ask for a number
+	//! The configured default page size of lists, which GetPageSize caps at 10000
 	idx_t DefaultPageSize() const {
 		return default_page_size;
 	}
