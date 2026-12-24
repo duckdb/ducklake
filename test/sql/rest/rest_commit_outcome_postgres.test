@@ -40,14 +40,18 @@ CREATE TABLE dl0.t (i INTEGER)
 statement ok
 CREATE TABLE dl0.added (i INTEGER)
 
-# a client can name its files in any way, so a file does not prove its commit to the server
+# a client can name its files in any way, so a file does not prove its commit to the server, which does not repeat it
+foreach reply_error connection_lost concurrent_update
+
 statement ok
-SET ducklake_debug_commit_reply_error = 'connection_lost'
+SET ducklake_debug_commit_reply_error = '{reply_error}'
 
 statement error
 INSERT INTO dl0.t VALUES (42)
 ----
 It is unknown whether the transaction was committed
+
+endloop
 
 statement ok
 RESET ducklake_debug_commit_reply_error
@@ -55,6 +59,7 @@ RESET ducklake_debug_commit_reply_error
 query I
 SELECT i FROM dl0.t
 ----
+42
 42
 
 # the server does not call a refused commit missing whose file is in the catalog, here for another table
@@ -85,7 +90,7 @@ INSERT INTO dl0.t VALUES (43)
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/rest_commit_outcome/main/t/*.parquet')
 ----
-1
+2
 
 # the commits of a group that the server did not find run one by one
 statement ok
@@ -119,6 +124,7 @@ SELECT i FROM dl0.t ORDER BY i
 ----
 0
 1
+42
 42
 
 query I

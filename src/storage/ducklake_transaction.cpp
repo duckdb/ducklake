@@ -1983,12 +1983,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
 		vector<string> created_files;
 		state->GetWrittenFiles(created_files, false);
-		auto outcome = metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
-		// the name of a file that DuckLake creates is unique, the client of a server can name its files in any way
-		if (outcome == DuckLakeCommitOutcome::PUBLISHED && FilesOwnedByClient()) {
-			return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-		}
-		return outcome;
+		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
 	};
 	context.try_rollback = [&]() {
 		auto ended_attempt = std::move(attempt_guard);

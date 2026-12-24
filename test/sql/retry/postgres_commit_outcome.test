@@ -66,6 +66,11 @@ CALL ducklake_merge_adjacent_files('{lake}')
 ----
 main	t	2	1
 
+query I
+SELECT id = (SELECT max(snapshot_id) FROM ducklake_snapshots('{lake}')) FROM ducklake_last_committed_snapshot('{lake}')
+----
+true
+
 statement ok
 RESET ducklake_debug_commit_reply_error
 
@@ -227,6 +232,12 @@ INSERT INTO dl.t VALUES (10)
 # this commit has no file
 statement error
 CREATE TABLE dl.refused (i INTEGER)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
+
+# this commit writes files again
+statement error
+CALL ducklake_merge_adjacent_files('dl')
 ----
 <REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
 

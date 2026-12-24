@@ -5170,6 +5170,11 @@ static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommit
 		} else {
 			auto outcome = commit_snapshot ? context.read_commit_outcome(*commit_snapshot)
 			                               : DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client) {
+				// the client of a server can name its files in any way, so they do not prove its commit
+				// an IO error keeps it unknown, and it is not sent again
+				throw IOException(error.RawMessage());
+			}
 			// a commit that is not in the catalog published nothing, like one that was not sent
 			commit_sent = outcome != DuckLakeCommitOutcome::NOT_PUBLISHED;
 			if (outcome != DuckLakeCommitOutcome::PUBLISHED) {
