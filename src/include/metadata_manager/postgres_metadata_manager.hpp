@@ -69,8 +69,8 @@ public:
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const override;
 	string SnapshotTimeSql() const override {
-		// the server's clock, as NOW() is the start of the metadata transaction
-		return "clock_timestamp()";
+		// the server's clock when the commit batch arrives, as NOW() is the start of the metadata transaction
+		return "statement_timestamp()";
 	}
 	string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                             const FilterPushdownInfo *filter_info, const vector<DuckLakeFileListOrder> &file_order,

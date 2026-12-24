@@ -526,7 +526,7 @@ protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
 	void SubstituteCatalogPlaceholders(string &query, const string &metadata_catalog) const;
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;
-	//! The snapshot time of a commit, the current time when its batch runs
+	//! The snapshot time of a commit, the current time when its batch runs, equal in every statement of the batch
 	virtual string SnapshotTimeSql() const;
 	//! Whether an isolation level of a metadata catalog is READ COMMITTED
 	static bool IsReadCommitted(const Value &isolation_level);
@@ -681,6 +681,7 @@ public:
 	                              bool row_visibility, const DuckLakeBranchChain &chain);
 	//! Emits the INSERT for new tables and their columns. Caller supplies resolved paths (one per
 	//! table, same order). commit_snapshot is currently unused by the body — kept off the signature.
+	//! The row of a renamed table gets the creation time of the earlier rows of the table.
 	static string WriteNewTables(const vector<DuckLakeTableInfo> &new_tables,
 	                             const vector<DuckLakePath> &resolved_paths, bool row_visibility,
 	                             const DuckLakeBranchChain &chain);
@@ -1316,6 +1317,13 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
+	//! Whether the tables have their creation time, the one probe of the step
+	struct V2_0TableCreationTime {
+		bool has_column = false;
+	};
+	V2_0TableCreationTime ProbeV2_0TableCreationTime();
+	//! Adds the creation time of the tables, NULL for a table whose creation snapshot was expired
+	string V2_0TableCreationTimeSql(const V2_0TableCreationTime &creation_time) const;
 	//! The record of the snapshots that merges and rebases renumbered, probed so an interrupted step resumes
 	struct V2_0SnapshotRemap {
 		bool has_table = false;
@@ -1332,6 +1340,7 @@ public:
 		V2_0InlinedCompanion inlined;
 		V2_0IdCounter id_counter;
 		V2_0ColumnIdCounter column_id_counter;
+		V2_0TableCreationTime creation_time;
 		V2_0SnapshotRemap remap;
 	};
 	V2_0Layout ProbeV2_0Layout();
@@ -1480,8 +1489,9 @@ private:
 	                                bool is_encrypted);
 
 	bool IsEncrypted() const;
-	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row
-	string RowTableStatement(const string &kind, string columns) const;
+	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row and the
+	//! columns that only the 2.0 row has
+	string RowTableStatement(const string &kind, string columns, const string &v2_0_columns = string()) const;
 
 protected:
 	string GetFileSelectList(const string &prefix);

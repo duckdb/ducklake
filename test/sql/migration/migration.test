@@ -81,6 +81,14 @@ FROM __ducklake_metadata_ducklake.ducklake_schema_versions;
 ----
 1	1	1	0
 
+# the table has the time of the snapshot that created it
+query II
+SELECT t.table_name, t.created_at = s.snapshot_time
+FROM __ducklake_metadata_ducklake.ducklake_table t
+JOIN __ducklake_metadata_ducklake.ducklake_snapshot s ON s.snapshot_id = t.begin_snapshot
+----
+test	true
+
 statement ok
 DETACH ducklake;
 

@@ -24,6 +24,14 @@
       ]
     },
     {
+      "reason": "The created_at column of ducklake_table does not exist in a DuckLake 1.0 catalog",
+      "paths": [
+        "test/sql/compaction/expire_snapshots_table_creation_time.test",
+        "test/sql/migration/v20_dev1_missing_table_creation_time.test",
+        "test/sql/rest/rest_table_creation_time.test"
+      ]
+    },
+    {
       "reason": "Parquet is statically loaded in this config, test requires missing parquet",
       "paths": [
         "test/sql/general/scan_without_parquet.test",
@@ -711,6 +719,7 @@
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_unknown_publication_files.test",
         "test/sql/branches/branch_rebase_unknown_publication_internal_error.test",
+        "test/sql/branches/branch_rename_creation_time.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_read.test",
         "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",

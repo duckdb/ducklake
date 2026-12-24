@@ -426,9 +426,10 @@ string DuckLakeMetadataManager::BranchedSnapshotChangesTableColumns() {
 	       "commit_extra_info VARCHAR, branch_id BIGINT DEFAULT 0, PRIMARY KEY(branch_id, snapshot_id)";
 }
 
-string DuckLakeMetadataManager::RowTableStatement(const string &kind, string columns) const {
+string DuckLakeMetadataManager::RowTableStatement(const string &kind, string columns,
+                                                  const string &v2_0_columns) const {
 	if (transaction.GetCatalog().SupportsRowVisibility()) {
-		columns += ", branch_id BIGINT DEFAULT 0";
+		columns += ", branch_id BIGINT DEFAULT 0" + v2_0_columns;
 	} else {
 		columns = StringUtil::Replace(columns, "begin_snapshot BIGINT", "begin_snapshot BIGINT, end_snapshot BIGINT");
 	}
@@ -445,8 +446,11 @@ string DuckLakeMetadataManager::GetSchemaTableStatement() {
 }
 
 string DuckLakeMetadataManager::GetTableTableStatement() {
-	return RowTableStatement("table", "table_id BIGINT, table_uuid UUID, begin_snapshot BIGINT, schema_id BIGINT, "
-	                                  "table_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN");
+	// created_at stands last like the column a migrated catalog adds
+	return RowTableStatement("table",
+	                         "table_id BIGINT, table_uuid UUID, begin_snapshot BIGINT, schema_id BIGINT, "
+	                         "table_name VARCHAR, path VARCHAR, path_is_relative BOOLEAN",
+	                         ", created_at TIMESTAMPTZ");
 }
 
 string DuckLakeMetadataManager::GetViewTableStatement() {
@@ -1038,6 +1042,10 @@ void DuckLakeMetadataManager::ExecuteMigration(string migrate_query, bool allow_
 		migrate_query = StringUtil::Replace(migrate_query, "{WHERE_EMPTY}", "");
 	}
 	auto result = Execute(migrate_query);
+	if (result->HasError() && CommitsEachStatement()) {
+		// a step with a transaction of its own leaves it open on the server when it fails
+		Query("ROLLBACK;");
+	}
 	result->ThrowIfError("Failed to migrate DuckLake from v" + from_version + " to v" + to_version + ":");
 }
 
@@ -2413,6 +2421,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
+	migrate_query += V2_0TableCreationTimeSql(layout.creation_time);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
@@ -2742,6 +2751,34 @@ string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter
 	const string alias = " AS next_column_id";
 	return PendingCounterTableSql(table_name, NextColumnIdsSql(alias, string()),
 	                              NextColumnIdsSql(alias, " WHERE " + EmptyPendingCounterTable(table_name)));
+}
+
+DuckLakeMetadataManager::V2_0TableCreationTime DuckLakeMetadataManager::ProbeV2_0TableCreationTime() {
+	V2_0TableCreationTime creation_time;
+	creation_time.has_column = HasMetadataColumn("ducklake_table", "created_at");
+	return creation_time;
+}
+
+string DuckLakeMetadataManager::V2_0TableCreationTimeSql(const V2_0TableCreationTime &creation_time) const {
+	if (creation_time.has_column) {
+		return string();
+	}
+	auto query = StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.ducklake_table ADD COLUMN created_at %s;\n",
+	                                TimestampTzColumnType());
+	// the first row of a table stays as long as the table, a rename adds a later one
+	query += R"(UPDATE {METADATA_CATALOG}.ducklake_table AS tbl SET created_at = created.snapshot_time
+FROM (
+	SELECT t.table_id, s.snapshot_time
+	FROM {METADATA_CATALOG}.ducklake_table t
+	JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = t.branch_id AND s.snapshot_id = t.begin_snapshot
+	WHERE NOT EXISTS (
+		SELECT 1 FROM {METADATA_CATALOG}.ducklake_table e
+		WHERE e.table_id = t.table_id AND e.begin_snapshot < t.begin_snapshot)
+) AS created
+WHERE tbl.table_id = created.table_id;
+)";
+	// the column alone tells that the step is complete, so it never commits without its values
+	return CommitsEachStatement() ? "BEGIN TRANSACTION;\n" + query + "COMMIT;\n" : query;
 }
 
 DuckLakeMetadataManager::V2_0SnapshotRemap DuckLakeMetadataManager::ProbeV2_0SnapshotRemap() {
@@ -3129,6 +3166,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	layout.inlined = ProbeV2_0InlinedCompanion();
 	layout.id_counter = ProbeV2_0IdCounter();
 	layout.column_id_counter = ProbeV2_0ColumnIdCounter();
+	layout.creation_time = ProbeV2_0TableCreationTime();
 	layout.remap = ProbeV2_0SnapshotRemap();
 	return layout;
 }
@@ -3155,6 +3193,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	complete_layout.emplace_back(RowVisibilityTableName("inlined_data"), "branch_id");
 	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
 	complete_layout.emplace_back("ducklake_column_id_counter", "next_column_id");
+	complete_layout.emplace_back("ducklake_table", "created_at");
 	complete_layout.emplace_back("ducklake_snapshot_remap", "branch_id");
 	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
 		return string();
@@ -3193,6 +3232,9 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	}
 	if (!layout.column_id_counter.has_table) {
 		return "the column id counter";
+	}
+	if (!layout.creation_time.has_column) {
+		return "the creation time of tables";
 	}
 	if (!layout.remap.has_table) {
 		return "the record of merged snapshots";
@@ -7078,6 +7120,21 @@ string DuckLakeMetadataManager::InsertValuesIntoSql(const string &qualified_tabl
 	return ChunkValuesStatements(values, [&](const string &tuples) { return insert_prefix + tuples + ";"; });
 }
 
+//! Copies the creation time of renamed tables from their earlier rows to the rows this commit adds
+static string RenamedTablesCreationTimeSql(const vector<TableIndex> &renamed_tables, idx_t branch_id) {
+	if (renamed_tables.empty()) {
+		return string();
+	}
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table AS tbl SET created_at = created.created_at
+FROM (
+	SELECT table_id, MIN(created_at) AS created_at
+	FROM {METADATA_CATALOG}.ducklake_table WHERE table_id IN (%s) GROUP BY table_id
+) AS created
+WHERE tbl.table_id = created.table_id AND tbl.branch_id = %d AND tbl.begin_snapshot = {SNAPSHOT_ID};)",
+	                          GenerateIDList(renamed_tables), branch_id);
+}
+
 string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &new_tables,
                                                const vector<DuckLakePath> &resolved_paths, bool row_visibility,
                                                const DuckLakeBranchChain &chain) {
@@ -7091,30 +7148,38 @@ string DuckLakeMetadataManager::WriteNewTables(const vector<DuckLakeTableInfo> &
 	vector<string> table_values;
 	vector<string> column_values;
 	vector<string> column_counter_values;
+	vector<TableIndex> renamed_tables;
 	auto branch_id = chain.BranchId();
 	for (idx_t i = 0; i < new_tables.size(); ++i) {
 		auto &table = new_tables[i];
 		auto &path = resolved_paths[i];
+		// a table that gets its id in this commit is created, any other table here is renamed
+		bool created = table.next_column_id.IsValid();
+		string v2_0_values;
+		if (row_visibility) {
+			v2_0_values = StringUtil::Format(", %s, %d", created ? "{SNAPSHOT_TIME}" : "NULL", branch_id);
+		}
 		table_values.push_back(StringUtil::Format("(%d, '%s', {SNAPSHOT_ID}, %s%d, %s, %s, %s%s)", table.id.index,
 		                                          table.uuid, row_visibility ? "" : "NULL, ", table.schema_id.index,
 		                                          SQLString(table.name.GetIdentifierName()), SQLString(path.path),
-		                                          DuckLakeUtil::BoolLiteral(path.path_is_relative),
-		                                          row_visibility ? StringUtil::Format(", %d", branch_id) : ""));
+		                                          DuckLakeUtil::BoolLiteral(path.path_is_relative), v2_0_values));
 		for (auto &column : table.columns) {
 			ColumnToSQLRecursive(column, table.id, optional_idx(), "NULL", row_visibility, branch_id, column_values);
 		}
-		if (row_visibility && table.next_column_id.IsValid()) {
-			// a table that gets its id in this commit gets its row of the column id counter
+		if (row_visibility && created) {
+			// a created table gets its row of the column id counter
 			column_counter_values.push_back(
 			    StringUtil::Format("(%d, %d)", table.id.index, table.next_column_id.GetIndex()));
+		} else if (row_visibility) {
+			renamed_tables.push_back(table.id);
 		}
 	}
 	string table_name = "ducklake_table";
 	if (row_visibility) {
-		table_name +=
-		    " (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative, branch_id)";
+		table_name += " (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative, "
+		              "created_at, branch_id)";
 	}
-	return InsertValuesSql(table_name, table_values) +
+	return InsertValuesSql(table_name, table_values) + RenamedTablesCreationTimeSql(renamed_tables, branch_id) +
 	       InsertValuesSql(ColumnInsertColumns(row_visibility), column_values) +
 	       InsertValuesSql("ducklake_column_id_counter (table_id, next_column_id)", column_counter_values);
 }
