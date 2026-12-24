@@ -1104,7 +1104,8 @@ bool DuckLakeTransaction::ChangesMade() const {
 bool DuckLakeTransaction::HasPendingWrites() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
-	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty();
+	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty() ||
+	       metadata_manager->HasExpiredFileTables();
 }
 
 bool DuckLakeTransaction::SupportsBranches() const {
