@@ -161,6 +161,12 @@ SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_old/main/t/*.parquet
 ----
 1
 
+# none of the files in the new data path is an orphan
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
 statement ok
 DETACH lake
 
