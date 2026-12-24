@@ -8,10 +8,12 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}
+  # A push to main waits for the running one, and replaces the ones that wait
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
+  actions: read
   contents: read
 
 defaults:
@@ -21,39 +23,31 @@ defaults:
 jobs:
   regression:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: ${{ matrix.name }}
+    name: Regression benchmarks (${{ matrix.catalog }} ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     # External catalog results are informational until their Linux comparisons are calibrated
     continue-on-error: ${{ matrix.catalog != 'duckdb' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Regression benchmarks
-            catalog: duckdb
-            ccache: ''
-            vcpkg: a42af01b72c28a8e1d7b48107b33e4f286a55ef6
-          - name: Regression benchmarks (PostgreSQL)
-            catalog: postgres
-            ccache: -postgres
-            vcpkg: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
-            postgres_scanner: 1
-          - name: Regression benchmarks (SQLite)
-            catalog: sqlite
-            ccache: -sqlite
-            vcpkg: a42af01b72c28a8e1d7b48107b33e4f286a55ef6
-            sqlite_scanner: 1
+        catalog: [duckdb, postgres, sqlite]
+        shard: [1/3, 2/3, 3/3]
+        # The benchmarks with SQLite do not run on pull requests
+        exclude:
+          - catalog: ${{ github.event_name == 'pull_request' && 'sqlite' }}
     env:
       VCPKG_TARGET_TRIPLET: x64-linux
       GEN: ninja
       BUILD_BENCHMARK: 1
       VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+      # The second build takes the packages of the first
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: true
-      ENABLE_SQLITE_SCANNER: ${{ matrix.sqlite_scanner }}
-      ENABLE_POSTGRES_SCANNER: ${{ matrix.postgres_scanner }}
-      USE_MERGED_VCPKG_MANIFEST: ${{ matrix.postgres_scanner }}
+      ENABLE_SQLITE_SCANNER: ${{ matrix.catalog == 'sqlite' && '1' || '' }}
+      ENABLE_POSTGRES_SCANNER: ${{ matrix.catalog == 'postgres' && '1' || '' }}
+      USE_MERGED_VCPKG_MANIFEST: ${{ matrix.catalog == 'postgres' && '1' || '' }}
     steps:
       - name: Install required ubuntu packages
         run: |
@@ -79,11 +73,24 @@ jobs:
           submodules: 'true'
           persist-credentials: false
 
+      # The last commit of main that was compared before, so the pushes that were skipped after it are compared too
+      - name: Find the base of a push
+        id: base
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/Regression.yml/runs?branch=main&event=push&per_page=100
+          LATEST: >-
+            [.workflow_runs[] | select(.run_number < (env.GITHUB_RUN_NUMBER | tonumber)
+            and (.conclusion == "success" or .conclusion == "failure"))][0].head_sha // empty
+        run: |
+          echo "sha=$(gh api "$RUNS" --jq "$LATEST")" >> "$GITHUB_OUTPUT"
+
       - name: Checkout base
         uses: actions/checkout@v4
         with:
           path: base
-          ref: ${{ github.event.pull_request.base.sha || github.event.before || 'main' }}
+          ref: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha || github.event.before || 'main' }}
           fetch-depth: 0
           submodules: 'true'
           persist-credentials: false
@@ -102,13 +109,18 @@ jobs:
       - name: Setup Ccache
         uses: hendrikmuhs/ccache-action@main
         with:
-          key: ${{ github.job }}${{ matrix.ccache }}
-          save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+          key: regression-${{ matrix.catalog }}
+          restore-keys: regression
+          save: >-
+            ${{ matrix.shard == '1/3' && (github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake') }}
+          evict-old-files: job
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
         with:
-          vcpkgGitCommitId: ${{ matrix.vcpkg }}
+          vcpkgGitCommitId: >-
+            ${{ matrix.catalog == 'postgres' && 'cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3'
+            || 'a42af01b72c28a8e1d7b48107b33e4f286a55ef6' }}
           vcpkgDirectory: ${{ github.workspace }}/vcpkg
 
       - name: Build base
@@ -126,6 +138,7 @@ jobs:
         run: |
           python3 .github/regression/run.py \
             --catalog ${{ matrix.catalog }} \
+            --shard ${{ matrix.shard }} \
             --old ../base/build/release/benchmark/benchmark_runner \
             --new build/release/benchmark/benchmark_runner \
             --benchmarks .github/regression/micro.csv \
