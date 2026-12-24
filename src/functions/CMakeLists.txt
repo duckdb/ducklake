@@ -23,6 +23,7 @@ add_library(
   ducklake_settings.cpp
   ducklake_switch_branch.cpp
   ducklake_table_changes.cpp
+  ducklake_tables_changed.cpp
   ducklake_table_info.cpp
   ducklake_table_insertions.cpp
   ducklake_murmur3.cpp

@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/delete_deletion_vector.benchmark
+# description: DELETE of every other row of a file with 5M rows into a deletion vector, excluding the commit
+# group: [write]
+
+name Delete Deletion Vector
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_deletion_vector_work
+
+include benchmark/micro/fixtures/deletion_vectors.benchmark.in
+
+run
+BEGIN;
+DELETE FROM lake.fresh WHERE id % 2 = 0;
+
+cleanup
+@rollback ${lake}_pristine TO ${work}
+
+# A committed delete leaves nothing to delete in the next run
+result_query III
+SELECT Count, (SELECT count(*) FROM lake.fresh), (SELECT sum(id) FROM lake.fresh) FROM __answer
+----
+2500000	2500000	6250000000000

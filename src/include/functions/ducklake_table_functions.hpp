@@ -136,6 +136,11 @@ public:
 	DuckLakeSnapshotsSinceFunction();
 };
 
+class DuckLakeTablesChangedSinceFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeTablesChangedSinceFunction();
+};
+
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTableInfoFunction();
@@ -147,6 +152,7 @@ public:
 	static TableFunction GetSinceFunction();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChangesSince();
+	static unique_ptr<CreateMacroInfo> GetDuckLakeTableNetChangesSince();
 };
 
 class DuckLakeTableDeletionsFunction {
@@ -268,6 +274,11 @@ public:
 class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeSharedSnapshotFunction();
+};
+
+class DuckLakeCurrentBranchFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeCurrentBranchFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {
