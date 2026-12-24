@@ -1,0 +1,61 @@
+# name: test/sql/retry/delete_files_commit_retry_memory_limit.test
+# description: The memory limit bounds how many delete files a commit rewrites at the same time
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET threads=4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/delete_files_commit_retry_memory_limit', DATA_INLINING_ROW_LIMIT 0)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16 FROM range(1600) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 16
+
+# an eighth holds the upload buffers of four files
+statement ok
+SET memory_limit='260MiB'
+
+statement ok con1
+BEGIN
+
+# the new deletes are dated to the next snapshot, since each file has a delete file already
+statement ok con1
+DELETE FROM lake.t WHERE i < 32
+
+# which another commit takes, so that the commit of con1 writes every delete file again
+statement ok con2
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+4	4
+
+query III
+SELECT count(*), min(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 't')) FROM lake.t
+----
+1568	32	16

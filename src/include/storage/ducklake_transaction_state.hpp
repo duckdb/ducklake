@@ -83,11 +83,15 @@ struct DuckLakeCommitContext {
 	// LCOV_EXCL_START
 	std::function<void()> commit_connection = []() {
 	};
+	//! Asks the catalog whether a commit of the snapshot that was sent and failed is in it.
+	std::function<DuckLakeCommitOutcome(const DuckLakeSnapshot &)> read_commit_outcome = [](const DuckLakeSnapshot &) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	};
 	//! Rolls back the metadata connection if a transaction is active.
 	std::function<void()> try_rollback = []() {
 	};
-	//! What became of the commit whose COMMIT failed with the error, a catalog can have carried it out anyway
-	std::function<DuckLakeCommitOutcome(const ErrorData &, const DuckLakeCommitState &)> read_commit_outcome =
+	//! What became of a commit whose connection was lost, asked where read_commit_outcome could not tell
+	std::function<DuckLakeCommitOutcome(const ErrorData &, const DuckLakeCommitState &)> read_lost_commit_outcome =
 	    [](const ErrorData &, const DuckLakeCommitState &) {
 		    return DuckLakeCommitOutcome::NOT_PUBLISHED;
 	    };
@@ -405,8 +409,8 @@ public:
 	void RemoveMergedFiles();
 	//! Forgets the files the attempt wrote for the merged and rebased branches
 	void KeepMergedFiles();
-	//! The files this transaction wrote that no committed snapshot names yet
-	void GetWrittenFiles(vector<string> &result) const;
+	//! The files this transaction wrote that no committed snapshot names yet, and on request those it only adds
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
