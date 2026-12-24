@@ -69,14 +69,16 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	kid	1	4
 3	grandkid	2	6
 
-# a merge on kid leaves its two files at or below the snapshot grandkid continues from and the files of dev and main
+# a merge on kid takes its five files, grandkid reads on the two it had, and leaves the files of dev and main
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('kid')
 ----
-main	t	3	1
+main	t	5	1
 
+# the five sources end at the merge, snapshot 11 of kid, where the merged file begins
 query III
-SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY branch_id, snapshot_id
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+ORDER BY branch_id, snapshot_id, is_delete
 ----
 0	2	false
 1	3	false
@@ -84,6 +86,14 @@ SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibi
 2	5	false
 2	6	false
 2	7	false
+2	9	false
+2	10	false
+2	11	false
+2	11	true
+2	11	true
+2	11	true
+2	11	true
+2	11	true
 
 # kid deletes a row of its merged file at 12 and a row of the file of main at 13, a rewrite takes the file of kid alone
 statement ok

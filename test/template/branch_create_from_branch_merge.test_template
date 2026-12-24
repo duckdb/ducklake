@@ -80,14 +80,14 @@ CALL ducklake_drop_branch('dl', 'gk')
 statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
-# a merge of the two files of main is open across the merge of dev
+# a merge of the files of main is open across the merge of dev
 statement ok con1
 BEGIN
 
 query TII con1
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
-t	2	1
+t	3	1
 
 # the plan of the merge holds the two snapshots dev took for the creations of kid and gone
 query IIT

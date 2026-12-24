@@ -36,14 +36,14 @@ INSERT INTO at_dev.t VALUES (11)
 statement ok
 INSERT INTO at_dev.t VALUES (12)
 
-# a continues from snapshot 3 of dev, a merge leaves the file at that snapshot and takes the two above it at snapshot 7
+# a continues from snapshot 3 of dev, a merge takes the three files at snapshot 7 and a reads on the file it ended
 statement ok
 CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', version => 3)
 
 query TII
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
 ----
-t	2	1
+t	3	1
 
 statement ok
 INSERT INTO at_dev.t VALUES (13)
@@ -66,7 +66,7 @@ t	3	1
 statement ok con_create
 COMMIT
 
-# b reads the merged file up to the snapshot it continues from, as that snapshot of dev does
+# b reads the files that merge ended, as the snapshot of dev it continues from does
 query II
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'b')),
     (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8))
