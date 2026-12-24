@@ -13,6 +13,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -309,6 +310,35 @@ static bool TryGetProjectedColumn(const MultiFileColumnDefinition &column, const
 	return true;
 }
 
+//! Looks up the columns of an inlined table, which loads the catalog at its schema version when it is not cached
+class InlinedTableColumnsTask : public BaseExecutorTask {
+public:
+	InlinedTableColumnsTask(TaskExecutor &executor, ClientContext &context, DuckLakeFunctionInfo &read_info,
+	                        const DuckLakeInlinedTableInfo &inlined_table, vector<MultiFileColumnDefinition> &columns)
+	    : BaseExecutorTask(executor), context(context), read_info(read_info), inlined_table(inlined_table),
+	      columns(columns) {
+	}
+
+	void ExecuteTask() override {
+		context.InterruptCheck();
+		if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, inlined_table, columns)) {
+			throw InvalidInputException(
+			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",
+			    inlined_table.table_name, read_info.table.name, inlined_table.schema_version);
+		}
+	}
+
+	string TaskType() const override {
+		return "InlinedTableColumnsTask";
+	}
+
+private:
+	ClientContext &context;
+	DuckLakeFunctionInfo &read_info;
+	const DuckLakeInlinedTableInfo &inlined_table;
+	vector<MultiFileColumnDefinition> &columns;
+};
+
 unique_ptr<MultiFileReaderGlobalState>
 DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const MultiFileOptions &file_options,
                                                const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
@@ -360,13 +390,13 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 	}
 	auto result = make_uniq<DuckLakeMultiFileReaderGlobalState>(file_list, deletion_scan_snapshot_col,
 	                                                            deletion_scan_file_row_number_col);
-	// the columns of the inlined tables too, an open task cannot wait for a metadata query
+	// the columns of the inlined tables too, in tasks on the regular pool that leave the async pool to their queries
+	TaskExecutor executor(context);
 	for (auto &inlined_table : file_list.Cast<DuckLakeMultiFileList>().GetInlinedDataTables()) {
-		vector<MultiFileColumnDefinition> columns;
-		if (GetInlinedTableColumns(read_info, inlined_table, columns)) {
-			result->inlined_table_columns[inlined_table.table_name] = std::move(columns);
-		}
+		auto &columns = result->inlined_table_columns[inlined_table.table_name];
+		executor.ScheduleTask(make_uniq<InlinedTableColumnsTask>(executor, context, read_info, inlined_table, columns));
 	}
+	executor.WorkOnTasks();
 	return std::move(result);
 }
 
@@ -384,13 +414,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	auto &file_entry = file_list.GetFileEntry(file_idx);
 	if (file_entry.data_type == DuckLakeDataType::INLINED_DATA) {
 		// the reader of a committed inlined table is created without its columns
-		auto entry = global_state.inlined_table_columns.find(Identifier(file_entry.file.path));
-		if (entry == global_state.inlined_table_columns.end()) {
-			// LCOV_EXCL_START
-			throw InternalException("Failed to find the columns of inlined table %s", file_entry.file.path);
-			// LCOV_EXCL_STOP
-		}
-		reader.columns = entry->second;
+		reader.columns = global_state.inlined_table_columns.at(Identifier(file_entry.file.path));
 	}
 	if (file_entry.inlined_rows) {
 		reader.Cast<DuckLakeInlinedDataReader>().SetCommittedRows(file_entry.inlined_rows);
@@ -549,9 +573,7 @@ bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_
 		auto entry =
 		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), inlined_table.schema_version);
 		if (!entry) {
-			// LCOV_EXCL_START
 			return false;
-			// LCOV_EXCL_STOP
 		}
 		schema_table = *entry;
 	} else {
