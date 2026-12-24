@@ -344,11 +344,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS att (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'att', DATA_INLINING_ROW_LIMIT 0)
 
-query III
-SELECT (SELECT id FROM att.current_snapshot()), (SELECT list(i ORDER BY i) FROM att.a),
-    (SELECT list(i ORDER BY i) FROM dl.a)
+query II
+SELECT (SELECT id FROM att.current_snapshot()), (SELECT list(i ORDER BY i) FROM att.a)
 ----
-29	[0, 1, 2, 3, 7]	[0, 1, 2, 3, 7]
+29	[0, 1, 2, 3, 7]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.a
+----
+[0, 1, 2, 3, 7]
 
 statement ok
 DETACH att

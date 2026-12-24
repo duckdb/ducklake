@@ -748,7 +748,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		tables.push_back(table_entry);
 	}
 	// a listing binds a view over the flush for its columns while a planned cherry pick writes its delete files
-	if (!transaction.QueryPlannedPick(context)) {
+	if (!transaction.QueryPlannedPick()) {
 		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, tables);
 	}
 	auto plan_flush = [&](unique_ptr<LogicalOperator> plan) -> unique_ptr<LogicalOperator> {

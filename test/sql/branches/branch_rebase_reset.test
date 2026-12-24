@@ -347,7 +347,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 11	dev	0	11
 12	other	0	16
 
-# no function creates a branch on a branch yet, kid continues from snapshot 17 of other by hand and commits
+# kid is a row by hand that continues from snapshot 17 of other and commits
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)

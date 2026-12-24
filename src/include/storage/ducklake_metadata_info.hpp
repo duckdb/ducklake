@@ -389,6 +389,8 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether the parent held a name when the branch was queued, false on a committed row
+	bool parent_named = false;
 };
 
 //! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops

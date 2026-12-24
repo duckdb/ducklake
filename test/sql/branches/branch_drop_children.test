@@ -23,7 +23,7 @@ CALL ducklake_create_branch('dl', 'p')
 statement ok
 SET VARIABLE p = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'p')
 
-# c continues from p, only a row written by hand names a parent other than main
+# c continues from p at a snapshot p reads from main, only a row written by hand names such a parent
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (50, 'c', getvariable('p'), 1)
 
@@ -321,3 +321,49 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1], dry_run => true)
 ----
 1
+
+# c3 is made by the function from a snapshot that p3 committed, the drops answer as for the rows by hand
+statement ok
+CALL ducklake_create_branch('dl', 'p3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_p3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'p3')
+
+statement ok
+INSERT INTO at_p3.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'c3', from_branch => 'p3')
+
+statement error
+CALL ducklake_drop_branch('dl', 'p3')
+----
+Cannot drop branch "p3", branch "c3" continues from it
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'c3')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'p3')
+
+statement ok
+COMMIT
+
+query II
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main
+
+# the drop of p3 took the key above the snapshot the creation of c3 left on it, that of c3 the key above its fork
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 72
+ORDER BY branch_id, snapshot_id
+----
+73	9	inserted_into_table:1
+73	10	created_branch:"c3"
+73	11	NULL
+74	10	NULL
