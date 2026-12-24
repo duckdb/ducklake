@@ -4498,8 +4498,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
 		} else if (keeps_merged_branch) {
+			// the snapshots of a merge into a branch land on it, that of the commit stays on main
 			auto kept = merge.branch;
-			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
+			kept.parent_branch_snapshot =
+			    merge.LandsOnCommit() ? commit_snapshot.snapshot_id : merge.head + merge.snapshot_offset;
 			created_branches.push_back(std::move(kept));
 		}
 	}
