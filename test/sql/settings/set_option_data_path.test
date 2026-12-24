@@ -54,7 +54,7 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE)
 
-foreach path '{DATA_PATH}/set_option_data_path_old' '{DATA_PATH}/set_option_data_path_new/main' '{DATA_PATH}' ''
+foreach path '{DATA_PATH}/set_option_data_path_old' '{DATA_PATH}/set_option_data_path_new/main' '{DATA_PATH}'
 
 statement error
 CALL lake.set_option('data_path', {path})
@@ -62,6 +62,11 @@ CALL lake.set_option('data_path', {path})
 can only be set to the data path that the DuckLake is attached with
 
 endloop
+
+statement error
+CALL lake.set_option('data_path', '')
+----
+can't be empty
 
 statement error
 CALL lake.set_option('data_path', NULL)
@@ -100,6 +105,10 @@ true	GLOBAL
 
 statement ok
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
+
+# a trailing separator does not make it another path
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new/')
 
 query II
 SELECT value LIKE '%/set_option_data_path_new/', scope FROM lake.options() WHERE option_name = 'data_path'

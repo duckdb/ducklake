@@ -789,7 +789,11 @@ static string ParseSkippedStatsColumns(ClientContext &, const string &, const Va
 
 //! resolved against the attached data path by the caller
 static string ParseDataPath(ClientContext &, const string &, const Value &val) {
-	return val.ToString();
+	auto data_path = val.ToString();
+	if (data_path.empty()) {
+		throw BinderException("The data_path option can't be empty.");
+	}
+	return data_path;
 }
 
 struct DuckLakeOptionDefinition {
