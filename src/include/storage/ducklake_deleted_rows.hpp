@@ -98,7 +98,7 @@ public:
 		}
 	}
 
-	//! The inlined delete paths still take a set, they hold at most the data inlining row limit
+	//! For the deletes of a data file that go into the catalog, at most as many as the data inlining row limit
 	set<idx_t> ToSet() const {
 		set<idx_t> result;
 		ForEach([&](idx_t position) { result.insert(result.end(), position); });

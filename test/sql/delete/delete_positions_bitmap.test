@@ -117,9 +117,7 @@ SELECT count(*), min(id), max(id) FROM dl.u WHERE id BETWEEN 5000 AND 5100
 ----
 97	5002	5099
 
-# A deletion vector stores 65536 rows per roaring container, as an array of up to 4096 deletes or a bitmap past that.
-# We write that format ourselves, so cover a bitmap, an array, an empty container, exactly 4096 and 4097, and a short
-# last container.
+# a file with the deletes of deletion_vector_containers.test, three more DELETEs of it follow
 statement ok
 CREATE TABLE dl.v AS SELECT i AS id FROM range(300000) t(i)
 
