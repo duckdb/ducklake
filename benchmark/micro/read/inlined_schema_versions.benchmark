@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/inlined_schema_versions.benchmark
-# description: Scan a table whose inlined rows span 100 schema versions in a freshly attached lake
+# description: Scan a table whose inlined rows span 50 schema versions in a freshly attached lake of 501 tables
 # group: [read]
 
 name Inlined Schema Versions
@@ -10,14 +10,22 @@ require ducklake
 
 cache_file inlined_schema_versions_ready.marker
 
-# Every ALTER gives the table a new schema version, so each INSERT writes to an inlined table of its own
+# Every ALTER gives t a new schema version, so each INSERT writes to an inlined table of its own
 load
 @create inlined_schema_versions
 @attach inlined_schema_versions AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_schema_versions_files')
 CALL lake.set_option('data_inlining_row_limit', 10);
 CREATE TABLE lake.t (i INTEGER);
 BEGIN;
-@for k in range(100)
+@for n in range(500)
+CREATE TABLE lake.other_@{n} (
+@for j in range(9)
+c@{j} INTEGER,
+@end
+c9 INTEGER);
+@end
+COMMIT; BEGIN;
+@for k in range(50)
 @if k % 2 == 0
 ALTER TABLE lake.t ADD COLUMN c INTEGER;
 @end
@@ -29,7 +37,7 @@ INSERT INTO lake.t (i) VALUES (@{k});
 COMMIT; BEGIN;
 @end
 COMMIT;
-SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables) < 100
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables) < 50
 THEN error('every INSERT must write to an inlined table of its own') END;
 DETACH lake;
 @seal inlined_schema_versions
@@ -50,4 +58,4 @@ DETACH lake;
 result_query I
 SELECT * FROM __answer
 ----
-4950
+1225
