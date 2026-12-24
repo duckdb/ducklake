@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_table_creation_time.test
-# description: a table that a DuckLake REST client creates gets the time of the commit, which a rename keeps
+# description: a table that a DuckLake REST client creates keeps the time of that commit over an expiry and a rename
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -10,14 +10,22 @@ ATTACH 'ducklake:rest:{rest_server}' AS dl
 statement ok con1
 CREATE TABLE dl.orders(i INTEGER)
 
+# the REST server owns the catalog, so we read and expire its snapshots on its connection
+statement ok rest_db:rest_server_con
+SET VARIABLE created = (SELECT snapshot_time FROM ducklake_snapshots('rest_lake') WHERE snapshot_id = 1)
+
+statement ok con1
+INSERT INTO dl.orders VALUES (1)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [1])
+
 statement ok con1
 ALTER TABLE dl.orders RENAME TO sales
 
-# the REST server owns the catalog, so we read the rows on its connection
 query II rest_db:rest_server_con
-SELECT t.table_name, t.created_at = s.snapshot_time
-FROM __ducklake_metadata_rest_lake.ducklake_table t, __ducklake_metadata_rest_lake.ducklake_snapshot s
-WHERE s.snapshot_id = 1 ORDER BY t.begin_snapshot
+SELECT table_name, created_at = getvariable('created') FROM ducklake_metadata_table('rest_lake', 'ducklake_table')
+ORDER BY begin_snapshot
 ----
 orders	true
 sales	true

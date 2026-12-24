@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_table_creation_time_retried_attach.test
-# description: a Postgres attach that adds the creation time of tables behind a rolled back attempt fills it
+# description: a Postgres attach that migrates a 1.1 catalog behind a rolled back attempt fills the creation times
 # group: [migration]
 
 require ducklake
@@ -22,7 +22,7 @@ CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS table_creation_time_retried_a
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/table_creation_time_retried_attach',
-    METADATA_SCHEMA 'table_creation_time_retried_attach')
+    METADATA_SCHEMA 'table_creation_time_retried_attach', DUCKLAKE_VERSION '1.1')
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -32,10 +32,6 @@ ALTER TABLE dl.t RENAME TO renamed
 
 statement ok
 DETACH dl
-
-# the catalog as a 2.0-dev1 build without the creation time of tables leaves it
-statement ok
-CALL postgres_execute('pg', 'ALTER TABLE table_creation_time_retried_attach.ducklake_table DROP COLUMN created_at')
 
 # the first version update fails and a sequence keeps that across the rollback, so the retry of the attach succeeds
 statement ok
