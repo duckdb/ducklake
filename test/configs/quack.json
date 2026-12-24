@@ -630,6 +630,12 @@
       ]
     },
     {
+      "reason": "The view that holds a read of a metadata table calls nextval on a sequence of the metadata catalog, which a Quack catalog does not resolve",
+      "paths": [
+        "test/sql/stats/read_after_commit_table_stats_stalled_load.test"
+      ]
+    },
+    {
       "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Quack",
       "paths": [
         "test/sql/branches/branch_merge_batch_pinned.test",

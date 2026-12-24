@@ -1224,6 +1224,13 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
 	unique_ptr<SharedLoadGuard> shared_load;
 	if (!load_tables) {
+		// the kept stats of a table no commit changed need no load, so their lookup waits for none
+		shared_ptr<DuckLakeTableStatsCacheEntry> kept;
+		vector<TableIndex> no_load;
+		TryGetUnchangedTableStats(transaction, snapshot, table_id, table_map.size(), false, kept, no_load);
+		if (kept) {
+			return CachedTableStats(std::move(kept));
+		}
 		shared_load = make_uniq<SharedLoadGuard>(*this, StatsLoadKey(snapshot));
 		cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (cached && cached->schema_version == snapshot.schema_version) {
