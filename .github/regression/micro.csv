@@ -111,3 +111,4 @@ benchmark/micro/read/rest_point_lookups.benchmark
 benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
 benchmark/micro/read/current_snapshot_many_snapshots.benchmark
+benchmark/micro/read/current_snapshot_of_branch.benchmark
