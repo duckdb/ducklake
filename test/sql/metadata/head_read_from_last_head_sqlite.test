@@ -32,3 +32,63 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (METAD
 include test/template/head_read_from_last_head_v1.test_template
 
 endloop
+
+# SQLite itself leaves out the snapshots below the last known one, a read of all of them fails on the id of 0.5
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_{version}.db' AS lake (METADATA_CATALOG 'lake_meta',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_filtered_{version}_files', DUCKLAKE_VERSION '{version}',
+    META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+loop i 0 5
+
+statement ok
+INSERT INTO lake.t VALUES ({i})
+
+endloop
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+5	6
+
+statement ok
+SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+5	6
+
+# the second commit is retried
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (5)
+
+statement ok con2
+INSERT INTO lake.t VALUES (6)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+7	8
+
+statement ok
+DETACH lake
+
+endloop
