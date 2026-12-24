@@ -1,0 +1,93 @@
+# name: test/sql/issues/issue_1956_url_path_separators.test
+# description: A stored URL keeps its '/' separators when the data path is local, whatever its scheme
+# group: [issues]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+# a file outside of the data path is stored with its absolute path
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+# other writers store the URL of a local file
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'file:///' || ltrim(path, '/')
+
+query I
+FROM lake.t
+----
+42
+
+# the files that are only listed do not exist
+foreach url https://example.invalid/data/x.parquet S3A://bucket/data/x.parquet abfs://container@account/data/x.parquet file:/C:/data/x.parquet file://server/data/x.parquet
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{url}'
+
+query I
+SELECT data_file = '{url}' FROM ducklake_list_files('lake', 't')
+----
+true
+
+endloop
+
+# a path on a drive or on a network share gets the separator of the data path
+foreach path C:/data/x.parquet C://data/x.parquet //server/share/data/x.parquet
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{path}'
+
+query I
+SELECT data_file = replace('{path}', '/', right(data_path, 1))
+FROM ducklake_list_files('lake', 't'), ducklake_settings('lake')
+----
+true
+
+endloop
+
+# a relative path is resolved against the path of its table
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'x.parquet', path_is_relative = true
+
+statement ok
+UPDATE meta.ducklake_table SET path = 'abfs://container@account/t/', path_is_relative = false
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+query I
+SELECT data_file FROM ducklake_list_files('lake', 't')
+----
+abfs://container@account/t/x.parquet
+
+statement ok
+UPDATE meta.ducklake_table SET path = '//server/share/t/'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+query I
+SELECT data_file = replace('//server/share/t/x.parquet', '/', right(data_path, 1))
+FROM ducklake_list_files('lake', 't'), ducklake_settings('lake')
+----
+true
