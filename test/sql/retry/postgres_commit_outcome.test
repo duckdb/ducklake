@@ -281,7 +281,28 @@ SELECT i FROM dev.t
 4
 
 statement ok
+DETACH v1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS v1
+(METADATA_SCHEMA 'commit_outcome_v1', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION true)
+
+statement ok
+INSERT INTO v1.t VALUES (8)
+
+statement ok
 SET ducklake_debug_commit_reply_error = 'connection_lost'
+
+# a flush is found, in a catalog that was migrated
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('v1')
+----
+1
+
+query I
+SELECT i FROM v1.t
+----
+8
 
 # commits of a branch are found, and a rebase and a merge above a commit of main that write a compacted file again
 loop i 1 3
