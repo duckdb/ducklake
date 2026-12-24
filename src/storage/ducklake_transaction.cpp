@@ -147,10 +147,10 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 	pending_files.push_back(path);
 }
 
-void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
+void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
-		entry.second.AddWrittenFiles(result, result, true);
+		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
@@ -1965,6 +1965,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		auto ended_attempt = std::move(attempt_guard);
 		connection->Commit();
 	};
+	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
+		vector<string> created_files;
+		state->GetWrittenFiles(created_files, false);
+		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
+	};
 	context.try_rollback = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
 		ErrorData rollback_error;
@@ -3575,7 +3580,7 @@ void DuckLakeTransaction::AddPendingFile(const string &path) {
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
-	state->GetWrittenFiles(result);
+	state->GetWrittenFiles(result, true);
 }
 
 vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableIndex table_id) const {
