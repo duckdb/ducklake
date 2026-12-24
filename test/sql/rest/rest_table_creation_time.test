@@ -17,8 +17,10 @@ SET VARIABLE created = (SELECT snapshot_time FROM ducklake_snapshots('rest_lake'
 statement ok con1
 INSERT INTO dl.orders VALUES (1)
 
-statement ok rest_db:rest_server_con
-CALL ducklake_expire_snapshots('rest_lake', versions => [1])
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [1])
+----
+1
 
 statement ok con1
 ALTER TABLE dl.orders RENAME TO sales
