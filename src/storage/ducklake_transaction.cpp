@@ -2686,11 +2686,21 @@ static bool IsRunningQuery(const DuckLakeClientQuery &noted) {
 	return noted.query != MAXIMUM_QUERY_ID && noted.query == RunningQuery(noted.client);
 }
 
+//! The entry of the extra info that marks the error of a call or a scan beside a cherry pick
+static constexpr const char *BESIDE_PICK = "beside_cherry_pick";
+
 //! Fails for a call of the function or a scan beside a cherry pick
 template <class EXCEPTION>
 [[noreturn]] static void ThrowPickBeside(const string &function_name) {
 	// either reads or moves rows or files of a table while the pick checks, removes and writes its rows, in no order
-	throw EXCEPTION("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
+	const unordered_map<string, string> extra_info {{BESIDE_PICK, function_name}};
+	throw EXCEPTION(
+	    extra_info,
+	    StringUtil::Format("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name));
+}
+
+bool DuckLakeTransaction::IsRefusedBesidePick(const std::exception &ex) {
+	return ErrorData(ex).ExtraInfo().count(BESIDE_PICK) > 0;
 }
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id) {

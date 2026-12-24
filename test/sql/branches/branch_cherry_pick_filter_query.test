@@ -315,6 +315,55 @@ SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
 ----
 4	[1, 2, 4]
 
+# a view of main over its own table and one over the table of the branch
+statement ok
+CREATE VIEW lake.v_lake AS FROM lake.t
+
+statement ok
+CREATE VIEW lake.v_dev AS FROM dev.t
+
+# snapshot 9 of main and snapshot 5 of dev
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+foreach target,source,commit lake,dev,5 dev,main,9
+
+# a listing binds the view, whose scan is refused beside the pick, and gives one row without a name
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_{target}'''}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+1	1
+
+# behind the statement the view has its column
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+# a listing that binds the view again ends with the refusal, the view keeps its column
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''lake.v_{target}'')'}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+statement ok
+COMMENT ON COLUMN lake.v_{target}.id IS 'read beside a pick'
+
+endloop
+
 statement ok
 DETACH dev
 
