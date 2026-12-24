@@ -8428,14 +8428,12 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
                                                       const string &separator) {
 	DuckLakePath result;
-	if (StringUtil::StartsWith(path, data_path)) {
-		result.path = path.substr(data_path.size());
-		result.path_is_relative = true;
-	} else {
-		result.path = path;
-		result.path_is_relative = false;
+	// converted before the parent is cut off, which tells whether the path is a URL
+	result.path = StorePath(path, separator);
+	result.path_is_relative = StringUtil::StartsWith(path, data_path);
+	if (result.path_is_relative) {
+		result.path.erase(0, data_path.size());
 	}
-	result.path = StorePath(std::move(result.path), separator);
 	return result;
 }
 

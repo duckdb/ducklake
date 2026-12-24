@@ -30,11 +30,35 @@ FROM lake.t
 ----
 42
 
-# the path is stored as it was resolved, with backslashes on Windows
+# the same file in a table with the URL of the directory two levels up
+statement ok
+CREATE TABLE lake.u(i INTEGER)
+
+statement ok
+UPDATE meta.ducklake_table SET path = (SELECT regexp_replace(path, '[^/\\]+[/\\][^/\\]+$', '') FROM meta.ducklake_data_file), path_is_relative = false
+WHERE table_name = 'u'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'u', 'debugfs://{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
 query I
-SELECT contains(path, '\') = starts_with(platform, 'windows') FROM meta.ducklake_data_file, pragma_platform()
+FROM lake.u
 ----
-true
+42
+
+# both paths are stored as they were resolved, with backslashes on Windows
+query II
+SELECT path_is_relative, contains(path, '\') = starts_with(platform, 'windows')
+FROM meta.ducklake_data_file, pragma_platform() ORDER BY ALL
+----
+false	true
+true	true
 
 # other writers store the URL of a local file
 statement ok
