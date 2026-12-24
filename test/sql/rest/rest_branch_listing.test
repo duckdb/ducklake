@@ -128,6 +128,25 @@ FROM ducklake_branches('client')
 2	other	0	2
 3	late	0	4
 
+# the server creates kid from the snapshot other committed, a client lists kid with other as its parent
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS at_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok rest_db:rest_server_con
+INSERT INTO at_other.t VALUES (43)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'kid', from_branch => 'other')
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+4	kid	2	3
+
 # a DuckLake before 2.0 has no branches, its server answers an empty list and its client lists no row
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',

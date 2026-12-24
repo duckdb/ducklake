@@ -1,0 +1,646 @@
+# name: test/sql/branches/branch_create_from_branch_hand_rows.test
+# description: a branch is created from a branch other than main, whose own snapshots are rows written by hand
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+SET VARIABLE main5 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 5)
+
+# dev continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+# by hand dev holds two snapshots of its own, its 4 adds the file of snapshot 5 of main and its 5 the file of 4
+statement ok
+SET VARIABLE dev4 = now()
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, getvariable('dev4'), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1), (5, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 1, table_id, data_file_id, 9 - snapshot_id, FALSE
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id IN (4, 5)
+
+# the argument names main in any case, the row is the row of a call without it
+statement ok
+CALL ducklake_create_branch('dl', 'plain')
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_main', from_branch => 'main')
+
+statement ok
+CALL ducklake_create_branch('dl', 'by_upper', from_branch => 'MAIN', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	plain	0	6
+3	by_main	0	7
+4	by_upper	0	2
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => NULL)
+----
+The from_branch option must be a non-null string.
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => '')
+----
+The from_branch option cannot be empty
+
+# a tag of the name is no branch, nor is a name nothing has
+statement ok
+CALL ducklake_create_tag('dl', 'release', version => 2)
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'release')
+----
+A branch with the name "release" does not exist
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'nope')
+----
+A branch with the name "nope" does not exist
+
+# a version is a number of the chain of dev, which ends at its snapshot 5, main holds a snapshot 6
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 6)
+----
+No snapshot found at version 6 of branch "dev"
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+# the parent is the branch that holds the snapshot, main up to snapshot 3 and dev above it
+statement ok
+CALL ducklake_create_branch('dl', 'at_fork', from_branch => 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'own', from_branch => 'dev', version => 4)
+
+# the creation of own left snapshot 6 on dev, the head of dev that kid continues from
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'inherited', from_branch => 'DEV', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 4
+ORDER BY branch_id
+----
+5	at_fork	0	3
+6	own	1	4
+7	kid	1	6
+8	inherited	0	2
+
+# a time names the newest snapshot of the chain at or before it, the time of snapshot 5 of main names snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'at_dev4', from_branch => 'dev', timestamp => getvariable('dev4'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'at_main5', from_branch => 'dev', timestamp => getvariable('main5'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 8
+ORDER BY branch_id
+----
+9	at_dev4	1	4
+10	at_main5	0	3
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', timestamp => TIMESTAMPTZ '2000-01-01 00:00:00+00')
+----
+No snapshot found at timestamp
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', timestamp => TIMESTAMPTZ '9999-01-01 00:00:00+00')
+----
+Cannot time travel to a future timestamp
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 4, timestamp => getvariable('dev4'))
+----
+ducklake_create_branch: specify either version or timestamp, not both
+
+# by hand gap holds its snapshots 4 and 6 and the changes of an expiry of its snapshot 5, 6 holds counters of its own
+statement ok
+CALL ducklake_create_branch('dl', 'gap', version => 3)
+
+statement ok
+SET VARIABLE gap4 = now()
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, getvariable('gap4'), schema_version, next_catalog_id, next_file_id, 11
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+SET VARIABLE gap6 = now()
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, getvariable('gap6'), schema_version + 10, next_catalog_id + 10, next_file_id + 10, 11
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 11),
+    (6, 'expired_snapshot:5', NULL, NULL, NULL, 11)
+
+# a time before the expired snapshot of the chain is refused, a time behind it and a version below it are not
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'gap', timestamp => getvariable('gap4'))
+----
+snapshot 5 was expired and its commit time is not kept
+
+statement ok
+CALL ducklake_create_branch('dl', 'past_gap', from_branch => 'gap', timestamp => getvariable('gap6'))
+
+statement ok
+CALL ducklake_create_branch('dl', 'below_gap', from_branch => 'gap', version => 4)
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'gap', version => 5)
+----
+No snapshot found at version 5 of branch "gap"
+
+# each of the two creations left a snapshot on gap with the counters of the head of gap, main holds other counters
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 11 OR (branch_id = 0 AND snapshot_id = 19) ORDER BY branch_id, snapshot_id
+----
+0	19	1	2	4
+11	4	1	2	2
+11	6	11	12	12
+11	7	11	12	12
+11	8	11	12	12
+
+# main expires its snapshots 4 and 9 in the transaction of a creation at the time of snapshot 4 of dev
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4, 9]) ORDER BY snapshot_id
+----
+4
+9
+
+statement ok
+CALL ducklake_create_branch('dl', 'beside_expiry', from_branch => 'dev', timestamp => getvariable('dev4'))
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 10
+ORDER BY branch_id
+----
+11	gap	0	3
+12	past_gap	11	6
+13	below_gap	11	4
+14	beside_expiry	1	4
+
+query I
+SELECT changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[beside_expiry], snapshots_expired=[4, 9]}
+
+# the creation left snapshot 9 on dev, which stands beside the expiry of snapshot 9 of main in its commit
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE snapshot_id = 9
+----
+1	9
+
+# without the argument the version is checked at the bind, ahead of the name
+statement error
+CALL ducklake_create_branch('dl', 'dev', version => 99)
+----
+No snapshot found at version 99
+
+# with it the name is checked first
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'dev', version => 99)
+----
+A branch with the name "dev" already exists
+
+# main in upper case as the argument is the call without it, the version is checked first
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => 'MAIN', version => 99)
+----
+No snapshot found at version 99
+
+# by hand kid holds its snapshot 7, which ends the file of snapshot 2 of main, grand continues from it
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 7, NOW(), schema_version, next_catalog_id, next_file_id, 7
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, NULL, NULL, NULL, NULL, 7)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 7, table_id, data_file_id, 7, TRUE
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'grand', from_branch => 'kid')
+
+# by hand grand holds its snapshot 8, which ends the file of snapshot 3 of main
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 8, NOW(), schema_version, next_catalog_id, next_file_id, 15
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (8, NULL, NULL, NULL, NULL, 15)
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT 15, table_id, data_file_id, 8, TRUE
+FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 3
+
+# the chain of grand holds four branches, each version is stored with the branch that holds it
+statement ok
+CALL ducklake_create_branch('dl', 'great', from_branch => 'grand')
+
+statement ok
+CALL ducklake_create_branch('dl', 'great_at_7', from_branch => 'grand', version => 7)
+
+# version 6 is the snapshot the creation of own left on dev
+statement ok
+CALL ducklake_create_branch('dl', 'great_at_6', from_branch => 'grand', version => 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'great_at_2', from_branch => 'grand', version => 2)
+
+# the creation of great left snapshot 9 on grand
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'grand', version => 10)
+----
+No snapshot found at version 10 of branch "grand"
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 14
+ORDER BY branch_id
+----
+15	grand	7	7
+16	great	15	8
+17	great_at_7	7	7
+18	great_at_6	1	6
+19	great_at_2	0	2
+
+# the row of main under another name is found by that name and stores main
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+statement ok
+CALL ducklake_create_branch('dl', 'from_trunk', from_branch => 'trunk')
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+# a creation from main lands while the branch table holds no row of main
+statement ok
+CALL ducklake_create_branch('dl', 'no_main_row')
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# a row without a name holds the snapshot heir continues from, a creation from heir is stored under that row
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (50, NULL, 0, 3), (51, 'heir', 50, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 50
+    FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 50)
+
+statement ok
+CALL ducklake_create_branch('dl', 'under_unnamed', from_branch => 'heir')
+
+# the empty name does not find the row without a name
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => '')
+----
+The from_branch option cannot be empty
+
+# a chain without a snapshot
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'island', NULL, NULL)
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'island')
+----
+Branch "island" holds no snapshot
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'island', version => 2)
+----
+No snapshot found at version 2 of branch "island"
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'island', timestamp => getvariable('dev4'))
+----
+No snapshot found at timestamp
+
+# a text that names the branch spells it as its row does, not as the argument does
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'ISLAND')
+----
+Branch "island" holds no snapshot
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'ISLAND', version => 2)
+----
+No snapshot found at version 2 of branch "island"
+
+# lost continues from snapshot 4 of main, which is expired, the read by its name is refused and the creation is not
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (61, 'lost', 0, 4)
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'lost')
+----
+No snapshot found at version lost
+
+statement ok
+CALL ducklake_create_branch('dl', 'from_lost', from_branch => 'lost')
+
+# the listing shows the rows as they are stored, the row without a name with the empty name
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 19
+ORDER BY branch_id
+----
+20	from_trunk	0	25
+21	no_main_row	0	26
+50	(empty)	0	3
+51	heir	50	4
+52	under_unnamed	50	4
+60	island	NULL	NULL
+61	lost	0	4
+62	from_lost	0	3
+
+# each creation is one snapshot of main
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{branches_created=[grand]}
+22	{branches_created=[great]}
+23	{branches_created=[great_at_7]}
+24	{branches_created=[great_at_6]}
+25	{branches_created=[great_at_2]}
+26	{branches_created=[from_trunk]}
+27	{branches_created=[no_main_row]}
+28	{branches_created=[under_unnamed]}
+29	{branches_created=[from_lost]}
+
+# a creation under a branch other than main that holds a name is the next snapshot of that branch as well
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made LIKE 'created_branch:%' ORDER BY branch_id, snapshot_id
+----
+1	6	created_branch:"own"
+1	7	created_branch:"kid"
+1	8	created_branch:"at_dev4"
+1	9	created_branch:"beside_expiry"
+1	10	created_branch:"great_at_6"
+7	8	created_branch:"grand"
+7	9	created_branch:"great_at_7"
+11	7	created_branch:"past_gap"
+11	8	created_branch:"below_gap"
+15	9	created_branch:"great"
+
+# the row without a name got no snapshot
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[4, 5, 6, 7, 8, 9, 10]
+7	[7, 8, 9]
+11	[4, 6, 7, 8]
+15	[8, 9]
+50	[4]
+
+# by hand late continues from snapshot 10 of dev, the head of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (70, 'late', 1, 10)
+
+statement ok
+DETACH dl
+
+# own reads dev up to snapshot 4, the name of dev is refused there, its head is above that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', READ_ONLY)
+
+query II
+SELECT (SELECT id FROM at_own.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_own.t)
+----
+4	[2, 3, 5]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_own.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM at_own.t AT (VERSION => 'own')),
+    (SELECT list(i ORDER BY i) FROM at_own.t AT (VERSION => 'at_dev4'))
+----
+[2, 3]	[2, 3, 5]	[2, 3, 5]
+
+statement error
+SELECT * FROM at_own.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM at_own.t AT (VERSION => 5)
+----
+No snapshot found at version 5
+
+statement ok
+DETACH at_own
+
+# great reads every version of its chain in the branch that holds it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_great (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'great', READ_ONLY)
+
+query II
+SELECT (SELECT id FROM at_great.current_snapshot()),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_great.snapshots())
+----
+8	[0, 1, 2, 3, 4, 5, 6, 7, 8]
+
+# snapshot 6 of dev created own and changed no row
+query II
+SELECT 2, list(i ORDER BY i) FROM at_great.t AT (VERSION => 2)
+UNION ALL SELECT 3, list(i ORDER BY i) FROM at_great.t AT (VERSION => 3)
+UNION ALL SELECT 4, list(i ORDER BY i) FROM at_great.t AT (VERSION => 4)
+UNION ALL SELECT 5, list(i ORDER BY i) FROM at_great.t AT (VERSION => 5)
+UNION ALL SELECT 6, list(i ORDER BY i) FROM at_great.t AT (VERSION => 6)
+UNION ALL SELECT 7, list(i ORDER BY i) FROM at_great.t AT (VERSION => 7)
+UNION ALL SELECT 8, list(i ORDER BY i) FROM at_great.t AT (VERSION => 8)
+ORDER BY 1
+----
+2	[2]
+3	[2, 3]
+4	[2, 3, 5]
+5	[2, 3, 4, 5]
+6	[2, 3, 4, 5]
+7	[3, 4, 5]
+8	[4, 5]
+
+query I
+SELECT changes FROM at_great.snapshots() WHERE snapshot_id = 6
+----
+{branches_created=[own]}
+
+statement error
+SELECT * FROM at_great.t AT (VERSION => 9)
+----
+No snapshot found at version 9
+
+# main answers its cap, the creation of a child left a snapshot on each parent that the chain of great does not read
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_great.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM at_great.t AT (VERSION => 'great'))
+----
+[2, 3]	[4, 5]
+
+statement error
+SELECT * FROM at_great.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM at_great.t AT (VERSION => 'kid')
+----
+Reading branch "kid" requires attaching it with the BRANCH option
+
+statement error
+SELECT * FROM at_great.t AT (VERSION => 'grand')
+----
+Reading branch "grand" requires attaching it with the BRANCH option
+
+statement ok
+DETACH at_great
+
+# dev lists a snapshot for each branch that was created under it, none of them changed a row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+query II
+SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{branches_created=[own]}
+7	{branches_created=[kid]}
+8	{branches_created=[at_dev4]}
+9	{branches_created=[beside_expiry]}
+10	{branches_created=[great_at_6]}
+
+query III
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+10	[2, 3, 4, 5]	[2, 3, 4, 5]
+
+statement ok
+DETACH at_dev
+
+# late continues from the head of dev, there the name of dev reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', READ_ONLY)
+
+query II
+SELECT (SELECT id FROM at_late.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_late.t AT (VERSION => 'dev'))
+----
+10	[2, 3, 4, 5]
+
+statement ok
+DETACH at_late
+
+# a read only attach of main is refused ahead of the argument
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ro (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+statement error
+CALL ducklake_create_branch('ro', 'x', from_branch => '')
+----
+Cannot write to "ro", which is attached in read-only mode
+
+statement ok
+DETACH ro
+
+# by hand the branch table has no key and holds two rows of the id of dev, the first of them under another name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+DROP TABLE meta.ducklake_branch
+
+statement ok
+CREATE TABLE meta.ducklake_branch(branch_id BIGINT, branch_name VARCHAR, parent_id BIGINT,
+    parent_branch_snapshot BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL), (1, 'first', 0, 3), (1, 'dev', 0, 3)
+
+# the call finds dev by its name, the row it lists again for the id of dev holds the other name
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
+----
+A branch with the name "dev" does not exist
+
+# a call its lookups refuse lists again as well and is not told that the version is no snapshot of dev
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 99)
+----
+A branch with the name "dev" does not exist

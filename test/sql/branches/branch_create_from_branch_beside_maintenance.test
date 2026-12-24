@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_create_from_branch_beside_maintenance.test
+# description: a creation under a branch beside a merge, a rewrite and an expiry of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_create_from_branch_beside_maintenance.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
