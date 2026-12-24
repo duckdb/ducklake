@@ -57,7 +57,8 @@ static string ValidateDataPath(DuckLakeCatalog &catalog, const string &value) {
 		throw InvalidInputException(
 		    "The data_path option can only be set to the data path that the DuckLake is attached with, \"%s\", got "
 		    "\"%s\".\nTo change it, detach the DuckLake in every client, move the data files, attach the DuckLake with "
-		    "the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option.",
+		    "the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option. Files that were added with "
+		    "an absolute path keep it and have to stay in place.",
 		    attached_path, value);
 	}
 	return data_path;

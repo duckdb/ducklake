@@ -19,11 +19,21 @@ CREATE TABLE lake.t AS SELECT 1000 AS i
 statement ok
 SET VARIABLE old_file = (SELECT filename FROM lake.t)
 
+# a file outside the folder of its table is added with an absolute path
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/set_option_data_path_old/added.parquet'
+
+statement ok
+CREATE TABLE lake.added (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added', '{DATA_PATH}/set_option_data_path_old/added.parquet')
+
 # a DuckLake keeps its data path while it is attached
 statement error
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
 ----
-detach the DuckLake in every client, move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH
+To change it, detach the DuckLake in every client, move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option. Files that were added with an absolute path keep it and have to stay in place.
 
 statement ok
 DETACH lake
@@ -147,6 +157,12 @@ query II
 SELECT sum(i), bool_and(filename LIKE '%set_option_data_path_new%') FROM lake.t
 ----
 1145	true
+
+# the added file is still read where it was
+query II
+SELECT i, filename LIKE '%set_option_data_path_old%added.parquet' FROM lake.added
+----
+1	true
 
 statement ok
 INSERT INTO lake.t VALUES (10000)
