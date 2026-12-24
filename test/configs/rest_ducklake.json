@@ -1313,6 +1313,7 @@
         "test/sql/branches/branch_create_fork.test",
         "test/sql/branches/branch_drop_all_tables.test",
         "test/sql/branches/branch_drop_catalog_rows.test",
+        "test/sql/branches/branch_rename_creation_time.test",
         "test/sql/branches/branch_drop_children.test",
         "test/sql/branches/branch_drop_commit_concurrent.test",
         "test/sql/branches/branch_drop_flush_concurrent.test",

@@ -1,0 +1,36 @@
+# name: test/sql/branches/branch_rename_creation_time.test
+# description: a rename writes the creation time of its own row, not of a branch row with the same table and snapshot id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a branch attach refuses a rename, so the row that snapshot 3 of dev adds is written by hand, without a time
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id)
+SELECT table_id, table_uuid, 3, schema_id, 'renamed_on_dev', path, path_is_relative, 1 FROM meta.ducklake_table
+
+statement ok
+ALTER TABLE dl.t RENAME TO renamed_on_main
+
+query III
+SELECT table_name, begin_snapshot, created_at IS NULL FROM meta.ducklake_table ORDER BY table_name
+----
+renamed_on_dev	3	true
+renamed_on_main	3	false
+t	1	false
