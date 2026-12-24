@@ -416,6 +416,7 @@
         "test/sql/delete/delete_file_stats.test",
         "test/sql/delete/delete_legacy_missing_mapping_after_rename_add_files.test",
         "test/sql/delete/delete_mixed_formats.test",
+        "test/sql/delete/delete_positions_record_count.test",
         "test/sql/delete/deletion_vector.test",
         "test/sql/delete/deletion_vector_inlined_flush.test",
         "test/sql/delete/deletion_vector_large_positions.test",
