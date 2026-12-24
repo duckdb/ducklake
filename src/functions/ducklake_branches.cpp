@@ -151,7 +151,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool changes_made = false;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
-	//! Whether the name of a merged branch goes to a new branch at the snapshot of the merge
+	//! Whether the name of a merged branch goes to a new branch where the merge lands
 	bool keep_branch = false;
 };
 
