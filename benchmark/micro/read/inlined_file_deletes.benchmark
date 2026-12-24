@@ -1,0 +1,37 @@
+# name: benchmark/micro/read/inlined_file_deletes.benchmark
+# description: Run a filtered scan of one data file with 500,000 inlined deletions
+# group: [read]
+
+name Inlined File Deletes
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file read_inlined_file_deletes_ready.marker
+
+load
+@create read_inlined_file_deletes
+@attach read_inlined_file_deletes AS lake (DATA_PATH '${BENCHMARK_DIR}/read_inlined_file_deletes_data', DATA_INLINING_ROW_LIMIT 500000)
+CREATE TABLE lake.t AS SELECT i AS k, i + 1 AS v FROM range(2000000) t(i);
+DELETE FROM lake.t WHERE k % 4 = 0;
+SET VARIABLE delete_table = (SELECT '__ducklake_metadata_lake.ducklake_inlined_delete_' || table_id
+FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 't');
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> 1
+OR (SELECT count(*) FROM query_table(getvariable('delete_table'))) <> 500000
+THEN error('expected one data file with 500,000 inlined deletions') END;
+DETACH lake;
+@seal read_inlined_file_deletes
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/read_inlined_file_deletes_ready.marker' (FORMAT CSV);
+@attach read_inlined_file_deletes AS lake (READ_ONLY)
+
+reload
+@attach read_inlined_file_deletes AS lake (READ_ONLY)
+
+run
+SELECT sum(v) FROM lake.t WHERE k < 1000;
+
+result I
+375750

@@ -72,6 +72,8 @@ public:
 	//! The side of the attached branch against the branch the value names
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch);
+	//! The AT clause of the snapshot_version or snapshot_time option, nullptr if neither is set
+	static unique_ptr<BoundAtClause> GetSnapshotAtClause(const TableFunctionBindInput &input);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -283,6 +285,12 @@ public:
 class DuckLakeListFilesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeListFilesFunction();
+};
+
+//! Lists the metadata an external reader gets for a scan and each of its files, for diagnostics and tests
+class DuckLakeScanMetadataFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeScanMetadataFunction();
 };
 
 class DuckLakeCurrentSnapshotFunction : public DuckLakeBaseMetadataFunction {

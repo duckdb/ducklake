@@ -244,6 +244,26 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
 }
 
+unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::GetSnapshotAtClause(const TableFunctionBindInput &input) {
+	unique_ptr<BoundAtClause> at_clause;
+	Value snapshot_version;
+	if (TryGetNonNullOption(input, "snapshot_version", "snapshot id or tag name", snapshot_version)) {
+		if (snapshot_version.type().id() == LogicalTypeId::TIMESTAMP_TZ) {
+			throw BinderException("The snapshot_version option must be a snapshot id or a tag name, snapshot_time "
+			                      "takes a timestamp");
+		}
+		at_clause = make_uniq<BoundAtClause>(VersionAtClauseFromValue(snapshot_version));
+	}
+	Value snapshot_time;
+	if (TryGetNonNullOption(input, "snapshot_time", "timestamp", snapshot_time)) {
+		if (at_clause) {
+			throw InvalidInputException("Either snapshot_version OR snapshot_time must be specified - not both");
+		}
+		at_clause = make_uniq<BoundAtClause>(AtClauseFromValue(snapshot_time));
+	}
+	return at_clause;
+}
+
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
 	if (input.binder) {
 		// the bind result depends on the transaction so prepared statements are rebound on every execution

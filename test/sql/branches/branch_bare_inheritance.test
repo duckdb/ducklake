@@ -77,5 +77,10 @@ SELECT i FROM dl.t ORDER BY i
 2
 3
 
+query I
+SELECT file_options['delete_snapshot_filter'].value::UBIGINT FROM ducklake_scan_metadata('dl', 't')
+----
+3
+
 statement ok
 DETACH dl

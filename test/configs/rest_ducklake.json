@@ -197,6 +197,7 @@
         "test/sql/rewrite_data_files/test_rewrite_merge_adjacent.test",
         "test/sql/rewrite_data_files/test_rewrite_rollback_cleanup.test",
         "test/sql/rewrite_data_files/test_rewrite_transaction_conflict.test",
+        "test/sql/scan_metadata/scan_metadata_snapshot_filter.test",
         "test/sql/schema_evolution/field_ids.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_basic.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_basic_expression.test",
@@ -524,6 +525,12 @@
         "test/sql/rewrite_data_files/test_rewrite_preserves_row_id.test",
         "test/sql/rewrite_data_files/test_rewrite_target_file_size.test",
         "test/sql/rewrite_data_files/test_rewrite_target_file_size_rotation.test",
+        "test/sql/scan_metadata/scan_metadata_added_file.test",
+        "test/sql/scan_metadata/scan_metadata_arguments.test",
+        "test/sql/scan_metadata/scan_metadata_column_stats.test",
+        "test/sql/scan_metadata/scan_metadata_delete_file.test",
+        "test/sql/scan_metadata/scan_metadata_deletion_vector.test",
+        "test/sql/scan_metadata/scan_metadata_inlined_data.test",
         "test/sql/sorted_table/merge_adjacent_sorted_basic.test",
         "test/sql/sorted_table/merge_adjacent_sorted_drop_recreate.test",
         "test/sql/sorted_table/merge_adjacent_sorted_expression.test",
@@ -1309,6 +1316,7 @@
         "test/sql/encryption/encryption_attach_mismatch.test",
         "test/sql/encryption/partitioning_encryption.test",
         "test/sql/list_files/list_files_encrypted.test",
+        "test/sql/scan_metadata/scan_metadata_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
         "test/sql/transaction/transaction_conflict_inlining.test"
       ]

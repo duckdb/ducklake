@@ -9152,7 +9152,7 @@ SELECT mapping_id, table_id, type, column_id, source_name, target_field_id, pare
 FROM {METADATA_CATALOG}.ducklake_column_mapping
 JOIN {METADATA_CATALOG}.ducklake_name_mapping USING (mapping_id)
 %s
-ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST
+ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST, column_id ASC
 )",
 	                                       filter));
 	vector<DuckLakeColumnMappingInfo> column_maps;

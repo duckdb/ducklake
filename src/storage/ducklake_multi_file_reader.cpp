@@ -402,8 +402,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
 			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			bool has_local_delete = file_list.HasLocalDelete(file_entry);
 			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
 				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
@@ -435,19 +434,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				inlined_deletes.rows = file_entry.inlined_file_deletions;
 				delete_filter->Initialize(inlined_deletes);
 			}
-			if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
-				// only the deletes of the snapshot that inserted the rows
-				delete_filter->SetSnapshotFilter(file_entry.snapshot_id.GetIndex());
-			} else if (!has_local_delete) {
-				// We only set snapshot filter if this file is not a current running transaction
-				// OW, we are guaranteed to be on the latest valid snapshot
-				auto filter_snapshot = read_info.snapshot.snapshot_id;
-				auto &delete_bound = file_entry.delete_snapshot_filter_max;
-				if (delete_bound.IsValid() && delete_bound.GetIndex() < filter_snapshot) {
-					// dated deletes past the cap of the segment that wrote the delete file never apply on a branch
-					filter_snapshot = delete_bound.GetIndex();
-				}
-				delete_filter->SetSnapshotFilter(filter_snapshot);
+			auto delete_snapshot_filter = file_list.GetDeleteSnapshotFilter(file_entry, has_local_delete);
+			if (delete_snapshot_filter.IsValid()) {
+				delete_filter->SetSnapshotFilter(delete_snapshot_filter.GetIndex());
 			}
 			reader.deletion_filter = std::move(delete_filter);
 		}

@@ -472,15 +472,34 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	if (i >= files.size()) {
 		return OpenFileInfo();
 	}
-	auto &file_entry = files[i];
+	return GetFileInternal(i, files);
+}
+
+vector<OpenFileInfo> DuckLakeMultiFileList::GetAllFiles() const {
+	auto &entries = GetFiles();
+	vector<OpenFileInfo> result;
+	result.reserve(entries.size());
+	unordered_map<idx_t, Value> name_maps;
+	for (idx_t i = 0; i < entries.size(); i++) {
+		auto file = GetFileInternal(i, entries);
+		if (entries[i].data_type == DuckLakeDataType::DATA_FILE) {
+			AddScanMetadata(entries[i], *file.extended_info, name_maps);
+		}
+		result.push_back(std::move(file));
+	}
+	return result;
+}
+
+OpenFileInfo DuckLakeMultiFileList::GetFileInternal(idx_t i, const vector<DuckLakeFileListEntry> &entries) const {
+	auto &file_entry = entries[i];
 	auto &file = file_entry.file;
 	OpenFileInfo result(file.path);
 	auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	idx_t inlined_data_file_start = files.size() - inlined_data_tables.size();
+	idx_t inlined_data_file_start = entries.size() - inlined_data_tables.size();
 	if (transaction_local_data) {
 		inlined_data_file_start--;
 	}
-	if (transaction_local_data && i + 1 == files.size()) {
+	if (transaction_local_data && i + 1 == entries.size()) {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
 		extended_info->options["inlined_data"] = Value::BOOLEAN(true);
@@ -508,12 +527,12 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (file.footer_size.IsValid()) {
 			extended_info->options["footer_size"] = Value::UBIGINT(file.footer_size.GetIndex());
 		}
-		if (files[i].row_id_start.IsValid()) {
-			extended_info->options["row_id_start"] = Value::UBIGINT(files[i].row_id_start.GetIndex());
+		if (file_entry.row_id_start.IsValid()) {
+			extended_info->options["row_id_start"] = Value::UBIGINT(file_entry.row_id_start.GetIndex());
 		}
 		Value snapshot_id;
-		if (files[i].snapshot_id.IsValid()) {
-			snapshot_id = Value::BIGINT(NumericCast<int64_t>(files[i].snapshot_id.GetIndex()));
+		if (file_entry.snapshot_id.IsValid()) {
+			snapshot_id = Value::BIGINT(NumericCast<int64_t>(file_entry.snapshot_id.GetIndex()));
 		} else {
 			snapshot_id = Value(LogicalType::BIGINT);
 		}
@@ -528,7 +547,7 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 			extended_info->options["etag"] = Value("");
 			extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
 		}
-		if (!file_entry.delete_file.path.empty()) {
+		if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
 			extended_info->options["has_deletes"] = Value::BOOLEAN(true);
 		}
 		if (file_entry.mapping_id.IsValid()) {
@@ -537,6 +556,145 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	}
 	result.extended_info = std::move(extended_info);
 	return result;
+}
+
+static Value UBigIntListValue(const vector<idx_t> &entries) {
+	vector<Value> values;
+	for (auto entry : entries) {
+		values.push_back(Value::UBIGINT(entry));
+	}
+	return Value::LIST(LogicalType::UBIGINT, std::move(values));
+}
+
+static Value ColumnStatsValue(const unordered_map<idx_t, DuckLakeFileColumnStats> &column_stats) {
+	child_list_t<LogicalType> stats_type;
+	stats_type.emplace_back("field_id", LogicalType::UBIGINT);
+	stats_type.emplace_back("min", LogicalType::VARCHAR);
+	stats_type.emplace_back("max", LogicalType::VARCHAR);
+	stats_type.emplace_back("contains_nan", LogicalType::BOOLEAN);
+
+	vector<idx_t> field_ids;
+	for (auto &entry : column_stats) {
+		field_ids.push_back(entry.first);
+	}
+	std::sort(field_ids.begin(), field_ids.end());
+	vector<Value> values;
+	for (auto field_id : field_ids) {
+		auto &stats = column_stats.at(field_id);
+		child_list_t<Value> children;
+		children.emplace_back("field_id", Value::UBIGINT(field_id));
+		children.emplace_back("min", stats.has_min ? Value(stats.min) : Value(LogicalType::VARCHAR));
+		children.emplace_back("max", stats.has_max ? Value(stats.max) : Value(LogicalType::VARCHAR));
+		children.emplace_back("contains_nan", stats.has_contains_nan ? Value::BOOLEAN(stats.contains_nan)
+		                                                             : Value(LogicalType::BOOLEAN));
+		values.push_back(Value::STRUCT(std::move(children)));
+	}
+	return Value::LIST(LogicalType::STRUCT(std::move(stats_type)), std::move(values));
+}
+
+void DuckLakeMultiFileList::AddScanMetadata(const DuckLakeFileListEntry &file_entry,
+                                            ExtendedOpenFileInfo &extended_info,
+                                            unordered_map<idx_t, Value> &name_maps) const {
+	auto &options = extended_info.options;
+	// the options that change which rows of the file are visible
+	vector<Value> required_options;
+	auto &delete_file = file_entry.delete_file;
+	if (!delete_file.path.empty()) {
+		options["delete_file"] = Value(delete_file.path);
+		options["delete_file_format"] = Value(DeleteFileFormatToString(delete_file.format));
+		options["delete_file_size"] = Value::UBIGINT(delete_file.file_size_bytes);
+		if (delete_file.footer_size.IsValid()) {
+			options["delete_file_footer_size"] = Value::UBIGINT(delete_file.footer_size.GetIndex());
+		}
+		if (!delete_file.encryption_key.empty()) {
+			options["delete_file_encryption_key"] = Value::BLOB_RAW(delete_file.encryption_key);
+		}
+		required_options.emplace_back("delete_file");
+		auto delete_snapshot_filter = GetDeleteSnapshotFilter(file_entry, HasLocalDelete(file_entry));
+		if (delete_snapshot_filter.IsValid()) {
+			options["delete_snapshot_filter"] = Value::UBIGINT(delete_snapshot_filter.GetIndex());
+			required_options.emplace_back("delete_snapshot_filter");
+		}
+	}
+	if (!file_entry.inlined_file_deletions.empty()) {
+		vector<idx_t> deleted_rows(file_entry.inlined_file_deletions.begin(), file_entry.inlined_file_deletions.end());
+		options["inlined_file_deletions"] = UBigIntListValue(deleted_rows);
+		required_options.emplace_back("inlined_file_deletions");
+	}
+	if (file_entry.snapshot_filter_max.IsValid()) {
+		options["snapshot_filter_max"] = Value::UBIGINT(file_entry.snapshot_filter_max.GetIndex());
+		required_options.emplace_back("snapshot_filter_max");
+	}
+	if (file_entry.snapshot_filter_min.IsValid()) {
+		options["snapshot_filter_min"] = Value::UBIGINT(file_entry.snapshot_filter_min.GetIndex());
+		required_options.emplace_back("snapshot_filter_min");
+	}
+	if (!file_entry.snapshot_filter_excluded.empty()) {
+		options["snapshot_filter_excluded"] = UBigIntListValue(file_entry.snapshot_filter_excluded);
+		required_options.emplace_back("snapshot_filter_excluded");
+	}
+	if (file_entry.mapping_id.IsValid()) {
+		auto &name_map = name_maps[file_entry.mapping_id.index];
+		if (name_map.IsNull()) {
+			name_map = GetNameMap(file_entry.mapping_id);
+		}
+		options["name_map"] = name_map;
+		required_options.emplace_back("mapping_id");
+	}
+	options["required_options"] = Value::LIST(LogicalType::VARCHAR, std::move(required_options));
+	if (!file_entry.column_min_max.empty()) {
+		// only skips files, so a reader does not have to use it
+		options["column_stats"] = ColumnStatsValue(file_entry.column_min_max);
+	}
+}
+
+Value DuckLakeMultiFileList::GetNameMap(MappingIndex mapping_id) const {
+	child_list_t<LogicalType> column_type;
+	column_type.emplace_back("column_id", LogicalType::UBIGINT);
+	column_type.emplace_back("source_name", LogicalType::VARCHAR);
+	column_type.emplace_back("target_field_id", LogicalType::UBIGINT);
+	column_type.emplace_back("parent_column", LogicalType::UBIGINT);
+	column_type.emplace_back("is_partition", LogicalType::BOOLEAN);
+
+	auto transaction = read_info.GetTransaction();
+	auto name_map = transaction->GetMappingById(mapping_id);
+	vector<Value> columns;
+	for (auto &column : name_map->FlattenColumns()) {
+		child_list_t<Value> children;
+		children.emplace_back("column_id", Value::UBIGINT(column.column_id));
+		children.emplace_back("source_name", Value(column.source_name));
+		children.emplace_back("target_field_id", Value::UBIGINT(column.target_field_id.index));
+		children.emplace_back("parent_column", column.parent_column.IsValid()
+		                                           ? Value::UBIGINT(column.parent_column.GetIndex())
+		                                           : Value(LogicalType::UBIGINT));
+		children.emplace_back("is_partition", Value::BOOLEAN(column.hive_partition));
+		columns.push_back(Value::STRUCT(std::move(children)));
+	}
+	return Value::LIST(LogicalType::STRUCT(std::move(column_type)), std::move(columns));
+}
+
+bool DuckLakeMultiFileList::HasLocalDelete(const DuckLakeFileListEntry &file_entry) const {
+	auto transaction = read_info.GetTransaction();
+	return read_info.include_local_changes && transaction &&
+	       transaction->HasLocalDeleteForFile(read_info.table_id, file_entry.file.path);
+}
+
+optional_idx DuckLakeMultiFileList::GetDeleteSnapshotFilter(const DuckLakeFileListEntry &file_entry,
+                                                            bool has_local_delete) const {
+	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
+		// only the deletes of the snapshot that inserted the rows
+		return file_entry.snapshot_id.GetIndex();
+	}
+	if (has_local_delete) {
+		// We only set snapshot filter if this file is not a current running transaction
+		// OW, we are guaranteed to be on the latest valid snapshot
+		return optional_idx();
+	}
+	auto &delete_bound = file_entry.delete_snapshot_filter_max;
+	if (delete_bound.IsValid() && delete_bound.GetIndex() < read_info.snapshot.snapshot_id) {
+		return delete_bound;
+	}
+	return read_info.snapshot.snapshot_id;
 }
 
 unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {

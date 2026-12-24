@@ -99,6 +99,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(DuckLakeSnapshotsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsSinceFunction());
 	loader.RegisterFunction(DuckLakeTableInfoFunction());
+	loader.RegisterFunction(DuckLakeScanMetadataFunction());
 	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeTableDeletionsFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetSinceFunction());
