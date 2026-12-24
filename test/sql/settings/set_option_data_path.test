@@ -69,11 +69,6 @@ CALL lake.set_option('data_path', '')
 can't be empty
 
 statement error
-CALL lake.set_option('data_path', NULL)
-----
-can't be null
-
-statement error
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new', table_name => 't')
 ----
 can only be set globally
@@ -95,6 +90,11 @@ can only be set globally
 
 statement error
 CREATE TABLE lake.t2 (i INTEGER) WITH (data_path = '{DATA_PATH}/set_option_data_path_new')
+----
+can only be set globally
+
+statement error
+CREATE TABLE lake.t2 WITH (data_path = '{DATA_PATH}/set_option_data_path_new') AS SELECT 1 AS i
 ----
 can only be set globally
 

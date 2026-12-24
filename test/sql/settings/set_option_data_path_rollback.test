@@ -1,0 +1,62 @@
+# name: test/sql/settings/set_option_data_path_rollback.test
+# description: A rollback keeps the stored data path, a commit stores the new one beside its writes
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_rollback.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_path_rollback_old')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_path_rollback_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/data_path_rollback_new')
+
+query I
+SELECT value LIKE '%/data_path_rollback_new/' FROM lake.options() WHERE option_name = 'data_path'
+----
+true
+
+statement ok
+ROLLBACK
+
+query I
+SELECT value LIKE '%/data_path_rollback_old/' FROM lake.options() WHERE option_name = 'data_path'
+----
+true
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(10)
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/data_path_rollback_new')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT sum(i) FROM lake.t
+----
+45
