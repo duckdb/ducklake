@@ -200,9 +200,11 @@
         "test/sql/delete/delete_mixed_formats.test",
         "test/sql/delete/deletion_vector.test",
         "test/sql/delete/deletion_vector_inlined_flush.test",
+        "test/sql/delete/deletion_vector_large_positions.test",
         "test/sql/delete/deletion_vector_multi_snapshot.test",
         "test/sql/delete/deletion_vector_replaced_twice.test",
-        "test/sql/rewrite_data_files/rewrite_deletion_vectors.test"
+        "test/sql/rewrite_data_files/rewrite_deletion_vectors.test",
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     },
     {
@@ -518,6 +520,8 @@
         "test/sql/branches/branch_attach_replace_statements.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_attach_replace_written.test",
+        "test/sql/branches/branch_attached_branch.test",
+        "test/sql/branches/branch_attached_branch_transactions.test",
         "test/sql/branches/branch_concurrent_commits.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
@@ -725,6 +729,7 @@
         "test/sql/branches/branch_since_names.test",
         "test/sql/branches/branch_since_other_connection.test",
         "test/sql/branches/branch_since_statement_texts.test",
+        "test/sql/branches/branch_since_tables.test",
         "test/sql/branches/branch_reset.test",
         "test/sql/branches/branch_reset_below_fork.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
@@ -758,6 +763,7 @@
         "test/sql/branches/postgres_branch_create_from_branch_read_committed.test",
         "test/sql/branches/postgres_branch_create_from_branch_reset_read_committed.test",
         "test/sql/branches/sqlite_branch_without_id.test",
+        "test/sql/branches/sqlite_wal_branch_attached_branch_transactions.test",
         "test/sql/branches/sqlite_wal_branch_checkpoint_open_writer.test",
         "test/sql/branches/sqlite_wal_branch_create_beside_flush.test",
         "test/sql/branches/sqlite_wal_branch_create_beside_merge.test",
@@ -790,6 +796,7 @@
         "test/sql/branches/sqlite_wal_branch_rebase_orphan_cleanup.test",
         "test/sql/branches/sqlite_wal_branch_rebase_refusal_retry_words.test",
         "test/sql/branches/sqlite_wal_branch_rebase_reset_concurrent.test",
+        "test/sql/quack/branch_open_attach_filter_query.test",
         "test/sql/quack/branch_rebase_concurrent.test",
         "test/sql/quack/branch_rebase_concurrent_functions.test",
         "test/sql/quack/branch_rebase_delete_files_retried.test",
@@ -802,6 +809,7 @@
         "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
         "test/sql/rest/rest_branch_attach.test",
         "test/sql/rest/rest_branch_attach_replace.test",
+        "test/sql/rest/rest_branch_attached_branch.test",
         "test/sql/rest/rest_branch_commit_requests.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_create_drop.test",

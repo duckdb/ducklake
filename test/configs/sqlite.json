@@ -158,6 +158,7 @@
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
+        "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
@@ -430,7 +431,9 @@
         "test/sql/branches/branch_write_inlined_two_branches.test",
         "test/sql/branches/branch_write_orphans_other_connection.test",
         "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
-        "test/sql/branches/branch_write_inlined_attach_replace_written.test"
+        "test/sql/branches/branch_write_inlined_attach_replace_written.test",
+        "test/sql/retry/delete_files_commit_retry_memory_limit.test",
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     }
   ]

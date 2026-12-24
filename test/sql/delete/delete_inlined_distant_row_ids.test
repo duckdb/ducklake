@@ -1,0 +1,56 @@
+# name: test/sql/delete/delete_inlined_distant_row_ids.test
+# description: A DELETE of inlined rows takes little memory when their row ids are far apart
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_inlined_distant_row_ids',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i BIGINT)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# as if other rows were written and removed in between
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 4294967296
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_inlined_distant_row_ids',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY ALL
+----
+0	1
+1	2
+4294967296	3
+
+# a bit for every row id up to the last one takes 512MiB
+statement ok
+SET memory_limit='128MB'
+
+query I
+DELETE FROM dl.t
+----
+3
+
+query I
+SELECT count(*) FROM dl.t
+----
+0

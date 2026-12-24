@@ -361,6 +361,8 @@ struct DuckLakeBranchStep {
 	idx_t snapshot_id;
 	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
 	bool has_snapshot;
+	//! The change list of the snapshot, empty without a changes row
+	string changes_made;
 };
 
 //! The snapshot ids of a side that have no snapshot row
@@ -369,6 +371,17 @@ struct DuckLakeExpiredBranchSteps {
 	//! The oldest and the newest of them, read when there is one
 	idx_t first_snapshot = 0;
 	idx_t last_snapshot = 0;
+};
+
+//! A version row of a table in the view of a side, with whether it lives at the two ends of the side
+struct DuckLakeTableVersion {
+	TableIndex table_id;
+	idx_t begin_snapshot;
+	SchemaIndex schema_id;
+	string table_name;
+	//! Whether the row lives at the head of the side, and at the snapshot the side begins above
+	bool at_head;
+	bool at_shared;
 };
 
 //! The row of the id counter table, the next catalog id and file id of every branch

@@ -98,6 +98,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(DuckLakeRESTRowsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsSinceFunction());
+	loader.RegisterFunction(DuckLakeTablesChangedSinceFunction());
 	loader.RegisterFunction(DuckLakeTableInfoFunction());
 	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeTableDeletionsFunction::GetFunctions());
@@ -141,6 +142,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);
+
+	DuckLakeCurrentBranchFunction current_branch;
+	loader.RegisterFunction(current_branch);
 
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);

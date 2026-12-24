@@ -658,7 +658,9 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The base client of the starting connection, if it has one
+	weak_ptr<ClientContext> base_context;
+	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
