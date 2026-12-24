@@ -55,6 +55,7 @@ public:
 	}
 
 	//! Passes on the path of a delete file ahead of its creation
+	//! Not while a commit rewrites its delete files, it holds the lock of the pending files
 	void AddFile(const string &path) {
 		transaction.AddPendingFile(path);
 		lock_guard<mutex> guard(lock);

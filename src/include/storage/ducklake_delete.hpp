@@ -18,6 +18,7 @@
 #include "common/ducklake_data_file.hpp"
 
 namespace duckdb {
+class DeleteFileTasks;
 class DuckLakeTableEntry;
 class DuckLakeDeleteGlobalState;
 class DuckLakeTransaction;
@@ -203,11 +204,11 @@ public:
 
 private:
 	void FlushDelete(DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
-	                 const string &filename, ColumnDataCollection &deleted_rows) const;
+	                 DeleteFileTasks &tasks, const string &filename, ColumnDataCollection &deleted_rows) const;
 	//! The scanned deletes are those of a branch, on main the entry of the data file names its delete file
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
-	                              DuckLakeDeleteGlobalState &global_state, const string &filename,
-	                              const DuckLakeFileListExtendedEntry &data_file_info,
+	                              DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,
+	                              const string &filename, const DuckLakeFileListExtendedEntry &data_file_info,
 	                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
 	                              const DuckLakeScannedDeletes &scanned_deletes, const DuckLakeDeletedRows &new_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
