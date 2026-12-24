@@ -28,7 +28,7 @@ DETACH lake
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
 ----
-set_option
+set_option('data_path'
 
 # the files of the table are only in the new data path
 statement ok
