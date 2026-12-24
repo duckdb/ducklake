@@ -97,6 +97,13 @@ SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FR
 statement ok
 INSERT INTO at_kid.t VALUES (22)
 
+# main creates a table meanwhile and by hand the commit of kid holds schema version 3
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 3 WHERE branch_id = 3
+
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
 ----
@@ -111,6 +118,14 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 1
 ----
 5	kid	1	10
+
+# snapshots 10 and 11 of dev list the two creations and hold the schema version of the commit below them
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	3
+10	3
+11	3
 
 # a kid that was reset to a snapshot of its own is kept as a branch of dev
 statement ok
