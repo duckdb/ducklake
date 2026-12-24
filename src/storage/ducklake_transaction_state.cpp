@@ -5260,7 +5260,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			ErrorData error(ex);
 			bool rolled_back = RollbackKeepingError(context);
 			bool lock_timeout = context.is_lock_timeout(error);
-			if (locks_snapshots && !commit_sent && (lock_timeout || !rolled_back)) {
+			// the rollback fails once the server has ended the session, or after an error that no retry can fix
+			bool session_ended = !rolled_back && !IsSevereError(error);
+			if (locks_snapshots && !commit_sent && (lock_timeout || session_ended)) {
 				// a limit on its waits ended the attempt, the next one has neither the limits nor the lock
 				locks_snapshots = false;
 				context.prepare_retry();
