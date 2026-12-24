@@ -247,8 +247,6 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! Whether a branch created meanwhile can read the files a compaction merged
-	bool branches_read_merged_files = true;
 };
 
 //! A query with the client that runs it, a transaction can hold the queries of several clients
@@ -460,7 +458,8 @@ public:
 	//! Writes the statistics of the older rows for the fields this commit adds
 	string WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields, optional_ptr<DuckLakeStats> dl_stats,
 	                            const DuckLakeCommitContext &context);
-	CompactionInformation GetCompactionChanges(DuckLakeCommitState &commit_state, CompactionType type);
+	CompactionInformation GetCompactionChanges(DuckLakeCommitState &commit_state, CompactionType type,
+	                                           const DuckLakeCommitContext &context);
 	//! After a REWRITE_DELETES compaction, recompute EXACT global stats for `table_id` from the post-rewrite file set
 	//! (+ committed inlined data) and append the UpdateGlobalTableStats SQL to `batch_query`. No-op (leaving the
 	//! existing stale stats, and the scan fallback) if the table is not fully delete-free post-rewrite or the

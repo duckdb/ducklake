@@ -234,7 +234,7 @@ SELECT reads_begun() - getvariable('reads_before')
 ----
 14
 
-# the drop lands behind the first scan of the check and ahead of the scan of the delete, which removes no row
+# the drop lands in the first listing of the deleted rows, which finds the snapshot it read gone
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
     FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
@@ -252,7 +252,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev2', 8)
 ----
-ducklake_cherry_pick: the rows it removes from table "t2" changed while the call ran
+<REGEX>:.*cherry pick snapshot 8 of branch dev2 - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=1
 statement ok
@@ -275,72 +275,37 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the deletion listing of the check stands around the commit of the drop, the three of the later steps behind it
+# the listing stands around the commit of the drop, the call makes no other
 query T
 SELECT read_beside_commit('%WITH main_results AS%')
 ----
-around behind behind behind
+around
 
-statement ok
-{hold_files}
-
-# the drop lands behind the scan of the delete, the call removes two rows and reads none to write
-statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 4 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
-    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
-
+# the drop lands between the call and its commit, whose first attempt reads the rows of now
 statement ok
 CALL truncate_duckdb_logs()
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
+statement ok con1
 BEGIN
 
-onlyif threadid=0
-query T
-SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted) FROM ducklake_cherry_pick('lake', 'dev3', 10)
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev3', 10)
 ----
-0 0 2
+main	t3	1	1	1
 
-# the first attempt of the commit reads the rows of now
-onlyif threadid=0
-statement error
+statement ok
+CALL ducklake_drop_branch('other', 'dev3')
+
+statement error con1
 COMMIT
 ----
 <REGEX>:.*cherry pick snapshot 10 of branch dev3 - but another transaction has removed the snapshot\n
 
-onlyif threadid=1
-statement ok
-SELECT read_paused()
-
-onlyif threadid=1
-statement ok
-{free_files}
-
-onlyif threadid=1
-statement ok
-CALL ducklake_drop_branch('other', 'dev3')
-
-onlyif threadid=1
-statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
-
-endloop
-
 statement ok
 CALL disable_logging()
-
-# the deletion listing of the delete stands around the commit of the drop, the one of the check before it
-query T
-SELECT read_beside_commit('%WITH main_results AS%')
-----
-before around behind behind
 
 # the commit of the pick was refused before it sent a batch, the one batch of the round is that of the drop
 query II
@@ -469,12 +434,12 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# that read still returns the row of main, the check holds the nineteen rows and the delete lists none
+# that read still returns the row of main, the look at the snapshot behind both refuses the call
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev5', 13)
 ----
-ducklake_cherry_pick: the rows it removes from table "t5" changed while the call ran
+<REGEX>:.*cherry pick snapshot 13 of branch dev5 - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=1
 statement ok
@@ -494,12 +459,12 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the first listing stands around the commit of the drop, the read of the earlier deletions and the next listing behind
+# the listing stands around the commit of the drop, the read of the earlier deletions behind it
 query TT
 SELECT read_beside_commit('%WITH inlined_dels AS%'),
     read_beside_commit('%SELECT file_id, row_id, begin_snapshot%FROM %ducklake_inlined_delete_5%')
 ----
-around behind	behind
+around	behind
 
 # a statement is logged when it returns, the listing that waited named the ended file behind the batch of the drop
 query I
@@ -510,7 +475,7 @@ WITH logs AS (SELECT *, CASE WHEN query LIKE '%WITH inlined_dels AS%' THEN 'list
 SELECT list(l.read || if(l.idle_since < c.idle_since AND l.ended > c.ended, ' that waited', '') ORDER BY l.ended)
 FROM logs l, logs c WHERE l.read IS NOT NULL AND c.read = 'drop'
 ----
-[drop, listing that waited, earlier deletions, listing]
+[drop, listing that waited, earlier deletions]
 
 query II
 SELECT count(*), min(id) FROM lake.t5

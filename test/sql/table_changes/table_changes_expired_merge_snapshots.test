@@ -1,0 +1,260 @@
+# name: test/sql/table_changes/table_changes_expired_merge_snapshots.test
+# description: the change feed reads a merge whose snapshot is expired as the changes of its files
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# three files that begin at the snapshots 2 to 4, merged at 5
+loop i 1 4
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+# the sources stay while the snapshot of the merge stands, the insert of an expired snapshot is still read
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+4	0
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 2, 5) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+4	2	insert	3
+
+# behind the expired merge a source that stands ends as a deletion and the merged file is the insert of its rows
+statement ok
+CREATE SCHEMA dl.later
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [5])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+3	1
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 2, 6) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+5	0	update_postimage	1
+5	0	update_preimage	1
+5	1	update_postimage	2
+5	1	update_preimage	2
+5	2	insert	3
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY i
+----
+1	0	2
+2	1	3
+3	2	4
+
+# a cleanup takes the source the expiry scheduled, the three files that stand answer the feed as before
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+include test/template/branch_stored_files.test_template
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 2, 6) ORDER BY ALL
+----
+2	0	insert	1
+3	1	insert	2
+5	0	update_postimage	1
+5	0	update_preimage	1
+5	1	update_postimage	2
+5	1	update_preimage	2
+5	2	insert	3
+
+# a snapshot that merged one table and rewrote another, expired with the deletion the rewrite applied
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (1)
+
+statement ok
+INSERT INTO dl.a VALUES (2)
+
+statement ok
+INSERT INTO dl.b VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.b WHERE i = 1
+
+statement ok
+SET VARIABLE before_both = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'a')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'b', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE SCHEMA dl.latest
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('before_both'), getvariable('before_both') + 1])
+
+query IIII
+SELECT snapshot_id - getvariable('before_both'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'a',
+    getvariable('before_both') - 3, getvariable('before_both') + 2) ORDER BY ALL
+----
+-3	0	insert	1
+-2	1	insert	2
+1	0	update_postimage	1
+1	0	update_preimage	1
+1	1	update_postimage	2
+1	1	update_preimage	2
+
+query IIII
+SELECT snapshot_id - getvariable('before_both'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'b',
+    getvariable('before_both') - 1, getvariable('before_both') + 2) ORDER BY ALL
+----
+-1	0	insert	1
+-1	1	insert	2
+1	0	delete	1
+1	1	update_postimage	2
+1	1	update_preimage	2
+
+# a rewrite of a merged file, expired with the merge and the deletion, while the snapshots of the inserts stand
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (1)
+
+statement ok
+INSERT INTO dl.c VALUES (2)
+
+statement ok
+SET VARIABLE inserted = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'c')
+
+statement ok
+DELETE FROM dl.c WHERE i = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'c', delete_threshold => 0)
+
+statement ok
+CREATE SCHEMA dl.last
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('inserted') + 1, getvariable('inserted') + 2,
+    getvariable('inserted') + 3])
+
+query IIII
+SELECT snapshot_id - getvariable('inserted'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'c',
+    getvariable('inserted') - 1, getvariable('inserted') + 4) ORDER BY ALL
+----
+-1	0	insert	1
+0	1	insert	2
+1	0	delete	1
+1	1	delete	2
+3	1	insert	2
+
+query IIII
+SELECT snapshot_id - getvariable('inserted'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'c',
+    getvariable('inserted'), getvariable('inserted') + 4) ORDER BY ALL
+----
+0	1	insert	2
+1	0	delete	1
+1	1	delete	2
+3	1	insert	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.c
+----
+[2]
+
+# table names holding the merge marker of y neither hide y's deletes nor keep y's ended file from cleanup
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+INSERT INTO dl.y VALUES (1), (2)
+
+statement ok
+SET VARIABLE filled = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.y
+
+statement ok
+CREATE TABLE dl."x,merge_adjacent:8,y" (i INTEGER)
+
+statement ok
+CREATE TABLE dl."q""merge_adjacent:8,""r" (i INTEGER)
+
+statement ok
+COMMIT
+
+# y is table 8, and the names put its marker between commas in the changes of the snapshot that empties it
+query II
+SELECT (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y'), changes_made LIKE '%,merge_adjacent:8,%'
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id = getvariable('filled') + 1
+----
+8	true
+
+query IIII
+SELECT snapshot_id - getvariable('filled'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'y',
+    getvariable('filled'), getvariable('filled') + 1) ORDER BY ALL
+----
+0	0	insert	1
+0	1	insert	2
+1	0	delete	1
+1	1	delete	2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('filled')])
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'y')
+----
+0

@@ -1,0 +1,148 @@
+# name: test/sql/rest/rest_expired_snapshot_files.test
+# description: A read through a REST catalog fails once an expiry took its snapshot, it does not miss the rows of files
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE VIEW read_rows AS SELECT sum(i) FROM dl.t
+
+statement ok
+CREATE VIEW read_count AS SELECT count(*) FROM dl.t
+
+statement ok
+CREATE VIEW read_files AS SELECT count(*) FROM ducklake_list_files('dl', 't')
+
+# the merge ends the files that the snapshot of con1 reads and the expiry on the server removes them
+foreach act rows count files
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM dl.other
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+statement error con1
+FROM read_{act}
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+endloop
+
+# a DELETE fails as well, it would find no row
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM dl.other
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+statement error con1
+DELETE FROM dl.t WHERE i = 1
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT count(*), sum(i) FROM dl.t
+----
+6	15
+
+# a request for the changes up to a snapshot that is gone is refused
+statement ok
+SET VARIABLE gone = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+INSERT INTO dl.other VALUES (2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%of the DuckLake catalog has been expired by another connection%'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"snapshot": ' || getvariable('gone')
+    || ', "start_snapshot": ' || getvariable('gone') || ', "changes": "insertions"}')
+----
+400	true
+
+# a range that begins behind that end holds no change
+statement ok
+SET VARIABLE newest = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+foreach changes insertions deletions
+
+query II
+SELECT status, json_array_length(response->'$.{changes}')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"snapshot": ' || getvariable('gone')
+    || ', "start_snapshot": ' || getvariable('newest') || ', "changes": "{changes}"}')
+----
+200	0
+
+endloop
+
+# a server whose catalog another server serves counts the rows without metadata queries of its own
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response->>'$.aggregate_results[0].value'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', '{"aggregates": [{"function": "count_star"}]}')
+----
+200	6
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

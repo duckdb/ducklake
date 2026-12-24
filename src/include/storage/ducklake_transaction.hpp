@@ -272,6 +272,13 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Fails behind a read of the files of a snapshot once the snapshot is gone, as its expiry removes some of them
+	//! A change feed names the compactions of its range too
+	void VerifyReadSnapshot(const DuckLakeSnapshot &read_snapshot,
+	                        optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                        const set<idx_t> &compaction_snapshots = set<idx_t>());
+	//! VerifyReadSnapshot for a listing of the table, which depends on no snapshot when the transaction created it
+	void VerifyTableRead(TableIndex table_id, const DuckLakeSnapshot &read_snapshot);
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 	//! The same check on branch rows the caller has listed, without them it lists the branches itself
@@ -349,6 +356,8 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether the metadata transaction expired this snapshot
+	bool ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id);
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();

@@ -83,7 +83,7 @@ statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
 query II
-SELECT table_id, count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file GROUP BY table_id ORDER BY ALL
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
 1	2
 2	2
@@ -98,7 +98,7 @@ example_2	2	1
 
 # We write a new file for table id 2
 query II
-SELECT table_id, count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file GROUP BY table_id ORDER BY ALL
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
 1	2
 2	1
@@ -113,7 +113,7 @@ SELECT schema_name, table_name, files_processed, files_created FROM ducklake_mer
 s1	example_2	2	1
 
 query II
-SELECT table_id, count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file GROUP BY table_id ORDER BY ALL
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
 1	2
 2	1
@@ -128,7 +128,7 @@ main	example	2	1
 s1	example	2	1
 
 query II
-SELECT table_id, count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file GROUP BY table_id ORDER BY ALL
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
 1	1
 2	1

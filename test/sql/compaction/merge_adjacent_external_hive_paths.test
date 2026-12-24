@@ -97,6 +97,7 @@ ORDER BY ALL
 
 query I
 SELECT COUNT(*) FROM metadata.ducklake_file_partition_value WHERE partition_value IS NULL
+    AND data_file_id = (SELECT MAX(data_file_id) FROM metadata.ducklake_data_file)
 ----
 1
 

@@ -128,11 +128,11 @@ SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
 ----
 Cannot read the row changes since snapshot 2: snapshot 4 was expired and the rows it changed are not all kept
 
-# the cleanup of the files the merge replaced changes neither the listing nor the rows
+# a cleanup takes no file while the merge and the rewrite stand and changes neither the listing nor the rows
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-2
+0
 
 query I
 SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')

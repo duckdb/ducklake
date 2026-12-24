@@ -636,6 +636,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 			throw InvalidInputException("Aggregates cannot be answered for a scan with filters");
 		}
 		if (AnswerAggregates(request, table, snapshot, parameters.aggregates, result.aggregate_results)) {
+			metadata_manager.VerifySnapshotStands(snapshot);
 			return result;
 		}
 	}
@@ -658,6 +659,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, !request.catalog->OnBranch());
+	// the transaction of a client does not keep its snapshot from an expiry on the server
+	metadata_manager.VerifySnapshotStands(snapshot);
 	if (result.published_inlined_data && result.inlined_data) {
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
@@ -714,12 +717,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
+	auto compaction_snapshots =
+	    metadata_manager.GetTableCompactionSnapshots(table.GetTableId(), start_snapshot, snapshot);
 	if (deletions) {
-		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
+		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
 		               parameters.known_column_mappings, result.page_tokens);
 	} else {
-		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
+		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot, compaction_snapshots);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}
@@ -735,6 +740,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, deletions || !request.catalog->OnBranch());
+	if (start_snapshot.snapshot_id <= snapshot.snapshot_id) {
+		metadata_manager.VerifySnapshotStands(snapshot, nullptr, compaction_snapshots);
+	}
 	return result;
 }
 

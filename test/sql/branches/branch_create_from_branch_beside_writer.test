@@ -33,8 +33,9 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 14	created_branch:"f"
-15	created_branch:"g"
-16	expired_snapshot:11
+15	merge_adjacent:1
+16	created_branch:"g"
+17	expired_snapshot:11
 
 # a creation under dev is open across an add of dev that brings a name map, dev reads the file behind both
 statement ok

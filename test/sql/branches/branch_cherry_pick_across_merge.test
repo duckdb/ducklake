@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_cherry_pick_across_merge.test
+# description: main picks commits of a branch across a merge of the files of main that the branch inherits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO lake.t VALUES (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 4 and 5 of dev
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+# snapshot 5 of main merges the two files dev inherits, 6 to 8 change the merged file
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+t	2	1
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+UPDATE lake.t SET s = 'C' WHERE i = 3
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# main picks the delete of a row that stands in its merged file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	0	1
+
+# the insert of dev has the number of the merge of main, read in the same transaction
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM lake.table_changes('t', 5, 5)
+----
+0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT i, s FROM lake.t ORDER BY i
+----
+3	C
+4	d
+5	e
+10	x
+
+# the feed of main reads the merge as no change and the two picks at their snapshots
+query ITIT
+SELECT snapshot_id, change_type, i, s FROM lake.table_changes('t', 5, 10) ORDER BY ALL
+----
+6	delete	1	a
+7	update_postimage	3	C
+7	update_preimage	3	c
+8	insert	5	e
+9	delete	2	b
+10	insert	10	x

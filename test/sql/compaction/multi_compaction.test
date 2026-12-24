@@ -48,11 +48,11 @@ endloop
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# all files have been compacted into one file
+# the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_multi_compaction_files/**/*')
 ----
-1
+8
 
 # verify that after multi-compaction time travel still works
 query I
@@ -61,6 +61,33 @@ SELECT * FROM ducklake.test AT (VERSION => 2)
 1
 
 # row-ids are kept also across multiple compaction runs
+query II
+SELECT rowid, * FROM ducklake.test ORDER BY ALL
+----
+0	1
+1	2
+2	3
+3	4
+4	5
+5	6
+
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# all files have been compacted into one file
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_multi_compaction_files/**/*')
+----
+1
+
+# the cleanup took no file that a row is read from
 query II
 SELECT rowid, * FROM ducklake.test ORDER BY ALL
 ----

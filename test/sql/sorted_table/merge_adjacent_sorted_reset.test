@@ -95,11 +95,6 @@ FROM reset_sorted_test
 
 # We write a new file for the table
 query I
-SELECT COUNT(*)
-FROM __ducklake_metadata_ducklake.ducklake_data_file df
-JOIN __ducklake_metadata_ducklake.ducklake_table t
-ON df.table_id = t.table_id
-WHERE
-t.table_name = 'reset_sorted_test'
+SELECT count(*) FROM ducklake_list_files('ducklake', 'reset_sorted_test')
 ----
 1

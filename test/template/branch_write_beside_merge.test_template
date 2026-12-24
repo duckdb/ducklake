@@ -36,7 +36,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
-# main adds two files behind the fork, a merge has those to take
+# main adds two files behind the fork
 loop k 12 14
 
 statement ok
@@ -89,15 +89,16 @@ DELETE FROM dev.t WHERE i = 42
 statement ok
 DELETE FROM kid.t WHERE i = 52
 
-# the merge of main takes the two files behind the fork, the twelve at or below it stay
+# the merge of main takes the fourteen files, the six dev and kid wrote on meanwhile among them
 query II con_main
 SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
 ----
-2	1
+14	1
 
 statement ok con_main
 COMMIT
 
+# main ended the fourteen sources, the merged file begins behind the fork
 query TIII
 SELECT a.snapshot_id <= 13, count(*), sum(f.record_count), count(e.data_file_id)
 FROM meta.ducklake_data_file f
@@ -105,8 +106,8 @@ JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.br
 LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
 GROUP BY ALL ORDER BY ALL
 ----
-false	1	6	0
-true	12	36	0
+false	3	48	2
+true	12	36	12
 
 # the delete files of dev and of kid, the rows they delete and the data files each of the two ended
 query IIII
@@ -214,8 +215,8 @@ JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.br
 LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
 GROUP BY ALL ORDER BY ALL
 ----
-false	1	12	0
-true	12	36	0
+false	6	102	5
+true	12	36	12
 
 query IIII
 SELECT v.branch_id, count(*), sum(d.delete_count),

@@ -417,10 +417,6 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	               {other_changes.tables_flushed_inlined, "flushed it"}});
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
-		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
-			// a merge removes the rows of its sources, which a branch created since it planned can read
-			ThrowConflict(table_id, "compact table", "created a branch");
-		}
 	}
 	ConflictCheck(changes.tables_rewrite_delete, "compact table", {{other_changes.dropped_tables, "dropped it"}});
 	ConflictCheck(changes.altered_tables, "alter table",
@@ -1695,7 +1691,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	set<DataFileIndex> compacted_files;
 	if (compacted_by_others && !own_files.empty()) {
-		// a compaction removes the files it merged from the metadata
+		// a compaction of an older DuckLake removes the files it merged from the metadata
 		compacted_files = own_files;
 		auto existing_files =
 		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(own_files), "the data files of main");
@@ -1744,8 +1740,6 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.altered_views, other.renamed_views);
 			};
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
-			// a branch merges files it added itself, which lie above every branch main created since the fork
-			checks.branches_read_merged_files = false;
 			try {
 				CheckChangeConflicts(changes, other.changes, checks);
 			} catch (TransactionException &ex) {
@@ -2518,7 +2512,8 @@ DuckLakeTransactionState::GetNewInlinedFileDeletes(DuckLakeCommitState &commit_s
 }
 
 CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCommitState &commit_state,
-                                                                     CompactionType type) {
+                                                                     CompactionType type,
+                                                                     const DuckLakeCommitContext &context) {
 	auto &commit_snapshot = commit_state.commit_snapshot;
 	CompactionInformation result;
 	for (auto &entry : local_changes.Changes()) {
@@ -2541,7 +2536,6 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 				case CompactionType::MERGE_ADJACENT_TABLES: {
 					// track the max partial snapshot across all source files
 					optional_idx merged_max_partial_snapshot;
-					idx_t first_begin_snapshot = compaction.source_files[0].file.begin_snapshot;
 					for (auto &compacted_file : compaction.source_files) {
 						idx_t file_max_snapshot = compacted_file.max_partial_file_snapshot.IsValid()
 						                              ? compacted_file.max_partial_file_snapshot.GetIndex()
@@ -2551,8 +2545,14 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 							merged_max_partial_snapshot = file_max_snapshot;
 						}
 					}
-					// use the first source file's begin_snapshot for proper time travel support
-					output_begin_snapshot = first_begin_snapshot;
+					if (context.SupportsBranching()) {
+						// the merged file begins at the merge, below it the sources are read
+						output_begin_snapshot = commit_snapshot.snapshot_id;
+						output_max_partial_snapshot = merged_max_partial_snapshot;
+						break;
+					}
+					// a DuckLake 1.x reads the rows of a merged file from its begin on, that of the first source file
+					output_begin_snapshot = compaction.source_files[0].file.begin_snapshot;
 					if (compaction.source_files.size() > 1) {
 						output_max_partial_snapshot = merged_max_partial_snapshot;
 					}
@@ -4625,19 +4625,23 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 
 		// write compactions
 		auto compaction_merge_adjacent_changes =
-		    GetCompactionChanges(commit_state, CompactionType::MERGE_ADJACENT_TABLES);
+		    GetCompactionChanges(commit_state, CompactionType::MERGE_ADJACENT_TABLES, context);
 		auto &merge_compacted_files = compaction_merge_adjacent_changes.compacted_files;
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(
-		    merge_compacted_files, CompactionType::MERGE_ADJACENT_TABLES, relative_paths(merge_compacted_files),
-		    context.SupportsFileVisibilityEvents(), context.commit_chain);
 		batch_queries += write_data_files_sql(compaction_merge_adjacent_changes.new_files);
+		if (context.SupportsBranching()) {
+			batch_queries += DuckLakeMetadataManager::WriteCompactions(
+			    merge_compacted_files, context.SupportsFileVisibilityEvents(), context.commit_chain);
+		} else {
+			batch_queries += DuckLakeMetadataManager::WriteMergeAdjacent(merge_compacted_files,
+			                                                             relative_paths(merge_compacted_files));
+		}
 
-		auto compaction_rewrite_delete_changes = GetCompactionChanges(commit_state, CompactionType::REWRITE_DELETES);
+		auto compaction_rewrite_delete_changes =
+		    GetCompactionChanges(commit_state, CompactionType::REWRITE_DELETES, context);
 		batch_queries += write_data_files_sql(compaction_rewrite_delete_changes.new_files);
-		// REWRITE_DELETES ignores resolved_paths; pass empty.
-		batch_queries += DuckLakeMetadataManager::WriteCompactions(
-		    compaction_rewrite_delete_changes.compacted_files, CompactionType::REWRITE_DELETES, vector<DuckLakePath>(),
-		    context.SupportsFileVisibilityEvents(), context.commit_chain);
+		batch_queries +=
+		    DuckLakeMetadataManager::WriteCompactions(compaction_rewrite_delete_changes.compacted_files,
+		                                              context.SupportsFileVisibilityEvents(), context.commit_chain);
 
 		// Rewriting deletes physically removes deleted rows, so the affected tables can become delete-free
 		// again. Recompute their EXACT global stats from the post-rewrite file set so MIN/MAX can once more be
@@ -4851,7 +4855,7 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 		ConflictCheck(
 		    compacted_files, "compact file",
 		    {{other_files.deleted_from_files, compaction_deleted_by_other ? "deleted from it" : "compacted it"}});
-		// a merge removes its source files from the metadata, and so does the expiry of a dropped file
+		// a merge on a DuckLake 1.x catalog removes its source files, and so does the expiry of a dropped file
 		set<DataFileIndex> own_files = deleted_from_files;
 		own_files.insert(compacted_files.begin(), compacted_files.end());
 		auto removed_files = GetRemovedDataFiles(own_files, context);

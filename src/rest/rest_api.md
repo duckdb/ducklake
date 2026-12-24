@@ -1654,8 +1654,9 @@ A snapshot, with its commit information.
 
 ### `SnapshotReference`
 
-The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
-have been expired since the client loaded them. Without `snapshot` and `snapshot_id`, the latest snapshot is read.
+The snapshot that a request reads. A `snapshot` is used as-is, so a commit can be based on a snapshot that has been
+expired since the client loaded it. A scan or a change feed fails for such a snapshot, as the files and rows that
+only an expired snapshot saw are gone. Without `snapshot` and `snapshot_id`, the latest snapshot is read.
 
 | Field | Type | Description |
 |-------|------|-------------|

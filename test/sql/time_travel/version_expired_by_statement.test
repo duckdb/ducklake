@@ -1,0 +1,41 @@
+# name: test/sql/time_travel/version_expired_by_statement.test
+# description: A statement that expires a version before it lists the files of that version fails, it does not miss rows
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CREATE TABLE dl.later (i INTEGER)
+
+# the version is resolved when the statement is bound, its files are listed behind the expiry
+statement error
+WITH e AS MATERIALIZED (SELECT count(*) AS n FROM ducklake_expire_snapshots('dl', older_than => now()))
+SELECT count(*) FROM dl.t AT (VERSION => 3) WHERE i > (SELECT n FROM e) - 100
+----
+Snapshot 3 of the DuckLake catalog has been expired by this transaction
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)
+----
+[1, 2]

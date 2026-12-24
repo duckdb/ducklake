@@ -142,11 +142,11 @@ SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# three files remain
+# the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
 ----
-3
+11
 
 # verify correct behavior when operating on the compacted file
 # time travel
@@ -178,6 +178,35 @@ SELECT rowid, * FROM ducklake.test AT (VERSION => getvariable('s6')) ORDER BY AL
 5	6	600
 
 # Current state (rowids are now 0-based after compaction)
+query IIII
+SELECT rowid, * FROM ducklake.test ORDER BY ALL
+----
+0	1	NULL	NULL
+1	2	NULL	NULL
+2	3	300	NULL
+3	4	400	NULL
+4	5	500	NULL
+5	6	600	NULL
+6	7	700	hello
+7	8	800	world
+
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# three files remain
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_alter_files/**/*')
+----
+3
+
+# the cleanup took no file that a row is read from
 query IIII
 SELECT rowid, * FROM ducklake.test ORDER BY ALL
 ----

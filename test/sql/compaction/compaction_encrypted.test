@@ -42,17 +42,16 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 ----
 test	3	1
 
-# delete the old files
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# all files have been compacted into one file
+# the snapshots below the merge still read the sources, the clean-up deletes nothing
 query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_encrypted_files/**/*')
 ----
-1
+4
 
-# verify the file is encrypted
+# verify the files are encrypted
 statement error
 SELECT * FROM '{DATA_PATH}/ducklake_compaction_encrypted_files/**/*.parquet'
 ----
@@ -61,6 +60,29 @@ encrypted
 # all reading still works
 query I
 SELECT * FROM ducklake.test AT (VERSION => 2)
+----
+1
+
+query II
+SELECT rowid, * FROM ducklake.test ORDER BY ALL
+----
+0	1
+1	2
+2	3
+
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# all files have been compacted into one file
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_encrypted_files/**/*')
 ----
 1
 

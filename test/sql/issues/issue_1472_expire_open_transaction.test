@@ -43,13 +43,16 @@ INSERT INTO ducklake.other VALUES (1)
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 
-statement ok con1
-DELETE FROM ducklake.t WHERE id = 1
-
+# the delete fails itself where a transaction reads the latest metadata, elsewhere its commit does
 statement error con1
-COMMIT
+DELETE FROM ducklake.t WHERE id = 1; COMMIT
 ----
-conflict
+<REGEX>:.*(conflict|has been expired by another connection).*
+
+statement maybe con1
+ROLLBACK
+----
+no transaction is active
 
 # a delete of a whole file that was compacted and expired meanwhile
 statement ok
@@ -75,13 +78,15 @@ INSERT INTO ducklake.other VALUES (2)
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 
-statement ok con1
-DELETE FROM ducklake.t WHERE id = 4
-
 statement error con1
-COMMIT
+DELETE FROM ducklake.t WHERE id = 4; COMMIT
 ----
-conflict
+<REGEX>:.*(conflict|has been expired by another connection).*
+
+statement maybe con1
+ROLLBACK
+----
+no transaction is active
 
 query I
 SELECT id FROM ducklake.t ORDER BY id

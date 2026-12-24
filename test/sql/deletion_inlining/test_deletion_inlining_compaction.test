@@ -30,7 +30,7 @@ CALL ducklake_merge_adjacent_files('ducklake');
 
 # This should not merge
 query I
-select count(*) FROM ducklake_meta.ducklake_data_file
+select file_count FROM ducklake_table_info('ducklake')
 ----
 2
 
@@ -48,7 +48,7 @@ CALL ducklake_merge_adjacent_files('ducklake');
 
 # This should not merge
 query I
-select count(*) FROM ducklake_meta.ducklake_data_file
+select file_count FROM ducklake_table_info('ducklake')
 ----
 2
 
@@ -72,7 +72,9 @@ query II
 SELECT begin_snapshot, end_snapshot FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM ducklake_meta.ducklake_data_file f JOIN (SELECT data_file_id, MAX(CASE WHEN is_delete = FALSE THEN snapshot_id END) begin_snapshot, MAX(CASE WHEN is_delete = TRUE THEN snapshot_id END) end_snapshot FROM ducklake_meta.ducklake_file_visibility WHERE branch_id = 0 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) order by all
 ----
 1	7
-3	NULL
+3	5
+4	5
+5	NULL
 7	NULL
 
 # Time travel tests to verify snapshots are correct

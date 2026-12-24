@@ -62,20 +62,20 @@ SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snap
 5
 6
 
-# it commits nothing on main
+# it commits nothing on main, the two sources end on dev and nothing is scheduled
 query III
 SELECT (SELECT MAX(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
     (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-4	1	2
+4	5	0
 
 query I
 SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 5
 
-# main schedules two files of its own
+# main merges two files of its own
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
@@ -88,17 +88,24 @@ INSERT INTO dl.u VALUES (2)
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'u')
 
+# an expiry of each schedules nothing, the snapshot of its merge is its head and the sources stay beside it
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
 # the queue of scheduled files is the catalog's, the cleanup on an attach of a branch deletes what any branch scheduled
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-4
+0
 
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion),
     (SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-0	4
+0	8
 
 # so does the deletion of files no row of the catalog names
 statement ok
@@ -112,7 +119,7 @@ SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true)
 query I
 SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-4
+8
 
 # a file an open transaction of main wrote is no orphan on the attach of the branch
 statement ok con1
@@ -165,6 +172,9 @@ statement ok
 CALL ducklake_merge_adjacent_files('dl', 'u')
 
 statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
 CREATE TEMP TABLE scheduled_before AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
 
 query I
@@ -203,17 +213,17 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion JOIN sch
 
 query IT
 SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
-WHERE branch_id = 1 AND snapshot_id > 8 ORDER BY snapshot_id
+WHERE branch_id = 1 AND snapshot_id > 9 ORDER BY snapshot_id
 ----
-9	expired_snapshot
-10	rewrite_delete
+10	expired_snapshot
+11	rewrite_delete
 
 query I
 SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
 ----
-8
 9
 10
+11
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t

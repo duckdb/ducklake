@@ -68,18 +68,13 @@ statement ok
 INSERT INTO s1.example_3 (key, value) VALUES ('baz', 'qux');
 
 query II
-SELECT data_file_id, table_id FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
-0	1
-1	1
+1	2
 2	2
-3	2
-4	4
-5	4
-6	5
-7	5
-8	6
-9	6
+4	2
+5	2
+6	2
 
 # We define a table_name but not a schema name so we should be able to merge from example_2
 statement ok
@@ -103,16 +98,13 @@ s1	example_2	2	1
 
 # We can set specific tables to be merged
 query II
-SELECT data_file_id, table_id FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
-0	1
-1	1
-4	4
-5	4
-8	6
-9	6
-10	2
-11	5
+1	2
+2	1
+4	2
+5	1
+6	2
 
 # We can set a whole schema
 statement ok
@@ -127,11 +119,10 @@ s1	example	2	1
 s1	example_3	2	1
 
 query II
-SELECT data_file_id, table_id FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT table_id, file_count FROM ducklake_table_info('ducklake') WHERE file_count > 0 ORDER BY ALL
 ----
-0	1
-1	1
-10	2
-11	5
-12	4
-13	6
+1	2
+2	1
+4	1
+5	1
+6	1

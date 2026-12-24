@@ -126,7 +126,8 @@ DELETE FROM dl.g WHERE i = 2
 statement ok
 INSERT INTO dl.c VALUES (3), (4)
 
-# the files of c are compacted into one, the inlined rows and ends of g are flushed into a file and its delete file
+# the files of c are compacted into one that begins at the merge, the inlined rows and ends of g are flushed into a
+# file and its delete file
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'c')
 
@@ -167,7 +168,7 @@ SELECT t.table_name, d.record_count, d.partial_max, e.snapshot_id
 FROM meta.ducklake_data_file d JOIN meta.ducklake_file_visibility e USING (data_file_id)
     JOIN meta.ducklake_table t ON t.table_id = d.table_id WHERE d.partial_max IS NOT NULL ORDER BY t.table_name
 ----
-c	4	23	15
+c	4	23	24
 g	5	21	14
 
 # the time at which snapshot 20 was the head and the changes of the commits up to 16
@@ -312,7 +313,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
     (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1),
     (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
 ----
-19	4	3
+19	8	3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

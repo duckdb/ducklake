@@ -100,12 +100,7 @@ CALL ducklake_merge_adjacent_files('ducklake', 'macro_sort_test');
 
 # Verify we have 1 data file after compaction
 query I
-SELECT df.table_id
-FROM __ducklake_metadata_ducklake.ducklake_data_file df
-JOIN __ducklake_metadata_ducklake.ducklake_table t
-ON df.table_id = t.table_id
-WHERE
-t.table_name = 'macro_sort_test'
+SELECT count(*) FROM ducklake_list_files('ducklake', 'macro_sort_test')
 ----
 1
 

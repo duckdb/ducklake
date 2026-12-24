@@ -628,7 +628,7 @@ struct DuckLakeFileListEntry {
 	optional_idx snapshot_filter_max;
 	//! Lower bound filter, we only include rows where _ducklake_internal_snapshot_id >= snapshot_filter_min
 	optional_idx snapshot_filter_min;
-	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these rewrite snapshots
+	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these compaction snapshots
 	vector<idx_t> snapshot_filter_excluded;
 	//! Upper bound for the dated deletes of an inherited delete file on a branch
 	optional_idx delete_snapshot_filter_max;

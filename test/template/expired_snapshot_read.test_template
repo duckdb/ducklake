@@ -1,0 +1,211 @@
+# the transactions of con1 read at a snapshot that an expiry takes behind a compaction, the metadata catalog of dl shows
+# each of them the latest commits; the including test attaches dl with the inlining row limit 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE VIEW read_rows AS SELECT sum(i) FROM dl.t
+
+statement ok
+CREATE VIEW read_count AS SELECT count(*) FROM dl.t
+
+statement ok
+CREATE VIEW read_files AS SELECT count(*) FROM ducklake_list_files('dl', 't')
+
+statement ok
+CREATE VIEW read_sizes AS SELECT sum(file_count) FROM ducklake_table_info('dl')
+
+# the merge ends the files that the snapshot of con1 reads and the expiry removes them
+foreach act rows count files sizes
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM dl.other
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+FROM read_{act}
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+endloop
+
+# a change feed that was bound before the expiry fails as well
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+PREPARE read_feed AS
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', getvariable('head'), getvariable('head'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+EXECUTE read_feed
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# and so does a DELETE, it would find no row
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM dl.other
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+DELETE FROM dl.t WHERE i = 1
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a rewrite ends its file as a merge does
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM dl.other
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+FROM read_rows
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT count(*), sum(i) FROM dl.t
+----
+7	19
+
+# a table the transaction altered still has the files of its snapshot
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.altered RENAME COLUMN i TO j
+
+statement ok
+DELETE FROM dl.altered
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con1
+FROM ducklake_list_files('dl', 'altered')
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a table the transaction created has no file of its snapshot, it is read, changed and committed behind the expiry
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.staged AS SELECT 42 AS i
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I con1
+SELECT i FROM dl.staged
+----
+42
+
+statement ok con1
+UPDATE dl.staged SET i = 43
+
+query I con1
+SELECT count(*) FROM ducklake_list_files('dl', 'staged')
+----
+0
+
+statement ok con1
+SET VARIABLE staged_files = (SELECT list(filename) FROM dl.staged)
+
+statement ok con1
+CALL ducklake_remove_data_files('dl', 'staged', getvariable('staged_files'))
+
+statement ok con1
+INSERT INTO dl.staged VALUES (44)
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.staged
+----
+44

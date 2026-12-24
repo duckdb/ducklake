@@ -1289,6 +1289,7 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 		return cached->row_count;
 	}
 	auto row_count = transaction.GetMetadataManager().GetNetRowCount(table, snapshot);
+	transaction.VerifyReadSnapshot(snapshot);
 	if (!row_count.IsValid()) {
 		return optional_idx();
 	}
@@ -1374,8 +1375,9 @@ DatabaseSize DuckLakeCatalog::GetDatabaseSize(ClientContext &context) {
 	DatabaseSize database_size;
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto table_sizes = metadata_manager.GetTableSizes(transaction.GetSnapshot());
-	transaction.VerifyAttachedBranchRow();
+	auto snapshot = transaction.GetSnapshot();
+	auto table_sizes = metadata_manager.GetTableSizes(snapshot);
+	transaction.VerifyReadSnapshot(snapshot);
 	for (auto &table_size : table_sizes) {
 		database_size.bytes += table_size.file_size_bytes;
 		database_size.bytes += table_size.delete_file_size_bytes;

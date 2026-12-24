@@ -36,6 +36,13 @@ AND table_name = 'ducklake_files_scheduled_for_deletion' AND column_name = 'file
 ----
 0
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA dl.later
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
 query I
 SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
 ----

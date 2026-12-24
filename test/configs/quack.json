@@ -32,6 +32,13 @@
       ]
     },
     {
+      "reason": "An open transaction on Quack, which commits each statement, fails its read of a tag target that another connection expired instead of reading the old target",
+      "paths": [
+        "test/sql/tags/tags_expires_at_conflict.test",
+        "test/sql/tags/tags_replace_conflict.test"
+      ]
+    },
+    {
       "reason": "Quack deletes expired snapshots when the transaction commits, so the gap is not visible inside the transaction",
       "paths": [
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test"
@@ -131,6 +138,9 @@
         "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
         "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
+        "test/sql/transaction/expired_snapshot_read_committed_postgres.test",
+        "test/sql/table_changes/table_changes_concurrent_expiry_read_committed_postgres.test",
+        "test/sql/table_changes/table_changes_removed_sources_expiry_read_committed_postgres.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
@@ -242,6 +252,23 @@
       ]
     },
     {
+      "reason": "Test issues DELETE against the metadata catalog directly",
+      "paths": [
+        "test/sql/branches/branch_attach_compacted.test",
+        "test/sql/branches/branch_cherry_pick_segments.test",
+        "test/sql/branches/branch_merge_replay_data_files.test",
+        "test/sql/branches/branch_merge_replay_data_files_deletes.test",
+        "test/sql/branches/branch_merge_replay_data_files_encrypted.test",
+        "test/sql/branches/branch_merge_replay_data_files_partitioned.test",
+        "test/sql/branches/branch_merge_replay_data_files_retyped.test",
+        "test/sql/branches/branch_merge_replay_data_files_row_groups.test",
+        "test/sql/branches/branch_rebase_replay_data_files.test",
+        "test/sql/branches/branch_full_delete_feed_capped.test",
+        "test/sql/branches/branch_write_delete_partial_files.test",
+        "test/sql/table_changes/table_changes_merge_rewrite_older_catalog.test"
+      ]
+    },
+    {
       "reason": "Test issues UPDATE against the metadata catalog directly",
       "paths": [
         "test/sql/delete/delete_legacy_missing_mapping_after_rename_add_files.test",
@@ -309,9 +336,16 @@
       ]
     },
     {
+      "reason": "Snapshots expire when the transaction commits on quack, so a statement still reads the version it expires.",
+      "paths": [
+        "test/sql/time_travel/version_expired_by_statement.test"
+      ]
+    },
+    {
       "reason": "Snapshots expire when the transaction commits on quack, so the change feed of the same transaction still reads the snapshots it expired.",
       "paths": [
-        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
+        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test",
+        "test/sql/table_changes/table_changes_merge_memo_expiry.test"
       ]
     },
     {

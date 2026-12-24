@@ -51,19 +51,28 @@ INSERT INTO dev.t VALUES (14)
 statement ok
 SET VARIABLE dev5 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 5)
 
-# a merge leaves the two files at or below the snapshot kid continues from and takes the three above it
+# a merge takes the five files of dev, kid reads on the two at or below the snapshot it continues from
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dev')
 ----
-main	t	3	1
+main	t	5	1
 
-# the merged file begins at snapshot 5, where its first source began
+# the five sources end at the merge, snapshot 9 of dev, where the merged file begins
 query II
-SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1
+ORDER BY snapshot_id, is_delete
 ----
 3	false
 4	false
 5	false
+7	false
+8	false
+9	false
+9	true
+9	true
+9	true
+9	true
+9	true
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
@@ -79,7 +88,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11, 12, 13, 14]
 
-# late continues from snapshot 7 of dev, inside the merged file, and reads the rows of that file up to its snapshot
+# late continues from snapshot 7 of dev, below the merge, and reads the sources that snapshot read
 statement ok
 CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', version => 7)
 
@@ -97,7 +106,7 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
 ----
 [1, 2, 10, 11, 12, 13]
 
-# the merged file lies below the snapshot late continues from now, a merge takes the two files dev writes above it
+# a second merge takes the merged file and the two files dev writes above it
 statement ok
 INSERT INTO dev.t VALUES (15)
 
@@ -107,7 +116,7 @@ INSERT INTO dev.t VALUES (16)
 query TTII
 SELECT * FROM ducklake_merge_adjacent_files('dev')
 ----
-main	t	2	1
+main	t	3	1
 
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -168,11 +177,11 @@ SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ----
 12
 
-# the five sources of the two merges are scheduled, the expiry ended no file
+# the expiry takes the one source no kept snapshot reads, the others stay for the snapshots 4 and 7 and the standing merge
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-5	5
+9	1
 
 # the branches read as before
 query I

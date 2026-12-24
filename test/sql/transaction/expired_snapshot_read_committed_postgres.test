@@ -1,0 +1,21 @@
+# name: test/sql/transaction/expired_snapshot_read_committed_postgres.test
+# description: At READ COMMITTED a read of files fails once an expiry took its snapshot, it does not miss their rows
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/expired_snapshot_read.test_template
