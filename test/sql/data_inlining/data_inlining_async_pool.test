@@ -57,6 +57,18 @@ SELECT count(*), sum(id), sum(length(note)), sum(c1), sum(c6), sum(c11) FROM duc
 ----
 10012	49995066	640000	1	6	11
 
+# the change feed too, with none of the blocks in memory
+statement ok
+DETACH ducklake;
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', READ_ONLY);
+
+query II
+SELECT change_type, count(*) FROM ducklake.table_changes('t', 0, 26) GROUP BY ALL;
+----
+insert	10012
+
 statement ok
 RESET storage_block_prefetch;
 
