@@ -1,0 +1,57 @@
+# name: test/sql/rest/rest_open_transaction_catalog.test
+# description: an open transaction of the serving process does not read the catalog that the commit of a client loads
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{UUID}.db' AS lake (DATA_PATH '{TEST_DIR}/rest_open_transaction_catalog', DATA_INLINING_ROW_LIMIT 10)
+
+# a table with rows in two inlined data tables
+statement ok
+CREATE TABLE lake.altered AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE lake.altered ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lake.altered VALUES (2, 3)
+
+statement ok
+CREATE TABLE lake.other AS SELECT 1 AS i
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.altered
+----
+[1, 2]
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dl.other VALUES (2)
+
+# the flush drops an inlined data table, the server loads the catalog without it for the older snapshot of the client
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'altered')
+
+statement ok con2
+COMMIT
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.altered
+----
+[1, 2]

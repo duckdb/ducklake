@@ -1069,10 +1069,12 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
+	lock_guard<mutex> guard(snapshot_lock);
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		metadata_snapshot.reset();
 	}
 }
 
@@ -1992,6 +1994,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		metadata_manager->ClearInlinedTableCaches();
 		connection->BeginTransaction();
 		snapshot.reset();
+		metadata_snapshot.reset();
 	};
 	context.verify_retry = [&]() {
 		if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
@@ -3369,6 +3372,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		metadata_snapshot = make_uniq<DuckLakeSnapshot>(*snapshot);
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3426,6 +3430,14 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot() {
 
 idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
+}
+
+DuckLakeSnapshot DuckLakeTransaction::GetMetadataSnapshot() {
+	lock_guard<mutex> guard(snapshot_lock);
+	if (!metadata_snapshot) {
+		metadata_snapshot = metadata_manager->GetSnapshot();
+	}
+	return *metadata_snapshot;
 }
 
 bool DuckLakeTransaction::HasLatestSnapshot() {

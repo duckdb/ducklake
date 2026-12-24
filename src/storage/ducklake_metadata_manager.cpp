@@ -3851,16 +3851,18 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain) {
 	if (!row_visibility || !chain.OnBranch()) {
 		return StringUtil::Format(R"(
-SELECT DISTINCT table_name
+SELECT DISTINCT table_name, schema_version
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
-WHERE table_id = %d)",
+WHERE table_id = %d
+ORDER BY schema_version)",
 		                          table_id.index);
 	}
 	// the registrations of the lineage form a derived table, read through its alias
 	return StringUtil::Format(R"(
-SELECT DISTINCT idt.table_name
+SELECT DISTINCT idt.table_name, idt.schema_version
 FROM %s idt
-WHERE idt.table_id = %d)",
+WHERE idt.table_id = %d
+ORDER BY idt.schema_version)",
 	                          InlinedTableRegistrations(row_visibility, chain, table_id.index), table_id.index);
 }
 
@@ -3933,12 +3935,7 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
-	auto &inlined_data_tables = table.GetInlinedDataTables();
-	if (transaction.GetCatalog().SupportsRowVisibility()) {
-		for (auto &inlined_table : inlined_data_tables) {
-			VerifyInlinedTableName(inlined_table.table_name, table.GetTableId());
-		}
-	}
+	auto inlined_data_tables = table.GetInlinedDataTables();
 	// another attach can drop superseded inlined tables without bumping the schema version
 	bool may_be_dropped = inlined_data_tables.size() > 1;
 	if (inlined_data_tables.size() == 1) {
@@ -3946,28 +3943,35 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() || transaction.GetCatalog().OnBranch() ||
 		                 snapshot.schema_version < transaction.GetSnapshot().schema_version;
 	}
-	if (!may_be_dropped) {
-		return inlined_data_tables;
+	if (may_be_dropped) {
+		// the loaded list can also lack a table that this transaction reads, a flush can add no snapshot
+		inlined_data_tables = GetRegisteredInlinedTables(table.GetTableId(), snapshot);
 	}
-	auto registered_tables = GetInlinedTableNames(table.GetTableId());
-	vector<DuckLakeInlinedTableInfo> result;
-	for (auto &inlined_table : inlined_data_tables) {
-		if (registered_tables.find(inlined_table.table_name) != registered_tables.end()) {
-			result.push_back(inlined_table);
+	if (transaction.GetCatalog().SupportsRowVisibility()) {
+		for (auto &inlined_table : inlined_data_tables) {
+			VerifyInlinedTableName(inlined_table.table_name, table.GetTableId());
 		}
 	}
-	return result;
+	return inlined_data_tables;
 }
 
-identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_id) {
+vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id,
+                                                                                     DuckLakeSnapshot snapshot) {
 	auto &catalog = transaction.GetCatalog();
 	auto result = Query(GetInlinedTableNamesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
 	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
-	identifier_set_t table_names;
+	vector<DuckLakeInlinedTableInfo> inlined_tables;
 	for (auto &row : *result) {
-		table_names.insert(row.GetValue<Identifier>(0));
+		DuckLakeInlinedTableInfo inlined_table;
+		inlined_table.table_name = row.GetValue<Identifier>(0);
+		inlined_table.schema_version = row.GetValue<idx_t>(1);
+		if (!catalog.OnBranch() && inlined_table.schema_version > snapshot.schema_version) {
+			// the tables of later versions hold no rows of the snapshot, a branch counts versions of its own
+			continue;
+		}
+		inlined_tables.push_back(std::move(inlined_table));
 	}
-	return table_names;
+	return inlined_tables;
 }
 
 DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {

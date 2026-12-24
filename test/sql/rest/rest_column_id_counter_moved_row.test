@@ -115,11 +115,11 @@ COMMIT
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# it asked for the head at its first statement and once with its catalog for each table
+# it asked for the head at its first statement, once with its catalog for each table and once when it loaded the catalog
 query IIII rest_db:rest_server_con
 SELECT * FROM number_statements()
 ----
-3	2	3	2
+4	2	3	2
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()

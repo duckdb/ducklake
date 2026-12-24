@@ -315,6 +315,12 @@
       ]
     },
     {
+      "reason": "A statement of a Quack client reads what is committed when it runs, so an open transaction does not find a snapshot that another connection expired",
+      "paths": [
+        "test/sql/data_inlining/open_transaction_expired_snapshot.test"
+      ]
+    },
+    {
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a reader that began before a concurrent TRUNCATE reads the post-truncate record counts from ducklake_table_stats.",
       "paths": [
         "test/sql/metadata/duckdb_tables_record_counts_concurrent.test"

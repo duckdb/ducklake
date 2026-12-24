@@ -118,13 +118,17 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
-	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p,
+	                         DuckLakeSnapshot loaded_snapshot_p)
+	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p),
+	      loaded_snapshot(loaded_snapshot_p) {
 	}
 
 	DuckLakeCatalogSet catalog_set;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
+	//! The newest snapshot that the loading transaction sees, the set lists the inlined data tables it sees
+	DuckLakeSnapshot loaded_snapshot;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -555,6 +559,8 @@ public:
 	void InvalidateTableStatsCaches(const unordered_set<idx_t> &next_file_ids);
 	//! Invalidate the cached schema entry for a given schema_version.
 	void InvalidateSchemaCache(idx_t schema_version);
+	//! The cached schema entry for a given schema_version, if there is one.
+	shared_ptr<DuckLakeSchemaCacheEntry> GetCachedSchema(idx_t schema_version);
 	//! Invalidate a cached name map for a deleted mapping ID.
 	void InvalidateNameMapCache(MappingIndex mapping_id);
 

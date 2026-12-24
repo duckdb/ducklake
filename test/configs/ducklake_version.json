@@ -583,6 +583,7 @@
         "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_merge_adjacent_time_bounds.test",
         "test/sql/branches/branch_named_by_another_branch.test",
+        "test/sql/branches/branch_open_transaction_catalog.test",
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_concurrent_attempts.test",

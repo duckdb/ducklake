@@ -1,0 +1,50 @@
+# name: test/sql/data_inlining/open_transaction_expired_snapshot.test
+# description: an open transaction reads the inlined rows of a snapshot that another connection expires
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# before version 2.0 neither the expiry nor a flush of empty inlined data tables adds a snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/open_transaction_expired_snapshot', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT * FROM dl.t
+----
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+# the flush drops the first inlined data table, the next read loads the catalog of the old schema version without it
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+query I con2
+SELECT * FROM dl.t AT (VERSION => 2)
+----
+
+query I con1
+SELECT * FROM dl.t AT (VERSION => 1)
+----
+1
+
+statement ok con1
+COMMIT

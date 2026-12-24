@@ -136,6 +136,7 @@
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow",
         "test/sql/transaction/prepared_insert_other_commit.test",
+        "test/sql/data_inlining/open_transaction_expired_snapshot.test",
         "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
       ]
     },
@@ -231,6 +232,7 @@
         "test/sql/virtualcolumns/ducklake_virtual_columns.test",
         "test/sql/cleanup/read_only_attach_cleanup.test",
         "test/sql/compaction/compaction_added_file_finer_timestamps.test",
+        "test/sql/compaction/compaction_open_transaction_catalog.test",
         "test/sql/compaction/compaction_transient_partition_spec.test",
         "test/sql/compaction/merge_adjacent_max_files_unpaired.test",
         "test/sql/compaction/merge_adjacent_nested_field_readded.test",
@@ -239,6 +241,7 @@
         "test/sql/data_inlining/data_inlining_nested_nul_byte.test",
         "test/sql/data_inlining/data_inlining_time_ns.test",
         "test/sql/data_inlining/flush_drop_superseded_with_reader.test",
+        "test/sql/data_inlining/open_transaction_newer_catalog.test",
         "test/sql/data_inlining/inlined_negative_interval.test",
         "test/sql/data_inlining/inlined_reserved_column_names.test",
         "test/sql/partitioning/long_partition_value_path.test",
@@ -1191,6 +1194,7 @@
         "test/sql/branches/branch_nested_retro_delete_history.test",
         "test/sql/branches/branch_nested_segment_cap.test",
         "test/sql/branches/branch_only_file_attach.test",
+        "test/sql/branches/branch_open_transaction_catalog.test",
         "test/sql/branches/branch_protection.test",
         "test/sql/branches/branch_ref_names_hand_rows.test",
         "test/sql/branches/branch_refork_historical.test",
