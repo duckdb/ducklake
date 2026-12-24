@@ -949,6 +949,7 @@
         "test/sql/branches/branch_write_flush_recursive_member.test",
         "test/sql/branches/branch_write_flush_second_connection.test",
         "test/sql/branches/branch_write_flush_beside_delete_file.test",
+        "test/sql/branches/branch_write_flush_view.test",
         "test/sql/branches/branch_write_inlined_checkpoint_flush.test",
         "test/sql/branches/branch_write_inlined_cherry_pick.test",
         "test/sql/branches/branch_write_inlined_cherry_pick_source.test",

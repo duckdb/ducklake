@@ -569,12 +569,12 @@ UNION ALL SELECT filename FROM ducklake_remove_data_files('dev', 't', getvariabl
 ----
 ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
 
-# a join with a flush that finds no inlined row of dev has no row, its plan holds neither call and nothing is picked
-query T
+# a flush of dev is refused by the rule of the pick, in a join and in a union
+statement error
 SELECT p.table_name FROM ducklake_cherry_pick('dev', 'main', 11) p, ducklake_flush_inlined_data('dev') f
 ----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-# a union with that flush plans the pick and is refused by the rule of the pick
 statement error
 SELECT table_name FROM ducklake_flush_inlined_data('dev')
 UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 11)

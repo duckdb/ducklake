@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_flush_held_statement.test
-# description: on Quack a flush of a branch is refused in its bind across a reset to the fork, drop, rebase or merge
+# description: on Quack a flush of a branch is refused in its plan across a reset to the fork, drop, rebase or merge
 # group: [quack]
 
 require ducklake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_flush_beside_delete_file.test
-# description: a delete file that a delete writes beside a flush on a branch is refused at each of two flushed tables
+# description: a delete that writes a delete file and flushes on a branch is refused at each of two flushed tables
 # group: [branches]
 
 require ducklake
@@ -52,12 +52,18 @@ COPY (SELECT i AS a FROM range(10000) t(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_larg
 
 foreach name t u
 
+statement ok
+BEGIN
+
 statement error
 DELETE FROM dev0.{name} WHERE i IN (SELECT a + 101
     FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet', 'filter_query':
     'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev0'')'}]))
 ----
-Failed to commit: A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 endloop
 

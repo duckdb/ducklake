@@ -413,7 +413,7 @@ SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_fi
 statement ok
 SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
 
-# the prepare of a flush writes the delete file of the deletion rows, a rollback removes it
+# the prepare of a flush writes no file, a rollback removes the data file and the delete file of an execution
 statement ok
 BEGIN
 
@@ -423,7 +423,17 @@ PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name =
 query I
 SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
 ----
-1
+0
+
+query TTI
+EXECUTE flush_t
+----
+main	t	1
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+2
 
 statement ok
 ROLLBACK
@@ -443,7 +453,7 @@ SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
 ----
 1
 
-# prepared and executed in one transaction the flush of both tables is bound twice and writes each of its files once
+# prepared and executed in one transaction the flush of both tables writes each of its files once
 statement ok
 BEGIN
 
@@ -523,7 +533,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_fi
 ----
 2
 
-# the table of dev is registered and empty, an execution runs its flush operator and a second one is refused
+# the table of dev is registered and empty, a second execution of its flush in one transaction is refused
 statement ok
 BEGIN
 

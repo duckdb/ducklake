@@ -109,7 +109,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i >= 100), count(*) FROM dev.t
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# a flush behind an add of its transaction is refused where it is bound
+# a flush behind an add of its transaction is refused where it is planned
 foreach file late empty
 
 statement ok

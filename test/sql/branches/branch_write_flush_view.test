@@ -1,0 +1,218 @@
+# name: test/sql/branches/branch_write_flush_view.test
+# description: a listing binds a view over the flush of a branch, the view keeps its columns and nothing is flushed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main writes one data file of twenty rows
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100, 120)
+
+# main creates two views over the flush of dev while a second attach of main has that name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta')
+
+statement ok
+CREATE VIEW dl.flushed AS FROM ducklake_flush_inlined_data('dev')
+
+statement ok
+CREATE VIEW dl.moved AS SELECT rows_flushed AS n FROM ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE attach_dev = 'ATTACH ''ducklake:{DUCKLAKE_CONNECTION}'' AS dev (METADATA_CATALOG ''meta'', BRANCH ''dev'',
+    DATA_INLINING_ROW_LIMIT 10)'
+
+set variable attach_dev <variable:attach_dev>
+
+statement ok
+{attach_dev}
+
+# where dev has no row to flush a statement that names the flush once and reads it twice passes
+query I
+WITH f AS (FROM dev.moved) SELECT count(*) FROM f a, f b
+----
+0
+
+# a plan names the operator of the flush, which cannot be rendered back to SQL
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN FROM dev.moved
+----
+logical_opt	<REGEX>:.*Ducklake Branch Flush.*
+
+statement error
+EXPLAIN (SQL) FROM dev.moved
+----
+The extension operator does not implement SQL reconstruction
+
+# dev inlines two rows and a deletion on the data file of main
+statement ok
+INSERT INTO dev.t VALUES (1), (2)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+include test/template/branch_lake_state.test_template
+
+# the listing binds both views and writes no file and no row
+query TT
+SELECT table_name, string_agg(column_name, ' ' ORDER BY column_index) FROM duckdb_columns()
+WHERE database_name = 'dev' GROUP BY ALL ORDER BY ALL
+----
+flushed	schema_name table_name rows_flushed
+moved	n
+t	i
+
+# a flush whose rows no one reads writes nothing either
+statement ok
+FROM dev.flushed LIMIT 0
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# a new attach has bound no view, a listing behind an insert keeps the columns and the insert commits
+statement ok
+DETACH dev
+
+statement ok
+{attach_dev}
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (3)
+
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'dev' GROUP BY ALL ORDER BY ALL
+----
+flushed	3
+moved	1
+t	1
+
+statement ok
+COMMIT
+
+# a listing is no flush of its transaction, a read and an insert behind it pass
+statement ok
+DETACH dev
+
+statement ok
+{attach_dev}
+
+statement ok
+BEGIN
+
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'dev' GROUP BY ALL ORDER BY ALL
+----
+flushed	3
+moved	1
+t	1
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+22	2096
+
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement ok
+COMMIT
+
+# a flush through a view is refused beside a scan or a file listing of t in either order
+foreach beside dev.t ducklake_list_files('dev','t')
+
+statement error
+SELECT count(*) FROM dev.moved, {beside}
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement error
+SELECT count(*) FROM {beside}, dev.moved
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+endloop
+
+# a flush that a statement names once and reads twice runs once
+statement ok
+BEGIN
+
+query II
+WITH f AS (FROM dev.moved) SELECT a.n, b.n FROM f a, f b
+----
+4	4
+
+statement ok
+ROLLBACK
+
+# a describe is no flush of its transaction, the flush behind it moves the four rows and the deletion of dev
+statement ok
+DETACH dev
+
+statement ok
+{attach_dev}
+
+statement ok
+BEGIN
+
+statement ok
+DESCRIBE FROM dev.flushed
+
+query TTI
+FROM dev.flushed
+----
+main	t	4
+
+# a listing behind the flush binds the other view, which keeps its column
+query TI
+SELECT table_name, count(*) FROM duckdb_columns() WHERE database_name = 'dev' GROUP BY ALL ORDER BY ALL
+----
+flushed	3
+moved	1
+t	1
+
+statement ok
+COMMIT
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - max(files) FROM lake_state
+----
+2
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dev.t
+----
+23	2100	23
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

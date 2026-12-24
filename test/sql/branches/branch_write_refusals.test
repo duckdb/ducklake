@@ -323,7 +323,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	8
 
-# maintenance, a flush behind a change of its transaction is refused where it is bound
+# maintenance, a flush behind a change of its transaction is refused where it is planned
 statement ok
 BEGIN
 
@@ -411,7 +411,7 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 
 include test/template/branch_lake_state.test_template
 
-# a flush behind a tag change of its transaction is refused where it is bound
+# a flush behind a tag change of its transaction is refused where it is planned
 statement ok
 BEGIN
 
@@ -428,7 +428,7 @@ ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-# a second flush in one transaction is refused where it is bound
+# a second flush in one transaction is refused where it is planned
 statement ok
 BEGIN
 
@@ -443,22 +443,25 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 statement ok
 ROLLBACK
 
-# a flush that is prepared behind a tag change of its transaction is refused where it is bound
+# a flush that is prepared behind a tag change of its transaction is refused where it is executed
 statement ok
 BEGIN
 
 statement ok
 CALL ducklake_drop_tag('dev', 'v1')
 
-statement error
+statement ok
 PREPARE flush_changed AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement error
+EXECUTE flush_changed
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
 statement ok
 ROLLBACK
 
-# two flushes of one statement are refused where the second is bound, also where the statement is prepared
+# two flushes of one statement are refused, a prepared statement that holds two is refused where it is executed
 statement error
 SELECT * FROM ducklake_flush_inlined_data('dev') UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
 ----
@@ -469,116 +472,49 @@ SELECT * FROM ducklake_flush_inlined_data('dev') a, ducklake_flush_inlined_data(
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
-statement error
+statement ok
 PREPARE flush_twice AS SELECT * FROM ducklake_flush_inlined_data('dev')
 UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement error
+EXECUTE flush_twice
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
-# so it is behind a prepared flush of its transaction, the first of the two binds takes the place of that one
+# a prepared flush is executed once in a transaction, a second execution is refused, also where dev has no table
 statement ok
 BEGIN
 
 statement ok
-PREPARE flush_seed AS SELECT * FROM ducklake_flush_inlined_data('dev')
+PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+query TTI
+EXECUTE flush_dev
+----
 
 statement error
-PREPARE flush_twice AS SELECT * FROM ducklake_flush_inlined_data('dev')
-UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
+EXECUTE flush_dev
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
 statement ok
 ROLLBACK
 
-# a flush prepared and executed in one transaction is bound by both statements and runs once, here it moves nothing
+# the prepare of a flush plans no flush, a read and a call of the flush behind it pass
 statement ok
 BEGIN
 
 statement ok
 PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
 
-query TTI
-EXECUTE flush_dev
-----
-
-statement ok
-COMMIT
-
-# prepared twice and executed once it runs as well
-statement ok
-BEGIN
-
-statement ok
-PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
-
-statement ok
-PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
-
-query TTI
-EXECUTE flush_dev
-----
-
-statement ok
-COMMIT
-
-# where no table of dev was in the scope of an execution the transaction binds the prepared flush again
-statement ok
-BEGIN
-
-query TTI
-EXECUTE flush_dev
-----
-
-query TTI
-EXECUTE flush_dev
-----
-
-statement ok
-COMMIT
-
-# a read behind the prepare of a flush is refused where it lists its table
-statement ok
-BEGIN
-
-statement ok
-PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
-
-statement error
+query I
 SELECT count(*) FROM dev.t
 ----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-statement ok
-ROLLBACK
-
-# a call of the flush behind its prepare is refused, it binds in the standard mode
-statement ok
-BEGIN
-
-statement ok
-PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
-
-statement error
-CALL ducklake_flush_inlined_data('dev')
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-statement ok
-ROLLBACK
-
-# an execution behind a call of the flush is refused, the bind of the call is not one a later bind follows
-statement ok
-BEGIN
+2
 
 query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
-
-statement error
-EXECUTE flush_dev
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
 statement ok
 ROLLBACK
@@ -780,7 +716,7 @@ FROM meta."{dev_w}" r
 
 include test/template/branch_lake_state.test_template
 
-# a flush beside a scan in one statement is refused where the scan lists its table
+# a flush beside a scan in one statement is refused
 statement error
 SELECT (SELECT count(*) FROM dev.w), f.* FROM ducklake_flush_inlined_data('dev') f
 ----
@@ -802,7 +738,7 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# a flush in the subquery of a delete of the flushed table is refused where the delete lists its table
+# a flush in the subquery of a delete of the flushed table is refused
 statement error
 DELETE FROM dev.w WHERE i IN (SELECT rows_flushed FROM ducklake_flush_inlined_data('dev'))
 ----
@@ -915,7 +851,7 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# an insert between the prepare and the execution of a flush is refused where the transaction commits
+# an execution behind an insert is refused, also where the flush was prepared in front of the insert
 statement ok
 BEGIN
 
@@ -925,15 +861,13 @@ PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
 statement ok
 INSERT INTO dev.w VALUES (4)
 
-query TTI
+statement error
 EXECUTE flush_dev
 ----
-main	w	2
-
-statement error
-COMMIT
-----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 statement ok
 INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r

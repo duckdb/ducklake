@@ -402,7 +402,7 @@ SET VARIABLE head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE b
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# one statement that binds a merge of files in front of a flush that moves nothing is refused where it commits
+# one statement that binds a merge of files in front of a flush that moves nothing is refused where it plans the flush
 statement error
 SELECT k, n FROM (SELECT 'merge' AS k, files_processed AS n FROM ducklake_merge_adjacent_files('dev')
                   UNION ALL SELECT 'flush', rows_flushed::BIGINT FROM ducklake_flush_inlined_data('dev')) ORDER BY k
@@ -438,7 +438,7 @@ SELECT k, n FROM (SELECT 'rewrite' AS k, files_processed AS n
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
-# so is one statement that binds an expiry in front of the flush
+# one statement that binds an expiry in front of the flush is refused where it commits
 statement error
 SELECT k, n FROM (SELECT 'expire' AS k, snapshot_id::BIGINT AS n FROM ducklake_expire_snapshots('dev', versions => [4])
                   UNION ALL SELECT 'flush', rows_flushed::BIGINT FROM ducklake_flush_inlined_data('dev')) ORDER BY k

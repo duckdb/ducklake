@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_flush_second_connection.test
-# description: a flush on a branch is refused behind a flush that another connection bound in its transaction
+# description: a flush on a branch is refused beside a flush or a read of another connection in its transaction
 # group: [branches]
 
 require ducklake
@@ -49,7 +49,7 @@ SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_row
 ----
 0
 
-# the flush of a second filter query of the transaction is bound by another connection and refused
+# the flush of a second filter query of the transaction is planned by another connection and refused
 statement error
 SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet', 'filter_query':
     'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev'')'}])
@@ -77,24 +77,6 @@ SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
 22	22	2096
 
 # the state of the lake is recorded here and behind each statement that the attach refuses below
-include test/template/branch_lake_state.test_template
-
-# a filter query flush behind the prepare of a flush is refused, the connection that prepared is another one
-statement ok
-BEGIN
-
-statement ok
-PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
-
-statement error
-SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet', 'filter_query':
-    'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev'')'}])
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-statement ok
-ROLLBACK
-
 include test/template/branch_lake_state.test_template
 
 # a prepared statement with a flush in its text and one in a filter query is refused where it is executed
@@ -140,12 +122,26 @@ SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
 ----
 22	22	2096
 
-# a delete lists its rows ahead of the flush of its filter query and is refused where it commits, inlined rows first
+# a select lists its table ahead of the flush in its filter query, the flush is refused
+statement error
+SELECT count(*) FROM dev.t WHERE i NOT IN (SELECT a + 1000
+    FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet', 'filter_query':
+    'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev'')'}]))
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# so does a delete, inlined rows first
+statement ok
+BEGIN
+
 statement error
 DELETE FROM dev.t WHERE i IN (SELECT a + 1 FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet',
     'filter_query': 'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev'')'}]))
 ----
-Failed to commit: A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
@@ -154,12 +150,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+statement ok
+BEGIN
+
 statement error
 DELETE FROM dev0.t WHERE i IN (SELECT a + 101
     FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet', 'filter_query':
     'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev0'')'}]))
 ----
-Failed to commit: A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 statement ok
 DETACH dev0
@@ -171,18 +173,89 @@ SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
 ----
 22	22	2096
 
-# the five refused statements left the metadata catalog, the data path and the tables of dev as they were
+# behind a read of its transaction a filter query that reads the table and flushes is refused as well
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+22
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet', 'filter_query':
+    'SELECT 0::BIGINT, (SELECT count(*) FROM dev.t) + (SELECT count(*) FROM ducklake_flush_inlined_data(''dev'')),
+            NULL::BIT'}])
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a filter query opens dev first and is gone, a statement of the first connection that reads and flushes is refused
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*) - 20, NULL::BIT FROM dev.t'}])
+----
+2
+
+statement error
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM ducklake_flush_inlined_data('dev'))
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a connection that joined a transaction may still read what it listed, the flush of the one that began it is refused
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE shared = share_transaction()
+
+set variable shared <variable:shared>
+
+statement ok joined
+JOIN TRANSACTION '{shared}'
+
+query I joined
+SELECT count(*) FROM dev.t
+----
+22
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok joined
+ROLLBACK
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# the eight refused statements left the metadata catalog, the data path and the tables of dev as they were
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-6	1
+8	1
 
 query II
 SELECT (SELECT count(*) FROM meta."{dev_t}"), (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
 ----
 3	1
 
-# prepared and executed in one transaction the flush is bound twice by one connection and moves the rows once
+# prepared and executed in one transaction the flush moves the rows once
 statement ok
 BEGIN
 

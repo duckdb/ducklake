@@ -120,7 +120,7 @@ DELETE FROM w.n WHERE i = 51
 statement ok
 DETACH w
 
-# main leaves n out of flushes for the last branch, the bind of its flush reads no file list
+# main leaves n out of flushes for the last branch, its flush reads no file list
 onlyif event=out
 statement ok
 CALL dl.set_option('auto_compact', false, table_name => 'n')
@@ -285,7 +285,7 @@ SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THE
 ----
 [read, branches]
 
-# the flush that went on listed the branches behind its files and once more behind its bind, the row of its id stands
+# the flush that went on listed the branches behind its files and once more at the end of its plan, its row stands
 onlyif event=own
 query II
 SELECT count(*) FILTER (WHERE previous LIKE '%data_path_is_relative%'),
@@ -296,7 +296,7 @@ WHERE query LIKE '%parent_branch_snapshot%ducklake_branch;%'
 ----
 1	1
 
-# the flush of the table that is left out read no file list, the listing behind its bind refused it
+# the flush of the table that is left out read no file list, the listing in its plan refused it
 onlyif event=out
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')

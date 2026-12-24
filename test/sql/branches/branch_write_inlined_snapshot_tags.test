@@ -112,7 +112,7 @@ beside_end	102	6951
 beside_file_delete	101	5951
 head	100	5946
 
-# a tag call and the flush in one statement pass the bind of the flush, the commit refuses them in either order
+# a tag call and the flush in one statement pass the plan of the flush, the commit refuses them in either order
 statement error
 SELECT * FROM ducklake_create_tag('dev', 'in_statement') t, ducklake_flush_inlined_data('dev') f
 ----

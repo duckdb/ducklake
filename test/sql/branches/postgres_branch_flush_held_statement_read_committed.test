@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_flush_held_statement_read_committed.test
-# description: under READ COMMITTED a flush is refused in its bind across a reset to the fork, drop, rebase or merge
+# description: under READ COMMITTED a flush is refused in its plan across a reset to the fork, drop, rebase or merge
 # group: [branches]
 
 require ducklake
