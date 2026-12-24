@@ -1,0 +1,175 @@
+# name: test/sql/concurrent/postgres_expiry_retry_lock.test
+# description: The retry of an expiry sees the commits it waited for, and does not wait for an open transaction
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# one retry for a lost snapshot id and one for the failure of an attempt without the lock
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_attempt_without_lock() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 3 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_attempt_without_lock BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_attempt_without_lock()')
+
+# a transaction that expired a snapshot stays open
+statement ok open
+BEGIN
+
+query I open
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [0])
+----
+0
+
+# another expiry loses its snapshot id to an INSERT, its retries go on without the lock they cannot have
+statement ok expiry
+BEGIN
+
+query I expiry
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [1])
+----
+1
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok expiry
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the other commits wait behind such a request, so the second one is short
+query I
+SELECT list(regexp_extract(query, '\d+ms') ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%LOCK TABLE%'
+----
+[1500ms, 200ms]
+
+statement ok open
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{snapshots_expired=[1]}
+5	{snapshots_expired=[0]}
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_attempt_without_lock() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE snapshots_sent RESTART')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# a retry waits for an INSERT whose snapshot is on its way and then takes the snapshot id after it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+include test/template/postgres_wait_for.test_template
+
+# the second snapshot is that of the first attempt of the expiry, the third that of the INSERT
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION hold_snapshot() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    CASE nextval(''snapshots_sent'')
+    WHEN 2 THEN
+        PERFORM wait_for(''snapshots_sent WHERE last_value > 2'');
+    WHEN 3 THEN
+        PERFORM wait_for(''pg_locks WHERE relation = ''''ducklake_snapshot''''::regclass AND NOT granted'');
+    ELSE
+    END CASE;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_snapshot BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION hold_snapshot()')
+
+concurrentloop threadid 0 2
+
+# the other attach commits first, so the expiry loses its snapshot id
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+onlyif threadid=0
+statement ok
+INSERT INTO other.t VALUES (3)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE last_value > 1'')')
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO other.t VALUES (4)
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{inlined_insert=[1]}
+7	{inlined_insert=[1]}
+8	{snapshots_expired=[2]}
+
+query I
+FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
+----
+4
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION hold_snapshot() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')

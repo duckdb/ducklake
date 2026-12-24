@@ -357,33 +357,10 @@ def main() -> int:
     config_path = REPO_ROOT / "test" / "configs" / "quack.json"
     sql_dir = REPO_ROOT / "test" / "sql"
 
-    for path in (unittest_bin, duckdb_bin, config_path, sql_dir):
+    for path in (config_path, sql_dir):
         if not path.exists():
             print(f"error: missing {path}", file=sys.stderr)
             return 2
-
-    # quack is built as a loadable extension, and the unittest installs/loads extensions into a
-    # per-test temp dir (not ~/.duckdb) while quack.json disables autoloading — so on_init's
-    # `LOAD quack` can't find it. Bake an explicit install of the locally-built quack (from the
-    # build repository) into on_init so each test resolves it into its own extension dir.
-    cfg = json.loads(config_path.read_text())
-    cfg["on_init"] = f"FORCE INSTALL quack FROM '{local_extension_repo}'; " + cfg["on_init"]
-    connection = next(v["env_value"] for v in cfg["test_env"] if v["env_name"] == "DUCKLAKE_CONNECTION")
-
-    if not args.no_install:
-        if not list(local_extension_repo.rglob("quack.duckdb_extension")):
-            print(
-                f"error: no quack.duckdb_extension under {local_extension_repo}\n"
-                "       build with ENABLE_QUACK=ON (e.g. `ENABLE_QUACK=ON make release`).",
-                file=sys.stderr,
-            )
-            return 2
-        print(f"verifying locally-built quack from {local_extension_repo} ...", flush=True)
-        ok, detail = verify_local_quack(duckdb_bin, local_extension_repo)
-        if not ok:
-            print(f"error: {detail}", file=sys.stderr)
-            return 2
-        print("  ok", flush=True)
 
     skip_set = set() if args.no_skip_list else load_skip_set(config_path)
 
@@ -424,6 +401,34 @@ def main() -> int:
             print(t.relative_to(REPO_ROOT))
         print(f"# {len(selected)} test(s); {skipped_by_config} skipped via quack.json", file=sys.stderr)
         return 0
+
+    for path in (unittest_bin, duckdb_bin):
+        if not path.exists():
+            print(f"error: missing {path}", file=sys.stderr)
+            return 2
+
+    # quack is built as a loadable extension, and the unittest installs/loads extensions into a
+    # per-test temp dir (not ~/.duckdb) while quack.json disables autoloading — so on_init's
+    # `LOAD quack` can't find it. Bake an explicit install of the locally-built quack (from the
+    # build repository) into on_init so each test resolves it into its own extension dir.
+    cfg = json.loads(config_path.read_text())
+    cfg["on_init"] = f"FORCE INSTALL quack FROM '{local_extension_repo}'; " + cfg["on_init"]
+    connection = next(v["env_value"] for v in cfg["test_env"] if v["env_name"] == "DUCKLAKE_CONNECTION")
+
+    if not args.no_install:
+        if not list(local_extension_repo.rglob("quack.duckdb_extension")):
+            print(
+                f"error: no quack.duckdb_extension under {local_extension_repo}\n"
+                "       build with ENABLE_QUACK=ON (e.g. `ENABLE_QUACK=ON make release`).",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"verifying locally-built quack from {local_extension_repo} ...", flush=True)
+        ok, detail = verify_local_quack(duckdb_bin, local_extension_repo)
+        if not ok:
+            print(f"error: {detail}", file=sys.stderr)
+            return 2
+        print("  ok", flush=True)
 
     workers = create_workers(max(1, min(args.workers, len(selected))), args.port, build_dir, cfg)
     for worker in workers:

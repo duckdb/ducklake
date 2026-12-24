@@ -255,6 +255,11 @@ string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
+		if (entry.change_type == ChangeType::CREATED_BRANCH) {
+			// the target lists no branch that a snapshot of the merged branch created
+			pos++;
+			continue;
+		}
 		auto snapshot_id =
 		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
 		if (snapshot_id <= after_snapshot) {
