@@ -744,6 +744,12 @@ struct DuckLakeFileForCleanup {
 	optional_idx file_size_bytes;
 };
 
+struct DuckLakeKnownFile {
+	string path;
+	//! DuckLake writes no symbolic links, but an added file can be one
+	bool can_be_link;
+};
+
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {
 	optional_idx row_id_start;
 	MappingIndex mapping_id;

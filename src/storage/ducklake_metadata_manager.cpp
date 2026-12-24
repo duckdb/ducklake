@@ -10307,7 +10307,8 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	auto known_files = GetKnownFiles(CleanupType::OLD_FILES, older_than, directories);
 	vector<DuckLakeFileForCleanup> unused_files;
 	for (auto &file : result) {
-		if (!known_files.count(CanonicalFilePath(file.path, directories))) {
+		if (!known_files.count(CanonicalFilePath(file.path, directories)) &&
+		    !known_files.count(ResolvedFilePath(file.path, directories))) {
 			unused_files.push_back(std::move(file));
 		}
 	}
@@ -10328,15 +10329,15 @@ string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, c
            END,
            '\',
            '/'
-       ) AS full_path
+       ) AS full_path, can_be_link
 FROM
-  (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path, file_path,
+  (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path, file_path, can_be_link,
           (s.path IS NULL OR s.path_is_relative) AS schema_relative,
           (t.path IS NULL OR t.path_is_relative) AS table_relative, file_relative FROM (
-    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id
+    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id, mapping_id IS NOT NULL AS can_be_link
     FROM {METADATA_CATALOG}.ducklake_data_file f
     UNION ALL
-    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id
+    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id, FALSE AS can_be_link
     FROM {METADATA_CATALOG}.ducklake_delete_file f
   ) AS f
    JOIN {METADATA_CATALOG}.ducklake_table t ON f.table_id = t.table_id
@@ -10354,7 +10355,7 @@ SELECT REPLACE(
     END ,
            '\',
            '/'
-) AS full_path
+) AS full_path, TRUE AS can_be_link
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 	if (type == CleanupType::OLD_FILES) {
@@ -10399,13 +10400,13 @@ void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
 	}
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
+vector<DuckLakeKnownFile> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
 	auto query = GetKnownFilesForCleanupQuery(type, older_than);
-	vector<string> result;
+	vector<DuckLakeKnownFile> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 		for (auto &row : *known_files_res) {
-			result.push_back(row.GetValue<string>(0));
+			result.push_back({row.GetValue<string>(0), row.GetValue<bool>(1)});
 		}
 	};
 	// the view of the transaction names what it wrote itself
@@ -10483,17 +10484,27 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	return normalized.substr(path_start, path_end - path_start);
 }
 
+string DuckLakeMetadataManager::ResolvedFilePath(const string &path, unordered_map<string, string> &directories) {
+	return CanonicalFilePath(GetFileSystem().CanonicalizePath(StringUtil::Replace(path, "\\", "/")), directories);
+}
+
 unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
                                                              optional_ptr<unordered_map<string, string>> directories) {
 	vector<string> written_files;
 	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
 	// collected first, a writer that commits meanwhile is found at the head of the catalog
 	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths(type, older_than)) {
+	auto add_file = [&](const string &path, bool can_be_link) {
 		known_files.insert(CanonicalFilePath(path, directories));
+		if (directories && can_be_link) {
+			known_files.insert(ResolvedFilePath(path, *directories));
+		}
+	};
+	for (auto &file : GetKnownFilePaths(type, older_than)) {
+		add_file(file.path, file.can_be_link);
 	}
 	for (auto &path : written_files) {
-		known_files.insert(CanonicalFilePath(path, directories));
+		add_file(path, true);
 	}
 	return known_files;
 }
