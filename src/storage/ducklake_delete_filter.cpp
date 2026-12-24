@@ -90,7 +90,7 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
 
 	// a puffin file can be several times its deletion vector, so count it against memory_limit
-	auto buffer = BufferAllocator::Get(context).Allocate(file_size);
+	auto buffer = BufferAllocator::Get(context).Allocate(MaxValue<idx_t>(file_size, 1));
 	file_handle->Read(buffer.get(), file_size);
 
 	DuckLakePuffinReader reader(buffer.get(), file_size, delete_file.path);
