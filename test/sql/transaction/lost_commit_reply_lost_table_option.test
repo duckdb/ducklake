@@ -13,20 +13,26 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/lost_commit_reply_lost_table_option', METADATA_CATALOG 'metadata', DATA_INLINING_ROW_LIMIT 0)
 
-# the catalog never carries the commits out and cannot be read while their outcome is checked
+# the catalog never carries the commits out and cannot be read for the reload
 statement ok
 SET ducklake_debug_lose_commit_reply = 'before_unreadable'
+
+# a setting with a default refuses NULL and keeps its value
+statement error
+SET GLOBAL ducklake_debug_lose_commit_reply = NULL
+----
+ducklake_debug_lose_commit_reply setting cannot be NULL
 
 statement error
 CREATE TABLE ducklake.a(i INTEGER) WITH (data_inlining_row_limit = 20)
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 # the second table takes the id of the first, which the catalog never used
 statement error
 CREATE TABLE ducklake.b(i INTEGER) WITH (data_inlining_row_limit = 30)
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_reply

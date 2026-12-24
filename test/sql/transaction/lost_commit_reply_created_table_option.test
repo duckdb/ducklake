@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/lost
 
 # the catalog carries the COMMIT out, only its reply is lost
 statement ok
-SET ducklake_debug_lose_commit_reply = 'after'
+SET ducklake_debug_commit_reply_error = 'connection_lost'
 
 statement ok
 BEGIN
@@ -23,14 +23,14 @@ BEGIN
 statement ok
 CREATE TABLE ducklake.t(i INTEGER) WITH (data_inlining_row_limit = 20)
 
-# a commit without files cannot be recognized in the catalog, so its outcome stays unknown
+# no catalog can confirm a commit without a file, so its outcome stays unknown
 statement error
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
-RESET ducklake_debug_lose_commit_reply
+RESET ducklake_debug_commit_reply_error
 
 query I
 SELECT value FROM metadata.ducklake_metadata WHERE key = 'data_inlining_row_limit' AND scope = 'table'

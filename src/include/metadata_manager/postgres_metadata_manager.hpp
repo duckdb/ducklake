@@ -53,7 +53,6 @@ public:
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
-	bool IsCommitOutcomeUnknown(const string &message) const override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 

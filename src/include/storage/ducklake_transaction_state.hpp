@@ -10,7 +10,6 @@
 
 #include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_version.hpp"
-#include "duckdb/common/error_data.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -90,11 +89,6 @@ struct DuckLakeCommitContext {
 	//! Rolls back the metadata connection if a transaction is active.
 	std::function<void()> try_rollback = []() {
 	};
-	//! What became of a commit whose connection was lost, asked where read_commit_outcome could not tell
-	std::function<DuckLakeCommitOutcome(const ErrorData &, const DuckLakeCommitState &)> read_lost_commit_outcome =
-	    [](const ErrorData &, const DuckLakeCommitState &) {
-		    return DuckLakeCommitOutcome::NOT_PUBLISHED;
-	    };
 	//! Resets per-attempt state before a retry.
 	std::function<void()> prepare_retry = []() {
 	};
@@ -467,8 +461,6 @@ public:
 	string WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields, optional_ptr<DuckLakeStats> dl_stats,
 	                            const DuckLakeCommitContext &context);
 	CompactionInformation GetCompactionChanges(DuckLakeCommitState &commit_state, CompactionType type);
-	//! The begin snapshot of the output files of a compaction, the commit snapshot for a rewrite of deletes
-	static idx_t CompactionOutputBeginSnapshot(const DuckLakeCompactionEntry &compaction, idx_t commit_snapshot);
 	//! After a REWRITE_DELETES compaction, recompute EXACT global stats for `table_id` from the post-rewrite file set
 	//! (+ committed inlined data) and append the UpdateGlobalTableStats SQL to `batch_query`. No-op (leaving the
 	//! existing stale stats, and the scan fallback) if the table is not fully delete-free post-rewrite or the
@@ -497,8 +489,6 @@ public:
 	vector<DuckLakeDeleteFileInfo>
 	GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 	                  vector<DuckLakeOverwrittenDeleteFile> &overwritten_delete_files) const;
-	//! The begin snapshot of a new delete file of a committed data file, unset for the commit snapshot
-	static optional_idx DeleteFileBeginSnapshot(const DuckLakeDeleteFile &file, idx_t commit_branch_id);
 	vector<DuckLakeDeletedInlinedDataInfo> GetNewInlinedDeletes(DuckLakeCommitState &commit_state) const;
 	vector<DuckLakeInlinedFileDeletionInfo> GetNewInlinedFileDeletes(DuckLakeCommitState &commit_state);
 	NewNameMapInfo GetNewNameMaps(DuckLakeCommitState &commit_state);

@@ -35,19 +35,19 @@ CALL ducklake.set_option('data_inlining_row_limit', 30)
 statement ok con2
 CREATE TABLE ducklake.b(i INTEGER)
 
-# the catalog never carries the commits out and cannot be read while their outcome is checked
+# the catalog never carries the commits out and cannot be read for the reload
 statement ok
 SET ducklake_debug_lose_commit_reply = 'before_unreadable'
 
 statement error con1
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement error con2
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_reply
@@ -91,12 +91,12 @@ SET ducklake_debug_lose_commit_reply = 'before_unreadable'
 statement error con2
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement error con1
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_reply

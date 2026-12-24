@@ -32,7 +32,7 @@ SET ducklake_debug_lose_commit_reply = 'before_unreadable'
 statement error con1
 CREATE TABLE ducklake.a(i INTEGER) WITH (data_inlining_row_limit = 20)
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_reply
