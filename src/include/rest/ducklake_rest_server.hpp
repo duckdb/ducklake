@@ -113,6 +113,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! Checks the branch of the catalog once, unless the transaction read its head
+	void VerifyAttachedBranch();
 
 	Connection connection;
 	DuckLakeCatalog *catalog;
@@ -121,6 +123,9 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+
+private:
+	bool verified_branch = false;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while
