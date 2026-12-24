@@ -86,11 +86,15 @@ INSERT INTO at_low.t VALUES (40)
 statement ok
 DETACH at_low
 
-# a plan reads the data files of its branch behind the listing of the branches and ahead of its conflict
-set variable gated ducklake_data_file
+# the read that waits is the first one behind an arming
+set variable read 1
 
-# no reset and no delete of a row beside another row of its file writes the table the view stands for
 include test/template/quack_read_gate.test_template
+
+# a plan reads the data files behind the listing of the branches and ahead of its conflict, no commit here writes them
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
+    CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows WHERE ' || gated() || '; COMMIT')
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -113,7 +117,7 @@ attempting to merge branch with name kid - but another transaction has removed t
 
 onlyif threadid=1
 statement ok
-SELECT read_paused()
+{began}
 
 onlyif threadid=1
 statement ok
@@ -201,7 +205,7 @@ COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
 
 onlyif threadid=1
 statement ok
-SELECT read_paused()
+{began}
 
 onlyif threadid=1
 statement ok
