@@ -1927,14 +1927,15 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
 		vector<string> created_files;
-		// the name of a file that DuckLake creates is unique, the client of a server can name its files in any way
-		if (!FilesOwnedByClient()) {
-			for (auto &entry : state->local_changes.Changes()) {
-				entry.second.AddWrittenFiles(created_files, created_files, false);
-			}
+		for (auto &entry : state->local_changes.Changes()) {
+			entry.second.AddWrittenFiles(created_files, created_files, false);
 		}
-		return metadata_manager->ReadCommitOutcome(commit_snapshot,
-		                                           created_files.empty() ? string() : created_files[0]);
+		auto outcome = metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
+		// the name of a file that DuckLake creates is unique, the client of a server can name its files in any way
+		if (outcome == DuckLakeCommitOutcome::PUBLISHED && FilesOwnedByClient()) {
+			return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+		}
+		return outcome;
 	};
 	context.try_rollback = [&]() {
 		if (connection->context->transaction.HasActiveTransaction()) {

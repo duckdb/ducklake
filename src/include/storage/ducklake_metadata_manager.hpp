@@ -323,9 +323,9 @@ public:
 	virtual bool IsRetryableCommitError(const string &message) const;
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
-	//! Whether a commit that was sent and failed is in the catalog, the unique name of a file it created identifies it
+	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
 	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
-	                                                const string &created_file) {
+	                                                const vector<string> &created_files) {
 		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 	}
 	//! Advice added to the error of a commit that failed for good

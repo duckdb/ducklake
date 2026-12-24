@@ -54,13 +54,27 @@ INSERT INTO {lake}.t VALUES (1), (2)
 statement ok
 DELETE FROM {lake}.t WHERE i = 1
 
+loop i 3 5
+
+statement ok
+INSERT INTO {lake}.t VALUES ({i})
+
+endloop
+
+query IIII
+CALL ducklake_merge_adjacent_files('{lake}')
+----
+main	t	2	1
+
 statement ok
 RESET ducklake_debug_commit_reply_error
 
 query I
-SELECT i FROM {lake}.t
+SELECT i FROM {lake}.t ORDER BY i
 ----
 2
+3
+4
 
 statement ok
 TRUNCATE {lake}.t
@@ -106,7 +120,7 @@ CALL postgres_execute('meta', 'LOCK TABLE commit_outcome.ducklake_delete_file IN
 statement error
 INSERT INTO dl.t VALUES (4)
 ----
-It is unknown whether the transaction was committed
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: connection_lost
 
 statement ok writer
 ROLLBACK
@@ -135,35 +149,82 @@ INSERT INTO dl.t VALUES ({i})
 
 endloop
 
-# another session adds the file of an open transaction to its own table
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION ''the trigger refuses the commit'';
+END $$ LANGUAGE plpgsql', prepare = false)
+
+# another session adds a file of a refused commit to its own table
 statement ok
 CREATE TABLE dl.added (i INTEGER)
+
+foreach later_snapshot true false
 
 statement ok
 BEGIN
 
+foreach table t no_file
+
 statement ok
-INSERT INTO dl.no_file VALUES (10)
+INSERT INTO dl.{table} VALUES (10)
+
+endloop
 
 statement ok writer
 CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/commit_outcome/main/no_file/*.parquet')
 
-# the server ends the connection of a commit before it carried the commit out
+# another commit takes a later snapshot, or the added file has no name map, as a file that DuckLake wrote
 statement ok writer
-CALL postgres_execute('meta', 'CREATE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
-BEGIN
-	PERFORM pg_terminate_backend(pg_backend_pid());
-	RETURN NULL;
-END $$ LANGUAGE plpgsql;
+CALL postgres_execute('meta', 'INSERT INTO commit_outcome.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT 1000, 0 WHERE {later_snapshot};
+UPDATE commit_outcome.ducklake_data_file SET mapping_id = NULL WHERE NOT {later_snapshot};
 CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON commit_outcome.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED
-FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit();
-CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON commit_outcome_v1.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit()', prepare = false)
 
 statement error
 COMMIT
 ----
-<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*
+It is unknown whether the transaction was committed
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER fail_commit ON commit_outcome.ducklake_snapshot;
+DELETE FROM commit_outcome.ducklake_snapshot_changes WHERE snapshot_id = 1000', prepare = false)
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM dl.no_file), (SELECT min(i) FROM dl.added)
+----
+0	10
+
+# the other file of each of these commits stays as well
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+2
+
+# the server refuses a commit
+foreach schema commit_outcome commit_outcome_v1
+
+statement ok
+CALL postgres_execute('meta', 'CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON {schema}.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit()', prepare = false)
+
+endloop
+
+statement error
+INSERT INTO dl.t VALUES (10)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
+
+# the server ends the connection of a commit before it carried the commit out
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
+BEGIN
+	PERFORM pg_terminate_backend(pg_backend_pid());
+	RETURN NULL;
+END $$ LANGUAGE plpgsql', prepare = false)
 
 foreach lake dl dev v1
 
@@ -173,18 +234,6 @@ INSERT INTO {lake}.t VALUES (10)
 <REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*
 
 endloop
-
-# the server refuses a commit
-statement ok
-CALL postgres_execute('meta', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
-BEGIN
-	RAISE EXCEPTION ''the trigger refuses the commit'';
-END $$ LANGUAGE plpgsql', prepare = false)
-
-statement error
-INSERT INTO dl.t VALUES (10)
-----
-<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
 
 foreach lake dl v1
 

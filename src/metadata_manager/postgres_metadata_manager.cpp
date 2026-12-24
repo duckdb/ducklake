@@ -545,23 +545,27 @@ ORDER BY c.relname, a.attnum)",
 }
 
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
-                                                                 const string &created_file) {
+                                                                 const vector<string> &created_files) {
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
 	string is_created_file = "FALSE";
-	if (!created_file.empty()) {
-		is_created_file = "path LIKE " + SQLString::ToString("%" + StringUtil::GetFileName(created_file));
+	if (!created_files.empty()) {
+		auto names = StringUtil::Join(created_files, created_files.size(), ", ", [](const string &path) {
+			return SQLString::ToString(StringUtil::GetFileName(path));
+		});
+		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (" + names + ")";
 	}
-	// a file that another writer adds has a name map, the changes of the newest snapshot of a branch are never deleted
+	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
 	auto remote_query =
 	    StringUtil::Format(R"(
-SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s AND mapping_id IS NULL)
-       OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file WHERE %s),
-       NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu%s))",
-	                       is_created_file, is_created_file, commit_snapshot.snapshot_id, AttachedSnapshotFilter());
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu%s),
+       (SELECT bool_or(mapping_id IS NULL)
+        FROM (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s
+              UNION ALL SELECT NULL FROM {METADATA_CATALOG}.ducklake_delete_file WHERE %s) created_files))",
+	                       commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file, is_created_file);
 	SubstituteCatalogPlaceholders(remote_query, schema);
 	auto read_outcome = [&](const string &lock) {
 		// at this level the read sees every commit that ended before the lock was granted
-		auto settings = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = '10s'; " + lock;
+		auto settings = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = '5s'; " + lock;
 		SubstituteCatalogPlaceholders(settings, schema);
 		auto batch =
 		    StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n%s;",
@@ -574,14 +578,16 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s AND 
 			result = std::move(result->next);
 		}
 		for (auto &row : *result) {
-			if (row.GetValue<bool>(0)) {
-				return DuckLakeCommitOutcome::PUBLISHED;
-			}
-			if (row.GetValue<bool>(1)) {
+			auto has_snapshot = row.GetValue<bool>(0);
+			auto has_file = !row.IsNull(1);
+			if (!has_snapshot && !has_file) {
 				return DuckLakeCommitOutcome::NOT_PUBLISHED;
 			}
+			if (has_snapshot && has_file && row.GetValue<bool>(1)) {
+				return DuckLakeCommitOutcome::PUBLISHED;
+			}
 		}
-		// another commit can have written the snapshot
+		// another commit can have written the snapshot, and another writer can have added the file
 		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 	};
 	auto outcome = read_outcome("");
