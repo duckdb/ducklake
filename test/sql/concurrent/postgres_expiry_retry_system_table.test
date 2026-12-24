@@ -26,15 +26,17 @@ SET ducklake_max_retry_count = 2
 
 include test/template/postgres_wait_for.test_template
 
+# the other databases of the server have this table with the same id
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW system_table_locks AS SELECT * FROM pg_locks
+    WHERE relation = ''pg_description''::regclass
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())')
+
 # a connection waits for the system table and none locks the snapshots
 statement ok
-CALL postgres_execute('meta', 'CREATE VIEW waits_without_lock AS SELECT FROM pg_locks
-    WHERE relation = ''pg_description''::regclass AND NOT granted AND NOT EXISTS (
+CALL postgres_execute('meta', 'CREATE VIEW waits_without_lock AS SELECT FROM system_table_locks
+    WHERE NOT granted AND NOT EXISTS (
         SELECT FROM pg_locks WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''ShareRowExclusiveLock'')')
-
-statement ok
-CALL postgres_execute('meta', 'CREATE VIEW system_table_locks AS SELECT FROM pg_locks
-    WHERE relation = ''pg_description''::regclass AND mode = ''AccessExclusiveLock''')
 
 statement ok
 CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
@@ -46,7 +48,7 @@ DECLARE
     attempt BIGINT := nextval(''snapshots_sent'');
 BEGIN
     IF attempt = 1 THEN
-        PERFORM wait_for(''system_table_locks'');
+        PERFORM wait_for(''system_table_locks WHERE mode = ''''AccessExclusiveLock'''''');
     END IF;
     IF attempt < 3 THEN
         RAISE EXCEPTION ''conflict'';

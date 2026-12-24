@@ -26,6 +26,12 @@ SET GLOBAL pg_staleness_query_enabled = true
 
 include test/template/postgres_wait_for.test_template
 
+# the other databases of the server have this table with the same id
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW system_table_locks AS SELECT * FROM pg_locks
+    WHERE relation = ''pg_description''::regclass
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())')
+
 statement ok
 CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
 
@@ -38,7 +44,7 @@ BEGIN
     IF sent = 1 THEN
         RAISE EXCEPTION ''conflict'';
     ELSIF sent = 2 THEN
-        PERFORM wait_for(''pg_locks WHERE relation = ''''pg_description''''::regclass AND NOT granted'');
+        PERFORM wait_for(''system_table_locks WHERE NOT granted'');
     END IF;
     RETURN NEW;
 END $f$')
@@ -79,6 +85,9 @@ FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION hold_retry() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW system_table_locks')
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
