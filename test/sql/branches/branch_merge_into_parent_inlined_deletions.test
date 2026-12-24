@@ -1,4 +1,4 @@
-# name: test/sql/branches/branch_merge_into_parent_inlined.test
+# name: test/sql/branches/branch_merge_into_parent_inlined_deletions.test
 # description: a merge into a branch other than main moves inlined deletions and drops the inlined tables of its branch
 # group: [branches]
 
