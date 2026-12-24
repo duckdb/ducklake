@@ -1,0 +1,74 @@
+# name: test/sql/deletion_inlining/flush_removed_file_deletions.test
+# description: a flush deletes the inlined deletions of data files that are no longer in the catalog
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/flush_removed_file_deletions_files',
+	METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+# the deletions an earlier release left for a file that an expiry removed
+statement ok
+INSERT INTO ducklake_meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1), (1000, 8, 1)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_snapshots('ducklake')) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+2	4
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+# no snapshot reads them, so the flush writes no delete file and no snapshot
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_snapshots('ducklake')) FROM ducklake_meta.ducklake_inlined_delete_1
+----
+0	4
+
+# beside the deletion of a listed file, only that one goes to a delete file
+statement ok
+INSERT INTO ducklake_meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 6
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query II
+SELECT (SELECT count(*) FROM ducklake_meta.ducklake_inlined_delete_1), max(delete_count) FROM ducklake_meta.ducklake_delete_file
+----
+0	2
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (5, 6)) FROM ducklake.t
+----
+98	0

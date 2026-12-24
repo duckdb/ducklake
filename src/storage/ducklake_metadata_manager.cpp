@@ -8143,15 +8143,19 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 	if (inlined_table_name.empty()) {
 		return deletions;
 	}
+	// the files of the deletions alone, so the join does not read the events of every file of the table
+	auto file_ids = StringUtil::Format("SELECT file_id FROM {METADATA_CATALOG}.%s", inlined_table_name);
+	auto data_files = DataFileSource(WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(),
+	                                 "{METADATA_CATALOG}", table_id.index, file_ids);
 	// the inlined deletions with the delete file active when their data file was last visible
 	auto result = Query(snapshot, StringUtil::Format(R"(
-SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
+SELECT data.data_file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
        existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes,
        existing_del.footer_size as del_footer_size, existing_del.delete_count as del_delete_count
 FROM {METADATA_CATALOG}.%s del
-JOIN %s data ON del.file_id = data.data_file_id
+LEFT JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
     ON del.file_id = existing_del.data_file_id AND existing_del.table_id = %d
        AND {SNAPSHOT_ID} >= existing_del.begin_snapshot
@@ -8159,11 +8163,16 @@ LEFT JOIN %s existing_del
             OR existing_del.end_snapshot >= COALESCE(data.end_snapshot, {SNAPSHOT_ID} + 1))
 WHERE %s
 	)",
-	                                                 inlined_table_name, DataFiles(table_id), DeleteFiles(table_id),
+	                                                 inlined_table_name, data_files, DeleteFiles(table_id),
 	                                                 table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));
 	result->ThrowIfError("Failed to query inlined file deletions for flush: ");
 	auto &separator = transaction.GetCatalog().Separator();
 	for (auto &row : *result) {
+		if (row.IsNull(0)) {
+			// no snapshot reads the deletions of a data file that left the catalog, they go without a delete file
+			expired_file_tables.insert(table_id);
+			continue;
+		}
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
 		DuckLakePath data_file_path {row.GetValue<string>(1), row.GetValue<bool>(2)};

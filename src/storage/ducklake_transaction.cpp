@@ -969,9 +969,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		ClearMaintenanceChanges();
 		throw;
 	}
-	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
-		DeleteUnreachableInlinedRowsAfterCommit();
-	}
+	DeleteUnreachableInlinedRowsAfterCommit();
 	ClearMaintenanceChanges();
 	if (rewrote_config_options) {
 		// the retried commit wrote its options last, also where another transaction set them meanwhile
@@ -1789,7 +1787,9 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 }
 
 void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
-	RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
+	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
+		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
+	}
 	if (metadata_manager->HasExpiredFileTables()) {
 		// a transaction of its own, so that a failed delete of inlined rows does not keep these rows
 		RunPostCommitCleanup([&]() { metadata_manager->DeleteExpiredFileDeletions(); });

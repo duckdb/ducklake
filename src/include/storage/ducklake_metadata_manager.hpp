@@ -987,7 +987,7 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
-	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
+	//! Deletes the inlined deletions of unlisted files in the tables this transaction expired files of or flushed
 	void DeleteExpiredFileDeletions();
 	//! Whether DeleteExpiredFileDeletions has tables to visit
 	bool HasExpiredFileTables() const {
@@ -1548,7 +1548,7 @@ private:
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
-	//! The tables whose data files an expiry of this transaction removed from the catalog
+	//! The tables that can hold inlined deletions of data files that an expiry removed from the catalog
 	set<TableIndex> expired_file_tables;
 
 protected:
