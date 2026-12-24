@@ -218,18 +218,23 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 	idx_t base_id = 0;
 	if (!StringUtil::CIEquals(name, "main")) {
 		auto base = DuckLakeBranchChain::FindBranch(branches, name);
-		if (!base) {
-			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-		}
-		if (base->branch_id == DConstants::INVALID_INDEX) {
+		if (base && base->branch_id == DConstants::INVALID_INDEX) {
 			throw InvalidInputException(
 			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
 		}
-		base_id = base->branch_id;
+		if (transaction.GetMetadataManager().NamesAttachedBranch(name, branches)) {
+			// the name of the attach names its row while the row of its id stands
+			base_id = catalog.AttachedBranchId();
+		} else if (!base) {
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+		} else {
+			base_id = base->branch_id;
+		}
 	}
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
+	transaction.VerifyAttachedBranchRowIn(branches);
 	auto &chain = catalog.AttachedChain();
 	optional_idx shared;
 	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {

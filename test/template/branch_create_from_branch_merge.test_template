@@ -1,0 +1,157 @@
+# A branch that branches were created from is merged, main lists each of those creations once
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid continues from snapshot 3 of dev and commits its snapshot 4, gk continues from kid
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement ok
+DETACH at_kid
+
+# dev commits its snapshot 5, gone continues from it and is dropped, its creation is snapshot 6 of dev
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone', from_branch => 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+# main writes two files above the snapshot dev continues from
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7))
+----
+[1, 10]	[1, 10]	[1, 10, 11]	[1, 10, 11]	[1, 10, 11, 12]
+
+statement ok
+DETACH at_dev
+
+# no branch continues from dev once gk and kid are dropped
+statement ok
+CALL ducklake_drop_branch('dl', 'gk')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a merge of the two files of main is open across the merge of dev
+statement ok con1
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+t	2	1
+
+# the plan of the merge holds the two snapshots dev took for the creations of kid and gone
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	12	{tables_inserted_into=[1]}
+4	13	{branches_created=[kid]}
+5	14	{tables_inserted_into=[1]}
+6	15	{branches_created=[gone]}
+7	16	{tables_inserted_into=[1]}
+
+# main created no branch since the merge of files began, it commits
+statement ok con1
+COMMIT
+
+# main lists the creations of dev, kid, gk and gone once, its snapshots 13 and 15 list no change
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_created=[gk]}
+6	{branches_created=[gone]}
+7	{branches_dropped=[gone]}
+8	{tables_inserted_into=[1]}
+9	{tables_inserted_into=[1]}
+10	{branches_dropped=[gk]}
+11	{branches_dropped=[kid]}
+12	{tables_inserted_into=[1]}
+13	{}
+14	{tables_inserted_into=[1]}
+15	{}
+16	{tables_inserted_into=[1]}
+17	{branches_merged=[dev]}
+18	{merge_adjacent=[1]}
+
+# the copies of main hold no list where dev held a creation alone, the lists of dev stay with its id
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 OR snapshot_id BETWEEN 12 AND 16 ORDER BY branch_id, snapshot_id
+----
+0	12	inserted_into_table:1
+0	13	NULL
+0	14	inserted_into_table:1
+0	15	NULL
+0	16	inserted_into_table:1
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+1	5	inserted_into_table:1
+1	6	created_branch:"gone"
+1	7	inserted_into_table:1
+1	8	NULL
+
+# main reads at each snapshot it took from dev the rows dev read there beside its own rows 2 and 3
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 14)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 15)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 16))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11, 12]

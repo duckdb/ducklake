@@ -1,0 +1,911 @@
+# Held since functions, needs dl, gate_wait, a listing gate, attach variables, arm_side, began_side, branch_table
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# snapshot 3 of main, the fork of every branch of this template, main commits snapshot 4 behind it
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# ducklake_snapshots_since waits across each move of its branch, in a transaction and in autocommit
+foreach event rebase reset drop merge
+
+foreach form open auto
+
+statement ok
+CALL ducklake_create_branch('dl', '{event}_{form}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {event}_{form} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{event}_{form}', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch commits two files as its snapshots 4 and 5
+statement ok
+INSERT INTO {event}_{form}.t VALUES (10)
+
+statement ok
+INSERT INTO {event}_{form}.t VALUES (11)
+
+statement ok
+DETACH {event}_{form}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {event}_{form}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH '{event}_{form}')
+
+# the log is on until the held statement has ended
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the transaction reads its head by the statement it runs again
+onlyif threadid=0
+onlyif form=open
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('{event}_{form}_reader', 'main')
+----
+2	2
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}_{form}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}_{form}.csv', 1, {wait})
+
+endloop
+
+# the second listing of the statement returns the row of the branch, the listing behind the steps finds it gone
+onlyif threadid=0
+onlyif event=rebase
+onlyif form=open
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('rebase_open_reader', 'main')
+----
+The branch "rebase_open" that DuckLake "rebase_open_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=rebase
+onlyif form=auto
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('rebase_auto_reader', 'main')
+----
+The branch "rebase_auto" that DuckLake "rebase_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+onlyif form=open
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('reset_open_reader', 'main')
+----
+The branch "reset_open" that DuckLake "reset_open_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+onlyif form=auto
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('reset_auto_reader', 'main')
+----
+The branch "reset_auto" that DuckLake "reset_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=drop
+onlyif form=open
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('drop_open_reader', 'main')
+----
+The branch "drop_open" that DuckLake "drop_open_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=drop
+onlyif form=auto
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('drop_auto_reader', 'main')
+----
+The branch "drop_auto" that DuckLake "drop_auto_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+onlyif form=open
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('merge_open_reader', 'main')
+----
+The branch "merge_open" that DuckLake "merge_open_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+onlyif form=auto
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('merge_auto_reader', 'main')
+----
+The branch "merge_auto" that DuckLake "merge_auto_reader" is attached at was dropped
+
+# the engine ends the statement behind the refused one and the commit rolls back
+onlyif threadid=0
+onlyif form=open
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+onlyif form=open
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}_{form}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_side}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}_{form}.csv'
+
+# the move commits once the second listing of the statement waits
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebase_{form}')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'reset_{form}', version => 3)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'drop_{form}')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'merge_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# ahead of the move the first run listed twice, read its steps and listed behind them, the held one listed once
+query T
+SELECT list(CASE WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'branches' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = '{event}_{form}_reader'
+    AND (query LIKE '%FULL JOIN%' OR query LIKE '%parent_branch_snapshot%ducklake_branch;%') AND timestamp < (
+    SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, branches, steps, branches, branches]
+
+# its second listing waited, behind the move the held statement read its steps and listed again
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = '{event}_{form}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, steps, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH {event}_{form}_reader
+
+endloop
+
+endloop
+
+# the three row functions wait the same way across a rebase
+foreach function insertions deletions changes
+
+foreach form open auto
+
+statement ok
+CALL ducklake_create_branch('dl', '{function}_{form}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {function}_{form} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{function}_{form}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {function}_{form}.t VALUES (10)
+
+statement ok
+INSERT INTO {function}_{form}.t VALUES (11)
+
+statement ok
+DETACH {function}_{form}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {function}_{form}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH '{function}_{form}')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+onlyif form=open
+statement ok
+BEGIN
+
+# the branch inserted two rows and deleted none
+onlyif threadid=0
+skipif function=deletions
+query I
+SELECT count(*) FROM ducklake_table_{function}_since('{function}_{form}_reader', 'main', 't', 'main')
+----
+2
+
+onlyif threadid=0
+onlyif function=deletions
+query I
+SELECT count(*) FROM ducklake_table_deletions_since('deletions_{form}_reader', 'main', 't', 'main')
+----
+0
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{function}_{form}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{function}_{form}.csv', 1, {wait})
+
+endloop
+
+# the refusal comes ahead of the check of expired steps, no commit of the branch is named as expired
+onlyif threadid=0
+onlyif function=insertions
+onlyif form=open
+statement error
+SELECT count(*) FROM ducklake_table_insertions_since('insertions_open_reader', 'main', 't', 'main')
+----
+The branch "insertions_open" that DuckLake "insertions_open_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif function=insertions
+onlyif form=auto
+statement error
+SELECT count(*) FROM ducklake_table_insertions_since('insertions_auto_reader', 'main', 't', 'main')
+----
+The branch "insertions_auto" that DuckLake "insertions_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif function=deletions
+onlyif form=open
+statement error
+SELECT count(*) FROM ducklake_table_deletions_since('deletions_open_reader', 'main', 't', 'main')
+----
+The branch "deletions_open" that DuckLake "deletions_open_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif function=deletions
+onlyif form=auto
+statement error
+SELECT count(*) FROM ducklake_table_deletions_since('deletions_auto_reader', 'main', 't', 'main')
+----
+The branch "deletions_auto" that DuckLake "deletions_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif function=changes
+onlyif form=open
+statement error
+SELECT count(*) FROM ducklake_table_changes_since('changes_open_reader', 'main', 't', 'main')
+----
+The branch "changes_open" that DuckLake "changes_open_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif function=changes
+onlyif form=auto
+statement error
+SELECT count(*) FROM ducklake_table_changes_since('changes_auto_reader', 'main', 't', 'main')
+----
+The branch "changes_auto" that DuckLake "changes_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif form=open
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+onlyif form=open
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{function}_{form}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_side}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{function}_{form}.csv'
+
+# the rebase commits once the second listing of the statement waits, for the macro the listing of its first bind
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', '{function}_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# behind the rebase the bind read its steps and listed again, it looked up no snapshot and read no file list
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = '{function}_{form}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, steps, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH {function}_{form}_reader
+
+endloop
+
+endloop
+
+# the shared snapshot is answered from the listing that waits, the statement reads nothing behind it
+statement ok
+CALL ducklake_create_branch('dl', 'shared_main', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_main', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO shared_main.t VALUES (10)
+
+statement ok
+INSERT INTO shared_main.t VALUES (11)
+
+statement ok
+DETACH shared_main
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_main_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'shared_main')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT * FROM ducklake_shared_snapshot('shared_main_reader', 'main')
+----
+0	3
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_shared_main.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_shared_main.csv', 1, {wait})
+
+endloop
+
+# its second listing returns the rows it read, the statement answers what its transaction read
+onlyif threadid=0
+query II
+SELECT * FROM ducklake_shared_snapshot('shared_main_reader', 'main')
+----
+0	3
+
+# the transaction goes on
+onlyif threadid=0
+query I
+SELECT 42
+----
+42
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_shared_main.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_side}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_shared_main.csv'
+
+# the rebase commits once the second listing of the statement waits
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'shared_main')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the listing that waited is the last statement the reading attach sent
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'shared_main_reader'
+    AND timestamp > (SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH shared_main_reader
+
+# against its own branch the statement lists its side behind the listing that waits, its first one
+statement ok
+CALL ducklake_create_branch('dl', 'shared_own', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'shared_own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO shared_own.t VALUES (10)
+
+statement ok
+INSERT INTO shared_own.t VALUES (11)
+
+statement ok
+DETACH shared_own
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared_own_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'shared_own')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a branch shares its head with itself, 27 is the id of the branch
+onlyif threadid=0
+query II
+SELECT * FROM ducklake_shared_snapshot('shared_own_reader', 'shared_own')
+----
+27	5
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_shared_own.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_shared_own.csv', 1, {wait})
+
+endloop
+
+# the listing of its side finds the name of the branch under another id
+onlyif threadid=0
+statement error
+SELECT * FROM ducklake_shared_snapshot('shared_own_reader', 'shared_own')
+----
+The branch "shared_own" that DuckLake "shared_own_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_shared_own.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_shared_own.csv'
+
+# the rebase commits once the first listing of the statement waits
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'shared_own')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# behind the rebase the statement listed its side and sent nothing more
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'shared_own_reader'
+    AND timestamp > (SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH shared_own_reader
+
+# a range whose snapshot was truly expired keeps its text, the row of its branch stands
+statement ok
+CALL ducklake_create_branch('dl', 'expired', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (10)
+
+statement ok
+INSERT INTO expired.t VALUES (11)
+
+# the expiry of snapshot 4 is one more commit of the branch
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [4])
+----
+4
+
+statement ok
+DETACH expired
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'expired')
+
+statement error
+SELECT count(*) FROM ducklake_table_changes_since('expired_reader', 'main', 't', 'main')
+----
+Cannot read the row changes since snapshot 3: snapshot 4 was expired and the rows it changed are not all kept
+
+# the expired commit lists without its time beside the commit behind it and the expiry
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('expired_reader', 'main')
+----
+3	2
+
+statement ok
+DETACH expired_reader
+
+# a call can name the branch of its attach as the base, no gate holds the calls of this branch
+statement ok
+CALL ducklake_create_branch('dl', 'own_base', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'own_base', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO own_base.t VALUES (10)
+
+statement ok
+INSERT INTO own_base.t VALUES (11)
+
+statement ok
+DETACH own_base
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_base_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'own_base')
+
+# three transactions read their head by the call they run again behind a reset, a branch shares its head with itself
+statement ok own_steps
+BEGIN
+
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'own_base')
+----
+0	0
+
+statement ok own_rows
+BEGIN
+
+query I own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'own_base')
+----
+0
+
+statement ok own_shared
+BEGIN
+
+# 30 is the id of the branch, its name is read without regard to case
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE')
+----
+30	5
+
+# another connection resets the branch to its snapshot 4, the row of the attach stays without its name
+statement ok
+CALL ducklake_reset_branch('dl', 'own_base', version => 4)
+
+# against main each transaction answers what it read
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'main')
+----
+2	2
+
+query I own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'main')
+----
+2
+
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'main')
+----
+0	3
+
+# an AT clause that names the branch reads the head of the transaction while the row of its id stands
+query I own_steps
+SELECT count(*) FROM own_base_reader.t AT (VERSION => 'own_base')
+----
+5
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the name stands for the row of the attach while that row stands, each call answers what its transaction read
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'own_base')
+----
+0	0
+
+query I own_rows
+SELECT count(*) FROM ducklake_table_insertions_since('own_base_reader', 'main', 't', 'own_base')
+----
+0
+
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE')
+----
+30	5
+
+statement ok
+CALL disable_logging()
+
+# each call listed for its statement and for its side, a since call read its steps and listed behind each read
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
+----
+[branches, branches, steps, branches, branches, branches, steps, branches, read, branches, branches, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# each transaction goes on and commits
+query I own_steps
+SELECT 42
+----
+42
+
+statement ok own_steps
+COMMIT
+
+statement ok own_rows
+COMMIT
+
+statement ok own_shared
+COMMIT
+
+statement ok
+DETACH own_base_reader
+
+# a branch can lose its name while a branch continues from its row, no gate holds the calls of this branch
+statement ok
+CALL ducklake_create_branch('dl', 'lost_name', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost_name (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'lost_name', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lost_name.t VALUES (10)
+
+statement ok
+INSERT INTO lost_name.t VALUES (11)
+
+statement ok
+DETACH lost_name
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost_name_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'lost_name')
+
+# no function creates a branch on a branch yet, kid continues from snapshot 5 of the branch by hand
+statement ok
+INSERT INTO meta.{branch_table} VALUES (33, 'kid', 32, 5)
+
+# three transactions read their head by the call they run again once no row carries the name
+statement ok lost_steps
+BEGIN
+
+query II lost_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('lost_name_reader', 'lost_name')
+----
+0	0
+
+statement ok lost_rows
+BEGIN
+
+query I lost_rows
+SELECT count(*) FROM ducklake_table_insertions_since('lost_name_reader', 'main', 't', 'lost_name')
+----
+0
+
+statement ok lost_shared
+BEGIN
+
+# 32 is the id of the branch
+query II lost_shared
+SELECT * FROM ducklake_shared_snapshot('lost_name_reader', 'lost_name')
+----
+32	5
+
+# another connection resets the branch to its snapshot 4 and drops it, kid keeps the row of the attach
+statement ok
+CALL ducklake_reset_branch('dl', 'lost_name', version => 4)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'lost_name')
+
+# the name stands for the row of the attach though no row carries it, each call answers what its transaction read
+query II lost_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('lost_name_reader', 'lost_name')
+----
+0	0
+
+query I lost_rows
+SELECT count(*) FROM ducklake_table_insertions_since('lost_name_reader', 'main', 't', 'lost_name')
+----
+0
+
+query II lost_shared
+SELECT * FROM ducklake_shared_snapshot('lost_name_reader', 'lost_name')
+----
+32	5
+
+# each transaction goes on and commits
+query I lost_steps
+SELECT 42
+----
+42
+
+statement ok lost_steps
+COMMIT
+
+statement ok lost_rows
+COMMIT
+
+statement ok lost_shared
+COMMIT
+
+statement ok
+DETACH lost_name_reader
+
+# a rebased branch and a retired row hold two commits, a reset branch and kid none, a dropped or merged one has no row
+query TI
+SELECT b.branch_name, count(s.snapshot_id)
+FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
+WHERE b.branch_id <> 0 GROUP BY b.branch_id, b.branch_name ORDER BY ALL
+----
+changes_auto	2
+changes_open	2
+deletions_auto	2
+deletions_open	2
+expired	2
+insertions_auto	2
+insertions_open	2
+kid	0
+own_base	0
+rebase_auto	2
+rebase_open	2
+reset_auto	0
+reset_open	0
+shared_main	2
+shared_own	2
+NULL	2
+NULL	2
