@@ -49,11 +49,13 @@ public:
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string SnapshotLockSql(bool short_wait) const override;
-	bool IsLockTimeout(const ErrorData &error, bool locks_snapshots) const override;
+	bool IsLockTimeout(const ErrorData &error) const override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
+	using DuckLakeMetadataManager::Query;
+	unique_ptr<QueryResult> Query(string &query) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;

@@ -133,6 +133,23 @@ CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
 
 endloop
 
+# the retry lists the tables of the server again, for which this view hides a system table
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW pg_enum AS
+    SELECT * FROM pg_catalog.pg_enum WHERE fail_second_attempt(''translated'', ''query_canceled'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c search_path=public,pg_catalog''' AS listing (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement error
+CALL ducklake_expire_snapshots('listing', older_than => now())
+----
+translated
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
 # the server cancels the retry while it waits for the lock on the snapshots
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c statement_timeout=1s''' AS canceled (

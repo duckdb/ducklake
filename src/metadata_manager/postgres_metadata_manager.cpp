@@ -384,19 +384,11 @@ string PostgresMetadataManager::SnapshotLockSql(bool short_wait) const {
 	return lock + "SET LOCAL lock_timeout = 1;";
 }
 
-//! The server can translate the text of an error, and an older postgres_scanner does not report the code
-static bool IsPostgresError(const ErrorData &error, const string &sqlstate, const string &text) {
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
+	// the server can translate the text of an error, and an older postgres_scanner does not report the code
 	auto code = error.ExtraInfo().find("sqlstate");
-	return (code != error.ExtraInfo().end() && code->second == sqlstate) ||
-	       StringUtil::Contains(error.RawMessage(), text);
-}
-
-bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error, bool locks_snapshots) const {
-	if (IsPostgresError(error, "55P03", "canceling statement due to lock timeout")) {
-		return true;
-	}
-	// DuckDB repeats a failed lookup of a table, and the second one only reports the aborted transaction
-	return locks_snapshots && IsPostgresError(error, "25P02", "current transaction is aborted");
+	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
+	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
@@ -496,6 +488,23 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
+	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
+		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
+		auto &catalog = transaction.GetCatalog();
+		auto &context = *transaction.GetConnection().context;
+		try {
+			context.RunFunctionInTransaction([&]() {
+				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+				metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+			});
+		} catch (std::exception &ex) {
+			return make_uniq<QueryResult>(ErrorData(ex));
+		}
+	}
+	return DuckLakeMetadataManager::Query(query);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {

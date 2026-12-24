@@ -63,7 +63,7 @@ struct DuckLakeCommitContext {
 		return false;
 	};
 	//! Whether the attempt failed as a lock was not free in time, which is safe to retry too.
-	std::function<bool(const ErrorData &, bool locks_snapshots)> is_lock_timeout = [](const ErrorData &, bool) {
+	std::function<bool(const ErrorData &)> is_lock_timeout = [](const ErrorData &) {
 		return false;
 	};
 	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
