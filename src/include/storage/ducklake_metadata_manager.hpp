@@ -671,6 +671,7 @@ public:
 	                              bool row_visibility, const DuckLakeBranchChain &chain);
 	//! Emits the INSERT for new tables and their columns. Caller supplies resolved paths (one per
 	//! table, same order). commit_snapshot is currently unused by the body — kept off the signature.
+	//! The row of a renamed table gets the creation time of the earlier rows of the table.
 	static string WriteNewTables(const vector<DuckLakeTableInfo> &new_tables,
 	                             const vector<DuckLakePath> &resolved_paths, bool row_visibility,
 	                             const DuckLakeBranchChain &chain);
