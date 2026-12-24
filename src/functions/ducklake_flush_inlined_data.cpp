@@ -93,8 +93,8 @@ class DeleteFileTasks {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
 	//! Object storage buffers a part of every file that is written
 	static constexpr idx_t BYTES_PER_FILE = 8ULL * 1024ULL * 1024ULL;
-	//! A delete is held in up to three sets until its delete file is written
-	static constexpr idx_t BYTES_PER_DELETE = 160;
+	//! The most that was measured per delete until its file is written, with several deletion vectors to replace
+	static constexpr idx_t BYTES_PER_DELETE = 128;
 
 public:
 	DeleteFileTasks(ClientContext &context, DuckLakeTransaction &transaction)
