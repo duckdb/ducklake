@@ -9400,11 +9400,14 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 	return " AND " + ChainConjunct(catalog.AttachedChain(), prefix, "begin_snapshot");
 }
 
+bool DuckLakeMetadataManager::BoundsHeadReads() const {
+	// the SQLite scanner does not push a MAX into SQLite, and DuckDB is faster without a bound
+	return transaction.GetCatalog().MetadataCatalogType() == "sqlite";
+}
+
 vector<idx_t> DuckLakeMetadataManager::HeadReadBounds(idx_t known_snapshot_id) const {
-	auto &catalog_type = transaction.GetCatalog().MetadataCatalogType();
 	vector<idx_t> bounds;
-	// SQLite reads every snapshot for a MAX without a bound and Postgres does on a branch, DuckDB is faster without one
-	if (known_snapshot_id > 0 && (catalog_type == "sqlite" || catalog_type == "postgres")) {
+	if (known_snapshot_id > 0 && BoundsHeadReads()) {
 		bounds.push_back(known_snapshot_id);
 	}
 	bounds.push_back(0);

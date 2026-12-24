@@ -544,6 +544,11 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+bool PostgresMetadataManager::BoundsHeadReads() const {
+	// Postgres takes the MAX of main from the key, but reads every snapshot for the one of a branch
+	return transaction.GetCatalog().OnBranch();
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
                                                        idx_t first_snapshot_id) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level

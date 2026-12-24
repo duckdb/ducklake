@@ -1363,6 +1363,8 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
+	//! Whether the reads of the head start from a known snapshot, for a database that reads all of them for a MAX
+	virtual bool BoundsHeadReads() const;
 	//! Where the reads of the head start, the next read only runs when the one before it finds no snapshot
 	vector<idx_t> HeadReadBounds(idx_t known_snapshot_id) const;
 	//! The query for the newest snapshot a chain reads, from the first snapshot id on

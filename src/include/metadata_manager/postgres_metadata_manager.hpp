@@ -62,6 +62,7 @@ public:
 	}
 
 protected:
+	bool BoundsHeadReads() const override;
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, idx_t first_snapshot_id) const override;
 	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
 	                                          idx_t first_snapshot_id) const override;

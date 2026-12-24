@@ -1,5 +1,5 @@
 # name: test/sql/metadata/head_read_from_last_head_postgres.test
-# description: A transaction on a Postgres catalog looks for the newest snapshot from the one its attach read last on
+# description: A transaction on a branch of a Postgres catalog looks for the newest snapshot from the last one it read on
 # group: [metadata]
 
 require ducklake
@@ -20,14 +20,18 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 include test/template/head_read_from_last_head.test_template
 
-# a catalog of 1.x keeps its snapshots without a branch and has a conflict read of its own
-foreach version,schema 1.0,metadata_s1 1.1,metadata_s2
-
-# the rows are inlined, since a commit after a lost snapshot takes its file ids again
+# main keeps its reads, Postgres takes their MAX from the key
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'lake_meta', METADATA_SCHEMA '{schema}',
-    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 10)
+CALL truncate_duckdb_logs()
 
-include test/template/head_read_from_last_head_v1.test_template
+loop i 0 3
+
+statement ok
+FROM dl.t
 
 endloop
+
+query IIIII
+SELECT *, count(*) FROM reads GROUP BY ALL
+----
+dl	head	0	true	3
