@@ -728,10 +728,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
-			vector<MultiFileColumnDefinition> columns;
-			if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table, columns)) {
-				continue;
-			}
+			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
 			if (scan_field_ids) {
 				columns.erase(std::remove_if(columns.begin(), columns.end(),
 				                             [&](const MultiFileColumnDefinition &col) {

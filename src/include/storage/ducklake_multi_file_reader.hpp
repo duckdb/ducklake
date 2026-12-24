@@ -108,9 +108,9 @@ public:
 
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
-	//! The columns an inlined data reader reads from a committed inlined table, false if its schema is gone
-	static bool GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table,
-	                                   vector<MultiFileColumnDefinition> &columns);
+	//! The columns an inlined data reader reads from a committed inlined table
+	static vector<MultiFileColumnDefinition> GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
+	                                                                const DuckLakeInlinedTableInfo &inlined_table);
 
 private:
 	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);

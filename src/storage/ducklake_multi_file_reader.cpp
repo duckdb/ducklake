@@ -13,7 +13,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
-#include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -310,35 +310,6 @@ static bool TryGetProjectedColumn(const MultiFileColumnDefinition &column, const
 	return true;
 }
 
-//! Looks up the columns of an inlined table, which loads the catalog at its schema version when it is not cached
-class InlinedTableColumnsTask : public BaseExecutorTask {
-public:
-	InlinedTableColumnsTask(TaskExecutor &executor, ClientContext &context, DuckLakeFunctionInfo &read_info,
-	                        const DuckLakeInlinedTableInfo &inlined_table, vector<MultiFileColumnDefinition> &columns)
-	    : BaseExecutorTask(executor), context(context), read_info(read_info), inlined_table(inlined_table),
-	      columns(columns) {
-	}
-
-	void ExecuteTask() override {
-		context.InterruptCheck();
-		if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, inlined_table, columns)) {
-			throw InvalidInputException(
-			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",
-			    inlined_table.table_name, read_info.table.name, inlined_table.schema_version);
-		}
-	}
-
-	string TaskType() const override {
-		return "InlinedTableColumnsTask";
-	}
-
-private:
-	ClientContext &context;
-	DuckLakeFunctionInfo &read_info;
-	const DuckLakeInlinedTableInfo &inlined_table;
-	vector<MultiFileColumnDefinition> &columns;
-};
-
 unique_ptr<MultiFileReaderGlobalState>
 DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const MultiFileOptions &file_options,
                                                const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
@@ -390,13 +361,18 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 	}
 	auto result = make_uniq<DuckLakeMultiFileReaderGlobalState>(file_list, deletion_scan_snapshot_col,
 	                                                            deletion_scan_file_row_number_col);
-	// the columns of the inlined tables too, in tasks on the regular pool that leave the async pool to their queries
-	TaskExecutor executor(context);
+	// the columns of the inlined tables too, in tasks on the regular pool since their queries can need the async pool
+	vector<unique_ptr<AsyncTask>> lookups;
 	for (auto &inlined_table : file_list.Cast<DuckLakeMultiFileList>().GetInlinedDataTables()) {
 		auto &columns = result->inlined_table_columns[inlined_table.table_name];
-		executor.ScheduleTask(make_uniq<InlinedTableColumnsTask>(executor, context, read_info, inlined_table, columns));
+		lookups.push_back(make_uniq<CallbackAsyncTask>([&]() {
+			context.InterruptCheck();
+			columns = GetInlinedTableColumns(read_info, inlined_table);
+		}));
 	}
-	executor.WorkOnTasks();
+	if (!lookups.empty()) {
+		AsyncResult(std::move(lookups), TaskSchedulerType::REGULAR).ExecuteTasksSynchronously(context);
+	}
 	return std::move(result);
 }
 
@@ -562,9 +538,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	return result;
 }
 
-bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
-                                                     const DuckLakeInlinedTableInfo &inlined_table,
-                                                     vector<MultiFileColumnDefinition> &columns) {
+vector<MultiFileColumnDefinition>
+DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
+                                                const DuckLakeInlinedTableInfo &inlined_table) {
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
 	if (inlined_table.schema_version != DConstants::INVALID_INDEX) {
 		// read the table at the specified version
@@ -573,7 +549,9 @@ bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_
 		auto entry =
 		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), inlined_table.schema_version);
 		if (!entry) {
-			return false;
+			throw InvalidInputException(
+			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",
+			    inlined_table.table_name, read_info.table.name, inlined_table.schema_version);
 		}
 		schema_table = *entry;
 	} else {
@@ -586,10 +564,10 @@ bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_
 			schema_table = entry->Cast<DuckLakeTableEntry>();
 		}
 	}
-	columns = DuckLakeMultiFileReader::ColumnsFromFieldData(schema_table.get().GetFieldData(), true);
+	auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(schema_table.get().GetFieldData(), true);
 	columns.insert(columns.begin(), SnapshotIdColumn());
 	columns.insert(columns.begin(), RowIdColumn());
-	return true;
+	return columns;
 }
 
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(const OpenFileInfo &file) {
