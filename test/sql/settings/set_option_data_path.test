@@ -11,10 +11,13 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_old')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_old', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER)
+CREATE TABLE lake.t AS SELECT 1000 AS i
+
+statement ok
+SET VARIABLE old_file = (SELECT filename FROM lake.t)
 
 # a DuckLake keeps its data path while it is attached
 statement error
@@ -30,16 +33,25 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_opti
 ----
 If the data files were moved to this DATA_PATH, set_option('data_path', ...)
 
-# the files of the table are only in the new data path
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
 
+# the insert creates the folder that the older file is copied to
 statement ok
 INSERT INTO lake.t FROM range(10)
 
 statement ok
+COPY (SELECT content FROM read_blob(getvariable('old_file'))) TO (replace(getvariable('old_file'), 'set_option_data_path_old', 'set_option_data_path_new')) (FORMAT BLOB)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+1045
+
+statement ok
 DETACH lake
 
+# OVERRIDE_DATA_PATH does not change the stored path
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
@@ -52,7 +64,7 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
 
 foreach path '{DATA_PATH}/set_option_data_path_old' '{DATA_PATH}/set_option_data_path_new/main' '{DATA_PATH}'
 
@@ -104,7 +116,16 @@ SELECT value LIKE '%/set_option_data_path_old/', scope FROM lake.options() WHERE
 true	GLOBAL
 
 statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+statement ok
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
+
+statement ok
+COMMIT
 
 # a trailing separator does not make it another path
 statement ok
@@ -122,23 +143,23 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
 
-query I
-SELECT sum(i) FROM lake.t
+query II
+SELECT sum(i), bool_and(filename LIKE '%set_option_data_path_new%') FROM lake.t
 ----
-45
+1145	true
 
 statement ok
-INSERT INTO lake.t VALUES (100)
+INSERT INTO lake.t VALUES (10000)
 
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_new/main/t/*.parquet')
 ----
-2
+4
 
 query I
-SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_old/**')
+SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_old/main/t/*.parquet')
 ----
-0
+1
 
 statement ok
 DETACH lake
@@ -149,7 +170,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_opti
 query I
 SELECT sum(i) FROM lake.t
 ----
-145
+11145
 
 statement ok
 DETACH lake
