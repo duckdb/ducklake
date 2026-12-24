@@ -439,12 +439,14 @@ public:
 	void ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
-	//! Notes that the running query plans a cherry pick, fails if it plans a second or bound a function or a scan
+	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
 	void PlanPickAlone(ClientContext &context);
-	//! Whether the running query planned a cherry pick
-	bool QueryPlannedPick(ClientContext &context);
-	//! Notes that the running query bound a function or a scan of a table, a cherry pick it plans is refused
+	//! Whether a query that planned a cherry pick still runs in this transaction
+	bool QueryPlannedPick();
+	//! Notes that the client bound a function or a scan, a query that binds one fails while another client runs a pick
 	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Whether the error refuses a function or a scan because a cherry pick runs beside it
+	static bool IsRefusedBesidePick(const std::exception &ex);
 	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
 	void BeginPick();
 	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none

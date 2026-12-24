@@ -877,12 +877,17 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
-transaction_t DuckLakeTransaction::GetActiveQuery() const {
-	auto client = starting_context.lock();
+//! The query a client runs, MAXIMUM_QUERY_ID while it runs none, holds no transaction or is gone
+static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
+	auto client = context.lock();
 	if (!client || !client->transaction.HasActiveTransaction()) {
 		return MAXIMUM_QUERY_ID;
 	}
 	return client->transaction.GetActiveQuery();
+}
+
+transaction_t DuckLakeTransaction::GetActiveQuery() const {
+	return RunningQuery(starting_context);
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
@@ -2735,15 +2740,26 @@ void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &comm
 	                            commit.branch_name, reason);
 }
 
-//! Whether the query runs, MAXIMUM_QUERY_ID stands for none, as no query runs while a client describes a statement
-static bool IsRunningQuery(ClientContext &context, idx_t query) {
-	return query != MAXIMUM_QUERY_ID && query == context.transaction.GetActiveQuery();
+//! Whether its client still runs the query, MAXIMUM_QUERY_ID stands for none, as a client that describes runs none
+static bool IsRunningQuery(const DuckLakeClientQuery &noted) {
+	return noted.query != MAXIMUM_QUERY_ID && noted.query == RunningQuery(noted.client);
 }
 
-//! Fails for a statement that plans a cherry pick and bound a call of the function or a scan, as the name tells
+//! The entry of the extra info that marks the error of a call or a scan beside a cherry pick
+static constexpr const char *BESIDE_PICK = "beside_cherry_pick";
+
+//! Fails for a call of the function or a scan beside a cherry pick
+template <class EXCEPTION>
 [[noreturn]] static void ThrowPickBeside(const string &function_name) {
 	// either reads or moves rows or files of a table while the pick checks, removes and writes its rows, in no order
-	throw BinderException("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name);
+	const unordered_map<string, string> extra_info {{BESIDE_PICK, function_name}};
+	throw EXCEPTION(
+	    extra_info,
+	    StringUtil::Format("ducklake_cherry_pick: not beside %s, call it in a statement of its own", function_name));
+}
+
+bool DuckLakeTransaction::IsRefusedBesidePick(const std::exception &ex) {
+	return ErrorData(ex).ExtraInfo().count(BESIDE_PICK) > 0;
 }
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id) {
@@ -2819,27 +2835,46 @@ void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) 
 }
 
 void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
+	if (context.transaction.IsInSharedTransaction()) {
+		// the statements of the connections that share a transaction run at one time and in no order
+		throw BinderException("ducklake_cherry_pick: not in a transaction that other connections share, call it in a "
+		                      "transaction of its own");
+	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (IsRunningQuery(context, state->pick_query)) {
+	if (IsRunningQuery(state->pick_query)) {
 		// the picks of one statement would run in no order
 		throw BinderException("ducklake_cherry_pick: one call per statement, call it again for the next commit");
 	}
 	for (auto &entry : state->queries_without_pick) {
-		if (IsRunningQuery(context, entry.second)) {
-			ThrowPickBeside(entry.first);
+		for (auto &bound : entry.second) {
+			if (IsRunningQuery(bound)) {
+				ThrowPickBeside<BinderException>(entry.first);
+			}
 		}
 	}
-	state->pick_query = context.transaction.GetActiveQuery();
+	state->pick_query = DuckLakeClientQuery(context);
 }
 
-bool DuckLakeTransaction::QueryPlannedPick(ClientContext &context) {
+bool DuckLakeTransaction::QueryPlannedPick() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return IsRunningQuery(context, state->pick_query);
+	return IsRunningQuery(state->pick_query);
 }
 
 void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	state->queries_without_pick[function_name] = context.transaction.GetActiveQuery();
+	if (context.transaction.GetActiveQuery() != MAXIMUM_QUERY_ID && state->pick_query.client.lock().get() != &context &&
+	    IsRunningQuery(state->pick_query)) {
+		// behind the plan of the pick a query of another client may run its call, a client that describes runs none
+		ThrowPickBeside<InvalidInputException>(function_name);
+	}
+	// a client holds one note a name, a client that is gone holds none
+	auto is_replaced = [&](const DuckLakeClientQuery &bound) {
+		auto client = bound.client.lock();
+		return !client || client.get() == &context;
+	};
+	auto &queries = state->queries_without_pick[function_name];
+	queries.erase(std::remove_if(queries.begin(), queries.end(), is_replaced), queries.end());
+	queries.emplace_back(context);
 }
 
 void DuckLakeTransaction::BeginPick() {

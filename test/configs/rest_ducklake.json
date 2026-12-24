@@ -705,6 +705,9 @@
         "test/sql/branches/branch_expire_rewrite_snapshot.test",
         "test/sql/branches/branch_feed_expired_rewrite_snapshot.test",
         "test/sql/branches/branch_cherry_pick_flush_view.test",
+        "test/sql/branches/branch_cherry_pick_filter_query.test",
+        "test/sql/branches/branch_cherry_pick_dbgen.test",
+        "test/sql/branches/branch_cherry_pick_shared_transaction.test",
         "test/sql/branches/branch_cherry_pick_rewrite_number.test",
         "test/sql/branches/branch_cherry_pick_merge_into.test",
         "test/sql/catalog/schema_cache_failed_load.test"
