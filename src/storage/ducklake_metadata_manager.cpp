@@ -6612,6 +6612,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &query) {
 	return Query(query);
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) {
+	return Execute(snapshot, query);
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string &query) {
 	return ExecuteInTransaction(query);
 }
@@ -11138,6 +11142,20 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
 	}
 }
 
+//! Deletes the inlined deletions of the data files that left the catalog
+static string DeleteUnlistedFileDeletionsSql(const Identifier &deletion_table) {
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+	                          "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+	                          deletion_table);
+}
+
+void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(TableIndex table_id) {
+	auto query = DeleteUnlistedFileDeletionsSql(InlinedFileDeletionTableName(table_id));
+	// a transaction that holds these rows deletes them itself, and waiting for it could end in a deadlock
+	auto result = ExecuteWithoutWaiting(transaction.GetSnapshot(), query);
+	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
+}
+
 void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	if (expired_file_tables.empty()) {
 		return;
@@ -11149,10 +11167,7 @@ void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	for (auto &table_id : expired_file_tables) {
 		auto deletion_table = InlinedFileDeletionTableName(table_id);
 		if (deletion_tables.count(deletion_table.GetIdentifierName())) {
-			delete_file_deletions +=
-			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
-			                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
-			                       deletion_table);
+			delete_file_deletions += DeleteUnlistedFileDeletionsSql(deletion_table);
 		}
 	}
 	expired_file_tables.clear();
@@ -11160,16 +11175,6 @@ void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 		auto result = Execute(transaction.GetSnapshot(), delete_file_deletions);
 		result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
 	}
-}
-
-void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(TableIndex table_id) {
-	// OFFSET 0 keeps Postgres from planning a join, which can lock the rows in another order than a flush and deadlock
-	auto query =
-	    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
-	                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id OFFSET 0);",
-	                       InlinedFileDeletionTableName(table_id));
-	auto result = Execute(transaction.GetSnapshot(), query);
-	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
 }
 
 string DuckLakeMetadataManager::RewrittenFilesFilter() {

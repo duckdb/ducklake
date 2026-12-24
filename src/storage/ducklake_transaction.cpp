@@ -1800,7 +1800,7 @@ void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
 
 void DuckLakeTransaction::DeleteUnlistedFileDeletionsAfterCommit() {
 	for (auto &table_id : state->unlisted_file_deletions) {
-		// a transaction for each table, so that it holds no rows of one table while it waits for those of another
+		// a transaction for each table, so that a failure keeps the deletes of the others
 		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnlistedFileDeletions(table_id); });
 	}
 }
