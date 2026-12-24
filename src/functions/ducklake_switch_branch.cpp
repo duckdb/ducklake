@@ -1,6 +1,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_transaction.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -9,7 +10,12 @@
 namespace duckdb {
 
 struct DuckLakeSwitchBranchData : public TableFunctionData {
-	unique_ptr<AttachInfo> info;
+	DuckLakeSwitchBranchData(const DuckLakeCatalog &catalog, string branch_name)
+	    : catalog(catalog), branch_name(std::move(branch_name)) {
+	}
+
+	const DuckLakeCatalog &catalog;
+	string branch_name;
 };
 
 //! The ATTACH OR REPLACE with the options of the attached DuckLake and the given branch
@@ -21,18 +27,15 @@ static unique_ptr<AttachInfo> AttachAtBranch(const DuckLakeCatalog &catalog, con
 	// DuckDB hands the path over without its prefix
 	options["type"] = Value("ducklake");
 	options["branch"] = Value(branch_name);
-	// a path that leads elsewhere by now creates no DuckLake
+	// a DuckLake that is gone is not created again
 	options["create_if_not_exists"] = Value::BOOLEAN(false);
 	// a later ATTACH can have set another default table
 	if (catalog.HasDefaultTable()) {
 		QualifiedName default_table(Identifier(), catalog.GetDefaultTableSchema(), catalog.GetDefaultTable());
 		options["default_table"] = Value(default_table.ToString());
 	}
-	// an alias that was renamed keeps the metadata catalog of its first name
-	Identifier metadata_catalog("__ducklake_metadata_" + catalog.GetName().GetIdentifierName());
-	if (catalog.MetadataDatabaseName() != metadata_catalog) {
-		options["metadata_catalog"] = Value(catalog.MetadataDatabaseName().GetIdentifierName());
-	}
+	// the alias keeps its metadata catalog where it was renamed or its secret now names another
+	options["metadata_catalog"] = Value(catalog.MetadataDatabaseName().GetIdentifierName());
 	return info;
 }
 
@@ -60,21 +63,22 @@ static unique_ptr<FunctionData> SwitchBranchBind(ClientContext &context, TableFu
 		                      "ducklake_switch_branch outside of BEGIN and COMMIT",
 		                      catalog.GetName());
 	}
-	auto result = make_uniq<DuckLakeSwitchBranchData>();
-	result->info = AttachAtBranch(catalog, branch_name);
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
-	return std::move(result);
+	return make_uniq<DuckLakeSwitchBranchData>(catalog, std::move(branch_name));
 }
 
 static void SwitchBranchExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DuckLakeSwitchBranchData>();
-	// the transaction of the caller holds the attach that is replaced
+	// the transaction of the caller holds the attach that is replaced, and an interrupt halfway would lose the alias
 	Connection connection(*context.db);
+	// the ATTACH keeps the metadata catalog that the alias reads and fails where it would lead to another one
+	auto &registered_state = connection.context->GetContext().GetRegisteredState();
+	registered_state.GetOrCreate<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY, data.catalog);
 	DuckLakeUtil::CopyExtensionSettings(context, *connection.context);
 	// the error of the ATTACH becomes the error of the call, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*connection.context, SetScope::SESSION, Value::BOOLEAN(false));
 	auto statement = make_uniq<AttachStatement>();
-	statement->info = data.info->Copy();
+	statement->info = AttachAtBranch(data.catalog, data.branch_name);
 	connection.Query(std::move(statement))->ThrowIfError();
 }
 

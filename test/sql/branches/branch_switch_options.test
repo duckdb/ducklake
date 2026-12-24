@@ -55,7 +55,7 @@ puffin
 statement ok
 DETACH renamed
 
-# a secret is read again, one that leads elsewhere by now creates no DuckLake
+# a secret is read again, another schema or type is refused
 statement ok
 CREATE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db', METADATA_SCHEMA 'sch')
 
@@ -72,7 +72,92 @@ CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{
 statement error
 CALL ducklake_switch_branch('lake', 'main')
 ----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db',
+    METADATA_SCHEMA 'sch', METADATA_PARAMETERS MAP {'TYPE': 'sqlite'})
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# the server of a REST catalog is not asked
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH 'rest:http://localhost:1')
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# without a schema the secret gives the default schema
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db')
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# another spelling of the same path, and another metadata catalog, which the call does not take
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH 'duckdb:{TEST_DIR}/./{BASE_TEST_NAME}.db',
+    METADATA_SCHEMA 'sch', METADATA_CATALOG 'elsewhere')
+
+statement ok
+CALL ducklake_switch_branch('lake', 'main')
+
+# a DuckLake that is gone is not created again
+statement ok
+DROP SCHEMA __ducklake_metadata_lake.sch CASCADE
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
 does not exist - and creating a new DuckLake is explicitly disabled
+
+# a path that leads elsewhere by now, as a relative one does in another working directory
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/elsewhere'
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+# the call keeps the metadata catalog of the alias and attaches no other
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+DETACH __ducklake_metadata_home
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS __ducklake_metadata_home
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+ATTACH OR REPLACE 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home (BRANCH 'main')
+
+statement ok
+CALL ducklake_switch_branch('home', 'main')
 
 # another attach under the name would destroy an external resource that the alias owns, or lose one that it borrows
 statement ok
