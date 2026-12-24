@@ -167,11 +167,12 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 	}
 	unique_ptr<QueryResult> result;
 	{
-		annotated_shared_lock<StorageLock> attempt_guard;
+		annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock(),
+		                                                 std::defer_lock);
 		// a commit without retries does not wait, it can need the snapshot id that the expiry takes
 		if (retry_config.max_retry_count > 0) {
 			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
-			attempt_guard = annotated_shared_lock<StorageLock>(transaction.GetCatalog().GetCommitAttemptLock());
+			attempt_guard.lock();
 		}
 		result = Query(batch);
 	}
