@@ -49,3 +49,65 @@ query I
 SELECT path LIKE '%/data/symlink/channel=a/float16.parquet' FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true)
 ----
 true
+
+# two links to one file are two files when their partitions differ
+statement ok
+CREATE TABLE ducklake.partitions AS FROM ducklake.test LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'partitions', ['data/symlink/*/float16.parquet', 'data/symlink/channel=a/*.parquet'])
+
+query II
+SELECT channel, count(*) = (SELECT count(*) FROM 'data/parquet/float16.parquet') FROM ducklake.partitions GROUP BY channel ORDER BY channel
+----
+a	true
+b	true
+
+statement ok
+CREATE TABLE ducklake.unpartitioned AS FROM 'data/parquet/float16.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unpartitioned', 'data/symlink/*/float16.parquet')
+
+query I
+SELECT count(*) = (SELECT count(*) FROM 'data/parquet/float16.parquet') FROM ducklake.unpartitioned
+----
+true
+
+# the file system follows the link before the "..", so this is data/parquet/float16.parquet
+statement ok
+CREATE TABLE ducklake.parent AS FROM 'data/parquet/float16.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'parent', 'data/symlink/directory/../float16.parquet')
+
+query I
+SELECT count(*) = (SELECT count(*) FROM 'data/parquet/float16.parquet') FROM ducklake.parent
+----
+true
+
+# the target stays while a table reads it through a link
+statement ok
+DROP TABLE ducklake.parent
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true) WHERE path LIKE '%/data/parquet/float16.parquet'
+----
+0
+
+statement ok
+DROP TABLE ducklake.partitions
+
+statement ok
+DROP TABLE ducklake.unpartitioned
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true) WHERE path LIKE '%/data/parquet/float16.parquet'
+----
+1

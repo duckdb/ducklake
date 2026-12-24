@@ -84,6 +84,31 @@ static string NormalizeLocalPath(const string &path) {
 	return parsed.ToString();
 }
 
+// The path to store for a file: a symbolic link stays the link, a path inside the data path starts with the data path
+static string GetPersistedPath(FileSystem &fs, const string &path, const string &canonical_path,
+                               const string &data_path) {
+	auto normalized_path = NormalizeLocalPath(path);
+	if (!data_path.empty()) {
+		auto normalized_data_path = NormalizeLocalPath(data_path);
+		if (StringUtil::StartsWith(normalized_path, normalized_data_path)) {
+			auto rebased_path = data_path + normalized_path.substr(normalized_data_path.size());
+			if (fs.CanonicalizePath(rebased_path) == canonical_path) {
+				return rebased_path;
+			}
+		}
+		auto canonical_data_path = fs.CanonicalizePath(data_path);
+		auto path_separator = fs.PathSeparator(data_path);
+		if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
+			canonical_data_path += path_separator;
+		}
+		if (StringUtil::StartsWith(canonical_path, canonical_data_path)) {
+			return data_path + canonical_path.substr(canonical_data_path.size());
+		}
+	}
+	// normalizing "link/.." can name another file
+	return fs.CanonicalizePath(normalized_path) == canonical_path ? normalized_path : canonical_path;
+}
+
 struct HivePartition {
 	FieldIndex field_index;
 	LogicalType field_type;
@@ -138,6 +163,7 @@ public:
 		// the constraint is only enforced for the root columns, like it is for an insert
 		auto not_null_fields = table.GetNotNullFields();
 		for (auto &field_id : table.GetFieldData().GetFieldIds()) {
+			hive_keys.insert(field_id->Name().GetIdentifierName());
 			if (not_null_fields.count(field_id->Name())) {
 				not_null_columns.emplace(field_id->GetFieldIndex().index, field_id->Name());
 			}
@@ -145,6 +171,7 @@ public:
 		auto partition_data = table.GetPartitionData();
 		if (partition_data) {
 			partition_key_names = DuckLakePartitionUtils::GetPartitionKeyNames(*partition_data, table.GetFieldData());
+			hive_keys.insert(partition_key_names.begin(), partition_key_names.end());
 			for (idx_t field_idx = 0; field_idx < partition_data->fields.size(); field_idx++) {
 				auto &partition_field = partition_data->fields[field_idx];
 				if (partition_field.transform.type == DuckLakeTransformType::IDENTITY) {
@@ -180,6 +207,7 @@ private:
 	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, bool nested, const string &name,
 	                      const DuckLakeFieldId &field_id, vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps);
 	void DetermineMapping(ParquetFileMetadata &file);
+	map<string, string> GetHiveValues(const string &path) const;
 	void MapPartitionColumns(ParquetFileMetadata &file);
 	void WrapRepeatedColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column);
 
@@ -193,7 +221,10 @@ private:
 	bool ignore_extra_columns;
 	map<string, string> hive_partitions;
 	bool hive_partitioning;
-	unordered_set<string> processed_files;
+	//! The canonical path and the hive values of each file
+	set<pair<string, map<string, string>>> processed_files;
+	//! The hive keys that the table reads
+	unordered_set<string> hive_keys;
 	unordered_set<idx_t> skipped_fields;
 	//! The types bound from the DuckDB type strings of the files
 	unordered_map<string, LogicalType> bound_types;
@@ -303,32 +334,14 @@ FROM parquet_full_metadata(%s)
 		auto file_entry = file_iter[row_idx].GetChildValue(0);
 		auto filepath = file_entry.GetChildValue<0>().GetValue().GetString();
 
-		// Use canonicalize path to detect duplicate files
 		auto &fs = FileSystem::GetFileSystem(context);
 		auto canonical_filepath = fs.CanonicalizePath(filepath);
+		auto persisted_filepath =
+		    GetPersistedPath(fs, filepath, canonical_filepath, transaction.GetCatalog().DataPath());
 
-		// Check if we've already processed this file (can happen with overlapping globs)
-		if (processed_files.count(canonical_filepath)) {
-			// File already processed in a previous glob, skip
+		// overlapping globs can list a file more than once, links to one file can put it in several partitions
+		if (!processed_files.emplace(std::move(canonical_filepath), GetHiveValues(persisted_filepath)).second) {
 			continue;
-		}
-		processed_files.insert(canonical_filepath);
-
-		// Persist a symbolic link as the link, and rebase paths inside the data directory onto the configured data path
-		auto persisted_filepath = NormalizeLocalPath(filepath);
-		auto &data_path = transaction.GetCatalog().DataPath();
-		if (!data_path.empty()) {
-			auto normalized_data_path = NormalizeLocalPath(data_path);
-			auto canonical_data_path = fs.CanonicalizePath(data_path);
-			auto path_separator = fs.PathSeparator(data_path);
-			if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
-				canonical_data_path += path_separator;
-			}
-			if (StringUtil::StartsWith(persisted_filepath, normalized_data_path)) {
-				persisted_filepath = data_path + persisted_filepath.substr(normalized_data_path.size());
-			} else if (StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
-				persisted_filepath = data_path + canonical_filepath.substr(canonical_data_path.size());
-			}
 		}
 
 		ParquetFileMetadata file;
@@ -1077,6 +1090,19 @@ void DuckLakeFileProcessor::MapPartitionColumns(ParquetFileMetadata &file) {
 		                                                       partition_field.transform,
 		                                                       optional_idx(partition_field.partition_key_index)});
 	}
+}
+
+map<string, string> DuckLakeFileProcessor::GetHiveValues(const string &path) const {
+	map<string, string> result;
+	if (!hive_partitioning) {
+		return result;
+	}
+	for (auto &entry : HivePartitioning::Parse(path)) {
+		if (hive_keys.count(entry.first)) {
+			result.insert(entry);
+		}
+	}
+	return result;
 }
 
 void DuckLakeFileProcessor::DetermineMapping(ParquetFileMetadata &file) {

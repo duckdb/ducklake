@@ -664,7 +664,7 @@ public:
 	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
 	                                                          CleanupType type);
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
-	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
+	virtual vector<DuckLakeKnownFile> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
@@ -1462,6 +1462,8 @@ protected:
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! The canonical path of the file that a path reads, which is the target of a symbolic link
+	string ResolvedFilePath(const string &path, unordered_map<string, string> &directories);
 	//! The canonical paths of the files the metadata or an open transaction refers to
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
