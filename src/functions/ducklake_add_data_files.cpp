@@ -105,6 +105,9 @@ static string GetPersistedPath(FileSystem &fs, const string &path, const string 
 			return data_path + canonical_path.substr(canonical_data_path.size());
 		}
 	}
+	if (!Path::FromString(path).IsLocal()) {
+		return canonical_path;
+	}
 	// normalizing "link/.." can name another file
 	return fs.CanonicalizePath(normalized_path) == canonical_path ? normalized_path : canonical_path;
 }

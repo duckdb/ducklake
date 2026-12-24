@@ -111,3 +111,41 @@ query I
 SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true) WHERE path LIKE '%/data/parquet/float16.parquet'
 ----
 1
+
+# a link stays while a table reads its target through it
+statement ok
+CREATE TABLE ducklake.outer_link AS FROM 'data/parquet/float16.parquet' LIMIT 0
+
+statement ok
+CREATE TABLE ducklake.inner_link AS FROM ducklake.outer_link
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'outer_link', 'data/symlink/link.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'inner_link', 'data/symlink/channel=a/float16.parquet', hive_partitioning => false)
+
+statement ok
+DROP TABLE ducklake.inner_link
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true)
+----
+
+# the data path is a link, and the file is added by its real directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{UUID}_linked.db' AS linked (DATA_PATH 'data/symlink/directory', METADATA_CATALOG 'linked_metadata')
+
+statement ok
+CREATE TABLE linked.t AS FROM 'data/parquet/no_null_count/*/*/*.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('linked', 't', 'data/parquet/no_null_count/*/*/*.parquet')
+
+query I
+SELECT path LIKE 'data/symlink/directory/%' FROM linked_metadata.ducklake_data_file
+----
+true
