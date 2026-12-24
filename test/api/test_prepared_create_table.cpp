@@ -22,11 +22,13 @@ TEST_CASE("test/api/test_prepared_create_table.cpp", "[ducklake]") {
 	// PREPARE does not take these statements, a client can prepare them
 	for (auto &statement : {"CREATE TABLE lake.s.created (i INTEGER)",
 	                        "CREATE TABLE lake.s.created_as AS SELECT range AS i FROM range(1000)"}) {
-		// After an insert the latest schema version has two snapshots, expiring the first one drops the cached schema
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO lake.t VALUES (1)"));
 		auto prepared = con.Prepare(statement);
 		REQUIRE(!prepared->HasError());
-		REQUIRE_NO_FAIL(other.Query("CALL ducklake_expire_snapshots('lake', older_than => now())"));
+		// The snapshot before the insert has the latest schema version too, its expiry drops the cached schema
+		auto expired = other.Query("SELECT max(schema_version) = (SELECT max(schema_version) FROM lake.snapshots()) "
+		                           "FROM ducklake_expire_snapshots('lake', older_than => now())");
+		REQUIRE(CHECK_COLUMN(expired, 0, {true}));
 		REQUIRE_NO_FAIL(prepared->Execute());
 	}
 
