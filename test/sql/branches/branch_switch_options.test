@@ -89,7 +89,7 @@ ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'lake@test' AS owned
 statement error
 CALL ducklake_switch_branch('owned', 'main')
 ----
-Cannot switch the branch of DuckLake "owned", it is attached to an external resource: attach its path under another name with a BRANCH
+Cannot switch the branch of DuckLake "owned", it is attached to an external resource: attach its path under another name with METADATA_CATALOG "__ducklake_metadata_owned" and a BRANCH
 
 statement ok
 DETACH owned
@@ -104,6 +104,10 @@ statement error
 CALL ducklake_switch_branch('borrowed', 'main')
 ----
 Cannot switch the branch of DuckLake "borrowed", it is attached to an external resource
+
+# the second name that the error asks for
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/branch_switch_b.db' AS second (METADATA_CATALOG "__ducklake_metadata_borrowed", BRANCH 'main')
 
 # a DuckLake that is the main database was attached without a statement
 load ducklake:{TEST_DIR}/branch_switch_b.db

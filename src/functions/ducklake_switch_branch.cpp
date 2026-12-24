@@ -49,8 +49,8 @@ static unique_ptr<FunctionData> SwitchBranchBind(ClientContext &context, TableFu
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
 	if (catalog.AttachedToExternalResource()) {
 		throw BinderException("Cannot switch the branch of DuckLake %s, it is attached to an external resource: attach "
-		                      "its path under another name with a BRANCH",
-		                      catalog.GetName());
+		                      "its path under another name with METADATA_CATALOG %s and a BRANCH",
+		                      catalog.GetName(), catalog.MetadataDatabaseName());
 	}
 	if (catalog.IsREST()) {
 		throw BinderException("Cannot switch the branch of DuckLake %s, its REST server serves each branch under a "
