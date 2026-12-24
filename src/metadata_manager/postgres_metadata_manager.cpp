@@ -557,6 +557,7 @@ DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeS
 	auto wait_for_commit = StringUtil::Format(R"(
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
 SET LOCAL synchronous_commit = off;
 SAVEPOINT before_insert;
 INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING;
@@ -564,19 +565,20 @@ ROLLBACK TO SAVEPOINT before_insert)",
 	                                          key, key_value, key);
 	string is_created_file = "FALSE";
 	if (!created_files.empty()) {
-		auto names = StringUtil::Join(created_files, created_files.size(), ", ", [](const string &path) {
+		auto names = StringUtil::Join(created_files, created_files.size(), "), (", [](const string &path) {
 			return SQLString::ToString(StringUtil::GetFileName(path));
 		});
-		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (" + names + ")";
+		// Postgres before version 14 hashes the rows of VALUES, but compares every value of an IN list
+		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (VALUES (" + names + "))";
 	}
 	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
-	auto read_commit =
-	    StringUtil::Format(R"(
+	auto read_commit = StringUtil::Format(R"(
 SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu%s),
        (SELECT bool_or(mapping_id IS NULL)
-        FROM (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s
-              UNION ALL SELECT NULL FROM {METADATA_CATALOG}.ducklake_delete_file WHERE %s) created_files))",
-	                       commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file, is_created_file);
+        FROM (SELECT path, mapping_id FROM {METADATA_CATALOG}.ducklake_data_file
+              UNION ALL SELECT path, NULL FROM {METADATA_CATALOG}.ducklake_delete_file) files
+        WHERE %s))",
+	                                      commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file);
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
 	SubstituteCatalogPlaceholders(wait_for_commit, schema);
 	SubstituteCatalogPlaceholders(read_commit, schema);

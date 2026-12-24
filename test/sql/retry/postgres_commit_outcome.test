@@ -314,7 +314,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 4, 5, 6, 7, 8, 9, 9]
 
-# the lookup waits for a commit that still runs and finds it, here another session writes the rows of the refused commit
+# the lookup waits for a commit that still runs, here another session writes the rows of a commit that is refused
 statement ok
 CALL postgres_execute('meta', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
 BEGIN
@@ -329,6 +329,24 @@ CREATE FUNCTION commit_outcome.skip_row() RETURNS trigger AS $$ BEGIN RETURN NUL
 CREATE TRIGGER leave_key BEFORE INSERT ON commit_outcome.ducklake_snapshot_changes FOR EACH ROW
 WHEN (NEW.changes_made IS NOT NULL) EXECUTE FUNCTION commit_outcome.skip_row()', prepare = false)
 
+# the lookup gives up on a commit that does not end
+statement ok writer
+BEGIN
+
+statement ok writer
+CALL postgres_execute('meta', 'INSERT INTO commit_outcome.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT MAX(snapshot_id) + 1, 0 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0;
+LOCK TABLE commit_outcome.ducklake_data_file IN ROW EXCLUSIVE MODE', prepare = false)
+
+statement error
+INSERT INTO dl.t VALUES (10)
+----
+It is unknown whether the transaction was committed
+
+statement ok writer
+ROLLBACK
+
+# the lookup finds a commit that ends
 concurrentloop client 0 2
 
 onlyif client=0
