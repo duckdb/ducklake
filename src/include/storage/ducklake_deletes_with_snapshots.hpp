@@ -51,6 +51,16 @@ public:
 		return entries.empty() ? 0 : NumericCast<idx_t>(entries.back().position) + 1;
 	}
 
+	bool HasMultipleSnapshots() const {
+		D_ASSERT(finalized);
+		for (auto &entry : entries) {
+			if (entry.snapshot_id != entries.front().snapshot_id) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	idx_t MaxSnapshot() const {
 		idx_t result = 0;
 		ForEach([&](const PositionWithSnapshot &entry) {

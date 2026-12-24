@@ -204,6 +204,10 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 	if (!use_deletion_vectors) {
 		return WriteParquetDeleteFile(input);
 	}
+	if (!input.transaction.GetCatalog().SupportsV1_1Metadata() && input.positions.HasMultipleSnapshots()) {
+		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
+		return WriteParquetDeleteFile(input);
+	}
 	// group positions into per-snapshot deltas
 	map<idx_t, DuckLakeDeletedRows> deltas;
 	auto row_bound = input.positions.RowBound();
@@ -211,10 +215,6 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 		auto delta = deltas.try_emplace(NumericCast<idx_t>(entry.snapshot_id), input.context, row_bound).first;
 		delta->second.Add(NumericCast<idx_t>(entry.position));
 	});
-	if (deltas.size() > 1 && !input.transaction.GetCatalog().SupportsV1_1Metadata()) {
-		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
-		return WriteParquetDeleteFile(input);
-	}
 	// one deletion vector per snapshot, snapshot ids are pre-commit values, matching the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
 	for (auto &entry : deltas) {
