@@ -8,7 +8,7 @@ require parquet
 
 # the lakes are DuckDB files in every configuration
 statement ok
-ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, METADATA_SCHEMA 'sch', DATA_INLINING_ROW_LIMIT 0)
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, HIDDEN, METADATA_SCHEMA 'sch', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE SCHEMA lake."my schema"
@@ -22,7 +22,7 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 INSERT INTO lake."my schema"."my.table" VALUES (2), (3)
 
-# the default table that a kept statement set moves along, and so does the metadata catalog of the first name
+# the default table that a kept statement set moves along, so do HIDDEN and the metadata catalog of the first name
 statement ok
 ATTACH OR REPLACE '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, DEFAULT_TABLE '"my schema"."my.table"')
 
@@ -32,10 +32,10 @@ ALTER DATABASE lake SET ALIAS TO renamed
 statement ok
 CALL ducklake_switch_branch('renamed', 'dev')
 
-query I
-SELECT list(i ORDER BY i) FROM renamed
+query II
+SELECT list(i ORDER BY i), (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'renamed') FROM renamed
 ----
-[1]
+[1]	0
 
 # the attach reads the settings of the session that calls
 statement ok
