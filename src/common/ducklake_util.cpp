@@ -263,7 +263,8 @@ string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
 
 string DuckLakeUtil::NormalizeDataPath(string data_path, const string &separator) {
 	StringUtil::RTrim(data_path, "/\\");
-	return data_path + separator;
+	data_path += separator;
+	return data_path;
 }
 
 string DuckLakeUtil::JoinPath(FileSystem &fs, const string &a, const string &b) {

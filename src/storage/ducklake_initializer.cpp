@@ -322,7 +322,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto separator = DuckLakeUtil::PathSeparator(fs, data_path);
-	data_path = DuckLakeUtil::NormalizeDataPath(data_path, separator);
+	data_path = DuckLakeUtil::NormalizeDataPath(std::move(data_path), separator);
 	catalog.Separator() = separator;
 }
 
