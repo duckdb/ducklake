@@ -70,6 +70,8 @@ public:
 	static bool IsRemotePath(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
+	//! The data path as DuckLake keeps it, which ends in one separator
+	static string NormalizeDataPath(string data_path, const string &separator);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);

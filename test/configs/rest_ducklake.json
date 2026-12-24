@@ -728,6 +728,13 @@
       ]
     },
     {
+      "reason": "Changes the data path of the DuckLake, which is done on the DuckLake that the REST server serves",
+      "paths": [
+        "test/sql/settings/set_option_data_path.test",
+        "test/sql/settings/set_option_data_path_rollback.test"
+      ]
+    },
+    {
       "reason": "Attaches the DuckLake again without the DATA_PATH that it was created with: the data path of the client is not stored in the server",
       "paths": [
         "test/sql/compaction/merge_adjacent_cross_schema_rewrite.test",

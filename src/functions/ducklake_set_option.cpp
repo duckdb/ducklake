@@ -44,6 +44,26 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 	}
 }
 
+//! The data path of an attached DuckLake does not change, so only the path it is attached with can be stored
+static string ValidateDataPath(DuckLakeCatalog &catalog, const string &value) {
+	if (catalog.IsREST()) {
+		throw NotImplementedException("DuckLake REST catalogs do not support changing the data path: change it on the "
+		                              "DuckLake that the server serves");
+	}
+	auto &separator = catalog.Separator();
+	auto attached_path = DuckLakeMetadataManager::StorePath(catalog.DataPath(), separator);
+	auto data_path = DuckLakeMetadataManager::StorePath(DuckLakeUtil::NormalizeDataPath(value, separator), separator);
+	if (data_path != attached_path) {
+		throw InvalidInputException(
+		    "The data_path option can only be set to the data path that the DuckLake is attached with, \"%s\", got "
+		    "\"%s\".\nTo change it, detach the DuckLake in every client, move the data files, attach the DuckLake with "
+		    "the new DATA_PATH and OVERRIDE_DATA_PATH set to True, and then set the option. Files that were added from "
+		    "outside the folder of their table keep their path and have to stay in place.",
+		    attached_path, value);
+	}
+	return data_path;
+}
+
 struct DuckLakeSetOptionData : public TableFunctionData {
 	DuckLakeSetOptionData(DuckLakeCatalog &catalog, DuckLakeConfigOption option_p)
 	    : catalog(catalog), option(std::move(option_p)) {
@@ -81,6 +101,9 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 	}
 	if (option == "data_inlining_row_limit" && std::stoull(value) > 0) {
 		ValidateNoReservedInliningColumns(context, catalog, schema_entry, table_entry);
+	}
+	if (option == "data_path") {
+		value = ValidateDataPath(catalog, value);
 	}
 	if (table_entry) {
 		config_option.table_id = table_entry->GetTableId();
