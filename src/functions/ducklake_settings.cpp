@@ -1,7 +1,6 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
-#include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 
 namespace duckdb {
@@ -25,7 +24,7 @@ static unique_ptr<FunctionData> DuckLakeSettingsBind(ClientContext &context, Tab
 	// catalog_type: the catalog type of the metadata database, unless its profile reports another
 	auto catalog_type = ducklake_catalog.MetadataCatalogType();
 	auto &metadata_type = ducklake_catalog.MetadataType();
-	if (DuckLakeMetadataManager::IsMotherDuckMetadataType(metadata_type)) {
+	if (metadata_type == "md" || metadata_type == "motherduck" || metadata_type == "md_server") {
 		catalog_type = "duckdb";
 	}
 	auto &reported_catalog_type = ducklake_catalog.MetadataProfile().reported_catalog_type;

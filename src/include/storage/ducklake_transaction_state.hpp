@@ -30,7 +30,7 @@ struct DuckLakeCommitContext {
 	//! Runs a metadata-DB query during conflict resolution.
 	std::function<unique_ptr<QueryResult>(string)> conflict_query_executor;
 	//! The queries of the latest snapshot, its table stats and the changes since the transaction snapshot
-	//! The next one only runs when the one before it finds no snapshot
+	//! The next one only runs when the one before it finds no snapshot, the last one looks at all of them
 	vector<string> snapshot_and_stats_queries;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
