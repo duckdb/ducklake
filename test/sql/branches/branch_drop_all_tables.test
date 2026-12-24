@@ -52,6 +52,9 @@ statement ok
 CREATE TABLE dl.f(i INTEGER)
 
 statement ok
+INSERT INTO dl.f VALUES (100)
+
+statement ok
 INSERT INTO dl.f SELECT range FROM range(100)
 
 statement ok
@@ -73,8 +76,8 @@ query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
 ----
 ducklake_inlined_data_2_2
-ducklake_inlined_data_2_3
-ducklake_inlined_data_7_10
+ducklake_inlined_data_2_4
+ducklake_inlined_data_7_11
 
 # dev is dropped below and keep stays, both continue from the snapshot their transaction reads
 statement ok
@@ -375,12 +378,12 @@ SELECT 100 + b, getvariable('own'), 7, 70, b
 FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_2_3 (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
+INSERT INTO meta.ducklake_inlined_data_2_4 (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
 SELECT 200 + b, getvariable('own'), 8, 80, b
 FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_7_10 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+INSERT INTO meta.ducklake_inlined_data_7_11 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 SELECT 300 + b, getvariable('own'), 9, b
 FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 
@@ -452,7 +455,7 @@ INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_snapshot_tag', co
     count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id <> getvariable('dev'))
 FROM meta.ducklake_snapshot_tag
 
-foreach payload 2_2 2_3 7_10
+foreach payload 2_2 2_4 7_11
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_inlined_data_{payload}', count(*),
@@ -522,7 +525,7 @@ INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_snapshot_tag', co
     count(*) FILTER (WHERE branch_id <> getvariable('dev') AND snapshot_branch_id <> getvariable('dev'))
 FROM meta.ducklake_snapshot_tag
 
-foreach payload 2_2 2_3 7_10
+foreach payload 2_2 2_4 7_11
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_inlined_data_{payload}', count(*),
@@ -593,8 +596,8 @@ WHERE ordinality <= 5
 ORDER BY ordinality
 ----
 1	ducklake_inlined_data_2_2
-2	ducklake_inlined_data_2_3
-3	ducklake_inlined_data_7_10
+2	ducklake_inlined_data_2_4
+3	ducklake_inlined_data_7_11
 4	ducklake_inlined_delete_7
 5	ducklake_file_visibility
 

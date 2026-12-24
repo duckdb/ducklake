@@ -31,7 +31,7 @@ query II
 SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY schema_version
 ----
 ducklake_inlined_data_1_1	1
-ducklake_inlined_data_1_2	2
+ducklake_inlined_data_1_3	3
 
 # dev forks from main at 4 and holds the snapshot 5
 statement ok
@@ -97,7 +97,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_1_1
 2
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_1_2
+SELECT count(*) FROM meta.ducklake_inlined_data_1_3
 ----
 0
 

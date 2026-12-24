@@ -142,10 +142,10 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_3 RENAME TO ducklake_inlined_data_42_3
+ALTER TABLE meta.ducklake_inlined_data_1_4 RENAME TO ducklake_inlined_data_42_4
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_42_3' WHERE table_id = 1
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_42_4' WHERE table_id = 1
 
 statement ok
 ALTER TABLE meta.ducklake_inlined_data_visibility RENAME TO ducklake_inlined_data_visibility_pending
@@ -157,7 +157,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 ----
-inlined data table ducklake_inlined_data_42_3 is registered for table 1
+inlined data table ducklake_inlined_data_42_4 is registered for table 1
 
 # a table id beyond the range of the ids is no name of this build either
 # a Quack catalog keeps the metadata database of a refused attach
@@ -168,10 +168,10 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_42_3 RENAME TO ducklake_inlined_data_18446744073709551616_3
+ALTER TABLE meta.ducklake_inlined_data_42_4 RENAME TO ducklake_inlined_data_18446744073709551616_4
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_18446744073709551616_3'
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_18446744073709551616_4'
     WHERE table_id = 1
 
 statement ok
@@ -181,4 +181,4 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 ----
-inlined data table ducklake_inlined_data_18446744073709551616_3 is registered for table 1
+inlined data table ducklake_inlined_data_18446744073709551616_4 is registered for table 1

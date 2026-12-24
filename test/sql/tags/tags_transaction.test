@@ -110,7 +110,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
 
 # a tag is not a schema change
 query I
-SELECT schema_version FROM ducklake_snapshots('dl') WHERE snapshot_id = 4
+SELECT count(DISTINCT schema_version) FROM ducklake_snapshots('dl') WHERE snapshot_id >= 2
 ----
 1
 

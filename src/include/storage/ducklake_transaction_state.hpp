@@ -130,7 +130,7 @@ struct DuckLakeCommitContext {
 	        [](DuckLakeSnapshot &, const vector<DuckLakeFileInfo> &, const vector<DuckLakeTableInfo> &) {
 		        return false;
 	        };
-	//! Emits the SQL that registers new inlined data tables (CREATE TABLE + ducklake_inlined_data_tables INSERT).
+	//! Emits the SQL that replaces inlined data tables (CREATE TABLE + ducklake_inlined_data_tables INSERT).
 	// LCOV_EXCL_START
 	std::function<string(DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &)>
 	    write_inlined_tables = [](DuckLakeSnapshot, const vector<DuckLakeTableInfo> &, const set<TableIndex> &) {

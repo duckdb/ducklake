@@ -2035,8 +2035,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
 		// read before the commit, a schema that is loaded after it already has the new inlined data tables
 		replaced_schema = ducklake_catalog.GetCachedSchema(snapshot.schema_version);
-		return metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
-		                                             new_inlined_data_tables_result, inlined_inserts);
+		return metadata_manager->WriteNewInlinedData(client_context, snapshot, transaction_snapshot, new_data,
+		                                             new_tables, new_inlined_data_tables_result, inlined_inserts);
 	};
 	// a commit reads the stats of the tables it changes in one query, not of the whole lake
 	auto commit_tables = transaction_changes.GetChangedTables();

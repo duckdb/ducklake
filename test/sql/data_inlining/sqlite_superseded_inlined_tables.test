@@ -14,6 +14,13 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_superseded.db' AS dl (DATA_PATH '{TEST
 statement ok
 CREATE TABLE dl.p AS SELECT range::INTEGER AS i FROM range(1000)
 
+# the flush leaves the inlined data table empty
+statement ok
+INSERT INTO dl.p VALUES (1000)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
 statement ok
 ALTER TABLE dl.p ADD COLUMN c INTEGER
 

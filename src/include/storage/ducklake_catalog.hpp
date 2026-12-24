@@ -535,8 +535,8 @@ public:
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
 
-	//! The schema versions of the table at the snapshot of the transaction
-	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
+	//! The schema version of the last schema change of the table at the snapshot of the transaction
+	optional_idx GetLastSchemaChange(DuckLakeTransaction &transaction, TableIndex table_id);
 	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
 	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
@@ -694,8 +694,8 @@ private:
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;
-	//! The schema versions of each table at the schema version they were looked up at, guarded by the same lock
-	unordered_map<idx_t, pair<idx_t, DuckLakeTableSchemaVersions>> table_schema_versions;
+	//! The last schema change of each table at a schema version, guarded by schema_version_snapshot_lock
+	unordered_map<idx_t, pair<idx_t, optional_idx>> last_schema_changes;
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;

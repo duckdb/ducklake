@@ -49,11 +49,10 @@ endloop
 query IT
 SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
-1	ducklake_inlined_data_1_1
 2	ducklake_inlined_data_2_2
-2	ducklake_inlined_data_2_4
+2	ducklake_inlined_data_2_6
 3	ducklake_inlined_data_3_3
-3	ducklake_inlined_data_3_5
+3	ducklake_inlined_data_3_7
 
 # dev is branch 1 and continues from snapshot 10 of main, it commits through a metadata catalog of its own
 statement ok
@@ -280,9 +279,9 @@ SELECT rows_changed(), files_of_a()
 ----
 0	5
 
-# the server holds no inlined row of a and every file under the data path is one that a row of the catalog names
+# the server holds no inlined data table of a and every file under the data path is one that a row of the catalog names
 query I
-SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
+SELECT tables FROM on_server('SELECT count(*) AS tables FROM duckdb_tables() WHERE table_name LIKE ''ducklake_inlined_data_1_%''')
 ----
 0
 

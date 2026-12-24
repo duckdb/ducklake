@@ -18,7 +18,7 @@ include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
 
 init
 SET VARIABLE quoted_source_sql = (SELECT 'SELECT ' || string_agg('NULL::' || ['BIGINT', 'DOUBLE', 'VARCHAR'][j % 3 + 1]
-|| ' AS "c' || j || ' with ''quotes'' and {braces}"', ', ' ORDER BY j) || ' LIMIT 0' FROM range(200) t(j));
+|| ' AS "c' || j || ' with ''quotes'' and {braces}"', ', ' ORDER BY j) FROM range(200) t(j));
 CREATE TEMP TABLE quoted_source AS FROM query(getvariable('quoted_source_sql'));
 
 # The commit batch holds every column name as a literal and, for the inlined data tables, as a quoted identifier

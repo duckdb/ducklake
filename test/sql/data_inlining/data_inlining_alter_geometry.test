@@ -83,7 +83,7 @@ SELECT * FROM t1 ORDER BY i
 5	after_drop
 
 query I
-SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_3
+SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_4
 ----
 1
 
@@ -104,7 +104,7 @@ SELECT i, v, g FROM t1 ORDER BY i
 6	geo_again	NULL
 
 query I
-SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_3
+SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_4
 ----
 1
 
@@ -118,6 +118,6 @@ SELECT * FROM t2 ORDER BY i
 6	geo_again	NULL
 
 query I
-SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_3
+SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_4
 ----
 1

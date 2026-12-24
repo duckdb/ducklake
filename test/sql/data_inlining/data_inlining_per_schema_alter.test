@@ -13,24 +13,27 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_per_schema_alter', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
 
-# create a schema and disable inlining for it
 statement ok
 CREATE SCHEMA ducklake.s1
 
-statement ok
-CALL ducklake.set_option('data_inlining_row_limit', 0, schema=> 's1')
-
-# create a table in the schema with inlining disabled
+# create a table in the schema with an inlined data table
 statement ok
 CREATE TABLE ducklake.s1.t1(i INTEGER, j VARCHAR)
 
 statement ok
-INSERT INTO ducklake.s1.t1 VALUES (1, 'hello'), (2, 'world')
+INSERT INTO ducklake.s1.t1 VALUES (1, 'hello')
+
+# disable inlining for the schema
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0, schema=> 's1')
+
+statement ok
+INSERT INTO ducklake.s1.t1 VALUES (2, 'world')
 
 query I
 SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_tables
 ----
-0
+1
 
 # ALTER TABLE ADD COLUMN triggers the column_schema_change path
 statement ok
@@ -45,4 +48,4 @@ SELECT * FROM ducklake.s1.t1 ORDER BY i
 query I
 SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_tables
 ----
-0
+1

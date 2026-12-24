@@ -69,7 +69,7 @@ SELECT count(*) FROM ducklake_snapshots('dl')
 
 # the commit deleted the row that no snapshot reads after it committed
 query I
-SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2')
+SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_3')
 ----
 1
 
@@ -84,7 +84,7 @@ CALL postgres_execute('__ducklake_metadata_dl', 'CREATE FUNCTION refuse() RETURN
 	$$ BEGIN RAISE EXCEPTION ''refused''; END $$ LANGUAGE plpgsql')
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'CREATE TRIGGER refuse BEFORE DELETE ON ducklake_inlined_data_2_2
+CALL postgres_execute('__ducklake_metadata_dl', 'CREATE TRIGGER refuse BEFORE DELETE ON ducklake_inlined_data_2_3
 	FOR EACH ROW EXECUTE FUNCTION refuse()')
 
 # the expiry is committed when the delete of the rows fails after it
@@ -93,12 +93,12 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 
 query II
 SELECT (SELECT count(*) FROM ducklake_snapshots('dl')),
-       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2'))
+       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_3'))
 ----
 1	2
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'DROP TRIGGER refuse ON ducklake_inlined_data_2_2')
+CALL postgres_execute('__ducklake_metadata_dl', 'DROP TRIGGER refuse ON ducklake_inlined_data_2_3')
 
 statement ok
 INSERT INTO dl.kept VALUES (4)
@@ -109,6 +109,6 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 
 query II
 SELECT (SELECT count(*) FROM dl.kept),
-       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2'))
+       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_3'))
 ----
 2	2

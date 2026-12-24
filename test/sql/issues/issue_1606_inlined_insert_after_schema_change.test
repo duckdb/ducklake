@@ -78,6 +78,12 @@ statement ok
 CREATE TABLE lake.u (a INTEGER)
 
 statement ok
+INSERT INTO lake.u VALUES (0)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'u')
+
+statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
 
 statement ok
@@ -90,8 +96,9 @@ statement ok
 INSERT INTO lake.u VALUES (5000000000)
 
 query I
-SELECT a FROM lake.u
+SELECT a FROM lake.u ORDER BY a
 ----
+0
 5000000000
 
 # an update writes the new rows inlined too
@@ -165,8 +172,9 @@ SELECT a, c FROM lake.s ORDER BY a
 1	42
 
 query I
-SELECT a FROM lake.u
+SELECT a FROM lake.u ORDER BY a
 ----
+0
 5000000000
 
 query II
@@ -187,10 +195,10 @@ SELECT list(c ORDER BY a) FROM read_parquet(getvariable('s_files'), union_by_nam
 
 # an inlined insert after a default change, in a commit that also alters another table
 statement ok
-CREATE TABLE lake.d (a INTEGER)
+CREATE TABLE lake.d AS SELECT 0 AS a
 
 statement ok
-CREATE TABLE lake.e (a INTEGER)
+CREATE TABLE lake.e AS SELECT 0 AS a
 
 statement ok
 ALTER TABLE lake.d ALTER COLUMN a SET DEFAULT 1
@@ -220,13 +228,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/issue_1606')
 
 query I
-SELECT a FROM lake.d
+SELECT a FROM lake.d ORDER BY a
 ----
+0
 2
 
 query II
-SELECT a, b FROM lake.e
+SELECT a, b FROM lake.e ORDER BY a
 ----
+0	NULL
 3	42
 
 # the first inlined inserts into two unchanged tables in one commit
@@ -284,7 +294,7 @@ statement ok
 CALL lake.set_option('data_inlining_row_limit', 10)
 
 statement ok
-CREATE TABLE lake.my (a INTEGER)
+CREATE TABLE lake.my AS SELECT 0 AS a
 
 statement ok
 BEGIN
@@ -316,6 +326,7 @@ SELECT a FROM lake.mx
 1
 
 query II
-SELECT a, b FROM lake.my
+SELECT a, b FROM lake.my ORDER BY a
 ----
+0	NULL
 2	3

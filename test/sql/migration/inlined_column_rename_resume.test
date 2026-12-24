@@ -41,7 +41,7 @@ statement ok
 ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME COLUMN end_snapshot TO _ducklake_end_snapshot
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN row_id TO _ducklake_row_id
+ALTER TABLE meta.ducklake_inlined_data_2_3 RENAME COLUMN row_id TO _ducklake_row_id
 
 statement ok
 DETACH meta
@@ -69,7 +69,7 @@ WHERE database_name = 'meta' AND table_name LIKE 'ducklake_inlined_data_%_%'
 GROUP BY ALL ORDER BY ALL
 ----
 ducklake_inlined_data_1_1	3
-ducklake_inlined_data_2_2	3
+ducklake_inlined_data_2_3	3
 
 statement ok
 DETACH meta

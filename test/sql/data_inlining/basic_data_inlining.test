@@ -55,8 +55,8 @@ SELECT rowid, snapshot_id, * FROM ducklake.test
 query III
 SELECT filename, file_row_number, file_index FROM ducklake.test
 ----
-__ducklake_inlined_transaction_local_data	0	1
-__ducklake_inlined_transaction_local_data	1	1
+__ducklake_inlined_transaction_local_data	0	0
+__ducklake_inlined_transaction_local_data	1	0
 
 statement ok
 COMMIT
@@ -73,12 +73,12 @@ SELECT rowid, snapshot_id, * FROM ducklake.test
 0	2	1	2
 1	2	NULL	3
 
-# virtual columns
+# virtual columns, the name ends with a schema version, for a REST client the one of the snapshot
 query III
-SELECT filename, file_row_number, file_index FROM ducklake.test
+SELECT regexp_matches(filename, '^ducklake_inlined_data_1_[12]$'), file_row_number, file_index FROM ducklake.test
 ----
-ducklake_inlined_data_1_1	0	0
-ducklake_inlined_data_1_1	1	0
+true	0	0
+true	1	0
 
 query II
 SELECT * FROM ducklake.test WHERE i IS NULL

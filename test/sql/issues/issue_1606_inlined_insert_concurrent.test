@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/issue_16
 
 # two transactions that insert into the same table, the second one finds the inlined table of the first
 statement ok
-CREATE TABLE lake.k (a INTEGER)
+CREATE TABLE lake.k AS SELECT 0 AS a
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
@@ -47,5 +47,6 @@ COMMIT
 query II
 SELECT a, b FROM lake.k ORDER BY a
 ----
+0	NULL
 1	2
 3	4

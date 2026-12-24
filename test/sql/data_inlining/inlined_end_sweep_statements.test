@@ -62,7 +62,7 @@ WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%ducklake_sn
 
 # the version of the first table went with its end, the end of the second table stays beside its version
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_3)
 ----
 2	2
 
@@ -104,16 +104,16 @@ CALL disable_logging()
 # one sweep names both tables and probes the two payloads of the first and the payload of the second
 query II
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1, 2) AND%FROM%ducklake_inlined_data_1_1%'
-        AND query LIKE '%UNION ALL SELECT 1 AS table_id%FROM%ducklake_inlined_data_1_3%'
-        AND query LIKE '%UNION ALL SELECT 2 AS table_id%FROM%ducklake_inlined_data_2_2%')
+        AND query LIKE '%UNION ALL SELECT 1 AS table_id%FROM%ducklake_inlined_data_1_5%'
+        AND query LIKE '%UNION ALL SELECT 2 AS table_id%FROM%ducklake_inlined_data_2_3%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
 1	1
 
 query IIII
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_3),
-    (SELECT count(*) FROM meta.ducklake_inlined_data_2_2), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_5),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_2_3), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
 ----
 1	0	1	0
 

@@ -60,7 +60,7 @@ statement ok
 INSERT INTO dl.t VALUES (2, 20)
 
 query I
-SELECT column_name FROM (DESCRIBE SELECT * FROM meta.ducklake_inlined_data_1_2)
+SELECT column_name FROM (DESCRIBE SELECT * FROM meta.ducklake_inlined_data_1_3)
 ----
 _ducklake_row_id
 _ducklake_begin_snapshot
@@ -80,7 +80,7 @@ CALL ducklake_flush_inlined_data('dl')
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
-ducklake_inlined_data_1_2
+ducklake_inlined_data_1_3
 
 statement error
 SELECT count(*) FROM meta.ducklake_inlined_data_1_1

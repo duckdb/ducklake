@@ -42,10 +42,10 @@ statement ok
 CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8''), ALTER COLUMN j TYPE JSON USING convert_from(j, ''UTF8'')::JSON, ALTER COLUMN d TYPE DATE USING d::DATE, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP, ALTER COLUMN tz TYPE TIMESTAMPTZ USING tz::TIMESTAMPTZ, ALTER COLUMN f TYPE DOUBLE PRECISION USING f::DOUBLE PRECISION')
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_2 ALTER COLUMN s2 TYPE VARCHAR USING convert_from(s2, ''UTF8''), ALTER COLUMN j TYPE JSON USING convert_from(j, ''UTF8'')::JSON, ALTER COLUMN d TYPE DATE USING d::DATE, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP, ALTER COLUMN tz TYPE TIMESTAMPTZ USING tz::TIMESTAMPTZ, ALTER COLUMN f TYPE DOUBLE PRECISION USING f::DOUBLE PRECISION')
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_3 ALTER COLUMN s2 TYPE VARCHAR USING convert_from(s2, ''UTF8''), ALTER COLUMN j TYPE JSON USING convert_from(j, ''UTF8'')::JSON, ALTER COLUMN d TYPE DATE USING d::DATE, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP, ALTER COLUMN tz TYPE TIMESTAMPTZ USING tz::TIMESTAMPTZ, ALTER COLUMN f TYPE DOUBLE PRECISION USING f::DOUBLE PRECISION')
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_2_3 ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8'')')
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_2_4 ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8'')')
 
 statement ok
 DETACH dl
@@ -67,7 +67,7 @@ SELECT id, s, l, m, st FROM dl.nested ORDER BY id
 1	x	[1, 2]	{a=1}	{'a': 5}
 
 query I
-SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT pg_typeof(s)::TEXT FROM ducklake_inlined_data_2_3')
+SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT pg_typeof(s)::TEXT FROM ducklake_inlined_data_2_4')
 ----
 bytea
 

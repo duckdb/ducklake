@@ -576,7 +576,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
                                                                           TableIndex table_id, idx_t schema_version) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
-		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
+		auto last_change = GetLastSchemaChange(transaction, table_id);
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
 			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
 			if (current) {
@@ -1723,20 +1723,19 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
-DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTransaction &transaction,
-                                                                    TableIndex table_id) {
+optional_idx DuckLakeCatalog::GetLastSchemaChange(DuckLakeTransaction &transaction, TableIndex table_id) {
 	auto snapshot = transaction.GetSnapshot();
 	{
 		lock_guard<mutex> guard(schema_version_snapshot_lock);
-		auto entry = table_schema_versions.find(table_id.index);
-		if (entry != table_schema_versions.end() && entry->second.first == snapshot.schema_version) {
+		auto entry = last_schema_changes.find(table_id.index);
+		if (entry != last_schema_changes.end() && entry->second.first == snapshot.schema_version) {
 			return entry->second.second;
 		}
 	}
-	auto schema_versions = transaction.GetMetadataManager().GetTableSchemaVersions(table_id, snapshot);
+	auto last_schema_change = transaction.GetMetadataManager().GetLastSchemaChange(table_id, snapshot);
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	table_schema_versions[table_id.index] = make_pair(snapshot.schema_version, schema_versions);
-	return schema_versions;
+	last_schema_changes[table_id.index] = make_pair(snapshot.schema_version, last_schema_change);
+	return last_schema_change;
 }
 
 bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,

@@ -20,6 +20,10 @@ CREATE TABLE lake.t (k BIGINT, v VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (-1, 'first')
 
+# the first row raised the schema version, this one does not
+statement ok
+INSERT INTO lake.t VALUES (-2, 'second')
+
 # an expiry between PREPARE and EXECUTE drops the cached schema of a version that stays the latest
 statement ok
 PREPARE to_file AS INSERT INTO lake.t SELECT range, 'x' FROM range(1000)
@@ -39,7 +43,7 @@ EXECUTE inlined
 query I
 SELECT count(*) FROM lake.t
 ----
-1004
+1005
 
 # a statement reads one loaded schema: after its expiry it lists the tables without loading the schema again
 # Quack expires at the commit, there this section only checks the result
