@@ -52,18 +52,18 @@ ALTER TABLE dl.expired RENAME TO renamed
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [4])
 
-# an older dev build wrote the tables without the column, a step that stopped left it empty under its pending name
-foreach step missing pending
+# an older dev build wrote no such column, and a step that stopped left it under its pending name, empty or filled
+foreach step missing empty filled
 
 onlyif step=missing
 statement ok
 ALTER TABLE meta.ducklake_table DROP COLUMN created_at
 
-onlyif step=pending
+skipif step=missing
 statement ok
 ALTER TABLE meta.ducklake_table RENAME COLUMN created_at TO created_at_pending
 
-onlyif step=pending
+onlyif step=empty
 statement ok
 UPDATE meta.ducklake_table SET created_at_pending = NULL
 
@@ -84,7 +84,8 @@ query II
 SELECT DISTINCT c.column_name, CASE WHEN d.type = 'sqlite' AND c.data_type = 'VARCHAR' THEN 'TIMESTAMP WITH TIME ZONE'
     ELSE c.data_type END
 FROM duckdb_columns() c JOIN duckdb_databases() d USING (database_name)
-WHERE database_name = 'meta' AND table_name = 'ducklake_table' AND column_name LIKE 'created%'
+WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_table'
+    AND column_name LIKE 'created%'
 ----
 created_at	TIMESTAMP WITH TIME ZONE
 

@@ -31,8 +31,8 @@ statement ok
 CALL ducklake_expire_snapshots('dl', versions => [1])
 
 query I
-SELECT count(*) FROM duckdb_columns() WHERE database_name = 'meta' AND table_name = 'ducklake_table'
-    AND column_name = 'created_at'
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name = 'ducklake_table' AND column_name = 'created_at'
 ----
 0
 
