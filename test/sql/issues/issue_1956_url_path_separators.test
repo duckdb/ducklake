@@ -33,7 +33,7 @@ FROM lake.t
 42
 
 # the files that are only listed do not exist
-foreach url https://example.invalid/data/x.parquet S3A://bucket/data/x.parquet abfs://container@account/data/x.parquet file:/C:/data/x.parquet file://server/data/x.parquet
+foreach url https://example.invalid/data/x.parquet S3A://bucket/data/x.parquet abfs://container@account/data/x.parquet file:/C:/data/x.parquet FILE:///C:/data/x.parquet file://server/data/x.parquet
 
 statement ok
 UPDATE meta.ducklake_data_file SET path = '{url}'
