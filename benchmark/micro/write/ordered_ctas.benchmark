@@ -1,0 +1,29 @@
+# name: benchmark/micro/write/ordered_ctas.benchmark
+# description: CREATE TABLE AS of an empty and a 5M row ORDER BY that outgrows the inlining limit, including the commit
+# group: [write]
+
+name Ordered CTAS
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work ordered_ctas_work
+
+include benchmark/micro/fixtures/sorted.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The fixture turns inlining off. DuckDB splits the ORDER BY of a large table into such ranges, some can be empty
+run
+CREATE TABLE lake.ordered WITH (data_inlining_row_limit = 10) AS
+(SELECT i AS k, 'v' || i AS v, i * 0.5 AS x FROM range(5000000) t(i) WHERE i % 2 = 2 ORDER BY k) UNION ALL
+(SELECT (i * 7919) % 5000000 AS k, 'v' || i AS v, i * 0.5 AS x FROM range(5000000) t(i) ORDER BY k);
+
+# The keys are the row numbers of the file only if the rows kept their order
+result_query II
+SELECT count(*), count(*) FILTER (WHERE k <> file_row_number) FROM lake.ordered
+----
+5000000	0
