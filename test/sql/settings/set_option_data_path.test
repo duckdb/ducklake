@@ -20,7 +20,7 @@ CREATE TABLE lake.t (i INTEGER)
 statement error
 CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
 ----
-move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH
+detach the DuckLake in every client, move the data files, attach the DuckLake with the new DATA_PATH and OVERRIDE_DATA_PATH
 
 statement ok
 DETACH lake
@@ -28,7 +28,7 @@ DETACH lake
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
 ----
-If the data files were moved, set_option('data_path', ...)
+If the data files were moved to this DATA_PATH, set_option('data_path', ...)
 
 # the files of the table are only in the new data path
 statement ok
