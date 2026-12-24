@@ -60,7 +60,7 @@ INSERT INTO dev.t VALUES (100, 'a', 1), (101, 'b', 2)
 statement ok
 DELETE FROM dev.t WHERE i = 5
 
-# kid continues from snapshot 7 of dev, only a row written by hand names a parent other than main
+# kid continues from snapshot 7 of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 7)
 

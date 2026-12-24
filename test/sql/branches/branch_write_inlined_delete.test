@@ -169,7 +169,7 @@ VALUES (1, {fork} + 3, 71, {dev})
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES ({fork} + 3, 'inlined_insert:3', NULL, NULL, NULL, {dev})
 
-# kid continues from snapshot 9 of dev, only a row written by hand names a parent other than main
+# kid continues from snapshot 9 of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({kid}, 'kid', {dev}, {fork} + 3)
 

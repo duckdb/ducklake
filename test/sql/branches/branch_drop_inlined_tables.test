@@ -108,7 +108,7 @@ statement ok
 INSERT INTO meta.ducklake_branch_inlined_data_tables VALUES (1, 5, 2, 'ducklake_inlined_data_2_3_1', 3),
     (1, 6, 1, 'ducklake_inlined_data_1_4_1', 4), (1, 5, 1, 'ducklake_inlined_data_1_3_1', 3)
 
-# kid continues from the first snapshot of dev, only a row written by hand names a parent other than main
+# kid continues from the first snapshot of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (4, 'kid', 1, 5)
 

@@ -169,7 +169,7 @@ SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tabl
 
 include test/template/branch_write_invariants.test_template
 
-# kid continues from snapshot 5 of dev, only a row written by hand names a parent other than main
+# kid continues from snapshot 5 of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({kid}, 'kid', {dev}, 5)
 

@@ -136,7 +136,7 @@ SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {dev_f
 ----
 0
 
-# early continues from snapshot 5 of dev, only a row written by hand names a parent other than main
+# early continues from snapshot 5 of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({early}, 'early', {dev}, 5)
 

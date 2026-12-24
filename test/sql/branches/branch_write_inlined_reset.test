@@ -54,7 +54,7 @@ UPDATE dev.t SET i = 420 WHERE i = 42
 statement ok
 DETACH dev
 
-# kid continues from snapshot 8 of dev, only a row written by hand names a parent other than main
+# kid continues from snapshot 8 of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 8)
 

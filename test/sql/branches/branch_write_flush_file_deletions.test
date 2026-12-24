@@ -291,7 +291,7 @@ WHERE branch_id = {dev}
 ----
 2	0
 
-# the children of dev, only a row written by hand names a parent other than main
+# the children of dev, by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({dev} + 1, 'c_low', {dev}, 34), ({dev} + 2, 'c_own', {dev}, 35),
     ({dev} + 3, 'c_high', {dev}, 36), ({dev} + 4, 'rb', {dev}, 38), ({dev} + 5, 'ra', {dev}, 39)
@@ -867,7 +867,7 @@ SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = {dev}
 ----
 52
 
-# only a row written by hand names a parent other than main
+# kf is made by hand as ducklake_create_branch commits on main
 statement ok
 INSERT INTO meta.ducklake_branch VALUES ({dev} + 6, 'kf', {dev}, 52)
 
