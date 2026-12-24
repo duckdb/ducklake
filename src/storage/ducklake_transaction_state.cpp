@@ -5104,7 +5104,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	idx_t start_overs = 0;
 	bool locks_snapshots = false;
 	auto begin_retry = [&]() {
-		locks_snapshots = bool(context.lock_snapshots);
+		locks_snapshots = true;
 		context.wait_before_retry();
 		context.prepare_retry();
 	};
@@ -5121,7 +5121,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			can_retry = false;
 			merge_refused = false;
 			if (locks_snapshots) {
-				context.lock_snapshots();
+				locks_snapshots = context.lock_snapshots();
 			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {

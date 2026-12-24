@@ -98,8 +98,10 @@ struct DuckLakeCommitContext {
 	//! Waits until a retry can begin, that of an expiry until it runs alone and any other until no expiry retries.
 	std::function<void()> wait_before_retry = []() {
 	};
-	//! Locks out the commits of other processes before an attempt reads anything, only set for an expiry.
-	std::function<void()> lock_snapshots;
+	//! Locks out the commits of other processes before a retry reads anything, false when it does without the lock.
+	std::function<bool()> lock_snapshots = []() {
+		return false;
+	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
 	};
