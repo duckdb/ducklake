@@ -488,7 +488,7 @@ public:
 	}
 
 	std::recursive_mutex &GetMetadataQueryLock() {
-		return metadata_query_lock;
+		return *metadata_query_lock;
 	}
 	StorageLock &GetCommitAttemptLock() {
 		return commit_attempt_lock;
@@ -701,7 +701,7 @@ private:
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
 	//! Serializes metadata statements on the shared metadata connection
-	std::recursive_mutex metadata_query_lock;
+	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries

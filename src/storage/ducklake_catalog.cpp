@@ -1645,6 +1645,8 @@ bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
 		return false;
 	}
 	auto &attached = switch_branch->catalog;
+	// the open transactions of the DuckLake go on over the same metadata connection
+	metadata_query_lock = attached.metadata_query_lock;
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	if (!Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName()) ||
 	    ResolveMetadataTarget(transaction) != attached.metadata_target) {
