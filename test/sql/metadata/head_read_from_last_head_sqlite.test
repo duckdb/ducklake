@@ -124,6 +124,12 @@ COMMIT
 ----
 No snapshot found in DuckLake
 
+# a read finds no snapshot from the last known one on, and none among all of them
+statement error
+FROM lake.t
+----
+No snapshot found in DuckLake
+
 statement ok
 DETACH lake
 
