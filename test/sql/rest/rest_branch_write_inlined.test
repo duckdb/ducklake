@@ -47,12 +47,16 @@ FROM dev.table_changes('t', 2, 3) ORDER BY ALL
 3	0	delete	0
 3	20	delete	100
 
-# the client writes one row at 4 and updates it at 5, the log says why the rows go to files
+# the client writes three rows at 4, the log says why the rows go to files
 statement ok
 CALL enable_logging(level => 'warning')
 
 statement ok
-INSERT INTO dev.t VALUES (102)
+INSERT INTO dev.t VALUES (102), (110), (111)
+
+# the attachment of the server deletes a row of that file inline at 5, the delete file of the client for it lands at 6
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 110
 
 statement ok
 UPDATE dev.t SET i = 103 WHERE i = 102
@@ -98,7 +102,7 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 ----
 409	Failed to commit: A DuckLake attached at a branch does not support this change yet
 
-# the attachment of the server flushes dev at 6 while the client deletes a row of the file, the commit is a conflict
+# the attachment of the server flushes dev at 7 while the client deletes a row of the file, the commit is a conflict
 statement ok
 BEGIN
 
@@ -113,7 +117,7 @@ COMMIT
 ----
 Transaction conflict - attempting to delete from file with index "0" - but another transaction has deleted from it
 
-# behind the flush that delete lands at 7 and the one of the row that was inlined at 8
+# behind the flush that delete lands at 8 and the one of the row that was inlined at 9
 statement ok
 DELETE FROM dev.t WHERE i = 1
 
@@ -123,7 +127,7 @@ DELETE FROM dev.t WHERE i = 101
 query II
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 2 OR i > 99) FROM dev.t
 ----
-19	[103]
+20	[103, 111]
 
 query II
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 2 OR i > 99) FROM dev.t AT (VERSION => 2)
@@ -131,12 +135,18 @@ SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 2 OR i > 99) FROM dev.t AT
 22	[0, 1, 100, 101]
 
 query IIII
-FROM dev.table_changes('t', 2, 3) ORDER BY ALL
+FROM dev.table_changes('t', 2, 6) ORDER BY ALL
 ----
 2	20	insert	100
 2	21	insert	101
 3	0	delete	0
 3	20	delete	100
+4	22	insert	102
+4	23	insert	110
+4	24	insert	111
+5	23	delete	110
+6	22	update_postimage	103
+6	22	update_preimage	102
 
 # the commits of dev, those of the client inline nothing
 query II rest_db:rest_server_con
@@ -146,10 +156,11 @@ ORDER BY snapshot_id
 2	inlined_insert:1
 3	inlined_delete:1
 4	inserted_into_table:1
-5	inserted_into_table:1,deleted_from_table:1
-6	deleted_from_table:1,inline_flush:1
-7	deleted_from_table:1
+5	inlined_delete:1
+6	inserted_into_table:1,deleted_from_table:1
+7	deleted_from_table:1,inline_flush:1
 8	deleted_from_table:1
+9	deleted_from_table:1
 
 statement ok
 DETACH dev
