@@ -25,6 +25,12 @@ ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'dev')
 ----
 The DuckLake REST server does not serve branch "dev" under "rest_lake": a branch is served under a prefix of its own
 
+# the call names no prefix, a client is refused before it asks its server
+statement error
+CALL ducklake_switch_branch('c', 'dev')
+----
+Cannot switch the branch of DuckLake "c", its REST server serves each branch under a prefix of its own: attach it again with ATTACH OR REPLACE, the URL of that prefix and a BRANCH
+
 query II
 SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
 FROM duckdb_databases() WHERE database_name = 'c'
