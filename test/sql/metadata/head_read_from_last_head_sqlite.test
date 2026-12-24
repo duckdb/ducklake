@@ -155,6 +155,11 @@ SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
 statement ok
 SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
 
+statement error
+SELECT max(snapshot_id) FROM lake_meta.ducklake_snapshot
+----
+Invalid type in column "snapshot_id"
+
 query II
 SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
 ----
@@ -219,6 +224,11 @@ SELECT id FROM dev_lake.current_snapshot()
 
 statement ok
 SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
+
+statement error
+SELECT max(snapshot_id) FROM lake_meta.ducklake_snapshot
+----
+Invalid type in column "snapshot_id"
 
 foreach first_snapshot,head 99,101 101,103
 
