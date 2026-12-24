@@ -2029,9 +2029,12 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.write_inlined_file_deletes = [&](const vector<DuckLakeInlinedFileDeletionInfo> &new_deletes) {
 		return metadata_manager->WriteNewInlinedFileDeletesSqlBatch(new_deletes);
 	};
+	shared_ptr<DuckLakeSchemaCacheEntry> replaced_schema;
 	context.write_inlined_data = [&](DuckLakeSnapshot &snapshot, const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                 const vector<DuckLakeTableInfo> &new_tables,
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
+		// read before the commit, a schema that is loaded after it already has the new inlined data tables
+		replaced_schema = ducklake_catalog.GetCachedSchema(snapshot.schema_version);
 		return metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
 		                                             new_inlined_data_tables_result, inlined_inserts);
 	};
@@ -2122,6 +2125,12 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
 		ducklake_catalog.InvalidateSchemaCache(schema_version);
+	};
+	context.advance_schema_cache = [&](idx_t schema_version) {
+		if (replaced_schema) {
+			ducklake_catalog.AdvanceSchemaCache(std::move(replaced_schema), schema_version,
+			                                    metadata_manager->GetCreatedInlinedTables());
+		}
 	};
 	context.set_catalog_version = [&](idx_t schema_version) {
 		catalog_version = schema_version;

@@ -797,7 +797,7 @@ public:
 	                                     const vector<DuckLakeTableInfo> &tables,
 	                                     const set<TableIndex> &replaced_tables);
 	//! Drop the current inlined data table of a table if it holds no rows
-	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
+	string DropInlinedTableIfEmpty(TableIndex table_id, const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
@@ -1560,6 +1560,10 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
+	//! The inlined data tables that the running commit attempt creates for the first inlined rows of tables
+	const map<TableIndex, DuckLakeInlinedTableInfo> &GetCreatedInlinedTables() const {
+		return created_inlined_tables;
+	}
 
 private:
 	static unordered_map<string /* name */, create_t> metadata_managers;
@@ -1572,6 +1576,7 @@ private:
 	                                               const Identifier &snapshot_column);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
+	map<TableIndex, DuckLakeInlinedTableInfo> created_inlined_tables;
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
 	unordered_set<idx_t> delete_inlined_table_cache;

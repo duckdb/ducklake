@@ -127,7 +127,7 @@ CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
 statement ok
 INSERT INTO dl.inlined VALUES (1)
 
-# the read loads the catalog that names the inlined data table
+# the loaded catalog names the inlined data table
 query TT
 SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.inlined
 ----

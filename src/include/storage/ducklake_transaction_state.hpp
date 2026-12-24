@@ -180,6 +180,9 @@ struct DuckLakeCommitContext {
 	//! Invalidates the cached schema in the catalog for a given schema version.
 	std::function<void(idx_t)> invalidate_schema_cache = [](idx_t) {
 	};
+	//! Keeps the replaced schema in the cache, for the version of a commit that only created inlined data tables.
+	std::function<void(idx_t)> advance_schema_cache = [](idx_t) {
+	};
 	// LCOV_EXCL_STOP
 	//! Publishes the new schema version onto the transaction.
 	std::function<void(idx_t)> set_catalog_version;
@@ -586,8 +589,6 @@ public:
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
 	mutable mutex merged_files_lock;
-	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
-	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
 	bool merge_refused = false;
 	//! The commits of branches this transaction picked

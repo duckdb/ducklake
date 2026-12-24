@@ -1,0 +1,57 @@
+# name: test/sql/rest/rest_inlined_table_keeps_catalog.test
+# description: A REST client keeps its loaded catalog when its commit creates an inlined data table
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the table has no inlined data table before its first inlined rows
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+FROM dl.t
+
+# the server reads the columns of all tables when a client loads the catalog
+statement ok rest_db:rest_server_con
+CREATE MACRO catalog_loads() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%.ducklake_column %'
+)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query I
+FROM dl.t
+----
+1
+
+query I rest_db:rest_server_con
+SELECT catalog_loads()
+----
+0
+
+# a client that did not write the rows loads the catalog
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl2
+
+query I
+FROM dl2.t
+----
+1
+
+query I rest_db:rest_server_con
+SELECT catalog_loads() > 0
+----
+true

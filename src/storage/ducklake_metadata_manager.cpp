@@ -3935,7 +3935,7 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
-	auto inlined_data_tables = table.GetInlinedDataTables();
+	auto inlined_data_tables = table.GetInlinedDataTables(snapshot.schema_version);
 	// another attach can drop superseded inlined tables without bumping the schema version
 	bool may_be_dropped = inlined_data_tables.size() > 1;
 	if (inlined_data_tables.size() == 1) {
@@ -7171,9 +7171,12 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 		}
 		GetInlinedTableQueries(commit_snapshot, *table_ptr, inlined_tables, inlined_table_queries);
 		if (replaced_tables.count(table.id) && DroppedTablesStayReadable()) {
-			auto replaced_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table.id);
+			auto snapshot = transaction.GetSnapshot();
+			auto replaced_entry = catalog.GetEntryById(transaction, snapshot, table.id);
 			if (replaced_entry) {
-				drop_queries += DropInlinedTableIfEmpty(table.id, replaced_entry->Cast<DuckLakeTableEntry>());
+				auto &replaced_table = replaced_entry->Cast<DuckLakeTableEntry>();
+				drop_queries +=
+				    DropInlinedTableIfEmpty(table.id, replaced_table.GetInlinedDataTables(snapshot.schema_version));
 			}
 		}
 	}
@@ -7192,8 +7195,8 @@ string DuckLakeMetadataManager::DropInlinedTableSql(idx_t table_id, idx_t schema
 	    table_id, schema_version, table_name);
 }
 
-string DuckLakeMetadataManager::DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table) {
-	auto &inlined_tables = table.GetInlinedDataTables();
+string DuckLakeMetadataManager::DropInlinedTableIfEmpty(TableIndex table_id,
+                                                        const vector<DuckLakeInlinedTableInfo> &inlined_tables) {
 	if (inlined_tables.empty()) {
 		return string();
 	}
@@ -7562,6 +7565,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			    GetInlinedTableQueries(inlined_table_snapshot, table_info, inlined_tables, inlined_table_queries);
 			batch_query += InsertValuesSql("ducklake_inlined_data_tables", inlined_tables);
 			batch_query += inlined_table_queries;
+			created_inlined_tables[entry.table_id] = {inlined_table_name, inlined_table_snapshot.schema_version};
 		}
 
 		bool needs_encoding = false;
@@ -7732,6 +7736,7 @@ string DuckLakeMetadataManager::WriteNewInlinedFileDeletesSqlBatch(
 
 void DuckLakeMetadataManager::ClearInlinedTableCaches() {
 	insert_inlined_table_name_cache.clear();
+	created_inlined_tables.clear();
 	committed_inlined_deletion_tables.reset();
 	lock_guard<mutex> guard(delete_inlined_table_cache_lock);
 	delete_inlined_table_cache.clear();

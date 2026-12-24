@@ -95,6 +95,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The schema version of the commit that added the table to a loaded catalog
+	optional_idx added_version;
 };
 
 //! The schema versions of the creation and the last schema change of a table

@@ -118,17 +118,16 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p,
-	                         DuckLakeSnapshot loaded_snapshot_p)
-	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p),
-	      loaded_snapshot(loaded_snapshot_p) {
-	}
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set, idx_t catalog_version,
+	                         DuckLakeSnapshot loaded_snapshot);
 
 	DuckLakeCatalogSet catalog_set;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
 	//! The newest snapshot that the loading transaction sees, the set lists the inlined data tables it sees
 	DuckLakeSnapshot loaded_snapshot;
+	//! The memory of the set as it was loaded, without the inlined data tables that commits add to it
+	idx_t estimated_memory;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -136,7 +135,9 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	string GetObjectType() override {
 		return ObjectType();
 	}
-	optional_idx GetEstimatedCacheMemory() const override;
+	optional_idx GetEstimatedCacheMemory() const override {
+		return estimated_memory;
+	}
 };
 
 //! The DuckLakes of a database instance, including those that are still attaching
@@ -559,8 +560,11 @@ public:
 	void InvalidateTableStatsCaches(const unordered_set<idx_t> &next_file_ids);
 	//! Invalidate the cached schema entry for a given schema_version.
 	void InvalidateSchemaCache(idx_t schema_version);
-	//! The cached schema entry for a given schema_version, if there is one.
+	//! The cached schema entry for a given schema_version, also when AdvanceSchemaCache moved it to a newer one.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetCachedSchema(idx_t schema_version);
+	//! Caches the schema for the version of a commit that only created inlined data tables, and adds these.
+	void AdvanceSchemaCache(shared_ptr<DuckLakeSchemaCacheEntry> schema, idx_t schema_version,
+	                        const map<TableIndex, DuckLakeInlinedTableInfo> &created_tables);
 	//! Invalidate a cached name map for a deleted mapping ID.
 	void InvalidateNameMapCache(MappingIndex mapping_id);
 
@@ -662,6 +666,8 @@ private:
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;
 	idx_t stats_cache_entries_prune_size = 512;
+	//! The schema version that AdvanceSchemaCache moved a schema to last
+	atomic<idx_t> advanced_schema_version {0};
 	mutex shared_loads_lock;
 	//! The catalog and stats loads in progress by key
 	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;
