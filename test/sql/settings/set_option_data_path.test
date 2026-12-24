@@ -31,7 +31,7 @@ DETACH lake
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
 ----
-detach the DuckLake in every other client, and then store the path in the catalog with set_option('data_path', ...)
+If the data files were moved to this DATA_PATH, detach the DuckLake in every other client, and then store the path in the catalog with set_option('data_path', ...)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
