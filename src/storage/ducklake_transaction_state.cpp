@@ -4958,11 +4958,14 @@ void DuckLakeTransactionState::CheckColumnCounters(const DuckLakeCommitContext &
 	}
 }
 
-static void RollbackKeepingError(const DuckLakeCommitContext &context) {
+//! Returns false if the rollback failed too, as it does on a connection that the server has ended
+static bool RollbackKeepingError(const DuckLakeCommitContext &context) {
 	try {
 		context.try_rollback();
 	} catch (std::exception &) { // NOLINT
+		return false;
 	}
+	return true;
 }
 
 bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionChangeInformation &changes,
@@ -5255,10 +5258,10 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			break;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			RollbackKeepingError(context);
+			bool rolled_back = RollbackKeepingError(context);
 			bool lock_timeout = context.is_lock_timeout(error);
-			if (lock_timeout && locks_snapshots && !commit_sent) {
-				// without the lock on the snapshots the next attempt can wait for the one that was not free in time
+			if (locks_snapshots && !commit_sent && (lock_timeout || !rolled_back)) {
+				// a limit on its waits ended the attempt, the next one has neither the limits nor the lock
 				locks_snapshots = false;
 				context.prepare_retry();
 				continue;

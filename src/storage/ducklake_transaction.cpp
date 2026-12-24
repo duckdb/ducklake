@@ -1975,11 +1975,19 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.try_rollback = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
+		ErrorData rollback_error;
 		if (connection->context->transaction.HasActiveTransaction()) {
-			connection->Rollback();
+			try {
+				connection->Rollback();
+			} catch (std::exception &ex) {
+				rollback_error = ErrorData(ex);
+			}
 		}
 		// Rollback can remove tables that were cached while binding inlined INSERTs.
 		metadata_manager->ClearCache();
+		if (rollback_error.HasError()) {
+			rollback_error.Throw();
+		}
 	};
 	context.prepare_retry = [&]() {
 		option_lock_failed = false;

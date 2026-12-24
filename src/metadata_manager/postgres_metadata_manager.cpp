@@ -383,8 +383,8 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	lock += "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
 	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
 	lock += "SET LOCAL lock_timeout = 1;";
-	// these checks of the listed tables wait on another connection, which does not have the limit
-	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context, {"pg_staleness_query_enabled"});
+	// the server cannot see what this process waits for, so it ends a session that sends nothing for this long
+	lock += "SET LOCAL idle_in_transaction_session_timeout = '10s';";
 	return Execute(DuckLakeSnapshot(), lock);
 }
 

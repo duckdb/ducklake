@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_expiry_retry_staleness_check.test
-# description: The retry of an expiry does not wait on another connection for a transaction that waits for the retry
+# description: The retry of an expiry that waits on another connection for a transaction that waits for it starts over
 # group: [concurrent]
 
 require ducklake
@@ -32,11 +32,14 @@ CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
 # the first attempt meets a conflict, the retry goes on once another transaction waits for a table that it has read
 statement ok
 CALL postgres_execute('meta', 'CREATE FUNCTION hold_retry() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+    sent bigint := nextval(''snapshots_sent'');
 BEGIN
-    IF nextval(''snapshots_sent'') = 1 THEN
+    IF sent = 1 THEN
         RAISE EXCEPTION ''conflict'';
+    ELSIF sent = 2 THEN
+        PERFORM wait_for(''pg_locks WHERE relation = ''''pg_description''''::regclass AND NOT granted'');
     END IF;
-    PERFORM wait_for(''pg_locks WHERE relation = ''''pg_description''''::regclass AND NOT granted'');
     RETURN NEW;
 END $f$')
 
@@ -56,10 +59,10 @@ FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE last_value >
 ----
 true
 
-# it gets the lock once the expiry has ended
+# the check of the retry waits behind this lock, which is free once the server has ended the retry
 onlyif threadid=1
 statement ok
-CALL postgres_execute('meta', 'SET LOCAL lock_timeout = ''10s''; LOCK TABLE pg_description IN ACCESS EXCLUSIVE MODE',
+CALL postgres_execute('meta', 'SET LOCAL lock_timeout = ''30s''; LOCK TABLE pg_description IN ACCESS EXCLUSIVE MODE',
     prepare = false)
 
 endloop
@@ -68,6 +71,11 @@ query IT
 SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 1
 ----
 2	{snapshots_expired=[0]}
+
+query I
+FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
+----
+3
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION hold_retry() CASCADE')
