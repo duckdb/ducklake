@@ -36,7 +36,7 @@ INSERT INTO dev.t VALUES (11)
 statement ok
 DETACH dev
 
-# no function creates a branch on a branch yet, kid continues from snapshot 3 of dev by hand and commits
+# kid is a row by hand that continues from snapshot 3 of dev and commits
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 3)
 

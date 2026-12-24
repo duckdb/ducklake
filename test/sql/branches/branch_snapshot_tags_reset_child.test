@@ -50,7 +50,7 @@ CALL ducklake_replace_tag('dev', 'base', version => 6)
 statement ok
 CALL ducklake_create_tag('dev', 'top')
 
-# no function creates a branch on a branch, kid continues from snapshot 7 of dev by hand
+# kid is a row by hand that continues from snapshot 7 of dev
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 7)
 
