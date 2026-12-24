@@ -546,7 +546,22 @@ ORDER BY c.relname, a.attnum)",
 
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
                                                                  const vector<string> &created_files) {
-	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	string key = "snapshot_id";
+	auto key_value = to_string(commit_snapshot.snapshot_id);
+	if (transaction.GetCatalog().SupportsBranching()) {
+		key += ", branch_id";
+		key_value += ", " + to_string(commit_snapshot.branch_id);
+	}
+	// a commit that the server still runs holds its key, so the insert waits for its end and is undone before the read
+	// the transaction leaves nothing behind, so its own commit does not wait for a standby
+	auto wait_for_commit = StringUtil::Format(R"(
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL synchronous_commit = off;
+SAVEPOINT before_insert;
+INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING;
+ROLLBACK TO SAVEPOINT before_insert)",
+	                                          key, key_value, key);
 	string is_created_file = "FALSE";
 	if (!created_files.empty()) {
 		auto names = StringUtil::Join(created_files, created_files.size(), ", ", [](const string &path) {
@@ -555,48 +570,37 @@ DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeS
 		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (" + names + ")";
 	}
 	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
-	auto remote_query =
+	auto read_commit =
 	    StringUtil::Format(R"(
 SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu%s),
        (SELECT bool_or(mapping_id IS NULL)
         FROM (SELECT mapping_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE %s
               UNION ALL SELECT NULL FROM {METADATA_CATALOG}.ducklake_delete_file WHERE %s) created_files))",
 	                       commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file, is_created_file);
-	SubstituteCatalogPlaceholders(remote_query, schema);
-	auto read_outcome = [&](const string &lock) {
-		// at this level the read sees every commit that ended before the lock was granted
-		auto settings = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = '5s'; " + lock;
-		SubstituteCatalogPlaceholders(settings, schema);
-		auto batch =
-		    StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n%s;",
-		                       SQLString(settings), PostgresQuery(remote_query));
-		auto result = ExecuteInTransaction(batch);
-		if (result->HasError()) {
-			return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-		}
-		while (result->next) {
-			result = std::move(result->next);
-		}
-		for (auto &row : *result) {
-			auto has_snapshot = row.GetValue<bool>(0);
-			auto has_file = !row.IsNull(1);
-			if (!has_snapshot && !has_file) {
-				return DuckLakeCommitOutcome::NOT_PUBLISHED;
-			}
-			if (has_snapshot && has_file && row.GetValue<bool>(1)) {
-				return DuckLakeCommitOutcome::PUBLISHED;
-			}
-		}
-		// another commit can have written the snapshot, and another writer can have added the file
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	SubstituteCatalogPlaceholders(wait_for_commit, schema);
+	SubstituteCatalogPlaceholders(read_commit, schema);
+	auto batch = StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n%s;",
+	                                SQLString(wait_for_commit), PostgresQuery(read_commit));
+	auto result = ExecuteInTransaction(batch);
+	if (result->HasError()) {
 		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-	};
-	auto outcome = read_outcome("");
-	if (outcome != DuckLakeCommitOutcome::NOT_PUBLISHED) {
-		return outcome;
 	}
-	// the server can still run the commit, this waits for its lock on the changes and blocks no commit during the read
-	return read_outcome("SAVEPOINT commit_ended; LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot_changes IN SHARE "
-	                    "MODE; ROLLBACK TO SAVEPOINT commit_ended");
+	while (result->next) {
+		result = std::move(result->next);
+	}
+	for (auto &row : *result) {
+		auto has_snapshot = row.GetValue<bool>(0);
+		auto has_file = !row.IsNull(1);
+		if (!has_snapshot && !has_file) {
+			return DuckLakeCommitOutcome::NOT_PUBLISHED;
+		}
+		if (has_snapshot && has_file && row.GetValue<bool>(1)) {
+			return DuckLakeCommitOutcome::PUBLISHED;
+		}
+	}
+	// another commit can have written the snapshot, and another writer can have added the file
+	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {

@@ -86,19 +86,6 @@ endloop
 statement ok
 SET ducklake_debug_commit_reply_error = 'connection_lost'
 
-# a commit is found while another transaction writes a snapshot
-statement ok writer
-BEGIN
-
-statement ok writer
-CALL postgres_execute('meta', 'LOCK TABLE commit_outcome.ducklake_snapshot_changes IN ROW EXCLUSIVE MODE')
-
-statement ok
-INSERT INTO dl.t VALUES (3)
-
-statement ok writer
-ROLLBACK
-
 # a commit without a file cannot be told from another commit of the same snapshot
 statement error
 CREATE TABLE dl.no_file (i INTEGER)
@@ -135,9 +122,8 @@ statement ok
 RESET ducklake_debug_commit_reply_error
 
 query I
-SELECT i FROM dl.t ORDER BY i
+SELECT i FROM dl.t
 ----
-3
 4
 
 # a branch without a commit, which is older than the last commits of main
@@ -210,7 +196,7 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
 ----
 2
 
-# the server refuses a commit
+# the server refuses a commit while another transaction writes a later snapshot
 foreach schema commit_outcome commit_outcome_v1
 
 statement ok
@@ -218,6 +204,13 @@ CALL postgres_execute('meta', 'CREATE CONSTRAINT TRIGGER fail_commit AFTER INSER
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit()', prepare = false)
 
 endloop
+
+statement ok writer
+BEGIN
+
+statement ok writer
+CALL postgres_execute('meta', 'INSERT INTO commit_outcome.ducklake_snapshot_changes (snapshot_id, branch_id)
+VALUES (1000, 0)')
 
 statement error
 INSERT INTO dl.t VALUES (10)
@@ -230,25 +223,8 @@ CREATE TABLE dl.refused (i INTEGER)
 ----
 <REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*the trigger refuses the commit.*
 
-# the lookup gives up on a transaction that could be the refused commit
-statement ok writer
-BEGIN
-
-statement ok writer
-CALL postgres_execute('meta', 'LOCK TABLE commit_outcome.ducklake_snapshot_changes IN ROW EXCLUSIVE MODE')
-
-statement error
-INSERT INTO dl.t VALUES (10)
-----
-It is unknown whether the transaction was committed
-
 statement ok writer
 ROLLBACK
-
-query I
-SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
-----
-1
 
 # the server ends the connection of a commit before it carried the commit out
 statement ok
@@ -293,7 +269,6 @@ INSERT INTO dl.t VALUES (8)
 query I
 SELECT i FROM dl.t ORDER BY i
 ----
-3
 4
 5
 6
@@ -301,9 +276,8 @@ SELECT i FROM dl.t ORDER BY i
 8
 
 query I
-SELECT i FROM dev.t ORDER BY i
+SELECT i FROM dev.t
 ----
-3
 4
 
 statement ok
@@ -338,40 +312,48 @@ RESET ducklake_debug_commit_reply_error
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4, 5, 6, 7, 8, 9, 9]
+[1, 2, 4, 5, 6, 7, 8, 9, 9]
 
-# the lookup waits for a commit that still runs, here one that takes a later snapshot than the refused commit
+# the lookup waits for a commit that still runs and finds it, here another session writes the rows of the refused commit
 statement ok
 CALL postgres_execute('meta', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
 BEGIN
 	FOR i IN 1..1200 LOOP
 		EXIT WHEN EXISTS (SELECT 1 FROM pg_locks WHERE mode = ''RowExclusiveLock'' AND pid <> pg_backend_pid()
-			AND relation = ''commit_outcome.ducklake_snapshot_changes''::regclass);
+			AND relation = ''commit_outcome.ducklake_data_file''::regclass);
 		PERFORM pg_sleep(0.05);
 	END LOOP;
 	RAISE EXCEPTION ''the trigger refuses the commit'';
-END $$ LANGUAGE plpgsql', prepare = false)
+END $$ LANGUAGE plpgsql;
+CREATE FUNCTION commit_outcome.skip_row() RETURNS trigger AS $$ BEGIN RETURN NULL; END $$ LANGUAGE plpgsql;
+CREATE TRIGGER leave_key BEFORE INSERT ON commit_outcome.ducklake_snapshot_changes FOR EACH ROW
+WHEN (NEW.changes_made IS NOT NULL) EXECUTE FUNCTION commit_outcome.skip_row()', prepare = false)
 
 concurrentloop client 0 2
 
 onlyif client=0
-statement error
+statement ok
 INSERT INTO dl.t VALUES (10)
-----
-It is unknown whether the transaction was committed
 
 onlyif client=1
 statement ok
 BEGIN
 
+# this transaction takes the key, and the server refuses the commit once it sees the lock
 onlyif client=1
 statement ok
 CALL postgres_execute('meta', 'INSERT INTO commit_outcome.ducklake_snapshot_changes (snapshot_id, branch_id)
-SELECT MAX(snapshot_id) + 2, 0 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0', prepare = false)
+SELECT MAX(snapshot_id) + 1, 0 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0;
+LOCK TABLE commit_outcome.ducklake_data_file IN ROW EXCLUSIVE MODE', prepare = false)
 
 onlyif client=1
 statement ok
 {hold}
+
+onlyif client=1
+statement ok
+INSERT INTO meta.commit_outcome.ducklake_data_file (data_file_id, path)
+SELECT -1, max(file) FROM glob('{DATA_PATH}/commit_outcome/main/t/*.parquet')
 
 onlyif client=1
 statement ok
