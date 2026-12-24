@@ -545,11 +545,11 @@ ORDER BY c.relname, a.attnum)",
 }
 
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
-                                                                 const vector<string> &created_files) {
+                                                                 const string &created_file) {
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
 	string is_created_file = "FALSE";
-	if (!created_files.empty()) {
-		is_created_file = "path LIKE " + SQLString::ToString("%" + StringUtil::GetFileName(created_files[0]));
+	if (!created_file.empty()) {
+		is_created_file = "path LIKE " + SQLString::ToString("%" + StringUtil::GetFileName(created_file));
 	}
 	// a file that another writer adds has a name map, the changes of the newest snapshot of a branch are never deleted
 	auto remote_query =

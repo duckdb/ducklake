@@ -1933,7 +1933,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 				entry.second.AddWrittenFiles(created_files, created_files, false);
 			}
 		}
-		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
+		return metadata_manager->ReadCommitOutcome(commit_snapshot,
+		                                           created_files.empty() ? string() : created_files[0]);
 	};
 	context.try_rollback = [&]() {
 		if (connection->context->transaction.HasActiveTransaction()) {

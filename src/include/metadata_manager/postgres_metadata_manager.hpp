@@ -49,7 +49,7 @@ public:
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
-	                                        const vector<string> &created_files) override;
+	                                        const string &created_file) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
