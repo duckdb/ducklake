@@ -1334,10 +1334,10 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				if (own_delete_file) {
 					file.overwritten_delete_file = existing->second;
 				}
-				// a flush since the start of this commit dates its delete file below it, the commit finds that conflict
-				bool flushed_since =
+				// a delete file written since this commit started can begin below it, the commit finds that conflict
+				bool written_since =
 				    own_delete_file && existing->second.delete_file_id.index >= transaction.GetSnapshot().next_file_id;
-				if (catalog.OnBranch() && !flushed_since && !file.max_snapshot.IsValid()) {
+				if (catalog.OnBranch() && !written_since && !file.max_snapshot.IsValid()) {
 					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
 					                                                         : "inherited inlined deletions";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
