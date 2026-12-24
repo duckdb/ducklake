@@ -32,8 +32,7 @@ FROM lake.t
 
 # the path is stored as it was resolved, with backslashes on Windows
 query I
-SELECT contains(path, '\') = (right(data_path, 1) = '\')
-FROM meta.ducklake_data_file, ducklake_settings('lake')
+SELECT contains(path, '\') = starts_with(platform, 'windows') FROM meta.ducklake_data_file, pragma_platform()
 ----
 true
 
