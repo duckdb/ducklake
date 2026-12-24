@@ -58,6 +58,9 @@ statement ok
 CALL postgres_execute('meta', 'CREATE TRIGGER hold_first AFTER DELETE ON ducklake_inlined_delete_2
 	FOR EACH STATEMENT EXECUTE FUNCTION hold_first()')
 
+statement ok
+CALL enable_logging(level => 'warning')
+
 concurrentloop threadid 0 2
 
 # this flush finds the three deletions alone and deletes them after its commit, while the other commit waits
@@ -102,6 +105,15 @@ statement ok
 COMMIT
 
 endloop
+
+statement ok
+CALL disable_logging()
+
+# a deadlock can also end the deletes after the commit, which only logs it
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE '%deadlock%'
+----
+0
 
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_2),
