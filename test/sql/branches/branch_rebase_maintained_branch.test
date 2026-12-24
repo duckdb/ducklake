@@ -196,7 +196,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 3	rewritten	0	6
 5	expired	0	9
 
-# the branch gets no snapshot for an expired one, and the record of the expiry names them under their new ids
+# the branch gets no snapshot for an expired one, and its copy of the record of the expiry names none
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 5
 ----
@@ -205,7 +205,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 5 AND snapshot_id = 14
 ----
-expired_snapshot:10,expired_snapshot:11
+NULL
 
 # the remap holds a row for each commit that stands and none for the two that expired
 query IITT

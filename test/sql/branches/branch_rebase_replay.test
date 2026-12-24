@@ -232,13 +232,13 @@ SELECT (SELECT count(*) FROM (SELECT snapshot_id + 3, changes_made, 2 FROM befor
 ----
 0	0	35
 
-# the copy names the expired snapshot of the branch by the number it has now, the one of main keeps its number
+# the copy leaves the expired snapshot of the branch out, the one of main keeps its number
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 1 AND snapshot_id = 12)
     OR (branch_id = 2 AND snapshot_id = 15) ORDER BY ALL
 ----
 1	12	inserted_into_table:4,expired_snapshot:5,expired_snapshot:10
-2	15	inserted_into_table:4,expired_snapshot:5,expired_snapshot:13
+2	15	inserted_into_table:4,expired_snapshot:5
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 0 AND snapshot_id > 8)
@@ -416,11 +416,11 @@ SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table
 ----
 the table again	the column again	the view column again
 
-# the copy of main names the expired snapshot of the branch one above again
+# the copy of main names no expired snapshot of the branch either
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 16
 ----
-16	inserted_into_table:4,expired_snapshot:5,expired_snapshot:14
+16	inserted_into_table:4,expired_snapshot:5
 
 # the tag is a tag of main and names the commit it named, one above
 query TI

@@ -2186,6 +2186,13 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, ChainConjunct(rows, "", "begin_snapshot"), after_snapshot);
 }
 
+static string SQLStringOrNull(const string &str) {
+	if (str.empty()) {
+		return "NULL";
+	}
+	return SQLString::ToString(str);
+}
+
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
 static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerge &merge) {
 	if (merge.snapshot_offset == 0) {
@@ -2219,13 +2226,6 @@ string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge
 	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu AND snapshot_id = {SNAPSHOT_ID}) WHERE branch_id "
 	    "= %llu;\n",
 	    merge.moved_to, moved, target, source);
-}
-
-static string SQLStringOrNull(const string &str) {
-	if (str.empty()) {
-		return "NULL";
-	}
-	return SQLString::ToString(str);
 }
 
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
@@ -2267,13 +2267,9 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			    merge.moved_to, MovedSnapshotColumn(table.snapshot_columns[i], merge), moved_version, column, source);
 		}
 	}
-	if (merge.snapshot_offset == 0) {
-		return result;
-	}
 	for (auto &snapshot : merge.snapshots) {
-		// the copies list no created branch, an expired snapshot is named by its id behind the move
-		auto changes_made =
-		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
+		// the copies name no created branch and no snapshot the branch expired, the taker of the rows never held one
+		auto changes_made = SnapshotChangeInformation::WithoutExpiredSnapshots(snapshot.changes_made, fork);
 		if (changes_made == snapshot.changes_made) {
 			continue;
 		}

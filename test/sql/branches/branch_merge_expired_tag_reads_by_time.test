@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_merge_expired_tag_reads_by_time.test
+# description: a merge of a branch whose expiry ended a tag and removed its snapshot leaves main its reads by time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE t2 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 2)
+
+# the creation is snapshot 4 of main, dev continues from 3 and tags its snapshot 5 for three seconds at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_tag('dev', 'keep', version => 5, expires_at => now()::TIMESTAMP + INTERVAL 3 SECOND)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# the tag keeps its snapshot while its time lasts
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+0
+
+sleep 3100 milliseconds
+
+# behind its time the expiry of dev ends the tag and removes the snapshot in its snapshot 8
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 8
+----
+dropped_tag:"keep",expired_snapshot:5
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5
+5	6
+6	7
+7	8
+8	9
+
+# the copy of the record keeps the end of the tag and names no snapshot, main never held snapshot 6
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	created_tag:"keep"
+8	inserted_into_table:1
+9	dropped_tag:"keep"
+10	merged_branch:"dev"
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[0, 1, 2, 3, 4, 5, 7, 8, 9, 10]
+
+# main reads by a time before the merge as it did before it and lists no tag
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
+
+query II
+SELECT (SELECT count(*) FROM ducklake_tags('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+0	[1, 2, 10, 11, 12]
+
+statement ok
+DETACH dl
