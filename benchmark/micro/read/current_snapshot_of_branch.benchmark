@@ -10,7 +10,7 @@ require ducklake
 
 cache_file branch_snapshots_ready.marker
 
-# Snapshots 2 to 100000 copy snapshot 1 with a distinct time, and dev forks at the last one and commits once
+# Snapshots 2 to 100000 copy snapshot 1 with a distinct time, dev forks at the last one and commits once, main goes on
 load
 @create branch_snapshots
 @attach branch_snapshots AS lake (DATA_PATH '${BENCHMARK_DIR}/branch_snapshots_files')
@@ -21,6 +21,7 @@ SELECT i, to_timestamp(i), schema_version, next_catalog_id, next_file_id
 FROM range(2, 100001) r(i), __ducklake_metadata_lake.ducklake_snapshot
 WHERE snapshot_id = 1;
 CALL ducklake_create_branch('lake', 'dev');
+INSERT INTO lake.t VALUES (0);
 DETACH lake;
 @attach branch_snapshots AS lake (BRANCH 'dev')
 INSERT INTO lake.t VALUES (1);
