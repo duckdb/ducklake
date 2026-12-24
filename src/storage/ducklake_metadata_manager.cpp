@@ -3733,19 +3733,16 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	}
 	auto &chain = catalog.AttachedChain();
 	auto lineage_filter = SchemaVersionsLineageFilter("");
-	// the number of a table of main names a version of main, a change of the branch can carry the same number
-	string version_owner = registrar == 0 ? " AND branch_id = 0" : "";
 	// a snapshot has the table of the version when it reads the table and no change of it lies between the two
 	auto has_version = [&](idx_t snapshot_id, const string &changes) {
 		auto alive = RowVisibility(chain, "tbl", RowKind("table"), to_string(snapshot_id));
 		return StringUtil::Format(R"((
 		SELECT MAX(CASE WHEN %s THEN schema_version END) =
-			MAX(CASE WHEN schema_version <= %d%s THEN schema_version END)
+			MAX(CASE WHEN schema_version <= %d THEN schema_version END)
 		FROM {METADATA_CATALOG}.ducklake_schema_versions
 		WHERE table_id = %d%s
 	) AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s))",
-		                          changes, schema_version, version_owner, table_id.index, lineage_filter,
-		                          table_id.index, alive);
+		                          changes, schema_version, table_id.index, lineage_filter, table_id.index, alive);
 	};
 	string at_snapshot;
 	if (registrar != 0 || catalog.CatalogSnapshot()) {
@@ -3771,12 +3768,12 @@ FROM (%s
 	UNION ALL
 	SELECT begin_snapshot, schema_version, 2
 	FROM {METADATA_CATALOG}.ducklake_schema_versions
-	WHERE table_id = %d AND schema_version <= %d%s%s
+	WHERE table_id = %d AND schema_version <= %d%s
 ) versions
 ORDER BY precedence, schema_version DESC
 LIMIT 1)",
 	                                at_snapshot, fork, has_version(fork, "branch_id = 0"), table_id.index,
-	                                schema_version, version_owner, lineage_filter);
+	                                schema_version, lineage_filter);
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {

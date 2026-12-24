@@ -313,7 +313,7 @@ CREATE MACRO dev_scan() AS TABLE
 SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %ducklake_inlined_data_tables WHERE ' ||
            'table_id = 2 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
-           'branch_id = 0 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch%'),
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
            '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
