@@ -322,9 +322,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto separator = DuckLakeUtil::PathSeparator(fs, data_path);
-	StringUtil::RTrim(data_path, "/\\");
-	// ensure the paths we store always end in a path separator
-	data_path += separator;
+	data_path = DuckLakeUtil::NormalizeDataPath(data_path, separator);
 	catalog.Separator() = separator;
 }
 
@@ -433,7 +431,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    !is_rest) {
 					throw InvalidConfigurationException(
 					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
-					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
+					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True, and then store the new path in "
+					    "the catalog with set_option('data_path', ...).",
 					    options.data_path, tag.value);
 				}
 			}

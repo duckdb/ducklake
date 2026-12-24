@@ -1,0 +1,151 @@
+# name: test/sql/settings/set_option_data_path.test
+# description: set_option stores the new data path of a DuckLake whose files were moved
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# a DuckLake keeps its data path while it is attached
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
+----
+OVERRIDE_DATA_PATH
+
+statement ok
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
+----
+set_option
+
+# the files of the table are only in the new data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t FROM range(10)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error
+SELECT sum(i) FROM lake.t
+----
+set_option_data_path_old
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new', OVERRIDE_DATA_PATH TRUE)
+
+foreach path '{DATA_PATH}/set_option_data_path_old' '{DATA_PATH}/set_option_data_path_new/main' '{DATA_PATH}' ''
+
+statement error
+CALL lake.set_option('data_path', {path})
+----
+can only be set to the data path that the DuckLake is attached with
+
+endloop
+
+statement error
+CALL lake.set_option('data_path', NULL)
+----
+can't be null
+
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new', table_name => 't')
+----
+can only be set globally
+
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new', schema => 'main')
+----
+can only be set globally
+
+statement error
+ALTER TABLE lake.t SET (data_path = '{DATA_PATH}/set_option_data_path_new')
+----
+can only be set globally
+
+statement error
+ALTER TABLE lake.t RESET (data_path)
+----
+can only be set globally
+
+statement error
+CREATE TABLE lake.t2 (i INTEGER) WITH (data_path = '{DATA_PATH}/set_option_data_path_new')
+----
+can only be set globally
+
+query II
+SELECT value LIKE '%/set_option_data_path_old/', scope FROM lake.options() WHERE option_name = 'data_path'
+----
+true	GLOBAL
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/set_option_data_path_new')
+
+query II
+SELECT value LIKE '%/set_option_data_path_new/', scope FROM lake.options() WHERE option_name = 'data_path'
+----
+true	GLOBAL
+
+statement ok
+DETACH lake
+
+# without a DATA_PATH, the DuckLake reads and writes the new data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+45
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_new/main/t/*.parquet')
+----
+2
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/set_option_data_path_old/**')
+----
+0
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_new')
+
+query I
+SELECT sum(i) FROM lake.t
+----
+145
+
+statement ok
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_data_path_old')
+----
+does not match existing data path in the catalog

@@ -261,6 +261,11 @@ string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
 	return fs.PathSeparator(path);
 }
 
+string DuckLakeUtil::NormalizeDataPath(string data_path, const string &separator) {
+	StringUtil::RTrim(data_path, "/\\");
+	return data_path + separator;
+}
+
 string DuckLakeUtil::JoinPath(FileSystem &fs, const string &a, const string &b) {
 	auto sep = PathSeparator(fs, a);
 	if (StringUtil::EndsWith(a, sep)) {
@@ -782,6 +787,11 @@ static string ParseSkippedStatsColumns(ClientContext &, const string &, const Va
 	return string();
 }
 
+//! resolved against the attached data path by the caller
+static string ParseDataPath(ClientContext &, const string &, const Value &val) {
+	return val.ToString();
+}
+
 struct DuckLakeOptionDefinition {
 	const char *name;
 	const char *description;
@@ -802,7 +812,7 @@ static constexpr DuckLakeOptionDefinition DUCKLAKE_OPTIONS[] = {
     {"target_file_size", "The target data file size for insertion and compaction operations", ParseMemorySize},
     {"version", "DuckLake format version", nullptr},
     {"created_by", "Tool used to write the DuckLake", nullptr},
-    {"data_path", "Path to data files", nullptr},
+    {"data_path", "Path to data files", ParseDataPath},
     {"require_commit_message", "If an explicit commit message is required for a snapshot commit.", ParseBoolean},
     {"rewrite_delete_threshold",
      "A threshold that determines the minimum amount of data that must be removed from a file before a rewrite is "
@@ -861,7 +871,8 @@ string DuckLakeUtil::ParseConfigOptionValue(ClientContext &context, const string
 }
 
 void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table) {
-	if ((has_schema || has_table) && (option == "expire_older_than" || option == "delete_older_than")) {
+	if ((has_schema || has_table) &&
+	    (option == "expire_older_than" || option == "delete_older_than" || option == "data_path")) {
 		throw InvalidInputException("The '%s' option can only be set globally, not for a specific schema or table",
 		                            option);
 	}
