@@ -76,3 +76,28 @@ CALL ducklake_drop_branch('dl', 'dev')
 endloop
 
 endloop
+
+# a filter query is refused where the one ahead of it in the same statement dropped the row of its branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+# the files of a scan are opened one behind the other, and so are their filter queries
+statement ok
+SET threads = 1
+
+statement ok
+SET GLOBAL read_ahead_depth = 0
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + count(*)::BIGINT, NULL::BIT FROM dev.current_snapshot()'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + n::BIGINT, NULL::BIT FROM quack_query(''{DUCKLAKE_CONNECTION}'',
+        ''DELETE FROM main.ducklake_branch WHERE branch_name = ''''dev'''' RETURNING 1 AS n'')'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + count(*)::BIGINT, NULL::BIT FROM dev.current_snapshot()'}])
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
