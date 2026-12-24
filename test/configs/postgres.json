@@ -34,6 +34,7 @@
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
         "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/stats/read_after_commit_table_stats_stalled_load.test",
         "test/sql/branches/branch_merge_failed_read.test"
       ]
     },

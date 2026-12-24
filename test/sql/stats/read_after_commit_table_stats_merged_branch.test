@@ -1,0 +1,98 @@
+# name: test/sql/stats/read_after_commit_table_stats_merged_branch.test
+# description: a read after a merge of a branch reads the stats of the tables the commits of the branch changed again
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lk.a AS SELECT 1::INTEGER AS i
+
+statement ok
+CREATE TABLE lk.b AS SELECT 2::INTEGER AS i
+
+statement ok
+CREATE TABLE lk.c AS SELECT 3::INTEGER AS i
+
+# a lake with fewer tables reads the stats of every table after a commit
+statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE lk.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# the first read loads the stats of every table
+query I
+SELECT count(*) FROM lk.a WHERE i > 1
+----
+0
+
+statement ok con2
+CALL ducklake_create_branch('lk', 'dev')
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con2
+INSERT INTO dev.a VALUES (100), (101)
+
+statement ok con2
+DETACH dev
+
+statement ok con2
+CALL ducklake_merge_branch('lk', 'dev')
+
+statement ok
+CALL enable_logging('QueryLog', storage = 'memory')
+
+query I
+SELECT count(*) FROM lk.a WHERE i > 1
+----
+2
+
+query I
+SELECT count(*) FROM lk.a
+----
+3
+
+query II
+SELECT (stats(i)).min::INTEGER, (stats(i)).max::INTEGER FROM lk.a LIMIT 1
+----
+1	101
+
+query II
+SELECT (SELECT count(*) FROM lk.b WHERE i > 2), (SELECT count(*) FROM lk.c WHERE i > 3)
+----
+0	0
+
+statement ok
+CALL disable_logging()
+
+# the row of the merge names no table, the rows of the commits it replays do: the stats of a alone are read again
+query IIII
+SELECT count(*) FILTER (WHERE stats_read AND NOT regexp_matches(message, 'WHERE\s+table_id\s+IN\s+\(')),
+	count(*) FILTER (WHERE stats_read AND regexp_matches(message, 'WHERE\s+table_id\s+IN\s+\(')),
+	coalesce(bool_and(regexp_extract(message, 'table_id\s+IN\s+\(([0-9, ]+)\)', 1) =
+		(SELECT table_id::VARCHAR FROM meta.ducklake_table WHERE table_name = 'a')) FILTER (WHERE stats_read), true),
+	count(*) FILTER (WHERE regexp_matches(message, 'SELECT\s+snapshot_id,\s*changes_made\s+FROM'))
+FROM (SELECT message, regexp_matches(message, 'SELECT\s+table_id,\s*column_id,\s*record_count') AS stats_read
+	FROM duckdb_logs WHERE type = 'QueryLog')
+----
+0	1	true	1
