@@ -1,0 +1,201 @@
+# name: test/sql/branches/branch_switch_options.test
+# description: ducklake_switch_branch keeps what the ATTACH of the alias gave
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lakes are DuckDB files in every configuration
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, HIDDEN, METADATA_SCHEMA 'sch', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA lake."my schema"
+
+statement ok
+CREATE TABLE lake."my schema"."my.table" AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake."my schema"."my.table" VALUES (2), (3)
+
+# the default table that a later ATTACH set moves along, so do HIDDEN and the metadata catalog of the first name
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, DEFAULT_TABLE '"my schema"."my.table"')
+
+statement ok
+ALTER DATABASE lake SET ALIAS TO renamed
+
+statement ok
+CALL ducklake_switch_branch('renamed', 'dev')
+
+query II
+SELECT list(i ORDER BY i), (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'renamed') FROM renamed
+----
+[1]	0
+
+# the attach reads the settings of the session that calls
+statement ok
+SET SESSION ducklake_write_deletion_vectors = true
+
+statement ok
+CALL ducklake_switch_branch('renamed', 'main')
+
+statement ok
+DELETE FROM renamed."my schema"."my.table" WHERE i = 3
+
+query I
+SELECT format FROM __ducklake_metadata_lake.sch.ducklake_delete_file
+----
+puffin
+
+statement ok
+DETACH renamed
+
+# a secret is read again, another schema or type is refused
+statement ok
+CREATE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db', METADATA_SCHEMA 'sch')
+
+statement ok
+ATTACH 'ducklake:lake_secret' AS lake
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db',
+    METADATA_SCHEMA 'elsewhere')
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db',
+    METADATA_SCHEMA 'sch', METADATA_PARAMETERS MAP {'TYPE': 'sqlite'})
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# the server of a REST catalog is not asked
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH 'rest:http://localhost:1')
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# without a schema the secret gives the default schema
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}.db')
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached
+
+# another spelling of the same path, and another metadata catalog, which the call does not take
+statement ok
+CREATE OR REPLACE SECRET lake_secret (TYPE ducklake, METADATA_PATH 'duckdb:{TEST_DIR}/./{BASE_TEST_NAME}.db',
+    METADATA_SCHEMA 'sch', METADATA_CATALOG 'elsewhere')
+
+statement ok
+CALL ducklake_switch_branch('lake', 'main')
+
+# a DuckLake that is gone is not created again
+statement ok
+DROP SCHEMA __ducklake_metadata_lake.sch CASCADE
+
+statement error
+CALL ducklake_switch_branch('lake', 'main')
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+# a path that leads elsewhere by now, as a relative one does in another working directory
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/elsewhere'
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+# the call keeps the metadata catalog of the alias and attaches no other
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+DETACH __ducklake_metadata_home
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS __ducklake_metadata_home
+
+statement error
+CALL ducklake_switch_branch('home', 'main')
+----
+Cannot switch the branch of DuckLake "home", its path, secret or metadata catalog no longer matches what was attached
+
+statement ok
+ATTACH OR REPLACE 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home (BRANCH 'main')
+
+statement ok
+CALL ducklake_switch_branch('home', 'main')
+
+# another attach under the name would destroy an external resource that the alias owns, or lose one that it borrows
+statement ok
+CREATE MACRO recipe(argument) AS TABLE SELECT MAP {'id': 'r'} AS handle, 'ready' AS state,
+    MAP {'uri': '{TEST_DIR}/branch_switch_b.db', 'attached_db_type': 'ducklake'} AS result
+
+statement ok
+CALL register_external_resource_type('lake@test', kind := 'catalog', create_function := 'recipe',
+    status_function := 'recipe')
+
+statement ok
+ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'lake@test' AS owned
+
+statement error
+CALL ducklake_switch_branch('owned', 'main')
+----
+Cannot switch the branch of DuckLake "owned", it is attached to an external resource: attach its path under another name with METADATA_CATALOG "__ducklake_metadata_owned" and a BRANCH
+
+statement ok
+DETACH owned
+
+statement ok
+CREATE EXTERNAL RESOURCE 'lake@test' AS held
+
+statement ok
+ATTACH TO EXTERNAL RESOURCE held AS borrowed
+
+statement error
+CALL ducklake_switch_branch('borrowed', 'main')
+----
+Cannot switch the branch of DuckLake "borrowed", it is attached to an external resource
+
+# the second name that the error asks for
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/branch_switch_b.db' AS second (METADATA_CATALOG "__ducklake_metadata_borrowed", BRANCH 'main')
+
+# a DuckLake that is the main database was attached without a statement
+load ducklake:{TEST_DIR}/branch_switch_b.db
+
+statement ok
+CALL ducklake_switch_branch('branch_switch_b', 'main')

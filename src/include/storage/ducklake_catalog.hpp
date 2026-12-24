@@ -236,6 +236,9 @@ public:
 	void SetMetadataCatalogType(string catalog_type) {
 		metadata_catalog_type = std::move(catalog_type);
 	}
+	void SetMetadataTarget(DuckLakeTransaction &transaction) {
+		metadata_target = ResolveMetadataTarget(transaction);
+	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
@@ -263,6 +266,8 @@ public:
 	void VerifyWritable() const;
 	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
 	void VerifyCheckpointStep(ClientContext &context) const;
+	//! Whether the ATTACH switches the branch and so keeps the metadata connection, throws where it leads elsewhere
+	bool VerifySwitchBranch(ClientContext &context);
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
@@ -427,6 +432,10 @@ public:
 	const string &AttachedBranchName() const {
 		return options.branch_name;
 	}
+	//! The ATTACH with the options that it gave
+	const AttachInfo &GetAttachInfo() const {
+		return *options.attach_info;
+	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
@@ -479,7 +488,7 @@ public:
 	}
 
 	std::recursive_mutex &GetMetadataQueryLock() {
-		return metadata_query_lock;
+		return *metadata_query_lock;
 	}
 	StorageLock &GetCommitAttemptLock() {
 		return commit_attempt_lock;
@@ -616,6 +625,8 @@ private:
 	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
+	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
+	vector<string> ResolveMetadataTarget(DuckLakeTransaction &transaction);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 
@@ -639,6 +650,8 @@ private:
 	//! The metadata server type
 	string metadata_type;
 	string metadata_catalog_type;
+	//! What the ATTACH led to, a path can lead elsewhere later
+	vector<string> metadata_target;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
 	//! The client of the REST server that serves the metadata, for REST catalogs
@@ -688,7 +701,7 @@ private:
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
 	//! Serializes metadata statements on the shared metadata connection
-	std::recursive_mutex metadata_query_lock;
+	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries

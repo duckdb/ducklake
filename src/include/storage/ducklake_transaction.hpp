@@ -66,6 +66,15 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
+class DuckLakeSwitchBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_switch_branch";
+	explicit DuckLakeSwitchBranchState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;

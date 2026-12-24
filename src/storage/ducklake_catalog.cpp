@@ -27,7 +27,9 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_view_entry.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -411,10 +413,13 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
+	VerifySwitchBranch(*context);
 	RegisterCatalog(*context);
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
+		// another connection can detach or replace the metadata database during the load
+		VerifySwitchBranch(*context);
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);
@@ -1613,6 +1618,49 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
 		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
 	}
+}
+
+vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &transaction) {
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	string prefix;
+	vector<string> target {options.metadata_path, metadata_catalog.GetDBPath()};
+	if (metadata_type.empty() || !options.metadata_parameters.count("type")) {
+		DBPathAndType::ExtractExtensionPrefix(target[0], prefix);
+	}
+	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_type.empty() ? "duckdb" : metadata_type);
+	if (!metadata_catalog.InMemory() && (type == "duckdb" || type == "sqlite_scanner")) {
+		for (auto &path : target) {
+			// SQLite also opens its file where the file system of DuckDB is disabled
+			path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
+		}
+	}
+	auto schema = options.metadata_schema.empty() ? transaction.GetDefaultSchemaName() : options.metadata_schema;
+	target.push_back(schema.GetIdentifierName());
+	target.push_back(std::move(type));
+	return target;
+}
+
+bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
+	auto switch_branch =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
+	if (!switch_branch) {
+		return false;
+	}
+	auto &attached = switch_branch->catalog;
+	// the open transactions of the DuckLake go on over the same metadata connection
+	metadata_query_lock = attached.metadata_query_lock;
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
+	// the transaction still finds a metadata database that another connection has detached or replaced
+	auto metadata_database = DatabaseManager::Get(context).GetDatabase(MetadataDatabaseName());
+	if (!metadata_catalog || &metadata_catalog->GetAttached() != metadata_database.get() ||
+	    ResolveMetadataTarget(transaction) != attached.metadata_target) {
+		throw BinderException("Cannot switch the branch of DuckLake %s, its path, secret or metadata catalog no longer "
+		                      "matches what was attached: attach it again with ATTACH OR REPLACE, the right path or "
+		                      "secret, its other options and a BRANCH",
+		                      GetName());
+	}
+	return true;
 }
 
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {

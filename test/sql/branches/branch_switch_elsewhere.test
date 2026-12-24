@@ -1,0 +1,51 @@
+# name: test/sql/branches/branch_switch_elsewhere.test
+# description: ducklake_switch_branch refuses a secret that leads to another DuckLake by now, the alias stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE SECRET s (TYPE ducklake, METADATA_PATH '{DUCKLAKE_CONNECTION}', DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+ATTACH 'ducklake:s' AS lake
+
+statement ok
+CREATE TABLE lake.t AS SELECT 'one' AS w
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_two.db' AS two
+
+statement ok
+CREATE TABLE two.t AS SELECT 'two' AS w
+
+statement ok
+CALL ducklake_create_branch('two', 'dev')
+
+statement ok
+DETACH two
+
+statement ok
+CREATE OR REPLACE SECRET s (TYPE ducklake, METADATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_two.db')
+
+statement error
+CALL ducklake_switch_branch('lake', 'dev')
+----
+Binder Error: Cannot switch the branch of DuckLake "lake", its path, secret or metadata catalog no longer matches what was attached: attach it again with ATTACH OR REPLACE, the right path or secret, its other options and a BRANCH
+
+statement ok
+INSERT INTO lake.t VALUES ('main')
+
+query I
+SELECT list(w ORDER BY w) FROM lake.t
+----
+[main, one]

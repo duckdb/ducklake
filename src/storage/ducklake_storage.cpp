@@ -157,9 +157,11 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 			options.names_access_mode = true;
 		}
 	}
+	options.attach_info = info.Copy();
 	options.on_conflict = info.on_conflict;
 	bool is_create_if_not_exists_set = false;
 	for (auto &entry : attach_options.options) {
+		options.attach_info->options[StringUtil::Lower(entry.first)] = entry.second;
 		if (StringUtil::Lower(entry.first) == "create_if_not_exists") {
 			is_create_if_not_exists_set = true;
 		}
