@@ -12,10 +12,28 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/sorting/buffered_merge.hpp"
+#include "duckdb/common/stl_allocator.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/vector.hpp"
+#include "vergesort.h"
 
 namespace duckdb {
+
+//! A vector with memory from the buffer allocator, so that it counts against memory_limit
+template <class T>
+using counted_vector = vector<T, true, stl_allocator<T>>;
+
+//! Sorts as DuckDB does, the buffer that merges sorted runs counts against memory_limit too
+template <class T>
+void SortCounted(counted_vector<T> &entries) {
+	auto sort_unordered = [](T *begin, T *end) {
+		std::sort(begin, end);
+	};
+	SortMergeBuffer buffer(entries.get_allocator().GetAllocator(), entries.size(), sizeof(T));
+	duckdb_vergesort::vergesort(entries.data(), entries.data() + entries.size(), std::less<T>(), sort_unordered,
+	                            BufferedMergePolicy<T>(buffer));
+}
 
 //! Deleted positions of one data file, as a sorted list or a row mask, whichever is smaller.
 //! Memory comes from the buffer allocator so it counts against memory_limit. Finalize() before reading.
@@ -23,13 +41,16 @@ class DuckLakeDeletedRows {
 public:
 	//! row_count_p is the rows of the data file, zero if unknown. expected is the number of deletes about to be added.
 	explicit DuckLakeDeletedRows(ClientContext &context, idx_t row_count_p = 0, idx_t expected = 0)
-	    : allocator(BufferAllocator::Get(context)), row_count(row_count_p) {
+	    : row_count(row_count_p), storage(BufferAllocator::Get(context)) {
 		if (row_count > 0 && expected > ValidityMask::EntryCount(row_count)) {
 			StartMask();
 		} else {
-			Reserve(expected * sizeof(idx_t));
+			storage.reserve(expected);
 		}
 	}
+	//! The mask points into the storage
+	DuckLakeDeletedRows(const DuckLakeDeletedRows &) = delete;
+	DuckLakeDeletedRows &operator=(const DuckLakeDeletedRows &) = delete;
 
 	void Add(idx_t position) {
 		finalized = false;
@@ -43,24 +64,16 @@ public:
 			}
 			return;
 		}
-		if ((position_count + 1) * sizeof(idx_t) > storage.GetSize()) {
-			Reserve(MaxValue<idx_t>(storage.GetSize() * 2, 64 * sizeof(idx_t)));
-		}
-		Positions()[position_count++] = position;
-		// only past the end when we didn't know the row count, StartMask sizes the mask from it
+		storage.push_back(position);
+		// only past the end when the row count was unknown, StartMask sizes the mask from it
 		row_count = MaxValue(row_count, position + 1);
-		if (position_count > ValidityMask::EntryCount(row_count)) {
-			// enough deletes that the mask is smaller now, duplicates go away as we copy
+		if (storage.size() > ValidityMask::EntryCount(row_count)) {
+			// enough deletes that the mask is smaller now, duplicates go away as they are added again
 			auto positions = std::move(storage);
-			auto data = reinterpret_cast<const idx_t *>(positions.get());
 			StartMask();
-			for (idx_t i = 0; i < position_count; i++) {
-				if (mask.RowIsValid(data[i])) {
-					mask.SetInvalid(data[i]);
-					count++;
-				}
+			for (auto listed_position : positions) {
+				Add(listed_position);
 			}
-			position_count = 0;
 		}
 	}
 
@@ -73,12 +86,9 @@ public:
 	//! Sorts and drops duplicates
 	void Finalize() {
 		if (!use_mask && !finalized) {
-			auto begin = Positions();
-			// the positions up to count are sorted since the last call
-			std::sort(begin + count, begin + position_count);
-			std::inplace_merge(begin, begin + count, begin + position_count);
-			position_count = NumericCast<idx_t>(std::unique(begin, begin + position_count) - begin);
-			count = position_count;
+			SortCounted(storage);
+			storage.erase(std::unique(storage.begin(), storage.end()), storage.end());
+			count = storage.size();
 		}
 		finalized = true;
 	}
@@ -93,9 +103,8 @@ public:
 	void ForEach(F &&callback) const {
 		D_ASSERT(finalized);
 		if (!use_mask) {
-			auto data = reinterpret_cast<const idx_t *>(storage.get());
-			for (idx_t i = 0; i < position_count; i++) {
-				callback(data[i]);
+			for (auto position : storage) {
+				callback(position);
 			}
 			return;
 		}
@@ -118,49 +127,24 @@ public:
 	}
 
 private:
-	idx_t *Positions() {
-		return reinterpret_cast<idx_t *>(storage.get());
-	}
-
-	//! Grows the positions to at least `bytes`, keeping the ones we have
-	void Reserve(idx_t bytes) {
-		if (bytes <= storage.GetSize() || bytes == 0) {
-			return;
-		}
-		auto grown = allocator.Allocate(bytes);
-		if (position_count > 0) {
-			memcpy(grown.get(), storage.get(), position_count * sizeof(idx_t));
-		}
-		storage = std::move(grown);
-	}
-
 	void StartMask() {
 		use_mask = true;
 		count = 0;
-		storage = AllocatedData();
 		GrowMask(MaxValue<idx_t>(row_count, 1));
 	}
 
 	//! Grows the mask to `rows`, the new rows aren't deleted
 	void GrowMask(idx_t rows) {
-		auto old_bytes = storage.GetSize();
-		auto grown = allocator.Allocate(ValidityMask::EntryCount(rows) * sizeof(validity_t));
-		if (old_bytes > 0) {
-			memcpy(grown.get(), storage.get(), old_bytes);
-		}
-		memset(grown.get() + old_bytes, 0xFF, grown.GetSize() - old_bytes);
-		storage = std::move(grown);
-		mask.Initialize(reinterpret_cast<validity_t *>(storage.get()), rows);
+		storage.resize(ValidityMask::EntryCount(rows), ValidityMask::ValidityBuffer::MAX_ENTRY);
+		mask.Initialize(storage.data(), rows);
 	}
 
-	Allocator &allocator;
 	//! Rows of the file or one past the highest position, whichever is more. Only kept up in list mode.
 	idx_t row_count;
 	bool use_mask = false;
 	bool finalized = false;
 	//! The positions or the mask words, depending on use_mask
-	AllocatedData storage;
-	idx_t position_count = 0;
+	counted_vector<uint64_t> storage;
 	ValidityMask mask;
 	idx_t count = 0;
 };
