@@ -1,0 +1,21 @@
+# name: test/sql/issues/issue_2025_expire_beside_prepared_insert.test
+# description: Expiries commit while another connection keeps executing a prepared INSERT (#2025)
+# group: [issues]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (a BIGINT, b BIGINT)
+
+set variable writer dl
+
+include test/template/expire_beside_writer.test_template

@@ -1,58 +1,49 @@
 #
-# Measures the coverage of the DuckLake sources by the tests of every metadata catalog, and on S3 storage, with clang's
-# source-based code coverage, like the codecov job of DuckDB. The report is the coverage-ducklake artifact, and a pull
-# request fails when it lowers the line coverage of the latest report of main.
+# Runs the tests with every metadata catalog, and on S3 storage, in parallel jobs that share one build. Their coverage of
+# the DuckLake sources is measured with clang's source-based code coverage, like in the codecov job of DuckDB. The report
+# is the coverage-ducklake artifact, and a pull request fails when it lowers the line coverage of the latest report of
+# main.
 #
 name: Code Coverage
 on:
   push:
     branches:
       - main
+      - 'v*'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}
+  # A push to main waits for the running one, and replaces the ones that wait
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 defaults:
   run:
     shell: bash
 
 jobs:
-  codecov:
+  codecov-build:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Code Coverage
+    name: Coverage Build
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 90
     env:
       VCPKG_TARGET_TRIPLET: x64-linux
       GEN: ninja
       VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
       ENABLE_SQLITE_SCANNER: ON
       ENABLE_POSTGRES_SCANNER: ON
       ENABLE_QUACK: ON
       BUILD_EXTENSION_TEST_DEPS: full
       CC: clang
       CXX: clang++
-      DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
-      # Every test run below adds its counts to the same profiles
-      PROFILES: ${{ github.workspace }}/build/codecov/profiles
 
     steps:
     - name: Install required ubuntu packages
       run: |
         sudo apt-get update -y -qq
-        sudo apt-get install -y -qq build-essential clang llvm lcov cmake ninja-build ccache python3
-
-    - name: Setup PostgreSQL for Linux/macOS/Windows
-      uses: ikalnytskyi/action-setup-postgres@v7
-      with:
-        postgres-version: '15'
-        username: 'postgres'
-        password: 'postgres'
-        database: 'postgres'
-        port: '5432'
-        ssl: true
+        sudo apt-get install -y -qq build-essential clang llvm cmake ninja-build ccache python3
 
     - uses: actions/checkout@v4
       with:
@@ -67,8 +58,23 @@ jobs:
     - name: Setup Ccache
       uses: hendrikmuhs/ccache-action@main
       with:
-        key: ${{ github.job }}
+        key: codecov
         save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+        evict-old-files: job
+
+    # A new runner image can have another compiler, which vcpkg builds the packages again for
+    - name: Get the runner image
+      id: image
+      run: |
+        echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the vcpkg packages
+      uses: actions/cache@v5
+      with:
+        path: vcpkg-cache
+        key: >-
+          vcpkg-codecov-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', '.github/duckdb-version',
+          'extension_config.cmake', '.github/config/extensions/*', '.github/workflows/Coverage.yml') }}
 
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11.1
@@ -79,59 +85,166 @@ jobs:
       run: |
         make codecov
 
+    - name: Pack the build
+      run: |
+        bash duckdb/scripts/prepare_build_artifact.sh codecov
+
+    - name: Upload the build
+      uses: actions/upload-artifact@v7
+      with:
+        name: codecov-build
+        path: build/codecov-artifact.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
+        overwrite: true
+
+  codecov-test:
+    name: Test ${{ matrix.suite }}
+    needs: codecov-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [DuckDB, SQLite, PostgreSQL, Quack, REST, S3]
+    env:
+      DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/build/codecov/profiles/${{ matrix.suite }}-%m.profraw
+
+    steps:
+    - name: Setup PostgreSQL for Linux/macOS/Windows
+      if: matrix.suite == 'PostgreSQL'
+      uses: ikalnytskyi/action-setup-postgres@v7
+      with:
+        postgres-version: '15'
+        username: 'postgres'
+        password: 'postgres'
+        database: 'postgres'
+        port: '5432'
+        ssl: true
+
+    - uses: actions/checkout@v4
+      with:
+        submodules: 'true'
+
+    - name: Checkout DuckDB to version
+      run: |
+        cd duckdb
+        git fetch --depth 1 origin $(cat ../.github/duckdb-version)
+        git checkout FETCH_HEAD
+
+    - name: Download the build
+      uses: actions/download-artifact@v8
+      with:
+        name: codecov-build
+        path: build
+
+    - name: Unpack the build
+      run: |
+        tar -xzf build/codecov-artifact.tar.gz -C build
+
     # Without DUCKLAKE_CI, like the default tests in the distribution pipeline, which skips the PostgreSQL tests
     - name: Test DuckDB
-      env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
+      if: matrix.suite == 'DuckDB'
       run: |
         python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 "test/*"
 
     - name: Test SQLite
+      if: matrix.suite == 'SQLite'
       env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         DUCKLAKE_CI: 1
       run: |
         python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 \
           --test-config test/configs/sqlite.json "test/sql/*"
 
-    # The tests share one PostgreSQL database, so they run one at a time
+    # Every worker has a database of its own
     - name: Test Postgres
+      if: matrix.suite == 'PostgreSQL'
       env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         DUCKLAKE_CI: 1
         PGSERVICE: postgres
         LOCAL_EXTENSION_REPO: ${{ github.workspace }}/build/codecov/repository
       run: |
         createdb ducklakedb
-        python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 --workers 1 \
-          --test-config test/configs/postgres.json "test/sql/*"
+        createdb ducklakedb_1
+        createdb ducklakedb_2
+        python3 scripts/run_sharded_tests.py --unittest build/codecov/test/unittest --retry 2 --workers 3 \
+          --resource ducklakedb --test-config test/configs/postgres.json "test/sql/*"
+        build/codecov/test/unittest --test-config test/configs/postgres_read_write.json --test-dir ./ \
+          test/sql/branches/branch_write_read_committed_postgres.test
 
     - name: Test Quack
+      if: matrix.suite == 'Quack'
       env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         DUCKLAKE_CI: 1
       run: |
         python3 scripts/run_quack_tests.py --timeout 300 --build-dir build/codecov
 
-    # Every DuckLake is served by a REST server that the test starts on a fixed port, so the tests run one at a time
+    # Every DuckLake is served by a REST server that the test starts, on a port of its worker
     - name: Test REST
+      if: matrix.suite == 'REST'
       env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         DUCKLAKE_CI: 1
       run: |
-        python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 --workers 1 \
-          --test-config test/configs/rest_ducklake.json "test/sql/*"
+        python3 scripts/run_sharded_tests.py --unittest build/codecov/test/unittest --retry 2 --workers 3 \
+          --resource 19878 --test-config test/configs/rest_ducklake.json "test/sql/*"
 
     # Every test runs on S3 storage as well, which reaches the code for remote paths, under a prefix of its own in the
     # bucket, and without DUCKLAKE_CI, which skips the PostgreSQL tests
     - name: Test S3
+      if: matrix.suite == 'S3'
       env:
-        LLVM_PROFILE_FILE: ${{ env.PROFILES }}/ducklake-%m.profraw
         S3_TEST_SERVER_AVAILABLE: 1
       run: |
         ./scripts/start-docker.sh
         python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --retry 2 \
           --test-config test/configs/seaweedfs.json "test/sql/*"
+
+    - name: Upload the profiles
+      uses: actions/upload-artifact@v7
+      with:
+        name: codecov-profiles-${{ matrix.suite }}
+        path: build/codecov/profiles
+        if-no-files-found: error
+        retention-days: 3
+        overwrite: true
+
+  codecov:
+    name: Code Coverage
+    needs: codecov-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PROFILES: ${{ github.workspace }}/build/codecov/profiles
+
+    steps:
+    - name: Install required ubuntu packages
+      run: |
+        sudo apt-get update -y -qq
+        sudo apt-get install -y -qq llvm lcov
+
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        submodules: 'true'
+
+    - name: Download the build
+      uses: actions/download-artifact@v8
+      with:
+        name: codecov-build
+        path: build
+
+    - name: Unpack the build
+      run: |
+        tar -xzf build/codecov-artifact.tar.gz -C build
+
+    - name: Download the profiles
+      uses: actions/download-artifact@v8
+      with:
+        pattern: codecov-profiles-*
+        path: ${{ env.PROFILES }}
+        merge-multiple: true
 
     - name: Generate coverage report
       run: |

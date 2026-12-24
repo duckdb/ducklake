@@ -5,8 +5,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   repository_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}
+  # A push to main waits for the running one, and replaces the ones that wait
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 defaults:
   run:
     shell: bash
@@ -15,7 +16,7 @@ jobs:
   ducklake-config-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: DuckDB and DuckLake Tests with DuckLake + DuckDB Back-End
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-24.04' }}
     strategy:
       matrix:
         arch: ['linux_amd64']
@@ -52,6 +53,7 @@ jobs:
       with:
         key: ${{ github.job }}
         save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+        evict-old-files: job
 
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11.1
@@ -90,8 +92,9 @@ jobs:
           --test-config ../test/configs/attach_ducklake.json --test-dir duckdb --test-root test
 
   ducklake-rest-config-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: DuckDB and DuckLake Tests with DuckLake + REST Back-End
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-x64' || 'ubuntu-24.04' }}
     strategy:
       matrix:
         arch: ['linux_amd64']
@@ -127,6 +130,7 @@ jobs:
       with:
         key: ${{ github.job }}
         save: ${{ github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake' }}
+        evict-old-files: job
 
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11.1
@@ -143,9 +147,10 @@ jobs:
       env:
         DUCKDB_TPCH_ANSWERS_DIR: ${{ github.workspace }}/duckdb/extension/tpch/dbgen/answers
       run: |
-        python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest --workers 1 \
-          --test-config ../test/configs/rest.json --test-dir duckdb --test-root test
+        python3 scripts/run_sharded_tests.py --resource 19877 --test-config test/configs/rest.json \
+          --test-dir duckdb --test-root test
 
     - name: Test DuckLake over REST
       run: |
-        build/release/test/unittest --test-config test/configs/rest_ducklake.json "~[.]test/sql/*"
+        python3 scripts/run_sharded_tests.py --resource 19878 --test-config test/configs/rest_ducklake.json \
+          "~[.]test/sql/*"

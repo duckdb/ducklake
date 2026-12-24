@@ -1,0 +1,134 @@
+# name: test/sql/concurrent/postgres_expiry_retry_large_tables.test
+# description: The retry of an expiry waits for no lock and sees its deletions in tables that several threads read
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two pages are enough for two threads, and a page has space for a few rows
+statement ok
+SET GLOBAL pg_pages_per_task = 1
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_snapshot SET (fillfactor = 10)')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_data_file SET (fillfactor = 10)')
+
+loop i 0 30
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+CALL postgres_execute('meta', 'ANALYZE ducklake_snapshot, ducklake_data_file')
+
+query I
+FROM postgres_query('meta', 'SELECT min(relpages) > 1 FROM pg_class
+    WHERE oid IN (''ducklake_snapshot''::regclass, ''ducklake_data_file''::regclass)')
+----
+true
+
+# one retry is enough, starting over without the lock does not count
+statement ok
+SET ducklake_max_retry_count = 1
+
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW waits AS SELECT FROM pg_locks
+    WHERE relation = ''ducklake_data_file''::regclass AND NOT granted')
+
+# a connection waits for the files and none locks the snapshots
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW waits_without_lock AS SELECT FROM waits WHERE NOT EXISTS (
+    SELECT FROM pg_locks WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''ShareRowExclusiveLock'')')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+# the first attempt meets a conflict once another transaction waits to lock the files
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempt() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''snapshots_sent'') = 1 THEN
+        PERFORM wait_for(''waits'');
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempt BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_first_attempt()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE is_called'')')
+----
+true
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'LOCK TABLE ducklake_data_file IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''waits_without_lock'')')
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+# the files that only the expired snapshots read are scheduled for deletion
+query II
+SELECT count(*), (SELECT count(*) FROM meta.ducklake_data_file) FROM meta.ducklake_files_scheduled_for_deletion
+----
+30	0
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW waits_without_lock, waits')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent')

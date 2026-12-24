@@ -1,0 +1,75 @@
+# name: test/sql/branches/branch_create_from_branch_beside_writer.test
+# description: a creation under a branch beside commits, a merge of files and an expiry of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_create_from_branch_beside_writer.test_template
+
+# an expiry of dev that selected its snapshots 11 and 13 is open across a creation at 13 and keeps that snapshot
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [11, 13]) ORDER BY snapshot_id
+----
+11
+13
+
+statement ok
+CALL ducklake_create_branch('dl', 'g', from_branch => 'dev', version => 13)
+
+statement ok con_writer
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	created_branch:"f"
+15	created_branch:"g"
+16	expired_snapshot:11
+
+# a creation under dev is open across an add of dev that brings a name map, dev reads the file behind both
+statement ok
+COPY (SELECT 20 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('at_dev'))
+
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'h', from_branch => 'dev')
+
+statement ok
+CALL ducklake_add_data_files('at_dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok con_create
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 12, 13, 14, 15, 20]
+
+# the new branch continues from the snapshot below the add
+query I
+SELECT parent_branch_snapshot - getvariable('head') FROM ducklake_branches('dl') WHERE branch_name = 'h'
+----
+0
+
+query I
+SELECT v.snapshot_id - getvariable('head')
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id) WHERE f.mapping_id IS NOT NULL
+----
+1
+
+include test/template/branch_write_invariants.test_template

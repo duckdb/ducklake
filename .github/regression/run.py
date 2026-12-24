@@ -25,6 +25,7 @@ COLOR = re.compile(r"\x1b\[[0-9;]*m")
 UNSET_DATABASE = "pg_database_not_set"
 # These retry fixtures' shared metadata attach is unsupported on SQLite.
 SQLITE_UNSUPPORTED = {
+    "benchmark/micro/maintenance/expire_snapshots_retry.benchmark",
     "benchmark/micro/write/delete_commits_retry.benchmark",
     "benchmark/micro/write/delete_commits_inlined_retry.benchmark",
     "benchmark/micro/write/delete_commits_rewrite_retry.benchmark",
@@ -33,6 +34,14 @@ SQLITE_UNSUPPORTED = {
 
 sys.path.append(str(RUNNER.parent))
 from benchmark import EXTENSION_DIRECTORY_ENV, find_extension_directory  # noqa: E402
+
+
+def parse_shard(value):
+    """Returns the index of a shard and the number of shards, of an argument like 1/2"""
+    match = re.fullmatch(r"(\d+)/(\d+)", value)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(f"{value} is not a shard like 1/2")
+    return int(match[1]) - 1, int(match[2])
 
 
 def run(script, root, passthrough, benchmarks):
@@ -155,6 +164,7 @@ def main(argv=None):
         help="database prefix (ASCII letters, digits, _ or -; first 25 characters used before a unique suffix)",
     )
     parser.add_argument("--benchmark-argument", action="append", default=[], help="NAME=VALUE for both runners")
+    parser.add_argument("--shard", type=parse_shard, default=(0, 1), help="1/2 is every second benchmark, 2/2 the rest")
     known, passthrough = parser.parse_known_args(argv)
     for argument in known.benchmark_argument:
         if argument.split("=", 1)[0] == "pg_database":
@@ -176,6 +186,9 @@ def main(argv=None):
         benchmarks = [benchmark for benchmark in benchmarks if benchmark not in SQLITE_UNSUPPORTED]
         if not benchmarks:
             raise SystemExit("No benchmarks support the SQLite catalog in the supplied list")
+    # Similar benchmarks are next to each other, so the shards take turns
+    index, shards = known.shard
+    benchmarks = benchmarks[index::shards]
     suite = Path(known.benchmarks).stem
     if known.catalog != "duckdb":
         suite += "_" + known.catalog

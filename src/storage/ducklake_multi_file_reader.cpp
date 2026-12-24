@@ -107,6 +107,9 @@ static bool CanSkipFileByTopNDynamicFilter(const DuckLakeFileColumnStats &column
 	if (!filter_data || !TryGetTopNBoundary(*filter_data, comparison_type, constant)) {
 		return false;
 	}
+	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type)) {
+		return false;
+	}
 	auto casted_constant = constant.DefaultTryCastAs(column_filter.column_type);
 	if (!casted_constant) {
 		return false;
