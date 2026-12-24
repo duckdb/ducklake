@@ -1,0 +1,53 @@
+# name: benchmark/micro/read/inlined_schema_versions.benchmark
+# description: Scan a table whose inlined rows span 100 schema versions in a freshly attached lake
+# group: [read]
+
+name Inlined Schema Versions
+group micro
+subgroup read
+
+require ducklake
+
+cache_file inlined_schema_versions_ready.marker
+
+# Every ALTER gives the table a new schema version, so each INSERT writes to an inlined table of its own
+load
+@create inlined_schema_versions
+@attach inlined_schema_versions AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_schema_versions_files')
+CALL lake.set_option('data_inlining_row_limit', 10);
+CREATE TABLE lake.t (i INTEGER);
+BEGIN;
+@for k in range(100)
+@if k % 2 == 0
+ALTER TABLE lake.t ADD COLUMN c INTEGER;
+@end
+@if k % 2 == 1
+ALTER TABLE lake.t DROP COLUMN c;
+@end
+COMMIT; BEGIN;
+INSERT INTO lake.t (i) VALUES (@{k});
+COMMIT; BEGIN;
+@end
+COMMIT;
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables) < 100
+THEN error('every INSERT must write to an inlined table of its own') END;
+DETACH lake;
+@seal inlined_schema_versions
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/inlined_schema_versions_ready.marker' (FORMAT CSV);
+@attach inlined_schema_versions AS lake (READ_ONLY)
+
+reload
+@attach inlined_schema_versions AS lake (READ_ONLY)
+
+run
+SELECT sum(i) FROM lake.t;
+
+# Re-attaching gives every run cold schema caches
+cleanup
+DETACH lake;
+@attach inlined_schema_versions AS lake (READ_ONLY)
+
+result_query I
+SELECT * FROM __answer
+----
+4950
