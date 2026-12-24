@@ -4778,6 +4778,10 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 			referenced_stats.insert("min_value");
 		}
 	}
+	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) &&
+	    (referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0)) {
+		return string();
+	}
 
 	string null_checks;
 	for (const auto &stat : referenced_stats) {
@@ -5492,6 +5496,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 			}
 			auto &column_filter = filter_info->column_filters.at(column_field_index);
 			if (!DuckLakeColumnStats::StatsFromBounds(column_filter.column_type) ||
+			    !DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) ||
 			    std::find(runtime_filter_stats_columns.begin(), runtime_filter_stats_columns.end(),
 			              column_field_index) != runtime_filter_stats_columns.end()) {
 				continue;
