@@ -928,6 +928,7 @@ public:
 	                                                                DuckLakeSnapshot snapshot,
 	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
+	//! Adds the table to ExpiredFileTables when it holds inlined deletions of unlisted files
 	virtual vector<DuckLakeInlinedFileDeletionEntry> GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table,
 	                                                                                 DuckLakeSnapshot snapshot);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
@@ -987,11 +988,14 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
-	//! Deletes the inlined deletions of unlisted files in the tables this transaction expired files of or flushed
+	//! Deletes the inlined deletions of unlisted files in the tables of ExpiredFileTables
 	void DeleteExpiredFileDeletions();
-	//! Whether DeleteExpiredFileDeletions has tables to visit
-	bool HasExpiredFileTables() const {
-		return !expired_file_tables.empty();
+	//! The tables an expiry of this transaction took files from and the tables where a flush found such deletions
+	const set<TableIndex> &ExpiredFileTables() const {
+		return expired_file_tables;
+	}
+	void AddExpiredFileTables(const set<TableIndex> &tables) {
+		expired_file_tables.insert(tables.begin(), tables.end());
 	}
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
