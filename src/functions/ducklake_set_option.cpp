@@ -45,7 +45,7 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 }
 
 //! The data path of an attached DuckLake does not change, so only the path it is attached with can be stored
-static string ResolveDataPath(DuckLakeCatalog &catalog, const string &value) {
+static string ValidateDataPath(DuckLakeCatalog &catalog, const string &value) {
 	if (catalog.IsREST()) {
 		throw NotImplementedException("DuckLake REST catalogs do not support changing the data path: change it on the "
 		                              "DuckLake that the server serves");
@@ -102,7 +102,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 		ValidateNoReservedInliningColumns(context, catalog, schema_entry, table_entry);
 	}
 	if (option == "data_path") {
-		value = ResolveDataPath(catalog, value);
+		value = ValidateDataPath(catalog, value);
 	}
 	if (table_entry) {
 		config_option.table_id = table_entry->GetTableId();

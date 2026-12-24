@@ -788,7 +788,7 @@ static string ParseSkippedStatsColumns(ClientContext &, const string &, const Va
 	return string();
 }
 
-//! resolved against the attached data path by the caller
+//! checked against the attached data path by the caller
 static string ParseDataPath(ClientContext &, const string &, const Value &val) {
 	auto data_path = val.ToString();
 	if (data_path.empty()) {
