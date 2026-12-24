@@ -344,6 +344,23 @@ SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE sna
 45	{tables_created=[main.g]}
 46	{inlined_insert=[12]}
 
+# one row a table the side changed, the last column tells the five that live at an end from the four of inside alone
+query ITTTTTTIIIIIIIT
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots,
+    table_id IN (SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev') WHERE NOT (created AND dropped))
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	t	NULL	NULL	false	false	0	3	6	7	0	4	18	true
+2	main	r2	main	r	false	false	1	0	0	0	0	0	1	true
+3	main	d	NULL	NULL	false	true	0	0	0	0	0	0	1	true
+6	main	x	NULL	NULL	true	true	0	0	0	0	0	0	2	false
+8	s2	k	NULL	NULL	true	true	0	0	1	0	0	0	2	false
+9	s2	k1	NULL	NULL	true	true	0	0	1	0	0	0	2	false
+10	main	both2	NULL	NULL	true	false	1	2	1	1	0	0	3	true
+11	main	g	NULL	NULL	true	true	0	0	1	0	0	0	3	false
+12	main	g	NULL	NULL	true	false	0	0	1	0	0	0	2	true
+
 # the column z arrived at 37 with a default, the rows of the older snapshots show that default
 query IIITI
 SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev') WHERE snapshot_id < 38
@@ -781,6 +798,15 @@ SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dev', 'old
 5	{tables_created=[main.d]}	0
 6	{views_created=[main.w]}	0
 
+# the two tables main created between the two forks, under the names the chain of dev reads
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dev', 'old')
+----
+2	main	r	NULL	NULL	true	false	0	0	0	0	0	0	1
+3	main	d	NULL	NULL	true	false	0	0	0	0	0	0	1
+
 query I
 SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
 ----
@@ -885,6 +911,16 @@ statement error
 FROM pinned.g
 ----
 Table with name g does not exist
+
+# the tables are counted and named up to the head too, d is dropped though the pin still holds it
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('pinned', 'dev') WHERE table_id <= 3
+----
+1	main	t	NULL	NULL	false	false	0	3	7	8	0	4	20
+2	main	r2	main	r	false	false	1	0	0	0	0	0	1
+3	main	d	NULL	NULL	false	true	0	0	0	0	0	0	1
 
 statement ok
 DETACH pinned

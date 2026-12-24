@@ -1522,6 +1522,7 @@ vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult 
 		DuckLakeBranchStep step;
 		step.snapshot_id = row.GetValue<idx_t>(0);
 		step.has_snapshot = row.GetValue<bool>(8);
+		TryReadValue(row, 3, step.changes_made);
 		steps.push_back(step);
 	}
 	return steps;
@@ -1557,6 +1558,40 @@ DuckLakeExpiredBranchSteps DuckLakeMetadataManager::ExpiredBranchSteps(const Duc
 	}
 	CountExpiredSteps(expired, below, side.last_snapshot);
 	return expired;
+}
+
+string DuckLakeMetadataManager::TableVersionsQuery(const DuckLakeBranchSide &side) {
+	auto &kind = RowKind("table");
+	auto head = to_string(side.last_snapshot);
+	// the rows of the chain up to the head, a table the head no longer holds keeps its ended rows
+	return StringUtil::Format(R"(
+SELECT t.table_id, t.begin_snapshot, t.schema_id, t.table_name, %s, %s
+FROM {METADATA_CATALOG}.ducklake_table t
+WHERE %s;)",
+	                          RowVisibility(side.chain, "t", kind, head),
+	                          RowVisibility(side.chain, "t", kind, to_string(side.after_snapshot)),
+	                          ChainView(side.chain, "t", kind.begin_column, head, kind.branch_column));
+}
+
+vector<DuckLakeTableVersion> DuckLakeMetadataManager::ReadTableVersions(QueryResult &result) {
+	vector<DuckLakeTableVersion> versions;
+	for (auto &row : result) {
+		DuckLakeTableVersion version;
+		version.table_id = TableIndex(row.GetValue<idx_t>(0));
+		version.begin_snapshot = row.GetValue<idx_t>(1);
+		version.schema_id = SchemaIndex(row.GetValue<idx_t>(2));
+		version.table_name = row.GetValue<string>(3);
+		version.at_head = row.GetValue<bool>(4);
+		version.at_shared = row.GetValue<bool>(5);
+		versions.push_back(std::move(version));
+	}
+	return versions;
+}
+
+vector<DuckLakeTableVersion> DuckLakeMetadataManager::LoadTableVersions(const DuckLakeBranchSide &side) {
+	auto result = Query(TableVersionsQuery(side));
+	result->ThrowIfError("Failed to get the table names of a branch from DuckLake: ");
+	return ReadTableVersions(*result);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::QueryBranchSteps(const DuckLakeBranchSide &side) {
@@ -2084,6 +2119,40 @@ string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchCh
 
 string DuckLakeMetadataManager::SchemaPathsQuery() {
 	return "SELECT schema_id, schema_name, parent_schema_id FROM {METADATA_CATALOG}.ducklake_schema;";
+}
+
+map<SchemaIndex, string> DuckLakeMetadataManager::ReadSchemaKeys(QueryResult &result) {
+	map<SchemaIndex, pair<string, optional_idx>> schemas;
+	for (auto &row : result) {
+		optional_idx parent;
+		if (!row.IsNull(2)) {
+			parent = row.GetValue<idx_t>(2);
+		}
+		schemas[SchemaIndex(row.GetValue<idx_t>(0))] =
+		    make_pair(SQLQuotedIdentifier::ToString(row.GetValue<Identifier>(1)), parent);
+	}
+	map<SchemaIndex, string> keys;
+	for (auto &entry : schemas) {
+		auto key = entry.second.first;
+		auto parent = entry.second.second;
+		// a schema lies at most as deep as there are schemas
+		for (idx_t depth = 0; parent.IsValid() && depth < schemas.size(); depth++) {
+			auto parent_entry = schemas.find(SchemaIndex(parent.GetIndex()));
+			if (parent_entry == schemas.end()) {
+				break;
+			}
+			key = parent_entry->second.first + "." + key;
+			parent = parent_entry->second.second;
+		}
+		keys[entry.first] = std::move(key);
+	}
+	return keys;
+}
+
+map<SchemaIndex, string> DuckLakeMetadataManager::LoadSchemaKeys() {
+	auto result = Query(SchemaPathsQuery());
+	result->ThrowIfError("Failed to get the schema names of a branch from DuckLake: ");
+	return ReadSchemaKeys(*result);
 }
 
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,

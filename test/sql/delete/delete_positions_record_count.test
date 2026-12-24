@@ -1,0 +1,32 @@
+# name: test/sql/delete/delete_positions_record_count.test
+# description: A DELETE of positions past the row count that the catalog has for the data file
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_positions_record_count',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(1000) t(i)
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = 10
+
+# the mask of the deleted rows starts with 10 rows and grows
+query I
+DELETE FROM dl.t WHERE id % 2 = 0
+----
+500
+
+query II
+SELECT count(id), sum(id) FROM dl.t
+----
+500	250000

@@ -591,6 +591,67 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+                                                                 const vector<string> &created_files) {
+	string key = "snapshot_id";
+	auto key_value = to_string(commit_snapshot.snapshot_id);
+	if (transaction.GetCatalog().SupportsBranching()) {
+		key += ", branch_id";
+		key_value += ", " + to_string(commit_snapshot.branch_id);
+	}
+	// a commit that the server still runs holds its key, so the insert waits for its end and is undone before the read
+	// the transaction leaves nothing behind, so its own commit does not wait for a standby
+	auto wait_for_commit = StringUtil::Format(R"(
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+SET LOCAL synchronous_commit = off;
+SAVEPOINT before_insert;
+INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING;
+ROLLBACK TO SAVEPOINT before_insert)",
+	                                          key, key_value, key);
+	string is_created_file = "FALSE";
+	if (!created_files.empty()) {
+		auto names = StringUtil::Join(created_files, created_files.size(), "), (", [](const string &path) {
+			return SQLString::ToString(StringUtil::GetFileName(path));
+		});
+		// Postgres before version 14 hashes the rows of VALUES, but compares every value of an IN list
+		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (VALUES (" + names + "))";
+	}
+	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
+	auto read_commit = StringUtil::Format(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu%s),
+       (SELECT bool_or(mapping_id IS NULL)
+        FROM (SELECT path, mapping_id FROM {METADATA_CATALOG}.ducklake_data_file
+              UNION ALL SELECT path, NULL FROM {METADATA_CATALOG}.ducklake_delete_file) files
+        WHERE %s))",
+	                                      commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file);
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	SubstituteCatalogPlaceholders(wait_for_commit, schema);
+	SubstituteCatalogPlaceholders(read_commit, schema);
+	auto batch = StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n%s;",
+	                                SQLString(wait_for_commit), PostgresQuery(read_commit));
+	auto result = ExecuteInTransaction(batch);
+	if (result->HasError()) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	}
+	while (result->next) {
+		result = std::move(result->next);
+	}
+	for (auto &row : *result) {
+		auto has_snapshot = row.GetValue<bool>(0);
+		auto has_file = !row.IsNull(1);
+		if (!has_snapshot && !has_file) {
+			return DuckLakeCommitOutcome::NOT_PUBLISHED;
+		}
+		if (has_snapshot && has_file && row.GetValue<bool>(1)) {
+			return DuckLakeCommitOutcome::PUBLISHED;
+		}
+	}
+	// another commit can have written the snapshot, and another writer can have added the file
+	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);

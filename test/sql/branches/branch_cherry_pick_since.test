@@ -214,6 +214,12 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('lak
 ----
 [3, 4, 5, 6, 7]
 
+# each pick is one snapshot that changed the table
+query IIII
+SELECT table_id, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('lake', 'dev')
+----
+1	4	1	4
+
 query IIIT
 SELECT snapshot_id, rowid, i, v FROM ducklake_table_changes_since('lake', 'main', 't', 'dev') WHERE snapshot_id > 6
 ORDER BY rowid

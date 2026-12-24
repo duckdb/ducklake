@@ -17,6 +17,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/ducklake_branch_chain.hpp"
+#include "common/ducklake_commit_outcome.hpp"
 #include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -330,6 +331,11 @@ public:
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
+	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
+	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+	                                                const vector<string> &created_files) {
+		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+	}
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
@@ -1091,6 +1097,13 @@ public:
 	//! The statement that reads the steps of a side, oldest first
 	static string BranchStepsQuery(const DuckLakeBranchSide &side);
 	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	//! The statement that reads the version rows of the tables of a side, each with whether it lives at its ends
+	static string TableVersionsQuery(const DuckLakeBranchSide &side);
+	static vector<DuckLakeTableVersion> ReadTableVersions(QueryResult &result);
+	vector<DuckLakeTableVersion> LoadTableVersions(const DuckLakeBranchSide &side);
+	//! The path key of every schema by its id, read from the rows of SchemaPathsQuery
+	static map<SchemaIndex, string> ReadSchemaKeys(QueryResult &result);
+	map<SchemaIndex, string> LoadSchemaKeys();
 	//! Counts the snapshot ids of the side that have no snapshot row
 	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
 	                                                     const vector<DuckLakeBranchStep> &steps);

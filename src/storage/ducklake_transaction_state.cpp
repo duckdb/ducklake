@@ -894,8 +894,8 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 	return files;
 }
 
-void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result) const {
-	local_changes.GetWrittenFiles(result);
+void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
+	local_changes.GetWrittenFiles(result, include_added_files);
 	lock_guard<mutex> guard(merged_files_lock);
 	result.insert(result.end(), merged_files.begin(), merged_files.end());
 }
@@ -1182,35 +1182,6 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.created_snapshot_tags = changes.created_snapshot_tags;
 	result.dropped_snapshot_tags = changes.dropped_snapshot_tags;
 	return result;
-}
-
-//! The path key of every schema of the catalog by its id
-map<SchemaIndex, string> ReadSchemaKeys(QueryResult &result) {
-	map<SchemaIndex, pair<string, optional_idx>> schemas;
-	for (auto &row : result) {
-		optional_idx parent;
-		if (!row.IsNull(2)) {
-			parent = row.GetValue<idx_t>(2);
-		}
-		schemas[SchemaIndex(row.GetValue<idx_t>(0))] =
-		    make_pair(SQLQuotedIdentifier::ToString(row.GetValue<Identifier>(1)), parent);
-	}
-	map<SchemaIndex, string> keys;
-	for (auto &entry : schemas) {
-		auto key = entry.second.first;
-		auto parent = entry.second.second;
-		// a schema lies at most as deep as there are schemas
-		for (idx_t depth = 0; parent.IsValid() && depth < schemas.size(); depth++) {
-			auto parent_entry = schemas.find(SchemaIndex(parent.GetIndex()));
-			if (parent_entry == schemas.end()) {
-				break;
-			}
-			key = parent_entry->second.first + "." + key;
-			parent = parent_entry->second.second;
-		}
-		keys[entry.first] = std::move(key);
-	}
-	return keys;
 }
 
 //! The rules of a commit for schemas and created entries, over the change lists of a merged snapshot and of others
@@ -1731,7 +1702,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	map<SchemaIndex, string> schema_keys;
 	if (schemas_dropped) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
-		schema_keys = ReadSchemaKeys(*schema_rows);
+		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
 	}
 	auto describe = [&](idx_t other_snapshot, const ErrorData &error) {
 		auto message = error.RawMessage();
@@ -5144,22 +5115,47 @@ static bool DebugInternalCommitError(DatabaseInstance &db) {
 	return !setting.IsNull() && setting.GetValue<bool>();
 }
 
+//! The error a test asked for after a commit that was carried out, with ducklake_debug_commit_reply_error
+static string DebugCommitReplyError(DatabaseInstance &db) {
+	Value setting;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_commit_reply_error"), setting);
+	return setting.IsNull() ? string() : StringValue::Get(setting);
+}
+
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error
-//! is kept for the end of the commit, as nothing can be rolled back, retried or cleaned up after it
+//! is kept for the end of the commit, as nothing can be rolled back, retried or cleaned up after it.
+//! After any other error the catalog is asked for the snapshot and the files of a commit that wrote a snapshot
 static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommitContext &context,
-                           ErrorData &error_after_commit, bool &commit_sent) {
+                           ErrorData &error_after_commit, bool &commit_sent,
+                           optional_ptr<const DuckLakeSnapshot> commit_snapshot = nullptr) {
 	commit_sent = true;
 	try {
 		if (DebugInternalCommitError(state.db)) {
 			throw InternalException("Debug internal error of a sent commit (ducklake_debug_internal_commit_error)");
 		}
 		context.commit_connection();
+		auto reply_error = DebugCommitReplyError(state.db);
+		if (!reply_error.empty()) {
+			throw TransactionException(reply_error);
+		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (!DuckLakeTransactionState::IsDurableCommitError(error)) {
-			throw;
+		if (DuckLakeTransactionState::IsDurableCommitError(error)) {
+			error_after_commit = std::move(error);
+		} else {
+			auto outcome = commit_snapshot ? context.read_commit_outcome(*commit_snapshot)
+			                               : DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
+			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client) {
+				// the client of a server can name its files in any way, so they do not prove its commit
+				// an IO error keeps it unknown, and it is not sent again
+				throw IOException(error.RawMessage());
+			}
+			// a commit that is not in the catalog published nothing, like one that was not sent
+			commit_sent = outcome != DuckLakeCommitOutcome::NOT_PUBLISHED;
+			if (outcome != DuckLakeCommitOutcome::PUBLISHED) {
+				throw;
+			}
 		}
-		error_after_commit = std::move(error);
 	}
 	state.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
 }
@@ -5343,7 +5339,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			flushed_inlined = !flushed_inlined_tables.empty();
 			context.flush_cache_if_pending();
-			CommitMetadata(*this, context, error_after_commit, commit_sent);
+			CommitMetadata(*this, context, error_after_commit, commit_sent,
+			               wrote_snapshot ? &commit_snapshot : nullptr);
 			// a swap cannot throw: nothing fails between the commit and the end of the attempt, which is never retried
 			KeepMergedFiles();
 			committed_tables.swap(commit_state.committed_tables);
