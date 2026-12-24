@@ -22,7 +22,7 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 INSERT INTO lake."my schema"."my.table" VALUES (2), (3)
 
-# the default table that a kept statement set moves along, so do HIDDEN and the metadata catalog of the first name
+# the default table that a later ATTACH set moves along, so do HIDDEN and the metadata catalog of the first name
 statement ok
 ATTACH OR REPLACE '{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (TYPE ducklake, DEFAULT_TABLE '"my schema"."my.table"')
 

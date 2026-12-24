@@ -23,7 +23,7 @@ static unique_ptr<AttachInfo> AttachAtBranch(const DuckLakeCatalog &catalog, con
 	options["branch"] = Value(branch_name);
 	// a path that leads elsewhere by now creates no DuckLake
 	options["create_if_not_exists"] = Value::BOOLEAN(false);
-	// a statement that kept the attached DuckLake can have changed its default table
+	// a later ATTACH can have set another default table
 	if (catalog.HasDefaultTable()) {
 		QualifiedName default_table(Identifier(), catalog.GetDefaultTableSchema(), catalog.GetDefaultTable());
 		options["default_table"] = Value(default_table.ToString());
