@@ -9500,8 +9500,8 @@ string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix
 }
 
 bool DuckLakeMetadataManager::BoundsHeadReads() const {
-	// the SQLite scanner does not push a MAX into SQLite by default, and DuckDB is faster without a bound
-	return transaction.GetCatalog().MetadataCatalogType() == "sqlite";
+	// the scanner of another database passes on a filter but by default no MAX, DuckDB is faster without a bound
+	return transaction.GetCatalog().HasMetadataProfile();
 }
 
 vector<idx_t> DuckLakeMetadataManager::HeadReadBounds(idx_t known_snapshot_id) const {

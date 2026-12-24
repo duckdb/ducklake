@@ -237,6 +237,10 @@ public:
 		metadata_catalog_type = std::move(catalog_type);
 	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
+	//! Whether an extension registered a profile for the metadata database, DuckDB itself has none
+	bool HasMetadataProfile() const {
+		return metadata_profile != nullptr;
+	}
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
 	//! Whether the catalog attaches a metadata database, rather than reading its metadata from a REST server
