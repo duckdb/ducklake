@@ -65,7 +65,7 @@ public:
 			return;
 		}
 		storage.push_back(position);
-		// only past the end when the row count was unknown, StartMask sizes the mask from it
+		// only past the end when the row count is unknown or too low, StartMask sizes the mask from it
 		row_count = MaxValue(row_count, position + 1);
 		if (storage.size() > ValidityMask::EntryCount(row_count)) {
 			// enough deletes that the mask is smaller now, duplicates go away as they are added again

@@ -150,7 +150,7 @@ DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(ClientContext &context, Fi
 		}
 		file.handle->Close();
 	} catch (...) {
-		// encoding can run out of memory halfway, AbortWrite unpublishes from object stores but local files are on us
+		// encoding can run out of memory halfway, AbortWrite cancels an upload but can leave a file behind
 		auto error = std::current_exception();
 		try {
 			file.handle->AbortWrite();
