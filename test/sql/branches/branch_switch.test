@@ -40,6 +40,11 @@ WHERE database_name = 'lake'
 ----
 dev	[1]
 
+query II con2
+FROM ducklake_current_branch('lake')
+----
+1	dev
+
 # from one branch to another, the alias keeps its spelling
 statement ok
 EXECUTE move('LAKE', 'other')
@@ -81,3 +86,8 @@ query II
 SELECT current_database(), list(i ORDER BY i) FROM t
 ----
 lake	[1, 2, 3]
+
+query II
+FROM ducklake_current_branch('lake')
+----
+0	main
