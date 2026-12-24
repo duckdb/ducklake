@@ -23,9 +23,19 @@ BEGIN
                    WHERE relation = ''ducklake_snapshot''::regclass AND pid <> pg_backend_pid()) THEN
             PERFORM nextval(''commit_seen'');
         ELSIF (SELECT is_called FROM commit_seen) THEN
+            -- a retry of the other commit that does not wait for this one sends the same snapshot id meanwhile
+            PERFORM pg_sleep(0.5);
             RETURN OLD;
         END IF;
         PERFORM pg_sleep(0.01);
     END LOOP;
     RAISE EXCEPTION ''the other commit did not give way'';
 END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER send_snapshot BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION hold_expiry()')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_expiry BEFORE DELETE ON ducklake_snapshot
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_expiry()')

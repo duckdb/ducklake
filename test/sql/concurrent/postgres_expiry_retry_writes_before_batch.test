@@ -74,10 +74,6 @@ foreach change merge delete cleanup
 
 include test/template/postgres_hold_expiry.test_template
 
-statement ok
-CALL postgres_execute('meta', 'CREATE TRIGGER hold_expiry BEFORE INSERT OR DELETE ON ducklake_snapshot
-    FOR EACH ROW EXECUTE FUNCTION hold_expiry()')
-
 concurrentloop threadid 0 2
 
 onlyif threadid=0
