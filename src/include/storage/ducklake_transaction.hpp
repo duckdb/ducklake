@@ -363,6 +363,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks the table to lose its inlined deletions of data files that left the catalog after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -506,8 +508,10 @@ public:
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
-	//! Deletes the inlined rows and file deletions that no snapshot reads after the commit, in fresh transactions
+	//! Uses a fresh transaction to observe committed flushes
 	void DeleteUnreachableInlinedRowsAfterCommit();
+	//! Deletes the inlined deletions of unlisted files in the tables a flush of this transaction marked
+	void DeleteUnlistedFileDeletionsAfterCommit();
 	void ReportPostCommitError(const string &message);
 
 	static DuckLakeGlobalStatsInfo ConvertNewGlobalStats(TableIndex table_id,

@@ -928,9 +928,9 @@ public:
 	                                                                DuckLakeSnapshot snapshot,
 	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
-	//! Adds the table to ExpiredFileTables when it holds inlined deletions of unlisted files
-	virtual vector<DuckLakeInlinedFileDeletionEntry> GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table,
-	                                                                                 DuckLakeSnapshot snapshot);
+	//! Sets has_unlisted_files when the table also holds inlined deletions of data files that left the catalog
+	virtual vector<DuckLakeInlinedFileDeletionEntry>
+	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
@@ -988,15 +988,14 @@ public:
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
-	//! Deletes the inlined deletions of unlisted files in the tables of ExpiredFileTables
+	//! Deletes the inlined deletions of unlisted files in the tables an expiry of this transaction took files from
 	void DeleteExpiredFileDeletions();
-	//! The tables an expiry of this transaction took files from and the tables where a flush found such deletions
-	const set<TableIndex> &ExpiredFileTables() const {
-		return expired_file_tables;
+	//! Whether DeleteExpiredFileDeletions has tables to visit
+	bool HasExpiredFileTables() const {
+		return !expired_file_tables.empty();
 	}
-	void AddExpiredFileTables(const set<TableIndex> &tables) {
-		expired_file_tables.insert(tables.begin(), tables.end());
-	}
+	//! Deletes the inlined deletions of unlisted files in the table
+	void DeleteUnlistedFileDeletions(TableIndex table_id);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch
@@ -1552,7 +1551,7 @@ private:
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
-	//! The tables that can hold inlined deletions of data files that an expiry removed from the catalog
+	//! The tables whose data files an expiry of this transaction removed from the catalog
 	set<TableIndex> expired_file_tables;
 
 protected:

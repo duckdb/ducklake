@@ -969,7 +969,10 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		ClearMaintenanceChanges();
 		throw;
 	}
-	DeleteUnreachableInlinedRowsAfterCommit();
+	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
+		DeleteUnreachableInlinedRowsAfterCommit();
+	}
+	DeleteUnlistedFileDeletionsAfterCommit();
 	ClearMaintenanceChanges();
 	if (rewrote_config_options) {
 		// the retried commit wrote its options last, also where another transaction set them meanwhile
@@ -1105,7 +1108,7 @@ bool DuckLakeTransaction::HasPendingWrites() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
 	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty() ||
-	       !metadata_manager->ExpiredFileTables().empty();
+	       !state->unlisted_file_deletions.empty();
 }
 
 bool DuckLakeTransaction::SupportsBranches() const {
@@ -1788,12 +1791,17 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 }
 
 void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
-	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
-		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
-	}
-	if (!metadata_manager->ExpiredFileTables().empty()) {
+	RunPostCommitCleanup([&]() { metadata_manager->DeleteUnreachableInlinedRows(); });
+	if (metadata_manager->HasExpiredFileTables()) {
 		// a transaction of its own, so that a failed delete of inlined rows does not keep these rows
 		RunPostCommitCleanup([&]() { metadata_manager->DeleteExpiredFileDeletions(); });
+	}
+}
+
+void DuckLakeTransaction::DeleteUnlistedFileDeletionsAfterCommit() {
+	for (auto &table_id : state->unlisted_file_deletions) {
+		// a transaction for each table, so that it holds no rows of one table while it waits for those of another
+		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnlistedFileDeletions(table_id); });
 	}
 }
 
@@ -1826,8 +1834,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return GetSnapshot();
 	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;
-	// an attempt that fails can have visited these tables, which its retry visits again
-	const auto expired_file_tables = metadata_manager->ExpiredFileTables();
 	bool expired_by_statements = false;
 	if (ExpiresSnapshotsOnCommit()) {
 		context.get_expired_snapshots = [&](idx_t attempt, idx_t latest_snapshot_id) {
@@ -1939,7 +1945,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
-		metadata_manager->AddExpiredFileTables(expired_file_tables);
 		connection->BeginTransaction();
 		snapshot.reset();
 	};
@@ -3140,6 +3145,11 @@ void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, i
 bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
+}
+
+void DuckLakeTransaction::MarkUnlistedFileDeletions(TableIndex table_id) {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	state->unlisted_file_deletions.insert(table_id);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {

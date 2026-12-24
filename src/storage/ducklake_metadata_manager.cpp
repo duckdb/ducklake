@@ -8136,7 +8136,8 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 }
 
 vector<DuckLakeInlinedFileDeletionEntry>
-DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                         bool &has_unlisted_files) {
 	vector<DuckLakeInlinedFileDeletionEntry> deletions;
 	auto table_id = table.GetTableId();
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot);
@@ -8169,8 +8170,8 @@ WHERE %s
 	auto &separator = transaction.GetCatalog().Separator();
 	for (auto &row : *result) {
 		if (row.IsNull(0)) {
-			// no snapshot reads the deletions of a data file that left the catalog, they go without a delete file
-			expired_file_tables.insert(table_id);
+			// no snapshot reads the deletions of a data file that left the catalog, so no delete file takes them
+			has_unlisted_files = true;
 			continue;
 		}
 		DuckLakeInlinedFileDeletionEntry entry;
@@ -11137,6 +11138,23 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
 	}
 }
 
+//! Deletes the inlined deletions of the data files that left the catalog
+static string DeleteUnlistedFileDeletionsSql(const Identifier &deletion_table) {
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+	                          "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+	                          deletion_table);
+}
+
+void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(TableIndex table_id) {
+	auto deletion_table = InlinedFileDeletionTableName(table_id);
+	if (!CommittedInlinedDeletionTableExists(deletion_table)) {
+		return;
+	}
+	auto query = DeleteUnlistedFileDeletionsSql(deletion_table);
+	auto result = Execute(transaction.GetSnapshot(), query);
+	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
+}
+
 void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	if (expired_file_tables.empty()) {
 		return;
@@ -11148,10 +11166,7 @@ void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	for (auto &table_id : expired_file_tables) {
 		auto deletion_table = InlinedFileDeletionTableName(table_id);
 		if (deletion_tables.count(deletion_table.GetIdentifierName())) {
-			delete_file_deletions +=
-			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
-			                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
-			                       deletion_table);
+			delete_file_deletions += DeleteUnlistedFileDeletionsSql(deletion_table);
 		}
 	}
 	expired_file_tables.clear();
