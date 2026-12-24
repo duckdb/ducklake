@@ -12,7 +12,6 @@
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/path.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -251,9 +250,10 @@ void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
 }
 
 bool DuckLakeUtil::IsRemotePath(const string &path) {
-	// Path alone takes a network share for remote, and rejects a file URL with a host
-	return StringUtil::Contains(path, "://") && !StringUtil::StartsWith(path, "file:/") &&
-	       Path::FromString(path).IsRemote();
+	// one letter in front of the colon is a drive
+	auto slash = path.find_first_of("/\\");
+	return slash != string::npos && slash > 2 && path.compare(slash - 1, 3, "://") == 0 &&
+	       !StringUtil::CIStartsWith(path, "file:");
 }
 
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
