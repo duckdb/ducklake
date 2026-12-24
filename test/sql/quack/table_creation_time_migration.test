@@ -1,0 +1,154 @@
+# name: test/sql/quack/table_creation_time_migration.test
+# description: A Quack server commits the creation time of the tables as a whole, a failed or late step leaves nothing
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t RENAME TO renamed
+
+statement ok
+DETACH dl
+
+# four sessions of the server, and one that the DuckLake takes for its metadata
+foreach session srv0 srv1 srv2 srv3 meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS {session}
+
+endloop
+
+# the catalog as an older 2.0-dev1 build leaves it, behind a view that fails the first two reads of the snapshot times
+statement ok
+CALL quack_query_by_name('srv0', 'ALTER TABLE ducklake_table DROP COLUMN created_at;
+    ALTER TABLE ducklake_snapshot RENAME TO snapshot_rows;
+    CREATE SEQUENCE reads;
+    CREATE VIEW ducklake_snapshot AS SELECT * REPLACE (CASE WHEN (SELECT nextval(''reads'')) <= 2
+        THEN error(''stop in the step'')::TIMESTAMPTZ ELSE snapshot_time END AS snapshot_time) FROM snapshot_rows')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+stop in the step
+
+# the session of the failed step has no open transaction and the table has no new column
+query I
+CALL quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_columns() WHERE table_name = ''ducklake_table''
+    AND column_name LIKE ''created%''')
+----
+0
+
+# the first attempt of this attach fails like that too, its retry runs the step again
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH dl
+
+# the step as both attempts sent it, which the sessions below send by hand
+statement ok
+CREATE TABLE step AS SELECT regexp_extract(query, 'BEGIN TRANSACTION;\s+ALTER TABLE \S+ducklake_table .*COMMIT;', 0,
+    's') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ADD COLUMN created_at %'
+
+query II
+SELECT count(*), count(DISTINCT statements) FROM step WHERE statements LIKE '%UPDATE%'
+----
+2	1
+
+statement ok
+CALL quack_query_by_name('srv0', 'DROP VIEW ducklake_snapshot; ALTER TABLE snapshot_rows RENAME TO ducklake_snapshot')
+
+# the columns the step leaves, and whether both rows of the table hold the time of the commit that created it
+statement ok
+CREATE MACRO step_result() AS 'SELECT (SELECT string_agg(column_name) FROM duckdb_columns()
+    WHERE table_name = ''ducklake_table'' AND column_name LIKE ''created%''), count(*), bool_and(created_at =
+    (SELECT snapshot_time FROM ducklake_snapshot WHERE snapshot_id = 1)) FROM ducklake_table'
+
+query III
+CALL quack_query_by_name('srv0', step_result())
+----
+created_at	2	true
+
+# a client that probed the catalog before that one migrated it comes behind it and changes nothing
+statement ok
+SET VARIABLE step = (SELECT any_value(statements) FROM step)
+
+statement error
+CALL quack_query_by_name('srv0', getvariable('step'))
+----
+already exists
+
+statement ok
+CALL quack_query_by_name('srv0', 'ROLLBACK')
+
+query III
+CALL quack_query_by_name('srv0', step_result())
+----
+created_at	2	true
+
+# of four sessions that send the step at the same moment one commits it
+loop round 0 8
+
+statement ok
+CALL quack_query_by_name('srv0', 'ALTER TABLE ducklake_table DROP COLUMN created_at')
+
+concurrentloop i 0 4
+
+statement ok
+SET VARIABLE step = (SELECT any_value(statements) FROM step)
+
+statement maybe
+CALL quack_query_by_name('srv{i}', getvariable('step'))
+----
+<REGEX>:.*(already exists|conflict).*
+
+statement maybe
+CALL quack_query_by_name('srv{i}', 'ROLLBACK')
+----
+no transaction is active
+
+endloop
+
+query III
+CALL quack_query_by_name('srv0', step_result())
+----
+created_at	2	true
+
+endloop
+
+# the catalog attaches as it is
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+query I
+SELECT count(*) FROM dl.renamed
+----
+0

@@ -52,20 +52,9 @@ ALTER TABLE dl.expired RENAME TO renamed
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [4])
 
-# an older dev build wrote no such column, and a step that stopped left it under its pending name, empty or filled
-foreach step missing empty filled
-
-onlyif step=missing
+# an older dev build wrote no such column
 statement ok
 ALTER TABLE meta.ducklake_table DROP COLUMN created_at
-
-skipif step=missing
-statement ok
-ALTER TABLE meta.ducklake_table RENAME COLUMN created_at TO created_at_pending
-
-onlyif step=empty
-statement ok
-UPDATE meta.ducklake_table SET created_at_pending = NULL
 
 statement ok
 DETACH dl
@@ -99,5 +88,3 @@ expired	true	NULL
 other	false	true
 renamed	true	NULL
 t	false	true
-
-endloop

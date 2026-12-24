@@ -1042,6 +1042,10 @@ void DuckLakeMetadataManager::ExecuteMigration(string migrate_query, bool allow_
 		migrate_query = StringUtil::Replace(migrate_query, "{WHERE_EMPTY}", "");
 	}
 	auto result = Execute(migrate_query);
+	if (result->HasError() && CommitsEachStatement()) {
+		// a step with a transaction of its own leaves it open on the server when it fails
+		Query("ROLLBACK;");
+	}
 	result->ThrowIfError("Failed to migrate DuckLake from v" + from_version + " to v" + to_version + ":");
 }
 
@@ -2658,7 +2662,6 @@ string DuckLakeMetadataManager::V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter
 DuckLakeMetadataManager::V2_0TableCreationTime DuckLakeMetadataManager::ProbeV2_0TableCreationTime() {
 	V2_0TableCreationTime creation_time;
 	creation_time.has_column = HasMetadataColumn("ducklake_table", "created_at");
-	creation_time.has_pending = HasMetadataColumn("ducklake_table", "created_at_pending");
 	return creation_time;
 }
 
@@ -2666,13 +2669,10 @@ string DuckLakeMetadataManager::V2_0TableCreationTimeSql(const V2_0TableCreation
 	if (creation_time.has_column) {
 		return string();
 	}
-	string query;
-	if (!creation_time.has_pending) {
-		query = StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.ducklake_table ADD COLUMN created_at_pending %s;\n",
-		                           TimestampTzColumnType());
-	}
+	auto query = StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.ducklake_table ADD COLUMN created_at %s;\n",
+	                                TimestampTzColumnType());
 	// the first row of a table stays as long as the table, a rename adds a later one
-	query += R"(UPDATE {METADATA_CATALOG}.ducklake_table AS tbl SET created_at_pending = created.snapshot_time
+	query += R"(UPDATE {METADATA_CATALOG}.ducklake_table AS tbl SET created_at = created.snapshot_time
 FROM (
 	SELECT t.table_id, s.snapshot_time
 	FROM {METADATA_CATALOG}.ducklake_table t
@@ -2682,9 +2682,9 @@ FROM (
 		WHERE e.table_id = t.table_id AND e.begin_snapshot < t.begin_snapshot)
 ) AS created
 WHERE tbl.table_id = created.table_id;
-ALTER TABLE {METADATA_CATALOG}.ducklake_table RENAME COLUMN created_at_pending TO created_at;
 )";
-	return query;
+	// the column alone tells that the step is complete, so it never commits without its values
+	return CommitsEachStatement() ? "BEGIN TRANSACTION;\n" + query + "COMMIT;\n" : query;
 }
 
 DuckLakeMetadataManager::V2_0SnapshotRemap DuckLakeMetadataManager::ProbeV2_0SnapshotRemap() {

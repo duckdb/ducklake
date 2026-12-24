@@ -1295,11 +1295,9 @@ public:
 	V2_0ColumnIdCounter ProbeV2_0ColumnIdCounter();
 	//! Builds the column id counter table a catalog lacks from the column ids it holds, an interrupted step starts over
 	static string V2_0ColumnIdCounterSql(const V2_0ColumnIdCounter &column_id_counter);
-	//! The creation time of the tables, probed so an interrupted step resumes
+	//! Whether the tables have their creation time, the one probe of the step
 	struct V2_0TableCreationTime {
 		bool has_column = false;
-		//! Whether the column stands under its pending name, the rename into place closes the step
-		bool has_pending = false;
 	};
 	V2_0TableCreationTime ProbeV2_0TableCreationTime();
 	//! Adds the creation time of the tables, NULL for a table whose creation snapshot was expired
