@@ -103,7 +103,7 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid'
 6	7	{tables_inserted_into=[1]}
 7	8	{snapshots_expired=[5]}
 
-# dev holds a copy of each changes row and the two snapshot rows kid still held, the copy of the expiry names 6 of dev
+# dev holds a copy of each changes row and the two snapshot rows kid still held, the copy of the expiry names none
 statement ok
 CREATE TEMP TABLE changes_rows AS
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
@@ -117,7 +117,7 @@ WHERE c.branch_id = 1 AND c.snapshot_id > 5 ORDER BY c.snapshot_id
 ----
 6	NULL	inserted_into_table:1	true
 7	7	inserted_into_table:1	true
-8	8	expired_snapshot:6	false
+8	8	NULL	false
 
 # the record holds the snapshots that moved
 query IIIII

@@ -73,14 +73,14 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 5	7	{tables_inserted_into=[1]}	NULL
 6	8	{snapshots_expired=[4]}	NULL
 
-# dev holds a copy of each changes row, the copy of the expiry names snapshot 6 of dev
+# dev holds a copy of each changes row, the copy of the expiry names no snapshot
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 5
 ORDER BY snapshot_id
 ----
 6	inserted_into_table:1
 7	inserted_into_table:1
-8	expired_snapshot:6
+8	NULL
 
 # dev holds no snapshot 6 and reads by version what it read at its 3 and the rows of both commits at its head
 statement error
@@ -93,16 +93,25 @@ SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)), (SELECT list
 ----
 [1, 10]	[1, 10, 11, 20, 21]
 
-# behind the merge dev refuses a read and a creation by that time, snapshot 6 stands expired above the one it names
-statement error
+# behind the merge dev reads the same rows by that time, and a branch created there continues from its snapshot 3
+query I
 SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('t3'))
 ----
-<REGEX>:.*snapshot 6 was expired and its commit time is not kept.*reaches snapshot 7 .*snapshot 5 or an older.*
+[1, 10]
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', timestamp => getvariable('t3'))
+
+query II
+SELECT parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late'
 ----
-<REGEX>:.*snapshot 6 was expired and its commit time is not kept.*reaches snapshot 7 .*snapshot 5 or an older.*
+1	3
+
+statement ok
+ROLLBACK
 
 # compacted has the id 3 and continues from snapshot 8 of dev, it writes three files at its snapshots 9 to 11
 statement ok

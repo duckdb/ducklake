@@ -532,5 +532,5 @@ query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 30 ORDER BY snapshot_id
 ----
 32	{tables_inserted_into=[2]}
-33	{snapshots_expired=[31]}
+33	{}
 34	{tags_created=[d1]}

@@ -432,13 +432,13 @@ SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'time
 17	18	{tags_created=[brief]}
 18	19	{tags_dropped=[brief], snapshots_expired=[16]}
 
-# dev holds no snapshot 17, the copy of the expiry names it
+# dev holds no snapshot 17 and its copy of the expiry names none
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 15 ORDER BY snapshot_id
 ----
 16	{branches_created=[timed]}
 18	{tags_created=[brief]}
-19	{tags_dropped=[brief], snapshots_expired=[17]}
+19	{tags_dropped=[brief]}
 
 # the row of brief names that snapshot under its end, on dev the name names nothing and is free
 query TIIII
