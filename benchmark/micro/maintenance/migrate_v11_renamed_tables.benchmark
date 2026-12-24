@@ -1,0 +1,57 @@
+# name: benchmark/micro/maintenance/migrate_v11_renamed_tables.benchmark
+# description: Attach a v1.1 lake of 400 tables, half of them renamed, migrating it to the latest version
+# group: [maintenance]
+
+name Migrate v1.1 Renamed Tables
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake migrate_v11_renamed_v1
+
+argument work migrate_v11_renamed_work
+
+cache_file ${lake}_ready.marker
+
+# Each of four commits creates 100 tables, and a fifth one renames 200 of them
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.1')
+@for c in range(4)
+BEGIN;
+@for k in range(100)
+CREATE TABLE lake.t_@{c}_@{k} (id INTEGER, v VARCHAR);
+@end
+COMMIT;
+@end
+BEGIN;
+@for c in range(2)
+@for k in range(100)
+ALTER TABLE lake.t_@{c}_@{k} RENAME TO renamed_@{c}_@{k};
+@end
+@end
+COMMIT;
+DETACH lake;
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@copy ${lake}_pristine TO ${work}
+
+reload
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+cleanup
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+run
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', AUTOMATIC_MIGRATION TRUE)
+
+result_query III
+SELECT (SELECT value <> '1.1' FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version'), count(*),
+count(*) FILTER (WHERE table_name LIKE 'renamed\_%' ESCAPE '\') FROM duckdb_tables() WHERE database_name = 'lake'
+----
+true	400	200
