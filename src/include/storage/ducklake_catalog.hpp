@@ -691,6 +691,7 @@ private:
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
+	//! The head that GetSnapshot read last, 0 before its first read
 	atomic<idx_t> last_read_head {0};
 	//! Serializes metadata statements on the shared metadata connection
 	std::recursive_mutex metadata_query_lock;

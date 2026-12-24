@@ -556,10 +556,8 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
                                                                    idx_t first_snapshot_id) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
-	auto &catalog = transaction.GetCatalog();
-	auto remote_query = SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                                    catalog.AttachedChain().Predicate(""),
-	                                                    catalog.AttachedBranchId(), first_snapshot_id);
+	auto remote_query =
+	    DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(snapshot, include_exactness, first_snapshot_id);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);

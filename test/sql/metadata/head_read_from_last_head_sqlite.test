@@ -54,11 +54,11 @@ COMMIT
 statement ok con2
 COMMIT
 
-query III
+query IIII
 SELECT DISTINCT * FROM reads ORDER BY ALL
 ----
-v11	conflict	1
-v11	head	1
+v11	conflict	1	false
+v11	head	1	false
 
 query II
 SELECT list(i ORDER BY i), (SELECT id FROM v11.current_snapshot()) FROM v11.t

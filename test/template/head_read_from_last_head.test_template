@@ -13,7 +13,8 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 CREATE VIEW reads AS
 SELECT catalog, CASE WHEN contains(query, 'ducklake_snapshot_changes') THEN 'conflict' ELSE 'head' END AS kind,
-    COALESCE(TRY_CAST(regexp_extract(query, 'snapshot_id >= (\d+)', 1) AS INTEGER), 0) AS first_snapshot
+    COALESCE(TRY_CAST(regexp_extract(query, 'snapshot_id >= (\d+)', 1) AS INTEGER), 0) AS first_snapshot,
+    contains(query, 'branch_id = 0') AS names_main
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog <> 'dl' AND contains(query, 'SELECT MAX(snapshot_id)')
 
@@ -31,11 +32,11 @@ SELECT list(i ORDER BY i) FROM other.t
 endloop
 
 # the first transaction reads every snapshot, the next ones look from the head that it read
-query IIII
+query IIIII
 SELECT *, count(*) FROM reads GROUP BY ALL ORDER BY ALL
 ----
-other	head	0	1
-other	head	2	2
+other	head	0	true	1
+other	head	2	true	2
 
 # the snapshots that another attach commits are found
 statement ok
@@ -76,11 +77,11 @@ SELECT list(i ORDER BY i), (SELECT id FROM other.current_snapshot()) FROM other.
 statement ok con1
 COMMIT
 
-query IIII
+query IIIII
 SELECT *, count(*) FROM reads GROUP BY ALL ORDER BY ALL
 ----
-other	head	0	1
-other	head	5	1
+other	head	0	true	1
+other	head	5	true	1
 
 # this attach has a head of its own, which main has passed
 statement ok
@@ -94,12 +95,11 @@ SELECT list(i ORDER BY i), (SELECT id FROM dev.current_snapshot()) FROM dev.t
 ----
 [1, 2, 3, 4]	5
 
-foreach lake,first_snapshot,head other,6,8 dev,5,7
+# the reads of dev leave main out once they look from a snapshot above the one that dev forks at
+foreach lake,first_snapshot,head,names_main other,6,8,true dev,5,7,true dev,7,9,false
 
-query I
-SELECT list(i ORDER BY i) FROM {lake}.t
-----
-[1, 2, 3, 4]
+statement ok
+FROM {lake}.t
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -112,10 +112,10 @@ statement ok con2
 BEGIN
 
 statement ok con1
-INSERT INTO {lake}.t VALUES (5)
+INSERT INTO {lake}.t VALUES ({first_snapshot})
 
 statement ok con2
-INSERT INTO {lake}.t VALUES (6)
+INSERT INTO {lake}.t VALUES ({head})
 
 statement ok con1
 COMMIT
@@ -124,15 +124,17 @@ statement ok con2
 COMMIT
 
 query II
-SELECT kind, bool_and(catalog = '{lake}' AND first_snapshot = {first_snapshot}) FROM reads GROUP BY ALL ORDER BY ALL
+SELECT kind, bool_and(catalog = '{lake}' AND first_snapshot = {first_snapshot} AND names_main = {names_main})
+FROM reads GROUP BY ALL ORDER BY ALL
 ----
 conflict	true
 head	true
 
 query II
-SELECT list(i ORDER BY i), (SELECT id = {head} FROM {lake}.current_snapshot()) FROM {lake}.t
+SELECT list(i ORDER BY i)[-2:] = [{first_snapshot}, {head}], (SELECT id = {head} FROM {lake}.current_snapshot())
+FROM {lake}.t
 ----
-[1, 2, 3, 4, 5, 6]	true
+true	true
 
 endloop
 

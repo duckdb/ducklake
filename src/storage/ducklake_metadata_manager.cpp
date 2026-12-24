@@ -9310,9 +9310,9 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness,
                                                                    idx_t first_snapshot_id) const {
 	auto &catalog = transaction.GetCatalog();
-	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId(),
-	                                       first_snapshot_id);
+	auto head_predicate = catalog.AttachedChain().FromSnapshot(first_snapshot_id).Predicate("");
+	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(), head_predicate,
+	                                       catalog.AttachedBranchId(), first_snapshot_id);
 }
 
 SnapshotChangeInfo
@@ -9412,7 +9412,7 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	if (!catalog.SupportsBranching()) {
 		return LatestSnapshotQuery(first_snapshot_id);
 	}
-	return HeadSnapshotQuery(chain.Predicate(""), first_snapshot_id);
+	return HeadSnapshotQuery(chain.FromSnapshot(first_snapshot_id).Predicate(""), first_snapshot_id);
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
