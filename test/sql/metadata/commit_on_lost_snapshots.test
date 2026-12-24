@@ -40,3 +40,32 @@ statement ok
 DETACH lake
 
 endloop
+
+# without rows there are no table stats, so the check for conflicts reads nothing at all
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_no_stats_{version}.db' AS lake (METADATA_CATALOG 'lake_meta',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_no_stats_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot
+
+statement error con1
+COMMIT
+----
+No snapshot found in DuckLake
+
+statement ok
+DETACH lake
+
+endloop
