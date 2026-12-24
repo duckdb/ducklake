@@ -376,9 +376,11 @@ public:
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
 	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
-	//! Marks that the transaction called a flush through an attach at a branch, a flush that is not alone is refused
+	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
 	void MarkBranchFlush(ClientContext &context, bool prepared);
 	bool HoldsBranchFlush();
+	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
+	void MarkBranchListing();
 	//! Refuses what a transaction that flushes on a branch holds beside its flush
 	[[noreturn]] void ThrowBranchFlushNotAlone() const;
 

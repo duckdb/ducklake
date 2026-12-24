@@ -3183,14 +3183,16 @@ void DuckLakeTransaction::MarkBranchFlush(ClientContext &context, bool prepared)
 	// the changes stand under locks of their own and are read in front of the lock of the flush
 	bool changes_made = ChangesMade();
 	connection_t connection_id = context.GetConnectionId();
-	// only a prepared flush is bound a second time, by the statement that executes it
-	transaction_t query = prepared ? context.transaction.GetActiveQuery() : MAXIMUM_QUERY_ID;
+	transaction_t running_query = context.transaction.GetActiveQuery();
+	// only a prepared flush is planned a second time, by the statement that executes it
+	transaction_t query = prepared ? running_query : MAXIMUM_QUERY_ID;
 	lock_guard<mutex> guard(flushed_inlined_lock);
-	// that statement binds on the connection that prepared, a flush operator that ran left its table in the list
-	bool bound_again = prepared && state->branch_flush_connection == connection_id &&
-	                   state->branch_flush_query != MAXIMUM_QUERY_ID && state->branch_flush_query != query &&
-	                   state->flushed_inlined_tables.empty();
-	if (!bound_again && (changes_made || state->holds_branch_flush)) {
+	// that statement plans on the connection that prepared, a flush operator that ran left its table in the list
+	bool planned_again = prepared && state->branch_flush_connection == connection_id &&
+	                     state->branch_flush_query != MAXIMUM_QUERY_ID && state->branch_flush_query != query &&
+	                     state->flushed_inlined_tables.empty();
+	bool beside_listing = running_query != MAXIMUM_QUERY_ID && state->branch_listing_query == running_query;
+	if (beside_listing || (!planned_again && (changes_made || state->holds_branch_flush))) {
 		ThrowBranchFlushNotAlone();
 	}
 	state->holds_branch_flush = true;
@@ -3201,6 +3203,18 @@ void DuckLakeTransaction::MarkBranchFlush(ClientContext &context, bool prepared)
 bool DuckLakeTransaction::HoldsBranchFlush() {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	return state->holds_branch_flush;
+}
+
+void DuckLakeTransaction::MarkBranchListing() {
+	if (!ducklake_catalog.OnBranch()) {
+		return;
+	}
+	auto query = GetActiveQuery();
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	if (state->holds_branch_flush) {
+		ThrowBranchFlushNotAlone();
+	}
+	state->branch_listing_query = query;
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {

@@ -8132,8 +8132,8 @@ Identifier DuckLakeMetadataManager::GetInlinedDeletionTableName(TableIndex table
 	// The table name is always deterministic
 	auto table_name = InlinedFileDeletionTableName(table_id);
 
-	if (include_local_changes && transaction.HoldsBranchFlush()) {
-		transaction.ThrowBranchFlushNotAlone();
+	if (include_local_changes) {
+		transaction.MarkBranchListing();
 	}
 	// a reader of local changes reads the flushed deletions from local delete files
 	if (include_local_changes && transaction.InlinedFileDeletionsFlushed(table_id)) {
