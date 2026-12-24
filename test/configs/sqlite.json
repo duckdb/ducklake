@@ -141,6 +141,8 @@
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/retry/postgres_localized_conflict_retry.test",
         "test/sql/retry/postgres_commit_connection_loss.test",
+        "test/sql/retry/postgres_commit_outcome.test",
+        "test/sql/rest/rest_commit_outcome_postgres.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_other_catalogs.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
@@ -157,6 +159,7 @@
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
+        "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
@@ -394,6 +397,8 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/retry/retry_conflict_read_shapes.test",
+        "test/sql/transaction/commit_lists_inlined_deletion_tables_once.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
@@ -403,7 +408,9 @@
         "test/sql/branches/branch_snapshot_tags_reset_open.test",
         "test/sql/branches/branch_snapshot_tags_maintenance.test",
         "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
-        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test"
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
+        "test/sql/retry/delete_files_commit_retry_memory_limit.test",
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     }
   ]

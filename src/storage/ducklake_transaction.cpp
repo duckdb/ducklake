@@ -1,5 +1,4 @@
 #include "storage/ducklake_transaction.hpp"
-#include "duckdb/parallel/task_executor.hpp"
 #include "storage/ducklake_inline_data.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/database.hpp"
@@ -7,6 +6,7 @@
 
 #include "storage/ducklake_commit_state.hpp"
 #include "storage/ducklake_delete.hpp"
+#include "storage/ducklake_delete_file_tasks.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "common/ducklake_types.hpp"
 #include "common/ducklake_util.hpp"
@@ -147,10 +147,10 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 	pending_files.push_back(path);
 }
 
-void LocalTableChanges::GetWrittenFiles(vector<string> &result) const {
+void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
-		entry.second.AddWrittenFiles(result, result, true);
+		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
@@ -812,25 +812,6 @@ bool LocalTableChanges::HasDatedNewDeletes() const {
 	return result;
 }
 
-class SetDeleteCommitSnapshotTask : public BaseExecutorTask {
-public:
-	SetDeleteCommitSnapshotTask(TaskExecutor &executor, ClientContext &context, DuckLakeTransaction &transaction,
-	                            DuckLakeDeleteFile &file, idx_t commit_snapshot)
-	    : BaseExecutorTask(executor), context(context), transaction(transaction), file(file),
-	      commit_snapshot(commit_snapshot) {
-	}
-
-	void ExecuteTask() override {
-		DuckLakeDeleteFileWriter::SetCommitSnapshot(context, transaction, file, commit_snapshot);
-	}
-
-private:
-	ClientContext &context;
-	DuckLakeTransaction &transaction;
-	DuckLakeDeleteFile &file;
-	idx_t commit_snapshot;
-};
-
 void LocalTableChanges::SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction,
                                                 idx_t commit_snapshot) {
 	lock_guard<mutex> guard(lock);
@@ -845,13 +826,14 @@ void LocalTableChanges::SetDeleteCommitSnapshot(ClientContext &context, DuckLake
 	if (files.empty()) {
 		return;
 	}
-	// a retry rewrites them before it can take its snapshot, on the async scheduler since they mostly wait on storage
-	TaskExecutor executor(context, TaskSchedulerType::ASYNC);
-	for (auto &file : files) {
-		executor.ScheduleTask(
-		    make_uniq<SetDeleteCommitSnapshotTask>(executor, context, transaction, file.get(), commit_snapshot));
+	// a retry rewrites them before it can take its snapshot
+	DeleteFileTasks tasks(context, transaction);
+	for (auto &entry : files) {
+		auto &file = entry.get();
+		tasks.Add(file.delete_count, file.file_size_bytes,
+		          [&]() { DuckLakeDeleteFileWriter::SetCommitSnapshot(context, transaction, file, commit_snapshot); });
 	}
-	executor.WorkOnTasks();
+	tasks.Finish();
 }
 
 LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
@@ -871,6 +853,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
+		base_context = client->base_context;
 	}
 }
 
@@ -887,7 +870,9 @@ static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
-	return RunningQuery(starting_context);
+	auto query = RunningQuery(starting_context);
+	// a filter query runs on a connection of its own, which is gone while the query of its base client goes on
+	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
@@ -1979,6 +1964,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.commit_connection = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
 		connection->Commit();
+	};
+	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
+		vector<string> created_files;
+		state->GetWrittenFiles(created_files, false);
+		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
 	};
 	context.try_rollback = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
@@ -3590,7 +3580,7 @@ void DuckLakeTransaction::AddPendingFile(const string &path) {
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
-	state->GetWrittenFiles(result);
+	state->GetWrittenFiles(result, true);
 }
 
 vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableIndex table_id) const {
