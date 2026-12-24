@@ -35,3 +35,21 @@ query IIIII
 SELECT *, count(*) FROM reads GROUP BY ALL
 ----
 dl	head	0	true	3
+
+# main loses every snapshot before the retry
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot
+
+statement error con1
+COMMIT
+----
+No snapshot found in DuckLake
