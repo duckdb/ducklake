@@ -7,6 +7,7 @@ benchmark/micro/compaction/rewrite_data_files_deletes.benchmark
 benchmark/micro/compaction/rewrite_data_files_partial.benchmark
 benchmark/micro/compaction/merge_adjacent_sorted.benchmark
 benchmark/micro/maintenance/expire_rewritten_inlined_deletes.benchmark
+benchmark/micro/maintenance/flush_removed_file_deletions.benchmark
 benchmark/micro/maintenance/expire_snapshots.benchmark
 benchmark/micro/maintenance/flush_inlined_data.benchmark
 benchmark/micro/maintenance/delete_orphaned_files.benchmark
@@ -113,4 +114,3 @@ benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
 benchmark/micro/write/delete_deletion_vector.benchmark
 benchmark/micro/write/delete_deletion_vector_history.benchmark
-benchmark/micro/maintenance/flush_removed_file_deletions.benchmark
