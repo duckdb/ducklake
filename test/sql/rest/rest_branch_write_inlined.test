@@ -162,6 +162,27 @@ ORDER BY snapshot_id
 8	deleted_from_table:1
 9	deleted_from_table:1
 
+# a flush that writes a delete file alone is the same conflict, here on a file that the client writes at 10
+statement ok
+INSERT INTO dev.t VALUES (120), (121), (122)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 120
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 121
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_dev')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to delete from file with index "10" - but another transaction has deleted from it
+
 statement ok
 DETACH dev
 
