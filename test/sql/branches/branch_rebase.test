@@ -113,6 +113,12 @@ INSERT INTO at_dev.t VALUES (99)
 ----
 The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
+# its current branch is still the one of the attach
+query IT
+FROM ducklake_current_branch('at_dev')
+----
+1	dev
+
 # a statement that reads every attached catalog fails until the attach is detached
 statement error
 SELECT count(*) FROM duckdb_tables()
