@@ -1,0 +1,87 @@
+# name: test/sql/rest/rest_branch_attached_branch.test
+# description: ducklake_current_branch answers the branch a REST client is attached at, without a request to its server
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# a client at the prefix of main is at main
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('dl')
+----
+0	main
+
+# a client at the prefix of a branch answers the id the server listed and the name it typed
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'DEV', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('dev')
+----
+1	DEV
+
+# the listing holds the stored name under the id
+query II
+SELECT c.branch_id, b.branch_name
+FROM ducklake_current_branch('dev') c JOIN ducklake_branches('dev') b USING (branch_id)
+----
+1	dev
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+# the call reads no head, it answers as before while the server refuses the reads of the dropped branch
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('dev')
+----
+1	DEV
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+# a DuckLake before 2.0 has no branch, a client of its server answers a row of NULLs
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_old_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('old_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_old <variable:rest_server_con:rest_old_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_old}' AS old
+
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('old')
+----
+NULL	NULL
+
+include test/template/rest_teardown.test_template
+
+# the call sends no request, every client answers as before while the server is stopped
+query IIIIII
+SELECT m.branch_id, m.branch_name, d.branch_id, d.branch_name, o.branch_id, o.branch_name
+FROM ducklake_current_branch('dl') m, ducklake_current_branch('dev') d, ducklake_current_branch('old') o
+----
+0	main	1	DEV	NULL	NULL
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t
+----
+Failed to send DuckLake REST request
