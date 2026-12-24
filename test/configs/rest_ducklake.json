@@ -1229,6 +1229,7 @@
         "test/sql/branches/branch_since_main_writes.test",
         "test/sql/branches/branch_since_maintained_branch.test",
         "test/sql/branches/branch_since_names.test",
+        "test/sql/branches/branch_since_net_changes.test",
         "test/sql/branches/branch_since_statement_texts.test",
         "test/sql/branches/branch_since_tables.test",
         "test/sql/branches/branch_snapshot_changes_key.test",
