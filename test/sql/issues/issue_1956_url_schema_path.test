@@ -1,5 +1,5 @@
 # name: test/sql/issues/issue_1956_url_schema_path.test
-# description: The files of a table in a schema with a URL are written, read and removed below it when the data path is local
+# description: The files of the tables in a schema with a URL are written, read and removed below it when the data path is local
 # group: [issues]
 
 require ducklake
@@ -15,11 +15,15 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+foreach url debugfs:// file:///
+
 statement ok
 CREATE SCHEMA lake.s
 
+# an absolute path starts with a slash of its own, except on Windows
 statement ok
-UPDATE meta.ducklake_schema SET path = 'debugfs://{TEST_DIR}/{BASE_TEST_NAME}_url/', path_is_relative = false WHERE schema_name = 's'
+UPDATE meta.ducklake_schema SET path = replace(replace('{url}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}_url/', '\', '/'), '////', '///'), path_is_relative = false
+WHERE schema_name = 's'
 
 statement ok
 DETACH lake
@@ -46,13 +50,43 @@ SELECT count(*), sum(i) FROM lake.s.t
 
 # one slash ends the directory of the table, another key would be another file in an object store
 query II
-SELECT data_file LIKE 'debugfs://%_url/t/ducklake-%', delete_file LIKE 'debugfs://%_url/t/ducklake-%'
+SELECT data_file LIKE '{url}%_url/t/ducklake-%', delete_file LIKE '{url}%_url/t/ducklake-%'
 FROM ducklake_list_files('lake', 't', schema => 's')
 ----
 true	true
 
+# files of a partition spec that was set and reset in one transaction are merged in the directory of their partition
 statement ok
-DROP TABLE lake.s.t
+CREATE TABLE lake.s.p(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.s.p SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO lake.s.p VALUES (1)
+
+statement ok
+INSERT INTO lake.s.p VALUES (1)
+
+statement ok
+ALTER TABLE lake.s.p RESET PARTITIONED BY
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'p', schema => 's')
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_url/p/i=1/*')
+----
+3
+
+statement ok
+DROP SCHEMA lake.s CASCADE
 
 statement ok
 CALL ducklake_expire_snapshots('lake', older_than => now())
@@ -64,3 +98,5 @@ query I
 SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_url/**')
 ----
 0
+
+endloop
