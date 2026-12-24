@@ -3629,6 +3629,7 @@ idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckL
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), false, true);
 	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get data file row count from DuckLake: ");
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
 	}
@@ -7389,6 +7390,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		if (inlined_table_name.empty() && !new_inlined_table) {
 			auto query = LatestInlinedTableQuery(entry.table_id.index) + ";";
 			auto result = Query(commit_snapshot, query);
+			result->ThrowIfError("Failed to get the latest inlined data table from DuckLake: ");
 			for (auto &row : *result) {
 				if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(row.GetValue<idx_t>(1),
 				                                                   schema_versions.last_change)) {
@@ -8418,6 +8420,7 @@ FROM {METADATA_CATALOG}.ducklake_schema
 WHERE schema_id = %d;)",
 	                                schema_id.index);
 	auto result = query_executor(query);
+	result->ThrowIfError("Failed to get the path of a schema from DuckLake: ");
 	for (auto &row : *result) {
 		return ReadPathOrParent(row, 0, base_data_path, separator);
 	}
@@ -11212,6 +11215,7 @@ AND NOT EXISTS (
   );)");
 	}
 
+	result->ThrowIfError("Failed to list the tables for cleanup in DuckLake: ");
 	vector<TableIndex> cleanup_tables;
 	for (auto &row : *result) {
 		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
@@ -11219,6 +11223,7 @@ AND NOT EXISTS (
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
 	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
+		files.ThrowIfError("Failed to list the files for cleanup in DuckLake: ");
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {
@@ -11703,6 +11708,7 @@ FROM {METADATA_CATALOG}.ducklake_metadata
 WHERE key = %s AND %s
 )",
 	                                       SQLString(option.option.key), scope_filter));
+	result->ThrowIfError("Failed to read config option from DuckLake: ");
 	return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
 }
 

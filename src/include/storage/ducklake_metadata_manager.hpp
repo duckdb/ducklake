@@ -320,6 +320,14 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
+	//! Locks out the commits of other processes until the transaction ends, null for a catalog without such a lock
+	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
+		return nullptr;
+	}
+	//! Whether an attempt failed as a lock was not free in time
+	virtual bool IsLockTimeout(const ErrorData &error) const {
+		return false;
+	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Advice added to the error of a commit that failed for good

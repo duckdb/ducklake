@@ -62,6 +62,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
 		return false;
 	};
+	//! Whether the attempt failed as a lock was not free in time, which is safe to retry too.
+	std::function<bool(const ErrorData &)> is_lock_timeout = [](const ErrorData &) {
+		return false;
+	};
 	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
 	std::function<bool(const string &)> is_catalog_rejection = [](const string &) {
 		return false;
@@ -86,6 +90,17 @@ struct DuckLakeCommitContext {
 	};
 	//! Throws when a failed attempt of the transaction cannot be retried.
 	std::function<void()> verify_retry = []() {
+	};
+	//! Joins the attempts of other connections before the batch, false while an expiry retries or waits to.
+	std::function<bool(idx_t attempt)> try_join_attempts = [](idx_t) {
+		return true;
+	};
+	//! Waits until a retry can begin, that of an expiry until it runs alone and any other until no expiry retries.
+	std::function<void()> wait_before_retry = []() {
+	};
+	//! Locks out the commits of other processes before a retry reads anything, false when it does without the lock.
+	std::function<bool()> lock_snapshots = []() {
+		return false;
 	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {

@@ -4958,11 +4958,14 @@ void DuckLakeTransactionState::CheckColumnCounters(const DuckLakeCommitContext &
 	}
 }
 
-static void RollbackKeepingError(const DuckLakeCommitContext &context) {
+//! Returns false if the rollback failed too, as it does on a connection that the server has ended
+static bool RollbackKeepingError(const DuckLakeCommitContext &context) {
 	try {
 		context.try_rollback();
 	} catch (std::exception &) { // NOLINT
+		return false;
 	}
+	return true;
 }
 
 bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionChangeInformation &changes,
@@ -5096,6 +5099,15 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
 	}
+	// an attempt that starts over is not counted as a retry
+	idx_t retries = 0;
+	idx_t start_overs = 0;
+	bool locks_snapshots = false;
+	auto begin_retry = [&]() {
+		locks_snapshots = true;
+		context.wait_before_retry();
+		context.prepare_retry();
+	};
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
@@ -5108,6 +5120,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		try {
 			can_retry = false;
 			merge_refused = false;
+			if (locks_snapshots) {
+				locks_snapshots = context.lock_snapshots();
+			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
 				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
@@ -5213,6 +5228,14 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				batch_queries += changes;
 				batch_queries += WriteSnapshotChanges(commit_state, attempt_changes, context);
 			}
+			// joined right before the batch, which takes the snapshot id that the others wait for in any case
+			if (wrote_snapshot && !context.try_join_attempts(i) && start_overs < retry_config.max_retry_count) {
+				// an expiry retries, the attempt starts over after it, but no more often than the commit may retry
+				start_overs++;
+				RollbackKeepingError(context);
+				begin_retry();
+				continue;
+			}
 			// on a catalog that commits each statement, running the batch already sends the commit
 			commit_sent = context.publishes_with_batch;
 			auto res = context.execute_commit_batch(commit_snapshot, batch_queries);
@@ -5235,9 +5258,19 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			break;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			RollbackKeepingError(context);
+			bool rolled_back = RollbackKeepingError(context);
+			bool lock_timeout = context.is_lock_timeout(error);
+			// the rollback fails once the server has ended the session, or after an error that no retry can fix
+			bool session_ended = !rolled_back && !IsSevereError(error);
+			if (locks_snapshots && !commit_sent && (lock_timeout || session_ended)) {
+				// a limit on its waits ended the attempt, the next one has neither the limits nor the lock
+				locks_snapshots = false;
+				context.prepare_retry();
+				continue;
+			}
+			// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
 			retryable_metadata_error =
-			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
+			    retryable_metadata_error || lock_timeout || context.is_retryable_metadata_error(error.RawMessage());
 			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
@@ -5263,13 +5296,15 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				try {
 					context.verify_retry();
 				} catch (std::exception &retry_ex) {
-					error = ErrorData(retry_ex);
+					// a lock timeout does not mean that another commit preceded this one
+					if (!lock_timeout) {
+						error = ErrorData(retry_ex);
+					}
 					retry_on_error = false;
 				}
 			}
-			// We perform one initial attempt plus up to max_retry_count retries. Since i is the
-			// zero-based attempt index, we are done retrying once i reaches max_retry_count.
-			bool finished_retrying = i >= retry_config.max_retry_count;
+			// We perform one initial attempt plus up to max_retry_count retries.
+			bool finished_retrying = retries >= retry_config.max_retry_count;
 			if (retry_on_error && finished_retrying &&
 			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
 				retry_on_error = false;
@@ -5305,13 +5340,14 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			RandomEngine random;
 			// random multiplier between 0.5 - 1.0
 			double random_multiplier = (random.NextRandom() + 1.0) / 2.0;
-			auto sleep_amount = retry_config.WaitMs(i, NumericLimits<idx_t>::Maximum(), random_multiplier);
+			auto sleep_amount = retry_config.WaitMs(retries, NumericLimits<idx_t>::Maximum(), random_multiplier);
 			std::this_thread::sleep_for(std::chrono::milliseconds(sleep_amount));
 #endif
 
+			retries++;
 			// retry the transaction (with a new snapshot id)
 			// clear the inlined table caches - the rollback undid any table creation from the previous attempt
-			context.prepare_retry();
+			begin_retry();
 		}
 	}
 	// the error of a commit that is durable is reported once the committer knows what it published

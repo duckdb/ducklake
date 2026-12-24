@@ -1800,6 +1800,12 @@ void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
 
+//! What a commit attempt holds of the commit attempt lock of its catalog
+struct CommitAttemptGuard {
+	annotated_shared_lock<StorageLock> shared;
+	annotated_unique_lock<StorageLock> alone;
+};
+
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
@@ -1826,10 +1832,21 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
+	bool snapshot_lock_failed = false;
 	if (ExpiresSnapshotsOnCommit()) {
 		context.get_expired_snapshots = [&](idx_t attempt, idx_t latest_snapshot_id) {
 			expired_by_statements = attempt == 0 && !metadata_manager->CommitsEachStatement();
 			return ExpiredSnapshotsForCommit(attempt, latest_snapshot_id);
+		};
+		context.lock_snapshots = [&]() {
+			// every other commit waits behind the request, so it is short once this lock was not free in time
+			auto result = metadata_manager->LockSnapshots(snapshot_lock_failed);
+			if (!result) {
+				return false;
+			}
+			snapshot_lock_failed = snapshot_lock_failed || result->HasError();
+			result->ThrowIfError("Failed to lock the snapshots: ");
+			return true;
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
@@ -1902,6 +1919,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.is_retryable_metadata_error = [&](const string &message) {
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
+	context.is_lock_timeout = [&](const ErrorData &error) {
+		return !branch_check_failed && metadata_manager->IsLockTimeout(error);
+	};
 	context.is_catalog_rejection = [&](const string &message) {
 		return metadata_manager->IsCatalogRejection(message);
 	};
@@ -1922,15 +1942,54 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			metadata_manager->ClearCache();
 		}
 	};
+	// an expiry reads more in an attempt than a small commit needs in all, so its retry runs without other attempts
+	CommitAttemptGuard attempt_guard;
+	auto &commit_attempt_lock = ducklake_catalog.GetCommitAttemptLock();
+	context.try_join_attempts = [&](idx_t attempt) {
+		if (attempt_guard.shared.owns_lock()) {
+			return true;
+		}
+		if (attempt > 0 && ExpiresSnapshotsOnCommit()) {
+			// it runs alone, or it started over and holds nothing, as it can wait without an end
+			return true;
+		}
+		// waiting here could deadlock, the metadata transaction is already open
+		attempt_guard.shared = annotated_shared_lock<StorageLock>(commit_attempt_lock, std::try_to_lock);
+		return attempt_guard.shared.owns_lock();
+	};
+	// what a retry writes before its batch can wait for another transaction or for the storage
+	bool writes_before_batch = WroteMetadata() || !state->merged_branches.empty() || !state->rebased_branches.empty() ||
+	                           state->local_changes.HasDatedNewDeletes();
+	context.wait_before_retry = [&]() {
+		if (ExpiresSnapshotsOnCommit()) {
+			attempt_guard.alone = annotated_unique_lock<StorageLock>(commit_attempt_lock);
+			return;
+		}
+		annotated_shared_lock<StorageLock> no_expiry_retries(commit_attempt_lock);
+		if (!writes_before_batch) {
+			// the retry of the next expiry waits for this attempt, so it cannot send the commit back again
+			attempt_guard.shared = std::move(no_expiry_retries);
+		}
+	};
 	context.commit_connection = [&]() {
+		auto ended_attempt = std::move(attempt_guard);
 		connection->Commit();
 	};
 	context.try_rollback = [&]() {
+		auto ended_attempt = std::move(attempt_guard);
+		ErrorData rollback_error;
 		if (connection->context->transaction.HasActiveTransaction()) {
-			connection->Rollback();
+			try {
+				connection->Rollback();
+			} catch (std::exception &ex) {
+				rollback_error = ErrorData(ex);
+			}
 		}
 		// Rollback can remove tables that were cached while binding inlined INSERTs.
 		metadata_manager->ClearCache();
+		if (rollback_error.HasError()) {
+			rollback_error.Throw();
+		}
 	};
 	context.prepare_retry = [&]() {
 		option_lock_failed = false;
