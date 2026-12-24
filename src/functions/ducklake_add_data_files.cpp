@@ -11,6 +11,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -70,6 +71,18 @@ struct ParquetColumn {
 
 	vector<unique_ptr<ParquetColumn>> child_columns;
 };
+
+// Absolute and lexically normalized, without resolving symbolic links
+static string NormalizeLocalPath(const string &path) {
+	auto parsed = Path::FromString(path);
+	if (!parsed.IsLocal()) {
+		return path;
+	}
+	if (!parsed.IsAbsolute()) {
+		parsed = Path::FromString(FileSystem::GetWorkingDirectory()).Join(parsed);
+	}
+	return parsed.ToString();
+}
 
 struct HivePartition {
 	FieldIndex field_index;
@@ -301,18 +314,19 @@ FROM parquet_full_metadata(%s)
 		}
 		processed_files.insert(canonical_filepath);
 
-		// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
-		// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
-		// The canonical path remains the deduplication key, but the rebased path is persisted.
-		auto persisted_filepath = canonical_filepath;
+		// Persist a symbolic link as the link, and rebase paths inside the data directory onto the configured data path
+		auto persisted_filepath = NormalizeLocalPath(filepath);
 		auto &data_path = transaction.GetCatalog().DataPath();
 		if (!data_path.empty()) {
+			auto normalized_data_path = NormalizeLocalPath(data_path);
 			auto canonical_data_path = fs.CanonicalizePath(data_path);
 			auto path_separator = fs.PathSeparator(data_path);
 			if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
 				canonical_data_path += path_separator;
 			}
-			if (StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
+			if (StringUtil::StartsWith(persisted_filepath, normalized_data_path)) {
+				persisted_filepath = data_path + persisted_filepath.substr(normalized_data_path.size());
+			} else if (StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
 				persisted_filepath = data_path + canonical_filepath.substr(canonical_data_path.size());
 			}
 		}
