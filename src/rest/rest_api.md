@@ -154,7 +154,7 @@ A server whose catalog is on another server passes its commits on to that server
 
 Clients choose the endpoint with the `ducklake_rest_group_commit` setting. A plain `SET ducklake_rest_group_commit = true` changes it for all connections of the database. `SET SESSION` changes it for the connection only.
 
-Direct writers, Quack writers, maintenance calls, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries.
+Direct writers, Quack writers, maintenance calls, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries. When the server expires snapshots and has to retry that commit, the queue waits for the end of the retry.
 
 ### Publishing inline rows for a scan
 

@@ -1,0 +1,105 @@
+# name: test/sql/quack/branch_rebase_held_since.test
+# description: on Quack a since function of a branch attach that a move of its branch lands inside is refused
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/gate_wait.test_template
+
+# a reading attach reads the lake through a schema of views, a writing attach reads the tables themselves
+set variable reader_catalog meta_reader
+
+set variable reader_schema gate
+
+set variable writer_catalog meta_writer
+
+# the server counts the listings of the reading attach and the releases, an arming names the listing that waits
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA gate')
+
+# a view of each table of the lake but the branch table
+statement ok
+SET VARIABLE views = (SELECT string_agg('CREATE VIEW gate.' || table_name || ' AS SELECT * FROM main.' || table_name,
+    '; ') FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT table_name FROM duckdb_tables()
+    WHERE schema_name = ''main'' AND database_name = current_database()
+    AND table_name NOT IN (''ducklake_branch'', ''read_arm'')'))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', getvariable('views'))
+
+# the view of the branch table notes the releases, is counted and, armed, waits a minute for the next one
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW gate.ducklake_branch AS SELECT * FROM main.ducklake_branch
+    WHERE (WITH RECURSIVE seen AS MATERIALIZED (SELECT COALESCE(max(last_value), 0) AS releases
+        FROM duckdb_sequences() WHERE sequence_name = ''read_released''),
+    w(i, released, releases) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm), releases FROM seen
+        UNION ALL
+        SELECT w.i + 1, w.releases < COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0), w.releases
+        FROM w WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the listing was never released'') END FROM w)')
+
+# the listing that waits is the first one behind the arming
+statement ok
+SET VARIABLE arm = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''UPDATE main.read_arm SET k = 1 + (
+    SELECT COALESCE(last_value, 0) FROM duckdb_sequences() WHERE sequence_name = ''''read_began'''')'')'
+
+set variable arm <variable:arm>
+
+# one statement that waits in the server until the armed listing waits, it fails when none waited within a minute
+statement ok
+SET VARIABLE began = 'SELECT waited FROM quack_query(''{DUCKLAKE_CONNECTION}'',
+    ''WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+    SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
+        WHERE sequence_name = ''''read_began''''), 0) FROM main.read_arm)
+    FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''''no listing waited'''') END AS waited FROM w'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''SELECT nextval(''''main.read_released'''')'')'
+
+set variable release <variable:release>
+
+# a since statement sends no probe of the branch table, the arming of its side names its second listing
+statement ok
+SET VARIABLE arm_side = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 2 +')
+
+set variable arm_side <variable:arm_side>
+
+set variable began_side <variable:began>
+
+# a branch row by hand goes into the table that the view of the gate reads
+set variable branch_table ducklake_branch
+
+include test/template/branch_rebase_held_since.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl
