@@ -184,7 +184,8 @@ class RenderRootTest(unittest.TestCase):
 
     def test_sql_files_read_verbatim_cannot_attach_a_lake(self):
         self.write("benchmark/queries/q1.sql", "ATTACH 'ducklake:other.db' AS lake;\n")
-        self.write("benchmark/queries/q2.sql", "SELECT 2;\n")
+        # The check also reads files that are not UTF-8
+        (self.repository / "benchmark" / "queries" / "q2.sql").write_bytes(b"-- caf\xe9\nSELECT 2;\n")
         self.write("benchmark/a.benchmark", "run benchmark/queries/q2.sql\n")
         self.render("benchmark/a.benchmark")
         for block in ("load benchmark/queries/q1.sql", "run benchmark/queries/q${QUERY}.sql"):
