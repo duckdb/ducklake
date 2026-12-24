@@ -418,6 +418,8 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
+		// another connection can detach or replace the metadata database during the load
+		VerifySwitchBranch(*context);
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);
@@ -1648,7 +1650,10 @@ bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
 	// the open transactions of the DuckLake go on over the same metadata connection
 	metadata_query_lock = attached.metadata_query_lock;
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	if (!Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName()) ||
+	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
+	// the transaction still finds a metadata database that another connection has detached or replaced
+	auto metadata_database = DatabaseManager::Get(context).GetDatabase(MetadataDatabaseName());
+	if (!metadata_catalog || &metadata_catalog->GetAttached() != metadata_database.get() ||
 	    ResolveMetadataTarget(transaction) != attached.metadata_target) {
 		throw BinderException("Cannot switch the branch of DuckLake %s, its path, secret or metadata catalog no longer "
 		                      "matches what was attached: attach it again with ATTACH OR REPLACE, the right path or "
