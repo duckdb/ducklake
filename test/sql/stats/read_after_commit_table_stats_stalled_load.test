@@ -1,0 +1,97 @@
+# name: test/sql/stats/read_after_commit_table_stats_stalled_load.test
+# description: a read of an unchanged table does not wait for another reader's stalled read of the changed tables
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lk.a AS SELECT 1 i
+
+statement ok
+CREATE TABLE lk.b AS SELECT 2 i
+
+# a lake with fewer tables reads the stats of every table after a commit
+statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE lk.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# the first read loads the stats of every table
+query I
+SELECT count(*) FROM lk.a
+----
+1
+
+statement ok
+INSERT INTO lk.b VALUES (3)
+
+# a view in the place of the stats table, its first read waits for its release through 600 polls of 25 ms
+statement ok
+ALTER TABLE meta.ducklake_table_stats RENAME TO ducklake_table_stats_rows
+
+statement ok
+CREATE SEQUENCE meta.read_began
+
+statement ok
+CREATE SEQUENCE meta.read_released
+
+statement ok
+CREATE VIEW meta.ducklake_table_stats AS SELECT * FROM meta.ducklake_table_stats_rows
+WHERE (WITH RECURSIVE w(i, released) AS (
+	SELECT 0, nextval('meta.read_began') > 1
+	UNION ALL
+	SELECT w.i + 1, (SELECT count(*) > 0 FROM duckdb_sequences() s
+		WHERE s.sequence_name = 'read_released' AND s.last_value IS NOT NULL AND w.i >= 0)
+	FROM w WHERE NOT w.released AND w.i < 600 AND sleep_ms(25) IS NULL)
+SELECT CASE WHEN bool_or(released) THEN true ELSE error('the read was never released') END FROM w)
+
+concurrentloop reader 0 2
+
+# the first read at the new snapshot reads the stats of the changed table, which waits for its release
+onlyif reader=0
+query I
+SELECT count(*) FROM lk.a
+----
+1
+
+# the other reader starts once that read waits
+onlyif reader=1
+statement ok
+WITH RECURSIVE w(i, began) AS (
+	SELECT 0, false
+	UNION ALL
+	SELECT w.i + 1, (SELECT count(*) > 0 FROM duckdb_sequences() s
+		WHERE s.sequence_name = 'read_began' AND s.last_value IS NOT NULL AND w.i >= 0)
+	FROM w WHERE NOT w.began AND w.i < 600 AND sleep_ms(25) IS NULL)
+SELECT CASE WHEN bool_or(began) THEN true ELSE error('no read waited') END FROM w
+
+# it takes the kept stats of lk.a and waits for no load, so its release comes while the other read still waits
+onlyif reader=1
+query I
+SELECT count(*) FROM lk.a
+----
+1
+
+onlyif reader=1
+statement ok
+SELECT nextval('meta.read_released')
+
+endloop

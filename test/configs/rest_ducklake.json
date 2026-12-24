@@ -552,6 +552,7 @@
         "test/sql/stats/numeric_stats_one_bound.test",
         "test/sql/stats/prefix_range_file_pruning.test",
         "test/sql/stats/read_after_commit_table_stats_change_without_text.test",
+        "test/sql/stats/read_after_commit_table_stats_stalled_load.test",
         "test/sql/stats/read_after_commit_table_stats_unknown_change.test",
         "test/sql/stats/skip_stats_columns.test",
         "test/sql/stats/skip_stats_columns_add_files.test",
