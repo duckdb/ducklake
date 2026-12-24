@@ -43,12 +43,15 @@ report	true	2
 statement ok
 CREATE TABLE created AS SELECT table_id, created_at FROM meta.ducklake_table
 
-# one transaction renames tables of different age and creates another
+# one transaction renames tables of different age, adds a column to one of them and creates another
 statement ok
 BEGIN
 
 statement ok
 ALTER TABLE dl.orders RENAME TO orders_2
+
+statement ok
+ALTER TABLE dl.orders_2 ADD COLUMN j INTEGER
 
 statement ok
 CREATE TABLE dl.other(i INTEGER)
