@@ -2,6 +2,7 @@
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -375,6 +376,25 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 	return false;
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) {
+	// the long wait outlasts the default deadlock_timeout, after which an autovacuum of the table gives way
+	string lock = short_wait ? "SET LOCAL lock_timeout = '200ms';" : "SET LOCAL lock_timeout = '1500ms';";
+	// every commit inserts into the table, a transaction that begins with the lock sees the commits it waited for
+	lock += "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;";
+	// a transaction that waits for the table can hold a lock this one needs, so this one waits for no other lock
+	lock += "SET LOCAL lock_timeout = 1;";
+	// the server does not see a wait inside this process, so it ends the session after this long without a statement
+	lock += "SET LOCAL idle_in_transaction_session_timeout = '10s';";
+	return Execute(DuckLakeSnapshot(), lock);
+}
+
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
+	// the server can translate the text of an error, and an older postgres_scanner does not report the code
+	auto code = error.ExtraInfo().find("sqlstate");
+	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
+	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
@@ -474,6 +494,23 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
+	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
+		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
+		auto &catalog = transaction.GetCatalog();
+		auto &context = *transaction.GetConnection().context;
+		try {
+			context.RunFunctionInTransaction([&]() {
+				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+				metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+			});
+		} catch (std::exception &ex) {
+			return make_uniq<QueryResult>(ErrorData(ex));
+		}
+	}
+	return DuckLakeMetadataManager::Query(query);
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();
@@ -485,8 +522,18 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	return transaction.ExecuteRaw(
+	auto result = transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
+	if (!result->HasError()) {
+		// DuckDB does not know that the batch writes, and large tables are read over other connections until it does
+		auto &context = *transaction.GetConnection().context;
+		context.RunFunctionInTransaction([&]() {
+			auto &metadata_catalog = Catalog::GetCatalog(context, ducklake_catalog.MetadataDatabaseName());
+			MetaTransaction::Get(context).ModifyDatabase(context, metadata_catalog.GetAttached(),
+			                                             DatabaseModificationType::UPDATE_DATA);
+		});
+	}
+	return result;
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {

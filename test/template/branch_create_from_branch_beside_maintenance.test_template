@@ -1,0 +1,266 @@
+# A creation under a branch beside a merge, a rewrite and an expiry of that branch, the later commit lands above or ends
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_maint
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_create
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# dev writes three files at its snapshots 3, 4 and 5
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+# a continues from snapshot 3 of dev, a merge leaves the file at that snapshot and takes the two above it at snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev', version => 3)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+INSERT INTO at_dev.t VALUES (14)
+
+# a creation at snapshot 8 of dev is open across a merge that takes the file of that snapshot and lands above it
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'b', from_branch => 'dev', version => 8)
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	3	1
+
+statement ok con_create
+COMMIT
+
+# b reads the merged file up to the snapshot it continues from, as that snapshot of dev does
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'b')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8))
+----
+[1, 10, 11, 12, 13]	[1, 10, 11, 12, 13]
+
+# a rewrite of dev is open across a creation under dev, both land and the rewrite lands above
+statement ok
+DELETE FROM at_dev.t WHERE i = 12
+
+statement ok con_maint
+BEGIN
+
+query TII con_maint
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', delete_threshold => 0)
+----
+t	1	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'c', from_branch => 'dev')
+
+statement ok con_maint
+COMMIT
+
+# the mirror, a creation under dev is open across a delete and a rewrite of dev and lands above both
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'd', from_branch => 'dev')
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 13
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', delete_threshold => 0)
+----
+t	1	1
+
+statement ok con_create
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	a	1	3
+3	b	1	8
+4	c	1	12
+5	d	1	14
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 5 ORDER BY snapshot_id
+----
+6	created_branch
+7	merge_adjacent
+8	inserted_into_table
+9	inserted_into_table
+10	merge_adjacent
+11	created_branch
+12	deleted_from_table
+13	created_branch
+14	rewrite_delete
+15	deleted_from_table
+16	rewrite_delete
+17	created_branch
+
+# c and d read the file a rewrite ended above them, each with the deletes of dev up to the snapshot it continues from
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 10, 11, 13, 14]	[1, 10, 11, 13, 14]	[1, 10, 11, 14]
+
+# a creation at snapshot 15 of dev is open across the expiry of that snapshot, its commit ends
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'e', from_branch => 'dev', version => 15)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [15]) ORDER BY snapshot_id
+----
+15
+
+statement error con_create
+COMMIT
+----
+Transaction conflict - attempting to create branch e at snapshot 15 - but another transaction has expired the snapshot
+
+# a creation at snapshot 16 of dev is open across the expiry of another snapshot, it lands above the expiry
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'f', from_branch => 'dev', version => 16)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [17]) ORDER BY snapshot_id
+----
+17
+
+statement ok con_create
+COMMIT
+
+# a creation at the head 20 of dev is open across two inserts of dev and the expiry of the first of them
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'g', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok
+INSERT INTO at_dev.t VALUES (16)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [21]) ORDER BY snapshot_id
+----
+21
+
+# snapshot 21 of dev is gone and its changes row is not, the creation lands above the expiry
+statement ok con_create
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+ORDER BY branch_id
+----
+6	f	1	16
+7	g	1	20
+
+query IT
+SELECT snapshot_id, replace(replace(changes_made, 'expired_snapshot:', 'expired '), 'inserted_into_table:1', 'insert')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 17 ORDER BY snapshot_id
+----
+18	expired 15
+19	expired 17
+20	created_branch:"f"
+21	insert
+22	insert
+23	expired 21
+24	created_branch:"g"
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, 22, 23, 24]
+
+# every branch reads the rows of the snapshot of dev it continues from
+foreach branch a b c d f g
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM at_a.t
+----
+[1, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM at_b.t
+----
+[1, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM at_c.t
+----
+[1, 10, 11, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_d.t
+----
+[1, 10, 11, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_f.t
+----
+[1, 10, 11, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_g.t
+----
+[1, 10, 11, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 14, 15, 16]

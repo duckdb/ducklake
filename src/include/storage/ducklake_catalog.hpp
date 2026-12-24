@@ -22,6 +22,7 @@
 #include "duckdb/common/condition_variable.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 #include "storage/ducklake_catalog_set.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -488,6 +489,9 @@ public:
 	std::recursive_mutex &GetMetadataQueryLock() {
 		return metadata_query_lock;
 	}
+	StorageLock &GetCommitAttemptLock() {
+		return commit_attempt_lock;
+	}
 
 	//! Connects to the REST server that serves the metadata, for REST catalogs
 	void ConnectREST();
@@ -695,6 +699,8 @@ private:
 	atomic<idx_t> last_read_head {0};
 	//! Serializes metadata statements on the shared metadata connection
 	std::recursive_mutex metadata_query_lock;
+	//! Shared by the attempts of commits, the retry of an expiry holds it alone
+	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
