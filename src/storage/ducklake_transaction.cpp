@@ -3179,12 +3179,12 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
-void DuckLakeTransaction::MarkBranchFlush(ClientContext &context) {
+void DuckLakeTransaction::MarkBranchFlush() {
 	// the changes stand under locks of their own and are read in front of the lock of the flush
 	bool changes_made = ChangesMade();
-	auto query = context.transaction.GetActiveQuery();
+	auto query = GetActiveQuery();
 	lock_guard<mutex> guard(flushed_inlined_lock);
-	bool beside_listing = query != MAXIMUM_QUERY_ID && state->branch_listing_query == query;
+	bool beside_listing = state->holds_branch_listing && state->branch_listing_query == query;
 	if (changes_made || beside_listing || state->holds_branch_flush) {
 		ThrowBranchFlushNotAlone();
 	}
@@ -3205,6 +3205,7 @@ void DuckLakeTransaction::MarkBranchListing() {
 	if (state->holds_branch_flush) {
 		ThrowBranchFlushNotAlone();
 	}
+	state->holds_branch_listing = true;
 	state->branch_listing_query = query;
 }
 

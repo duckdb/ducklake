@@ -377,7 +377,7 @@ public:
 	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
 	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
-	void MarkBranchFlush(ClientContext &context);
+	void MarkBranchFlush();
 	bool HoldsBranchFlush();
 	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
 	void MarkBranchListing();

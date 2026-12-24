@@ -676,7 +676,7 @@ public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		// ahead of the first write, a transaction that flushes on a branch holds nothing else
-		transaction.MarkBranchFlush(context);
+		transaction.MarkBranchFlush();
 		for (auto &table : tables) {
 			FlushBranchInlinedFileDeletions(context, catalog, transaction, table.get());
 		}

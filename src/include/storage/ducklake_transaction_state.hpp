@@ -513,7 +513,9 @@ public:
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
 	//! Whether the transaction planned a flush through an attach at a branch
 	bool holds_branch_flush = false;
-	//! The query that listed a table of the attached branch last, a flush that it plans is refused
+	//! Whether the transaction listed a table of the attached branch
+	bool holds_branch_listing = false;
+	//! The query that made the last such listing, a flush beside it is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
