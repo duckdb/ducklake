@@ -761,10 +761,11 @@
       ]
     },
     {
-      "reason": "Inspects the log of a flush, which runs on the REST server",
+      "reason": "Inspects the log of a flush or of a commit, which runs on the REST server",
       "paths": [
         "test/sql/data_inlining/flush_delete_files_in_parallel.test",
-        "test/sql/data_inlining/flush_delete_files_memory_limit.test"
+        "test/sql/data_inlining/flush_delete_files_memory_limit.test",
+        "test/sql/retry/delete_files_commit_retry_memory_limit.test"
       ]
     },
     {
