@@ -449,10 +449,13 @@ static bool CanGeneratePathFromName(const string &name) {
 	return true;
 }
 
+string DuckLakeCatalog::PathSeparator(const string &path) const {
+	return DuckLakeUtil::IsURL(path) ? "/" : separator;
+}
+
 string DuckLakeCatalog::GeneratePathFromName(const string &parent_path, const string &uuid, const string &name) {
 	// if the name has special characters or is too long we fall back to the uuid
-	return parent_path + (CanGeneratePathFromName(name) ? name : uuid) +
-	       DuckLakeUtil::PathSeparator(FileSystem::GetFileSystem(GetDatabase()), parent_path);
+	return parent_path + (CanGeneratePathFromName(name) ? name : uuid) + PathSeparator(parent_path);
 }
 
 optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
@@ -491,7 +494,7 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransact
 		                          : GeneratePathFromName(DataPath(), schema_uuid, schema_name.GetIdentifierName());
 	} else if (schema_data_path.back() != '/' && schema_data_path.back() != '\\') {
 		// the paths of the tables are appended to the path of the schema
-		schema_data_path += DuckLakeUtil::PathSeparator(FileSystem::GetFileSystem(GetDatabase()), schema_data_path);
+		schema_data_path += PathSeparator(schema_data_path);
 	}
 	auto schema_entry = make_uniq<DuckLakeSchemaEntry>(*this, info, schema_id, std::move(schema_uuid),
 	                                                   std::move(schema_data_path), parent);

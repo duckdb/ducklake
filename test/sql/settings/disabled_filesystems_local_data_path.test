@@ -1,0 +1,19 @@
+# name: test/sql/settings/disabled_filesystems_local_data_path.test
+# description: Schemas and tables are created below a local data path when LocalFileSystem is disabled
+# group: [settings]
+
+require ducklake
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake::memory:' AS ducklake (DATA_PATH '{DATA_PATH}/disabled_filesystems_local_data_path')
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement ok
+CREATE SCHEMA ducklake.s
+
+statement ok
+CREATE TABLE ducklake.s.t(id INTEGER)

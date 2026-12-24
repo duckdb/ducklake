@@ -256,6 +256,10 @@ bool DuckLakeUtil::IsRemotePath(const string &path) {
 	       !StringUtil::CIStartsWith(path, "file:");
 }
 
+bool DuckLakeUtil::IsURL(const string &path) {
+	return IsRemotePath(path) || StringUtil::CIStartsWith(path, "file:/");
+}
+
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
 	if (IsRemotePath(path)) {
 		return "/";

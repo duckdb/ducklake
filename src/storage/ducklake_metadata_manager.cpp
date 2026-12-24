@@ -8409,8 +8409,7 @@ string DuckLakeMetadataManager::StorePath(string path, const string &separator) 
 
 string DuckLakeMetadataManager::LoadPath(string path, const string &separator) {
 	// a URL, absolute or resolved against a parent, keeps its slashes whatever the data path uses
-	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path) ||
-	    StringUtil::CIStartsWith(path, "file:/")) {
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsURL(path)) {
 		return path;
 	}
 	// LCOV_EXCL_START
