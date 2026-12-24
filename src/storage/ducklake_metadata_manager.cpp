@@ -6777,7 +6777,8 @@ bool DuckLakeMetadataManager::IsDuckDBMetadataType(const string &metadata_type) 
 }
 
 bool DuckLakeMetadataManager::IsMotherDuckMetadataType(const string &metadata_type) {
-	return metadata_type == "md" || metadata_type == "motherduck" || metadata_type == "md_server";
+	auto type = StringUtil::Lower(metadata_type);
+	return type == "md" || type == "motherduck" || type == "md_server";
 }
 
 string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const LogicalType &type) {
