@@ -269,7 +269,7 @@ public:
 	string &Separator() {
 		return separator;
 	}
-	//! The separator of a path in this DuckLake, '/' for a URL and otherwise that of the data path
+	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
 	string PathSeparator(const string &path) const;
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
