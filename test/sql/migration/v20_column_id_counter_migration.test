@@ -187,7 +187,8 @@ ORDER BY column_index
 table_id	BIGINT
 next_column_id	BIGINT
 
-# the four statements of the step stand behind the id counter step and in front of the version update
+# the four statements of the step stand behind the id counter step and in front of the three of the creation time of
+# tables, which the version update follows
 query I
 SELECT regexp_matches(query, 'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||
@@ -201,6 +202,8 @@ SELECT regexp_matches(query, 'ALTER TABLE \S+ducklake_id_counter_pending RENAME 
     '\S+ducklake_file_column_stats\s+\) AS column_ids WHERE NOT EXISTS \(SELECT 1 FROM ' ||
     '\S+ducklake_column_id_counter_pending\)\s+GROUP BY table_id\s+;\s+' ||
     'ALTER TABLE \S+ducklake_column_id_counter_pending RENAME TO ducklake_column_id_counter;\s+' ||
+    'ALTER TABLE \S+ducklake_table ADD COLUMN created_at_pending [^;]+;\s+UPDATE \S+ducklake_table [^;]+;\s+' ||
+    'ALTER TABLE \S+ducklake_table RENAME COLUMN created_at_pending TO created_at;\s+' ||
     'UPDATE \S+ducklake_metadata SET value = ''+2.0-dev1')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_column_id_counter;%'
 ----
