@@ -45,14 +45,14 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 }
 
 //! The data path of an attached DuckLake does not change, so only the path it is attached with can be stored
-static string ResolveDataPath(ClientContext &context, DuckLakeCatalog &catalog, const string &value) {
+static string ResolveDataPath(DuckLakeCatalog &catalog, const string &value) {
 	if (catalog.IsREST()) {
 		throw NotImplementedException("DuckLake REST catalogs do not support changing the data path: change it on the "
 		                              "DuckLake that the server serves");
 	}
-	auto &metadata_manager = DuckLakeTransaction::Get(context, catalog).GetMetadataManager();
-	auto attached_path = metadata_manager.StorePath(catalog.DataPath());
-	auto data_path = metadata_manager.StorePath(DuckLakeUtil::NormalizeDataPath(value, catalog.Separator()));
+	auto &separator = catalog.Separator();
+	auto attached_path = DuckLakeMetadataManager::StorePath(catalog.DataPath(), separator);
+	auto data_path = DuckLakeMetadataManager::StorePath(DuckLakeUtil::NormalizeDataPath(value, separator), separator);
 	if (data_path != attached_path) {
 		throw InvalidInputException(
 		    "The data_path option can only be set to the data path that the DuckLake is attached with, \"%s\", got "
@@ -102,7 +102,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 		ValidateNoReservedInliningColumns(context, catalog, schema_entry, table_entry);
 	}
 	if (option == "data_path") {
-		value = ResolveDataPath(context, catalog, value);
+		value = ResolveDataPath(catalog, value);
 	}
 	if (table_entry) {
 		config_option.table_id = table_entry->GetTableId();
