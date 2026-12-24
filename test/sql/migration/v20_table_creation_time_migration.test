@@ -66,3 +66,22 @@ SELECT table_name, created_at IS NULL FROM meta.ducklake_table WHERE begin_snaps
 ----
 expired	true
 created	false
+
+statement ok
+DETACH dl
+
+# DuckDB 2.0.1 wrote this catalog with the same statements
+unzip data/old_ducklake/expired_creation.db.gz {TEST_DIR}/{BASE_TEST_NAME}_release.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_release.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_release_files',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT table_name, created_at = TIMESTAMPTZ '2026-12-23 23:58:30.589289+00'
+FROM meta.ducklake_table ORDER BY begin_snapshot
+----
+expired	NULL
+expired_renamed	NULL
+kept	true
+kept_renamed	true

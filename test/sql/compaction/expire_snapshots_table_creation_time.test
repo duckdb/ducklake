@@ -16,9 +16,6 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.orders(i INTEGER)
 
-statement ok
-CREATE TABLE dl.replaced AS SELECT 1 AS i
-
 # a table that is renamed by the transaction that creates it is created under its last name
 statement ok
 BEGIN
@@ -27,26 +24,40 @@ statement ok
 CREATE TABLE dl.draft(i INTEGER)
 
 statement ok
+CREATE TABLE dl.replaced AS SELECT 1 AS i
+
+statement ok
 ALTER TABLE dl.draft RENAME TO report
 
 statement ok
 COMMIT
 
-# the time is that of the commit, Postgres and Quack read the clock of the server again for the table
-query II
-SELECT t.table_name, epoch_ms(t.created_at::TIMESTAMPTZ) - epoch_ms(s.snapshot_time::TIMESTAMPTZ) BETWEEN 0 AND 10000
+query III
+SELECT t.table_name, t.created_at::TIMESTAMPTZ = s.snapshot_time::TIMESTAMPTZ, dense_rank() OVER (ORDER BY t.created_at)
 FROM meta.ducklake_table t JOIN meta.ducklake_snapshot s ON s.snapshot_id = t.begin_snapshot ORDER BY t.table_name
 ----
-orders	true
-replaced	true
-report	true
+orders	true	1
+replaced	true	2
+report	true	2
 
 statement ok
 CREATE TABLE created AS SELECT table_id, created_at FROM meta.ducklake_table
 
-# a renamed table keeps its creation time, a replaced table is a new one
+# one transaction renames tables of different age and creates another
 statement ok
-ALTER TABLE dl.orders RENAME TO sales
+BEGIN
+
+statement ok
+ALTER TABLE dl.orders RENAME TO orders_2
+
+statement ok
+CREATE TABLE dl.other(i INTEGER)
+
+statement ok
+ALTER TABLE dl.report RENAME TO report_2
+
+statement ok
+COMMIT
 
 statement ok
 CREATE OR REPLACE TABLE dl.replaced AS SELECT 2 AS i
@@ -54,21 +65,42 @@ CREATE OR REPLACE TABLE dl.replaced AS SELECT 2 AS i
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
+# only the last snapshot is left, which replaced a table
 query I
-SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id <= 4
+SELECT min(snapshot_id) FROM meta.ducklake_snapshot
 ----
-0
+4
 
+# the earlier rows of a table tell the time to a rename after the expiry
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.orders_2 RENAME TO orders_3
+
+statement ok
+ALTER TABLE dl.report_2 RENAME TO report_3
+
+statement ok
+COMMIT
+
+# a replaced table is a new one with a time of its own
 query II
 SELECT t.table_name, t.created_at = c.created_at
 FROM meta.ducklake_table t LEFT JOIN created c USING (table_id) ORDER BY t.table_name
 ----
 orders	true
+orders_2	true
+orders_3	true
+other	NULL
 replaced	NULL
 report	true
-sales	true
+report_2	true
+report_3	true
 
-query I
-SELECT created_at > (SELECT max(created_at) FROM created) FROM meta.ducklake_table WHERE table_name = 'replaced'
+query II
+SELECT table_name, created_at > (SELECT max(created_at) FROM created) FROM meta.ducklake_table
+WHERE table_name IN ('other', 'replaced') ORDER BY table_name
 ----
-true
+other	true
+replaced	true

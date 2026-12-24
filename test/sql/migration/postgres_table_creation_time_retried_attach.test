@@ -1,0 +1,80 @@
+# name: test/sql/migration/postgres_table_creation_time_retried_attach.test
+# description: a Postgres attach that adds the creation time of tables behind a rolled back attempt fills it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS table_creation_time_retried_attach CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/table_creation_time_retried_attach',
+    METADATA_SCHEMA 'table_creation_time_retried_attach')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t RENAME TO renamed
+
+statement ok
+DETACH dl
+
+# the catalog as a 2.0-dev1 build without the creation time of tables leaves it
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE table_creation_time_retried_attach.ducklake_table DROP COLUMN created_at')
+
+# the first version update fails and a sequence keeps that across the rollback, so the retry of the attach succeeds
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE table_creation_time_retried_attach.version_updates')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION table_creation_time_retried_attach.fail_first_version_update()
+    RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF nextval(''table_creation_time_retried_attach.version_updates'') = 1 THEN
+            RAISE EXCEPTION ''stop behind the step'';
+        END IF;
+        RETURN NEW;
+    END $$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER fail_first_version_update BEFORE UPDATE
+    ON table_creation_time_retried_attach.ducklake_metadata FOR EACH ROW
+    EXECUTE FUNCTION table_creation_time_retried_attach.fail_first_version_update()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'table_creation_time_retried_attach',
+    AUTOMATIC_MIGRATION TRUE)
+
+# two attempts reached the version update and the second one committed the column
+query I
+SELECT * FROM postgres_query('pg', 'SELECT last_value FROM table_creation_time_retried_attach.version_updates')
+----
+2
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT table_name, created_at = (SELECT snapshot_time
+    FROM table_creation_time_retried_attach.ducklake_snapshot WHERE snapshot_id = 1)
+    FROM table_creation_time_retried_attach.ducklake_table ORDER BY begin_snapshot')
+----
+t	true
+renamed	true
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA table_creation_time_retried_attach CASCADE')
