@@ -331,10 +331,6 @@ public:
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
-	//! Whether a failed COMMIT can still have been carried out by the catalog, as when only its reply was lost
-	virtual bool IsCommitOutcomeUnknown(const string &message) const {
-		return false;
-	}
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
 	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                                const vector<string> &created_files) {

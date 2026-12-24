@@ -29,7 +29,7 @@ SET ducklake_debug_lose_commit_reply = 'before_unreadable'
 statement error
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 # the catalog stays unreadable, so the option of the lost commit stays cached and a message stays required
 statement error

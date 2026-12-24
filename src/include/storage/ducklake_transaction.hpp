@@ -131,13 +131,6 @@ struct DuckLakeNewGlobalStats {
 	optional_idx row_id_base;
 };
 
-//! A file the transaction created itself and the begin snapshot its commit gives it
-struct DuckLakeCreatedFile {
-	TableIndex table_id;
-	string path;
-	idx_t begin_snapshot = 0;
-};
-
 struct LocalTableChanges {
 public:
 	void Clear();
@@ -145,8 +138,6 @@ public:
 	LocalTableChangeIterationHelper Changes() const;
 	void CleanupFiles(DatabaseInstance &db);
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
-	//! The files the transaction created itself, without the files it registered
-	void GetCreatedFiles(const DuckLakeSnapshot &commit_snapshot, vector<DuckLakeCreatedFile> &result) const;
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
@@ -519,8 +510,6 @@ public:
 	void ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id = optional_idx());
 	//! Removes the files that this transaction wrote
 	void CleanupFiles();
-	//! What became of a commit whose COMMIT failed, read from the catalog through the files the transaction wrote
-	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeCommitState &commit_state);
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
 	//! Uses a fresh transaction to observe committed flushes

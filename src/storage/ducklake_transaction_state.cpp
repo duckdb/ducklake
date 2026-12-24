@@ -2441,10 +2441,17 @@ DuckLakeTransactionState::GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 					// LCOV_EXCL_STOP
 				}
 				auto delete_file = DuckLakeTransaction::GetNewDeleteFile(table_id, commit_state, file);
-				delete_file.begin_snapshot = DeleteFileBeginSnapshot(file, commit_branch_id);
+				bool decides_begin = commit_branch_id != 0 && file.source == DeleteFileSource::REGULAR;
+				if (decides_begin) {
+					// the delete file of a branch begins at the commit unless it replaces a file in place
+					delete_file.begin_snapshot = optional_idx();
+				}
 				if (overwrites_file) {
 					// track the old delete file for deletion from metadata and disk
 					overwritten_delete_files.push_back(overwritten_file);
+					if (decides_begin) {
+						delete_file.begin_snapshot = overwritten_file.begin_snapshot;
+					}
 				}
 				result.push_back(std::move(delete_file));
 			}
@@ -2462,15 +2469,6 @@ DuckLakeTransactionState::GetNewDeleteFiles(DuckLakeCommitState &commit_state,
 		}
 	}
 	return result;
-}
-
-optional_idx DuckLakeTransactionState::DeleteFileBeginSnapshot(const DuckLakeDeleteFile &file, idx_t commit_branch_id) {
-	if (commit_branch_id == 0 || file.source != DeleteFileSource::REGULAR) {
-		return file.begin_snapshot;
-	}
-	// the delete file of a branch begins at the commit unless it replaces a file in place
-	auto &overwritten_file = file.overwritten_delete_file;
-	return overwritten_file.delete_file_id.IsValid() ? overwritten_file.begin_snapshot : optional_idx();
 }
 
 vector<DuckLakeDeletedInlinedDataInfo>
@@ -2519,21 +2517,6 @@ DuckLakeTransactionState::GetNewInlinedFileDeletes(DuckLakeCommitState &commit_s
 	return result;
 }
 
-idx_t DuckLakeTransactionState::CompactionOutputBeginSnapshot(const DuckLakeCompactionEntry &compaction,
-                                                              idx_t commit_snapshot) {
-	switch (compaction.type) {
-	case CompactionType::REWRITE_DELETES:
-		return commit_snapshot;
-	case CompactionType::MERGE_ADJACENT_TABLES:
-		// use the first source file's begin_snapshot for proper time travel support
-		return compaction.source_files[0].file.begin_snapshot;
-	default:
-		// LCOV_EXCL_START
-		throw InternalException("DuckLakeTransactionState::CompactionOutputBeginSnapshot Compaction type is invalid");
-		// LCOV_EXCL_STOP
-	}
-}
-
 CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCommitState &commit_state,
                                                                      CompactionType type) {
 	auto &commit_snapshot = commit_state.commit_snapshot;
@@ -2551,10 +2534,14 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 			idx_t output_begin_snapshot = 0;
 			optional_idx output_max_partial_snapshot;
 			if (has_new_files) {
-				output_begin_snapshot = CompactionOutputBeginSnapshot(compaction, commit_snapshot.snapshot_id);
-				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction.source_files.size() > 1) {
+				switch (type) {
+				case CompactionType::REWRITE_DELETES:
+					output_begin_snapshot = commit_snapshot.snapshot_id;
+					break;
+				case CompactionType::MERGE_ADJACENT_TABLES: {
 					// track the max partial snapshot across all source files
 					optional_idx merged_max_partial_snapshot;
+					idx_t first_begin_snapshot = compaction.source_files[0].file.begin_snapshot;
 					for (auto &compacted_file : compaction.source_files) {
 						idx_t file_max_snapshot = compacted_file.max_partial_file_snapshot.IsValid()
 						                              ? compacted_file.max_partial_file_snapshot.GetIndex()
@@ -2564,7 +2551,18 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 							merged_max_partial_snapshot = file_max_snapshot;
 						}
 					}
-					output_max_partial_snapshot = merged_max_partial_snapshot;
+					// use the first source file's begin_snapshot for proper time travel support
+					output_begin_snapshot = first_begin_snapshot;
+					if (compaction.source_files.size() > 1) {
+						output_max_partial_snapshot = merged_max_partial_snapshot;
+					}
+					break;
+				}
+				default:
+					// LCOV_EXCL_START
+					throw InternalException(
+					    "DuckLakeTransactionState::GetCompactionChanges Compaction type is invalid");
+					// LCOV_EXCL_STOP
 				}
 			}
 
@@ -5201,12 +5199,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool batch_failed = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
-		DuckLakeCommitState commit_state(commit_snapshot);
-		commit_state.supports_row_visibility = context.SupportsRowVisibility();
-		if (context.SupportsBranching()) {
-			// the ids of a 2.0 catalog come from the id counter row every branch shares
-			commit_state.id_counter_reader = context.query_metadata;
-		}
 		try {
 			can_retry = false;
 			merge_refused = false;
@@ -5280,6 +5272,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			context.set_delete_commit_snapshot(commit_snapshot.snapshot_id);
 			RewriteMergedFiles(context, commit_snapshot);
+			DuckLakeCommitState commit_state(commit_snapshot);
+			commit_state.supports_row_visibility = context.SupportsRowVisibility();
+			if (context.SupportsBranching()) {
+				// the ids of a 2.0 catalog come from the id counter row every branch shares
+				commit_state.id_counter_reader = context.query_metadata;
+			}
 			string batch_queries;
 			if (wrote_snapshot) {
 				// the changes take the ids of the commit, so they are rendered before the batch names its counters
@@ -5347,24 +5345,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			bool rolled_back = RollbackKeepingError(context);
-			if (commit_sent) {
-				// the COMMIT itself failed, which the catalog can have carried out anyway
-				auto outcome = context.read_lost_commit_outcome(error, commit_state);
-				if (outcome == DuckLakeCommitOutcome::PUBLISHED) {
-					ReportCommitOutcome(outcome);
-					KeepMergedFiles();
-					committed_tables.swap(commit_state.committed_tables);
-					committed_entry_oids.swap(commit_state.new_entry_oids);
-					break;
-				}
-				if (outcome == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
-					ReportCommitOutcome(outcome);
-					error.Throw(
-					    "Failed to commit DuckLake transaction: the metadata catalog did not answer the COMMIT, "
-					    "and whether it carried the commit out is unknown. The files the transaction wrote are "
-					    "kept for ducklake_delete_orphaned_files.\n");
-				}
-			}
 			bool lock_timeout = context.is_lock_timeout(error);
 			// the rollback fails once the server has ended the session, or after an error that no retry can fix
 			bool session_ended = !rolled_back && !IsSevereError(error);

@@ -47,15 +47,15 @@ COMMIT
 
 # the catalog carries the retried COMMIT out, only its reply is lost
 statement ok con1
-SET ducklake_debug_lose_commit_reply = 'after'
+SET ducklake_debug_commit_reply_error = 'connection_lost'
 
 statement error con1
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok con1
-RESET ducklake_debug_lose_commit_reply
+RESET ducklake_debug_commit_reply_error
 
 query I
 SELECT count(*) FROM metadata.ducklake_metadata WHERE key = 'data_inlining_row_limit'

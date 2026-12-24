@@ -40,7 +40,6 @@
 #include "duckdb/main/settings.hpp"
 
 #include <algorithm>
-#include <chrono>
 
 namespace duckdb {
 
@@ -108,44 +107,6 @@ void LocalTableChanges::Clear() {
 bool LocalTableChanges::HasChanges() const {
 	lock_guard<mutex> guard(lock);
 	return !changes.empty();
-}
-
-void LocalTableChanges::GetCreatedFiles(const DuckLakeSnapshot &commit_snapshot,
-                                        vector<DuckLakeCreatedFile> &result) const {
-	lock_guard<mutex> guard(lock);
-	for (auto &entry : changes) {
-		auto &table_changes = entry.second;
-		// a file without a begin snapshot of its own gets the commit snapshot
-		auto add_file = [&](const string &path, optional_idx begin_snapshot) {
-			DuckLakeCreatedFile file;
-			file.table_id = entry.first;
-			file.path = path;
-			file.begin_snapshot = begin_snapshot.IsValid() ? begin_snapshot.GetIndex() : commit_snapshot.snapshot_id;
-			result.push_back(std::move(file));
-		};
-		for (auto &file : table_changes.new_data_files) {
-			if (file.created_by_ducklake) {
-				add_file(file.file_name, file.begin_snapshot);
-			}
-		}
-		for (auto &file_entry : table_changes.new_delete_files) {
-			for (auto &file : file_entry.second) {
-				add_file(file.file_name,
-				         DuckLakeTransactionState::DeleteFileBeginSnapshot(file, commit_snapshot.branch_id));
-			}
-		}
-		for (auto &data_file : table_changes.new_data_files) {
-			for (auto &file : data_file.delete_files) {
-				add_file(file.file_name, file.begin_snapshot);
-			}
-		}
-		for (auto &compaction : table_changes.compactions) {
-			for (auto &file : compaction.written_files) {
-				add_file(file.file_name, DuckLakeTransactionState::CompactionOutputBeginSnapshot(
-				                             compaction, commit_snapshot.snapshot_id));
-			}
-		}
-	}
 }
 
 void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
@@ -1892,53 +1853,6 @@ void DuckLakeTransaction::ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 	state->ReportCommitOutcome(reported);
 }
 
-DuckLakeCommitOutcome DuckLakeTransaction::ReadCommitOutcome(const DuckLakeCommitState &commit_state) {
-	vector<DuckLakeCreatedFile> created_files;
-	state->local_changes.GetCreatedFiles(commit_state.commit_snapshot, created_files);
-	if (created_files.empty()) {
-		// without a created file in its local changes the commit cannot be recognized
-		return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-	}
-	// another table can register the same path, so a file counts for the table and snapshot of this commit alone
-	static constexpr idx_t MAX_FILES_CHECKED = 8;
-	vector<string> conditions;
-	for (idx_t i = 0; i < created_files.size() && i < MAX_FILES_CHECKED; i++) {
-		auto &file = created_files[i];
-		auto name_start = file.path.find_last_of("/\\");
-		auto name = name_start == string::npos ? file.path : file.path.substr(name_start + 1);
-		conditions.push_back(StringUtil::Format("(table_id = %d AND path LIKE %s AND begin_snapshot = %d)",
-		                                        commit_state.GetTableId(file.table_id).index,
-		                                        SQLString::ToString("%" + name), file.begin_snapshot));
-	}
-	auto condition = StringUtil::Join(conditions, " OR ");
-	auto query =
-	    StringUtil::Format("SELECT count(*) FROM (SELECT path FROM %s WHERE %s UNION ALL SELECT path FROM %s "
-	                       "WHERE %s)",
-	                       metadata_manager->DataFiles(), condition, metadata_manager->DeleteFiles(), condition);
-	// the catalog finishes a COMMIT whose reply was lost on its own, so the files show up within moments
-	static constexpr int64_t WAIT_MS = 3000;
-	static constexpr int64_t STEP_MS = 100;
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(WAIT_MS);
-	// the deadline bounds the start of a probe, a probe that blocks runs to its end
-	while (std::chrono::steady_clock::now() < deadline) {
-		try {
-			auto result = metadata_manager->Query(query);
-			if (!result->HasError()) {
-				auto chunk = result->Fetch();
-				if (chunk && chunk->size() > 0 && chunk->GetValue(0, 0).GetValue<int64_t>() > 0) {
-					return DuckLakeCommitOutcome::PUBLISHED;
-				}
-			}
-		} catch (std::exception &) { // NOLINT
-		}
-#ifndef DUCKDB_NO_THREADS // LCOV_EXCL_LINE: clang counts a directive behind a try block that returns as not run
-		std::this_thread::sleep_for(std::chrono::milliseconds(STEP_MS));
-#endif
-	}
-	// an absent file does not prove a rollback, the server can still be committing
-	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-}
-
 void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id) {
 	if (snapshot) {
 		// as a local commit does, the stats of the committed snapshot are invalidated, older snapshots keep theirs
@@ -2183,35 +2097,14 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		NumberCommitAttempt();
 		string lose_reply;
 		client_context.TryGetCurrentSetting("ducklake_debug_lose_commit_reply", lose_reply);
-		bool lose_before = lose_reply == "before" || lose_reply == "before_unreadable";
-		if (!lose_before) {
-			connection->Commit();
-		}
-		if (lose_before || lose_reply == "after") {
+		if (lose_reply == "before" || lose_reply == "before_unreadable") {
 			lost_reply_debug = lose_reply;
 			throw IOException("The connection to the metadata catalog was lost at its COMMIT "
 			                  "(ducklake_debug_lose_commit_reply)");
 		}
-	};
-	context.read_lost_commit_outcome = [&](const ErrorData &error, const DuckLakeCommitState &commit_state) {
-		// the catalog is asked after a lost connection alone, the commit loop classifies every other failed COMMIT
-		if (lost_reply_debug.empty() && !metadata_manager->IsCommitOutcomeUnknown(error.RawMessage())) {
-			return DuckLakeCommitOutcome::NOT_PUBLISHED;
-		}
-		auto outcome = DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-		if (!state->files_owned_by_client) {
-			outcome = ReadCommitOutcome(commit_state);
-		}
-		if (outcome == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
-			ReloadConfigOptions(lost_reply_debug == "before_unreadable");
-		}
-		return outcome;
+		connection->Commit();
 	};
 	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
-		if (!lost_reply_debug.empty()) {
-			// ducklake_debug_lose_commit_reply stands for a catalog that cannot tell
-			return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-		}
 		vector<string> created_files;
 		state->GetWrittenFiles(created_files, false);
 		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
@@ -2406,7 +2299,15 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	}
 	context.snapshot_and_stats_query =
 	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
-	state->Commit(transaction_changes, retry_config, context);
+	try {
+		state->Commit(transaction_changes, retry_config, context);
+	} catch (...) {
+		if (GetCommitOutcome() == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
+			// the catalog can hold the options of a commit whose outcome is unknown
+			ReloadConfigOptions(lost_reply_debug == "before_unreadable");
+		}
+		throw;
+	}
 	if (!committed_expiry.empty()) {
 		try {
 			metadata_manager->CleanupExpiredSnapshots(committed_expiry);

@@ -32,7 +32,7 @@ SET ducklake_debug_lose_commit_reply = 'before'
 statement error
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_reply

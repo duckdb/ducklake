@@ -113,15 +113,15 @@ statement ok con2
 CREATE TABLE ducklake.h(i INTEGER)
 
 statement ok con2
-SET ducklake_debug_lose_commit_reply = 'after'
+SET ducklake_debug_commit_reply_error = 'connection_lost'
 
 statement error con2
 COMMIT
 ----
-whether it carried the commit out is unknown
+It is unknown whether the transaction was committed
 
 statement ok con2
-RESET ducklake_debug_lose_commit_reply
+RESET ducklake_debug_commit_reply_error
 
 # a transaction open across the commit of the first one sees the cache without a reload
 statement ok con3
