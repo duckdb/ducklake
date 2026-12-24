@@ -97,6 +97,9 @@ benchmark/micro/write/create_tables_quoted_columns.benchmark
 benchmark/micro/read/snapshots_listing_limit.benchmark
 benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
+benchmark/micro/read/current_snapshot_many_snapshots.benchmark
+benchmark/micro/read/current_snapshot_of_branch.benchmark
+benchmark/micro/write/create_tags_many_snapshots.benchmark
 benchmark/micro/read/count_star_cached.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
 benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
@@ -111,6 +114,5 @@ benchmark/micro/read/partition_pruning_many_files.benchmark
 benchmark/micro/read/rest_point_lookups.benchmark
 benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
-benchmark/micro/read/current_snapshot_many_snapshots.benchmark
-benchmark/micro/read/current_snapshot_of_branch.benchmark
-benchmark/micro/write/create_tags_many_snapshots.benchmark
+benchmark/micro/write/delete_deletion_vector.benchmark
+benchmark/micro/write/delete_deletion_vector_history.benchmark

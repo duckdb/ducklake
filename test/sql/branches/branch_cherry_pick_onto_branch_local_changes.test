@@ -214,6 +214,13 @@ SELECT id, a, s FROM dev.t ORDER BY id
 12	12	z
 20	20	q
 
+# both snapshots of dev changed the table, 5 counts under its insert and under the delete its transaction tried
+query IIIII
+SELECT table_id, inserted_into, deleted_from, delete_attempted, snapshots
+FROM ducklake_tables_changed_since('dev', 'main')
+----
+1	2	1	1	2
+
 # main holds the snapshots it held and reads what it read
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0

@@ -50,6 +50,14 @@ SELECT sum(i) FROM ducklake.t
 ----
 45
 
+statement ok
+COPY (SELECT ''::BLOB) TO (getvariable('dv_path')) (FORMAT BLOB)
+
+statement error
+SELECT sum(i) FROM ducklake.t
+----
+is not a valid deletion vector
+
 # bytes after the checksum of a bare deletion vector
 statement ok
 COPY (SELECT getvariable('dv') || '\x00'::BLOB) TO (getvariable('dv_path')) (FORMAT BLOB)

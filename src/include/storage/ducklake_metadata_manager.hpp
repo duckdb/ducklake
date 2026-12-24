@@ -1081,6 +1081,13 @@ public:
 	//! The statement that reads the steps of a side, oldest first
 	static string BranchStepsQuery(const DuckLakeBranchSide &side);
 	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	//! The statement that reads the version rows of the tables of a side, each with whether it lives at its ends
+	static string TableVersionsQuery(const DuckLakeBranchSide &side);
+	static vector<DuckLakeTableVersion> ReadTableVersions(QueryResult &result);
+	vector<DuckLakeTableVersion> LoadTableVersions(const DuckLakeBranchSide &side);
+	//! The path key of every schema by its id, read from the rows of SchemaPathsQuery
+	static map<SchemaIndex, string> ReadSchemaKeys(QueryResult &result);
+	map<SchemaIndex, string> LoadSchemaKeys();
 	//! Counts the snapshot ids of the side that have no snapshot row
 	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
 	                                                     const vector<DuckLakeBranchStep> &steps);

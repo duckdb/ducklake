@@ -1,0 +1,282 @@
+# name: test/sql/branches/branch_since_net_changes.test
+# description: the net change of every row of a table on the side of the attached branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the changes of the first table are written to files, those of the second are inlined
+foreach limit 0 10
+
+statement ok
+CREATE TABLE dl.t{limit} (i INTEGER, v VARCHAR)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', {limit}, table_name => 't{limit}')
+
+statement ok
+INSERT INTO dl.t{limit} SELECT i, 'v' || i FROM range(9) r(i)
+
+statement ok
+SET VARIABLE shared = (SELECT id FROM dl.current_snapshot())
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev{limit}')
+
+statement ok
+INSERT INTO dl.t{limit} VALUES (9, 'new'), (10, 'new'), (11, 'new')
+
+statement ok
+UPDATE dl.t{limit} SET v = CASE i WHEN 0 THEN 'V0' ELSE 'once' END WHERE i IN (0, 1, 2, 3, 6, 10)
+
+statement ok
+UPDATE dl.t{limit} SET v = CASE i WHEN 3 THEN 'v3' END WHERE i IN (2, 3)
+
+statement ok
+UPDATE dl.t{limit} SET v = v WHERE i = 4
+
+statement ok
+DELETE FROM dl.t{limit} WHERE i IN (5, 6, 7, 11)
+
+statement ok
+INSERT INTO dl.t{limit} VALUES (7, 'v7')
+
+# a row that ends as it began has no net change, the snapshot is the last one that wrote or deleted the row
+query ITIT
+SELECT snapshot_id - getvariable('shared'), change_type, i, v
+FROM ducklake_table_net_changes_since('dl', 'main', 't{limit}', 'dev{limit}') ORDER BY ALL
+----
+2	insert	9	new
+3	insert	10	once
+3	update_postimage	0	V0
+3	update_postimage	1	once
+3	update_preimage	0	v0
+3	update_preimage	1	v1
+4	update_postimage	2	NULL
+4	update_preimage	2	v2
+6	delete	5	v5
+6	delete	6	v6
+6	delete	7	v7
+7	insert	7	v7
+
+statement ok
+CREATE OR REPLACE TEMP TABLE net AS SELECT snapshot_id, rowid, change_type, i, v
+FROM ducklake_table_net_changes_since('dl', 'main', 't{limit}', 'dev{limit}')
+
+# the table at the shared snapshot with the net changes applied is the table at the head
+query II
+SELECT count(*), (SELECT count(*) FROM dl.t{limit}) FROM (
+    ((SELECT rowid, i, v FROM dl.t{limit} AT (VERSION => getvariable('shared'))
+        EXCEPT ALL SELECT rowid, i, v FROM net WHERE change_type IN ('delete', 'update_preimage'))
+        UNION ALL SELECT rowid, i, v FROM net WHERE change_type IN ('insert', 'update_postimage'))
+    INTERSECT ALL SELECT rowid, i, v FROM dl.t{limit})
+----
+9	9
+
+# maintenance changes no row, nor do the order and the collation of the session
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't{limit}')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't{limit}', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't{limit}')
+
+statement ok
+SET default_order = 'DESC'
+
+statement ok
+SET default_collation = 'NOCASE'
+
+query I
+SELECT count(*) FROM (FROM net INTERSECT ALL SELECT snapshot_id, rowid, change_type, i, v
+    FROM ducklake_table_net_changes_since('dl', 'main', 't{limit}', 'dev{limit}'))
+----
+12
+
+statement ok
+RESET default_order
+
+statement ok
+RESET default_collation
+
+# the images have the columns of the head, an update of a dropped column is no net change
+statement ok
+ALTER TABLE dl.t{limit} DROP COLUMN v
+
+query TI
+SELECT change_type, i FROM ducklake_table_net_changes_since('dl', 'main', 't{limit}', 'dev{limit}') ORDER BY ALL
+----
+delete	5
+delete	6
+delete	7
+insert	7
+insert	9
+insert	10
+
+endloop
+
+# main and a branch change a table whose columns have the names of the macro
+statement ok
+CREATE TABLE dl.n (snapshot_id INTEGER, rowid INTEGER, change_type VARCHAR, image INTEGER)
+
+statement ok
+INSERT INTO dl.n VALUES (1, 10, 'a', 100), (2, 20, 'b', 200), (3, 30, 'c', 300)
+
+statement ok
+CALL ducklake_create_branch('dl', 'work')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS work (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'work')
+
+query I
+SELECT count(*) FROM ducklake_table_net_changes_since('work', 'main', 'n', 'main')
+----
+0
+
+statement ok
+UPDATE dl.n SET change_type = 'main' WHERE image = 100
+
+statement ok
+UPDATE work.n SET change_type = 'once' WHERE image < 300
+
+statement ok
+UPDATE work.n SET change_type = CASE image WHEN 100 THEN 'work' ELSE 'b' END WHERE image < 300
+
+statement ok
+DELETE FROM work.n WHERE image = 300
+
+query ITIITI
+SELECT rowid, change_type, snapshot_id_1, rowid_1, change_type_1, image
+FROM ducklake_table_net_changes_since('work', 'main', 'n', 'main') ORDER BY ALL
+----
+0	update_postimage	1	10	work	100
+0	update_preimage	1	10	a	100
+2	delete	3	30	c	300
+
+query ITIITI
+SELECT rowid, change_type, snapshot_id_1, rowid_1, change_type_1, image
+FROM ducklake_table_net_changes_since('dl', 'main', 'n', 'work') ORDER BY ALL
+----
+0	update_postimage	1	10	main	100
+0	update_preimage	1	10	a	100
+
+# a VARIANT that a rewrite stored in another form is the same value
+statement ok
+CREATE TABLE dl.w (i INTEGER, c VARIANT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'forms')
+
+statement ok
+INSERT INTO dl.w VALUES (0, 1.5::DECIMAL(9, 2)::VARIANT), (1, 1.5::DECIMAL(9, 2)::VARIANT)
+
+statement ok
+INSERT INTO dl.w VALUES (2, 'x'::VARIANT), (3, 'x'::VARIANT)
+
+statement ok
+INSERT INTO dl.w VALUES (4, 2.5::DOUBLE::VARIANT), (5, 2.5::DOUBLE::VARIANT)
+
+statement ok
+DELETE FROM dl.w WHERE i IN (0, 2, 4)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+query TI
+SELECT change_type, i FROM ducklake_table_net_changes_since('dl', 'main', 'w', 'forms') ORDER BY ALL
+----
+insert	3
+insert	5
+
+# a call reads the steps of the side once for each of the two row functions
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'n', 'work')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%FULL JOIN%'
+----
+2
+
+query TT
+SELECT function_type, parameters FROM duckdb_functions() WHERE function_name = 'ducklake_table_net_changes_since'
+----
+table_macro	[catalog, schema_name, table_name, base_branch]
+
+# it is refused where the two row functions are
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'n', 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('shared') + 2])
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 't10', 'dev10')
+----
+Cannot read the row changes since snapshot
+
+include test/template/branch_write_invariants.test_template
+
+# two rows with one row id are refused, also where a filter hides one
+statement ok
+CREATE TABLE dl.s AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+INSERT INTO dl.s VALUES (2)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 1
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'work') WHERE i IN (2)
+----
+Cannot tell the net change of row id 0: its insertions and deletions do not match, as files of an older release, a file added twice or a value that a rewrite changed can leave them
+
+# so is the deletion of the one behind the insertion of the other
+statement ok
+CALL ducklake_create_branch('dl', 'both')
+
+statement ok
+DELETE FROM dl.s WHERE i = 1
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'one')
+----
+Cannot tell the net change of row id 0
+
+# so are the deletions of both rows
+statement ok
+DELETE FROM dl.s WHERE i = 2
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'both')
+----
+Cannot tell the net change of row id 0
