@@ -11185,8 +11185,11 @@ static string DeleteUnlistedFileDeletionsSql(const Identifier &deletion_table) {
 	                          deletion_table);
 }
 
-void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(TableIndex table_id) {
-	auto query = DeleteUnlistedFileDeletionsSql(InlinedFileDeletionTableName(table_id));
+void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids) {
+	string query;
+	for (auto &table_id : table_ids) {
+		query += DeleteUnlistedFileDeletionsSql(InlinedFileDeletionTableName(table_id));
+	}
 	// waiting for a transaction that holds these rows could end in a deadlock, so they are left to the next flush
 	auto result = ExecuteWithoutWaiting(transaction.GetSnapshot(), query);
 	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");

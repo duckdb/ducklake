@@ -505,7 +505,7 @@ public:
 
 	virtual unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Execute(string &query);
-	//! Runs a statement, failing where Postgres would wait for a row that another transaction holds
+	//! Runs statements, failing where Postgres would wait for a row that another transaction holds
 	virtual unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query);
 	//! Runs the statements in a transaction of their own, rolled back when one of them fails
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
@@ -940,7 +940,7 @@ public:
 	                                                                DuckLakeSnapshot snapshot,
 	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
-	//! Sets has_unlisted_files when the table also holds inlined deletions of data files that left the catalog
+	//! Sets has_unlisted_files when the table holds inlined deletions of data files that left the catalog
 	virtual vector<DuckLakeInlinedFileDeletionEntry>
 	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
@@ -1008,8 +1008,8 @@ public:
 	bool HasExpiredFileTables() const {
 		return !expired_file_tables.empty();
 	}
-	//! Deletes the inlined deletions of unlisted files in the table
-	void DeleteUnlistedFileDeletions(TableIndex table_id);
+	//! Deletes the inlined deletions of unlisted files in the tables
+	void DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch

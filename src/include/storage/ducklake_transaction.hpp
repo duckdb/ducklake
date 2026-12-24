@@ -516,8 +516,6 @@ public:
 	void DropEmptySupersededInlinedTablesClientSide();
 	//! Uses a fresh transaction to observe committed flushes
 	void DeleteUnreachableInlinedRowsAfterCommit();
-	//! Deletes the inlined deletions of unlisted files in the tables a flush of this transaction marked
-	void DeleteUnlistedFileDeletionsAfterCommit();
 	void ReportPostCommitError(const string &message);
 
 	static DuckLakeGlobalStatsInfo ConvertNewGlobalStats(TableIndex table_id,
