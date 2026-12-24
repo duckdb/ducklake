@@ -56,7 +56,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 
 
 endloop
 
-# no function creates a branch on a branch yet, low continues from snapshot 7 of up and holds 8 to 10 by hand
+# low is a row by hand that continues from snapshot 7 of up and holds 8 to 10 by hand
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (2, 'low', 1, 7)
 
