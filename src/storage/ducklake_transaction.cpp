@@ -3179,25 +3179,16 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
-void DuckLakeTransaction::MarkBranchFlush(ClientContext &context, bool prepared) {
+void DuckLakeTransaction::MarkBranchFlush(ClientContext &context) {
 	// the changes stand under locks of their own and are read in front of the lock of the flush
 	bool changes_made = ChangesMade();
-	connection_t connection_id = context.GetConnectionId();
-	transaction_t running_query = context.transaction.GetActiveQuery();
-	// only a prepared flush is planned a second time, by the statement that executes it
-	transaction_t query = prepared ? running_query : MAXIMUM_QUERY_ID;
+	auto query = context.transaction.GetActiveQuery();
 	lock_guard<mutex> guard(flushed_inlined_lock);
-	// that statement plans on the connection that prepared, a flush operator that ran left its table in the list
-	bool planned_again = prepared && state->branch_flush_connection == connection_id &&
-	                     state->branch_flush_query != MAXIMUM_QUERY_ID && state->branch_flush_query != query &&
-	                     state->flushed_inlined_tables.empty();
-	bool beside_listing = running_query != MAXIMUM_QUERY_ID && state->branch_listing_query == running_query;
-	if (beside_listing || (!planned_again && (changes_made || state->holds_branch_flush))) {
+	bool beside_listing = query != MAXIMUM_QUERY_ID && state->branch_listing_query == query;
+	if (changes_made || beside_listing || state->holds_branch_flush) {
 		ThrowBranchFlushNotAlone();
 	}
 	state->holds_branch_flush = true;
-	state->branch_flush_connection = connection_id;
-	state->branch_flush_query = query;
 }
 
 bool DuckLakeTransaction::HoldsBranchFlush() {

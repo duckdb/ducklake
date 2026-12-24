@@ -513,10 +513,6 @@ public:
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
 	//! Whether the transaction planned a flush through an attach at a branch
 	bool holds_branch_flush = false;
-	//! The connection that planned that flush, a flush that another connection plans is refused
-	connection_t branch_flush_connection = DConstants::INVALID_INDEX;
-	//! The query that planned that flush for a prepared statement, which another query of that connection may follow
-	transaction_t branch_flush_query = MAXIMUM_QUERY_ID;
 	//! The query that listed a table of the attached branch last, a flush that it plans is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
 	vector<DuckLakeConfigOption> committed_table_options;

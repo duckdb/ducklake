@@ -438,10 +438,6 @@ struct FileDeleteInfo {
 static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
                                             DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
 	auto table_id = table.GetTableId();
-	if (transaction.InlinedFileDeletionsFlushed(table_id)) {
-		// an earlier plan of the flush wrote the delete files of the table
-		return;
-	}
 	auto snapshot = transaction.GetSnapshot();
 	auto branch_id = catalog.AttachedBranchId();
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -667,21 +663,20 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 //! A flush on a branch, marked or refused where a statement plans it and not where a listing binds a view over it
 class DuckLakeLogicalBranchFlush : public LogicalExtensionOperator {
 public:
-	DuckLakeLogicalBranchFlush(DuckLakeCatalog &catalog, vector<reference<DuckLakeTableEntry>> tables_p, bool prepared,
+	DuckLakeLogicalBranchFlush(DuckLakeCatalog &catalog, vector<reference<DuckLakeTableEntry>> tables_p,
 	                           unique_ptr<LogicalOperator> child)
-	    : catalog(catalog), tables(std::move(tables_p)), prepared(prepared) {
+	    : catalog(catalog), tables(std::move(tables_p)) {
 		children.push_back(std::move(child));
 	}
 
 	DuckLakeCatalog &catalog;
 	vector<reference<DuckLakeTableEntry>> tables;
-	bool prepared;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		// ahead of the first write, a transaction that flushes on a branch holds nothing else
-		transaction.MarkBranchFlush(context, prepared);
+		transaction.MarkBranchFlush(context);
 		for (auto &table : tables) {
 			FlushBranchInlinedFileDeletions(context, catalog, transaction, table.get());
 		}
@@ -714,7 +709,6 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	// a flush and a planned cherry pick share no statement, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	bool on_branch = ducklake_catalog.OnBranch();
-	bool prepared = input.binder->GetBindingMode() == BindingMode::PREPARE;
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");
 	return_names.push_back("rows_flushed");
@@ -753,7 +747,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		if (!on_branch) {
 			return plan;
 		}
-		return make_uniq<DuckLakeLogicalBranchFlush>(ducklake_catalog, std::move(tables), prepared, std::move(plan));
+		return make_uniq<DuckLakeLogicalBranchFlush>(ducklake_catalog, std::move(tables), std::move(plan));
 	};
 	if (flushes.empty()) {
 		// nothing to write - generate empty result
