@@ -1,5 +1,5 @@
 # name: test/sql/cleanup/expire_retry_keeps_tagged_files.test
-# description: A retried commit expires again, and a snapshot tagged meanwhile keeps its files and inlined deletions
+# description: A retried commit expires again, and a snapshot tagged meanwhile keeps its files
 # group: [cleanup]
 
 require ducklake
@@ -85,7 +85,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/expire_retry_keeps_tagged_files/main/t/*.
 ----
 2
 
-# the flush does not see the file of w after the expiry, the retry keeps the file and so its inlined deletion
+# after the expiry the flush finds nothing to write for w, the retry keeps its file and with it the inlined deletion
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 10)
 
