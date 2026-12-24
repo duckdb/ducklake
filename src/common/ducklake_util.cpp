@@ -250,8 +250,14 @@ void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
 }
 
 bool DuckLakeUtil::IsRemotePath(const string &path) {
-	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
-	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
+	// one letter in front of the colon is a drive
+	auto slash = path.find_first_of("/\\");
+	return slash != string::npos && slash > 2 && path.compare(slash - 1, 3, "://") == 0 &&
+	       !StringUtil::CIStartsWith(path, "file:");
+}
+
+bool DuckLakeUtil::IsURL(const string &path) {
+	return IsRemotePath(path) || StringUtil::CIStartsWith(path, "file:/");
 }
 
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
