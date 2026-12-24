@@ -142,6 +142,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);
 
+	DuckLakeCurrentBranchFunction current_branch;
+	loader.RegisterFunction(current_branch);
+
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
 	auto table_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince();

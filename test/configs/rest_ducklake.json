@@ -1361,6 +1361,8 @@
         "test/sql/branches/branch_attach_replace_stale.test",
         "test/sql/branches/branch_attach_replace_transactions.test",
         "test/sql/branches/branch_attach_replace_written.test",
+        "test/sql/branches/branch_attached_branch.test",
+        "test/sql/branches/branch_attached_branch_transactions.test",
         "test/sql/branches/branch_conflict.test",
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
