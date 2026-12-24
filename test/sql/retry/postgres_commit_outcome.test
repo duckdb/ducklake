@@ -30,6 +30,9 @@ SET ducklake_retry_wait_ms = 1
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
+statement ok
+CREATE TABLE dl.added (i INTEGER)
+
 # the server carries the commits out and their replies are lost or hold a word of a conflict
 foreach reply_error connection_lost concurrent_update
 
@@ -59,12 +62,12 @@ endloop
 statement ok
 SET ducklake_debug_commit_reply_error = 'connection_lost'
 
-# a commit is found while another transaction writes to the snapshots
+# a commit is found while another transaction writes a snapshot
 statement ok writer
 BEGIN
 
 statement ok writer
-CALL postgres_execute('pg', 'LOCK TABLE commit_outcome.ducklake_snapshot IN ROW EXCLUSIVE MODE')
+CALL postgres_execute('pg', 'LOCK TABLE commit_outcome.ducklake_snapshot_changes IN ROW EXCLUSIVE MODE')
 
 statement ok
 INSERT INTO dl.t VALUES (3)
@@ -104,7 +107,7 @@ SELECT i FROM dl.t ORDER BY i
 3
 4
 
-# a branch whose snapshots are older than those of main
+# a branch without a commit, which is older than the last commits of main
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -112,18 +115,25 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev
 (DATA_PATH '{DATA_PATH}/commit_outcome', METADATA_SCHEMA 'commit_outcome', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
 
-statement ok
-INSERT INTO dev.t VALUES (5)
-
-loop i 6 9
+loop i 5 8
 
 statement ok
 INSERT INTO dl.t VALUES ({i})
 
 endloop
 
-# the server ends the connection of a commit before it carried the commit out
+# another session adds the file of an open transaction to its own table
 statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.no_file VALUES (10)
+
+statement ok writer
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/commit_outcome/main/no_file/*.parquet')
+
+# the server ends the connection of a commit before it carried the commit out
+statement ok writer
 CALL postgres_execute('pg', 'CREATE SEQUENCE commit_outcome.attempts;
 CREATE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
 BEGIN
@@ -132,6 +142,11 @@ BEGIN
 END $$ LANGUAGE plpgsql;
 CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON commit_outcome.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION commit_outcome.fail_commit()', prepare = false)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nFailed to commit: .*
 
 foreach lake dl dev
 
@@ -170,43 +185,37 @@ BEGIN
 END $$ LANGUAGE plpgsql', prepare = false)
 
 statement ok
-INSERT INTO dl.t VALUES (9)
+INSERT INTO dl.t VALUES (8)
 
 query I
 SELECT i FROM dl.t ORDER BY i
 ----
 3
 4
+5
 6
 7
 8
-9
 
 query I
 SELECT i FROM dev.t ORDER BY i
 ----
 3
 4
-5
 
 # the lookup waits for a commit that still runs, here one that takes a later snapshot than the refused commit
 statement ok
 CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION commit_outcome.fail_commit() RETURNS trigger AS $$
 BEGIN
-	IF EXISTS (SELECT 1 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = NEW.snapshot_id - 1)
-	THEN
-		RAISE EXCEPTION ''the trigger refuses the commit'';
-	END IF;
-	RETURN NULL;
+	RAISE EXCEPTION ''the trigger refuses the commit'';
 END $$ LANGUAGE plpgsql', prepare = false)
 
 concurrentloop client 0 2
 
 onlyif client=0
 statement ok
-CALL postgres_execute('pg', 'INSERT INTO commit_outcome.ducklake_snapshot
-SELECT snapshot_id + 2, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id
-FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1;
+CALL postgres_execute('pg', 'INSERT INTO commit_outcome.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT MAX(snapshot_id) + 2, 0 FROM commit_outcome.ducklake_snapshot WHERE branch_id = 0;
 SELECT pg_sleep(4)', prepare = false)
 
 onlyif client=1
