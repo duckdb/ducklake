@@ -3770,7 +3770,7 @@ FROM (%s
 	FROM {METADATA_CATALOG}.ducklake_schema_versions
 	WHERE table_id = %d AND schema_version <= %d%s
 ) versions
-ORDER BY precedence, schema_version DESC
+ORDER BY precedence ASC, schema_version DESC
 LIMIT 1)",
 	                                at_snapshot, fork, has_version(fork, "branch_id = 0"), table_id.index,
 	                                schema_version, lineage_filter);
