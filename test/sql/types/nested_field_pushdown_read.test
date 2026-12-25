@@ -202,3 +202,15 @@ query II
 SELECT count(*), sum(v.k::INTEGER) FROM ducklake.casts WHERE id BETWEEN 10 AND 14 AND v.k::INTEGER > 11;
 ----
 2	25
+
+# a filter on a field of a STRUCT that stands behind a MAP is applied to that field
+statement ok
+CREATE TABLE ducklake.behind_map (id INTEGER, s STRUCT(m MAP(VARCHAR, INTEGER), a STRUCT(b INTEGER, c INTEGER)))
+
+statement ok
+INSERT INTO ducklake.behind_map SELECT i, {'m': MAP {'k': i}, 'a': {'b': i, 'c': i + 1}} FROM range(200) t(i);
+
+query II
+SELECT id, s.a FROM ducklake.behind_map WHERE s.a.b = 4;
+----
+4	{'b': 4, 'c': 5}
