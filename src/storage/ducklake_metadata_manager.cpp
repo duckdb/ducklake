@@ -2026,7 +2026,7 @@ string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snaps
 
 string DuckLakeMetadataManager::SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot) {
 	return StringUtil::Format("SELECT snapshot_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
-	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id;",
+	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id ASC;",
 	                          branch_id, after_snapshot);
 }
 
