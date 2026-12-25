@@ -127,3 +127,30 @@ Duplicate child name "a" found in column "s"
 
 statement ok
 DETACH dl
+
+# an inlined table of a schema version before the table exists
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inconsistent_inlined.db' AS dl (DATA_PATH '{DATA_PATH}/inconsistent_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table SET begin_snapshot = 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inconsistent_inlined.db' AS dl
+
+statement error
+SELECT * FROM dl.t
+----
+Failed to read inlined data from DuckLake table "ducklake_inlined_data_1_1": table "t" does not exist at schema version 1
+
+statement ok
+DETACH dl

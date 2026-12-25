@@ -23,9 +23,9 @@ enum class InlinedVirtualColumn { NONE, COLUMN_ROW_ID, COLUMN_FILE_ROW_NUMBER, C
 
 class DuckLakeInlinedDataReader : public BaseFileReader {
 public:
-	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog
-	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name,
-	                          vector<MultiFileColumnDefinition> columns);
+	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog, without its
+	//! columns
+	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name);
 	//! Initialize an inlined data reader over a set of data
 	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
 	                          shared_ptr<DuckLakeInlinedData> data, vector<MultiFileColumnDefinition> columns);
@@ -33,6 +33,9 @@ public:
 public:
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
+	//! Runs the metadata query without the lock of the scan, which the open tasks on the async pool also take
+	void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
+	                 LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 
