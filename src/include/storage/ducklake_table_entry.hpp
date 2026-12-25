@@ -107,12 +107,13 @@ public:
 	const ColumnChangeInfo &GetChangedFields() const {
 		return *changed_fields;
 	}
-	const vector<DuckLakeInlinedTableInfo> &GetInlinedDataTables() const {
-		return inlined_data_tables;
-	}
+	//! The inlined data tables that a snapshot of the schema version reads, or all of them
+	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(optional_idx schema_version = optional_idx()) const;
+	//! Adds an inlined data table that a commit created after this entry was loaded
+	void AddInlinedDataTable(DuckLakeInlinedTableInfo inlined_table);
 	//! Whether an inlined data table of the schema version has the columns of the last schema change
 	static bool IsCurrentInlinedDataTable(idx_t schema_version, optional_idx last_schema_change);
-	bool HasCurrentInlinedDataTable(optional_idx last_schema_change) const;
+	bool HasCurrentInlinedDataTable(DuckLakeSnapshot snapshot, optional_idx last_schema_change) const;
 	//! The inlined data tables at the snapshot, without the flushed ones when local changes are included
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                      bool include_local_changes = true) const;
@@ -268,6 +269,8 @@ private:
 	string data_path;
 	shared_ptr<DuckLakeFieldData> field_data;
 	optional_idx next_column_id;
+	//! Commits add to the inlined data tables of a loaded entry, everything else is constant
+	mutable mutex inlined_data_tables_lock;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	LocalChange local_change;
 	unique_ptr<DuckLakePartition> partition_data;

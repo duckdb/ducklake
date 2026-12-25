@@ -66,9 +66,9 @@ SELECT value FROM dl.options() WHERE option_name = 'version'
 statement ok
 INSERT INTO dl.fits (c0) VALUES (3)
 
-# the new payload is registered under the schema version of its commit
+# the new payload is registered under the schema version of its table
 query I
-SELECT count(*) FROM (DESCRIBE SELECT * FROM __ducklake_metadata_dl.inlined_limit_migration.ducklake_inlined_data_1_2)
+SELECT count(*) FROM (DESCRIBE SELECT * FROM __ducklake_metadata_dl.inlined_limit_migration.ducklake_inlined_data_1_1)
 ----
 1600
 

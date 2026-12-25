@@ -14,7 +14,7 @@ include benchmark/micro/fixtures/commit.benchmark.in
 
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 
-# Each DDL commits an inlined data table for its new schema version
+# Each ALTER commits an inlined data table for its new schema version
 run
 ALTER TABLE lake.main.ins_0 ADD COLUMN c0 INTEGER;
 SELECT count(*) FROM lake.main.bg_0;

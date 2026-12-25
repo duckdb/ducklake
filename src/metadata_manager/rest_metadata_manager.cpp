@@ -1140,6 +1140,18 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 	return entry->second;
 }
 
+void RESTMetadataManager::KeepLoadedCatalog(idx_t loaded_version, idx_t committed_version) {
+	auto &catalog = transaction.GetCatalog();
+	auto schema = catalog.GetCachedSchema(loaded_version);
+	if (committed_version == loaded_version || !schema) {
+		return;
+	}
+	// the inlined data tables that the commit created are only known to the server
+	catalog.AdvanceSchemaCache(std::move(schema), committed_version, map<TableIndex, DuckLakeInlinedTableInfo>());
+	catalog.InvalidateSchemaCache(loaded_version);
+	GetClient().loaded_metadata_version = committed_version;
+}
+
 void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                  DuckLakeSnapshot transaction_snapshot,
                                                  const TransactionChangeInformation &transaction_changes,
@@ -1224,6 +1236,9 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		catalog.SetConfigOption(option);
 	}
 	catalog.SetCommittedSnapshotId(response.snapshot.snapshot_id);
+	if (transaction_changes.IsDataOnly() && response.snapshot.snapshot_id == transaction_snapshot.snapshot_id + 1) {
+		KeepLoadedCatalog(transaction_snapshot.schema_version, response.snapshot.schema_version);
+	}
 	flush_transaction.ApplyServerSideCommit(response.snapshot.schema_version, response.snapshot.next_file_id);
 }
 

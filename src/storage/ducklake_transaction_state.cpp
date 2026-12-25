@@ -4084,8 +4084,8 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 		}
 	}
 	if (column_schema_change) {
-		// we changed the column definitions of an existing table - we need to create a new inlined data table
-		// (if data inlining is enabled)
+		// we changed the column definitions of an existing table - we need to replace its inlined data table
+		// (if data inlining is enabled, and on a 2.0 catalog only if it has one, see WriteNewInlinedTables)
 		// for newly created tables this is already handled in the CREATED case above
 		auto &table = tables.front().get();
 		auto committed_id = commit_state.GetTableId(table);
@@ -5177,6 +5177,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats;
 	bool flushed_inlined = false;
 	bool wrote_snapshot = true;
+	idx_t previous_schema_version = 0;
 	if (context.SupportsBranching()) {
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
@@ -5228,6 +5229,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			commit_snapshot.snapshot_id++;
 			commit_snapshot.branch_id = context.commit_chain.BranchId();
+			previous_schema_version = commit_snapshot.schema_version;
 			if (SchemaChangesMade()) {
 				// we changed the schema - need to get a new schema version
 				commit_snapshot.schema_version++;
@@ -5257,7 +5259,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// the snapshots of a merged branch land above the head of main, the snapshot of the merge follows them
 			commit_snapshot.snapshot_id += MergedSnapshotCount();
-			merged_schema_version = optional_idx();
 			for (auto &merge : branch_merges) {
 				if (merge.rebase) {
 					// the schema changes of a rebased branch stay those of the branch
@@ -5266,7 +5267,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				auto schema_version = merge.schema_version + merge.schema_version_offset;
 				if (schema_version > commit_snapshot.schema_version) {
 					// the schema changes of the branch are those of main from here on
-					merged_schema_version = commit_snapshot.schema_version;
 					commit_snapshot.schema_version = schema_version;
 				}
 			}
@@ -5461,6 +5461,15 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	for (auto &table_id : local_changes.GetCompactedTables()) {
 		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
 	}
+	if (commit_snapshot.schema_version != previous_schema_version) {
+		if (!SchemaChangesMade() && branch_merges.empty()) {
+			// only the first inlined rows of a table raised the version
+			context.advance_schema_cache(commit_snapshot.schema_version);
+		}
+		// No-op if the previous schema version doesn't exist in cache.
+		context.invalidate_schema_cache(previous_schema_version);
+	}
+	// last, as it also drops the kept schema if it drops an inlined data table
 	if (flushed_inlined && !context.skip_drop_empty_inlined) {
 		try {
 			DropEmptySupersededInlinedTables(context);
@@ -5469,13 +5478,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		}
 	}
 	context.set_catalog_version(commit_snapshot.schema_version);
-	if (SchemaChangesMade()) {
-		// No-op if the previous schema version doesn't exist in cache.
-		context.invalidate_schema_cache(commit_snapshot.schema_version - 1);
-	}
-	if (merged_schema_version.IsValid()) {
-		context.invalidate_schema_cache(merged_schema_version.GetIndex());
-	}
 	report_error_after_commit();
 }
 

@@ -25,6 +25,9 @@ INSERT INTO lake.t VALUES (1)
 statement ok
 CREATE TABLE other.u (id BIGINT)
 
+statement ok
+INSERT INTO other.u VALUES (0)
+
 # without its inlined data table the server-side commit of the next inlined insert fails with an internal error
 statement ok
 DELETE FROM __ducklake_metadata_lake.lake_a.ducklake_inlined_data_tables
@@ -46,4 +49,4 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/server_
 query I
 SELECT count(*) FROM other.u
 ----
-1
+2

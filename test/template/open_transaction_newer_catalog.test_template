@@ -1,0 +1,80 @@
+# An open transaction beside a flush and a time travel read that load its catalog again
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.no_rows(i INTEGER)
+
+# a table with rows in two inlined data tables
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.altered VALUES (2, 3)
+
+statement ok
+SET VARIABLE start_snapshot = (SELECT id FROM dl.current_snapshot())
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 4)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dl.altered
+----
+[1, 2]
+
+query I con1
+SELECT id FROM ducklake_current_snapshot('pinned')
+----
+4
+
+# the flush drops an inlined data table, the next read loads the catalog without it
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+foreach catalog dl pinned
+
+query I con2
+SELECT list(i ORDER BY i) FROM {catalog}.altered
+----
+[1, 2]
+
+query I con1
+SELECT list(i ORDER BY i) FROM {catalog}.altered
+----
+[1, 2]
+
+endloop
+
+# the insert creates an inlined data table, the time travel read loads the version of the open transaction with it
+statement ok con2
+INSERT INTO dl.no_rows VALUES (4)
+
+statement ok con2
+CREATE TABLE dl.other(i INTEGER)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.altered AT (VERSION => getvariable('start_snapshot'))),
+       (SELECT list(i) FROM dl.no_rows AT (VERSION => getvariable('start_snapshot')))
+----
+[1, 2]	NULL
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.altered), (SELECT list(i) FROM dl.no_rows)
+----
+[1, 2]	NULL
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT (SELECT list(i ORDER BY i) FROM dl.altered), (SELECT list(i) FROM dl.no_rows)
+----
+[1, 2]	[4]

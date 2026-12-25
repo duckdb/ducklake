@@ -620,7 +620,7 @@ public:
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
-	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	virtual optional_idx GetLastSchemaChange(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual optional_idx GetNetDataFileRowCountForStats(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -652,9 +652,10 @@ public:
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
-	virtual identifier_set_t GetInlinedTableNames(TableIndex table_id);
-	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, without
-	//! the tables that another attach dropped
+	//! The registered inlined data tables of a table at a snapshot that this transaction sees, the oldest first
+	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, or the
+	//! registered ones where another attach can have dropped some of them
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
@@ -741,6 +742,7 @@ public:
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables);
 	virtual string WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+	                                   DuckLakeSnapshot transaction_snapshot,
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -791,12 +793,15 @@ public:
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
-	//! Also drops the empty inlined data tables of the replaced tables
+	//! Replaces the inlined data tables of the replaced tables. On a catalog that does not create them on demand, every
+	//! new or replaced table gets one
 	virtual string WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
 	                                     const vector<DuckLakeTableInfo> &tables,
 	                                     const set<TableIndex> &replaced_tables);
+	//! Reads the inlined data table with the highest schema version of each listed table that has one
+	map<TableIndex, DuckLakeInlinedTableInfo> GetLatestInlinedTables(const vector<TableIndex> &table_ids);
 	//! Drop the current inlined data table of a table if it holds no rows
-	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
+	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table);
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
@@ -1559,6 +1564,10 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> inherited_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
+	//! The inlined data tables that the running commit attempt creates for the first inlined rows of tables
+	const map<TableIndex, DuckLakeInlinedTableInfo> &GetCreatedInlinedTables() const {
+		return created_inlined_tables;
+	}
 
 private:
 	static unordered_map<string /* name */, create_t> metadata_managers;
@@ -1571,6 +1580,7 @@ private:
 	                                               const Identifier &snapshot_column);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
+	map<TableIndex, DuckLakeInlinedTableInfo> created_inlined_tables;
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
 	unordered_set<idx_t> delete_inlined_table_cache;

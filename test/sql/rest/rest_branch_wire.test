@@ -225,14 +225,14 @@ SELECT status, response->'$.snapshot', json_array_length(response->'$.catalog.ta
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/latest?include_catalog=true&include_stats=true', '')
 ----
-200	{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}	2	NULL
+200	{"snapshot_id":11,"schema_version":4,"next_catalog_id":4,"next_file_id":6}	2	NULL
 
 query II
 SELECT status, response
 FROM ducklake_rest_request('{rest_server}', 'GET',
-    '/v1/rest_lake_dev/snapshots/latest?cached_metadata_version=3&cached_data_version=0', '')
+    '/v1/rest_lake_dev/snapshots/latest?cached_metadata_version=4&cached_data_version=0', '')
 ----
-200	{"snapshot":{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
+200	{"snapshot":{"snapshot_id":11,"schema_version":4,"next_catalog_id":4,"next_file_id":6}}
 
 query II
 SELECT response->>'$.snapshot.snapshot_id', json_array_length(response->'$.stats')
@@ -246,13 +246,13 @@ SELECT status, response
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/at?unit=version&value=9&include_stats=true', '')
 ----
-200	{"snapshot":{"snapshot_id":9,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
+200	{"snapshot":{"snapshot_id":9,"schema_version":4,"next_catalog_id":4,"next_file_id":6}}
 
 query II
 SELECT status, response->'$.snapshot'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/at?unit=version&value=9', '')
 ----
-200	{"snapshot_id":9,"schema_version":3,"next_catalog_id":4,"next_file_id":7}
+200	{"snapshot_id":9,"schema_version":4,"next_catalog_id":4,"next_file_id":7}
 
 query II
 SELECT status, response->>'$.error.message'

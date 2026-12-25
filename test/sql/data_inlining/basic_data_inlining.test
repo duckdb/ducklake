@@ -52,11 +52,12 @@ SELECT rowid, snapshot_id, * FROM ducklake.test
 1000000000000000000	NULL	1	2
 1000000000000000001	NULL	NULL	3
 
+# on a catalog before 2.0 the empty inlined data table of the table is the first file, as other tests pin
 query III
-SELECT filename, file_row_number, file_index FROM ducklake.test
+SELECT filename, file_row_number, file_index IN (0, 1) FROM ducklake.test
 ----
-__ducklake_inlined_transaction_local_data	0	1
-__ducklake_inlined_transaction_local_data	1	1
+__ducklake_inlined_transaction_local_data	0	true
+__ducklake_inlined_transaction_local_data	1	true
 
 statement ok
 COMMIT
@@ -73,12 +74,12 @@ SELECT rowid, snapshot_id, * FROM ducklake.test
 0	2	1	2
 1	2	NULL	3
 
-# virtual columns
+# virtual columns, the name ends with a schema version, for a REST client the one of the snapshot
 query III
-SELECT filename, file_row_number, file_index FROM ducklake.test
+SELECT regexp_matches(filename, '^ducklake_inlined_data_1_[12]$'), file_row_number, file_index FROM ducklake.test
 ----
-ducklake_inlined_data_1_1	0	0
-ducklake_inlined_data_1_1	1	0
+true	0	0
+true	1	0
 
 query II
 SELECT * FROM ducklake.test WHERE i IS NULL

@@ -19,13 +19,20 @@ SET threads = 1
 statement ok
 SET read_ahead_depth = 0
 
-# main inlines up to ten rows, the inlined data table of t is registered with the table
+# main inlines up to ten rows
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
+# t gets its inlined data table with its first row, the flush leaves the table empty
 statement ok
-CREATE TABLE dl.t (i INTEGER)
+CREATE TABLE dl.t AS SELECT -1 AS i
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
 
 # the new column supersedes the inlined data table of t, both stay registered
 statement ok
@@ -120,6 +127,7 @@ SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i = 1000) FROM de
 query III
 SELECT v.branch_id, f.record_count, d.delete_count FROM meta.ducklake_delete_file d
 JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE v.branch_id = 1
 ----
 1	3	1
 
@@ -131,18 +139,18 @@ SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE i = 1000) FROM dl
 
 # the creation of dev, the flush of main and the delete of dev each have a snapshot with its changes row
 query IIT
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 5 ORDER BY ALL
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 7 ORDER BY ALL
 ----
-0	5	created_branch:"dev"
-0	6	inline_flush:1
-1	5	deleted_from_table:1
+0	7	created_branch:"dev"
+0	8	inline_flush:1
+1	7	deleted_from_table:1
 
 # no snapshot of either lineage is without its changes row
 query II
 SELECT count(*), count(*) FILTER (WHERE c.snapshot_id IS NULL)
 FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
 ----
-8	0
+10	0
 
 include test/template/branch_write_invariants.test_template
 

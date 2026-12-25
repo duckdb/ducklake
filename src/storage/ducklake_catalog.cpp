@@ -198,8 +198,8 @@ idx_t EstimateTableEntryMemory(const DuckLakeTableEntry &table) {
 		// the column type shares its type info with the field id
 		estimate += EstimateFieldIdMemory(*field_id) + EstimateTypeInfoMemory(field_id->Type());
 	}
-	estimate += table.GetInlinedDataTables().size() * sizeof(DuckLakeInlinedTableInfo);
 	for (const auto &inlined_table : table.GetInlinedDataTables()) {
+		estimate += sizeof(DuckLakeInlinedTableInfo);
 		estimate += EstimateStringMemory(inlined_table.table_name.GetIdentifierName());
 	}
 	auto partition = table.GetPartitionData();
@@ -295,8 +295,10 @@ optional_idx DuckLakeTableRecordCountCacheEntry::GetEstimatedCacheMemory() const
 	return sizeof(DuckLakeTableRecordCountCacheEntry) + record_counts.size() * ESTIMATED_BYTES_PER_TABLE;
 }
 
-optional_idx DuckLakeSchemaCacheEntry::GetEstimatedCacheMemory() const {
-	return EstimateCatalogSetMemory(catalog_set);
+DuckLakeSchemaCacheEntry::DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p,
+                                                   idx_t catalog_version_p, DuckLakeSnapshot loaded_snapshot_p)
+    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p), loaded_snapshot(loaded_snapshot_p),
+      estimated_memory(EstimateCatalogSetMemory(catalog_set)) {
 }
 
 void DuckLakeSchemaPinState::Clear() {
@@ -562,7 +564,7 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &tr
 }
 
 string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id) {
-	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(snapshot.schema_version));
+	auto cached = GetCachedSchema(snapshot.schema_version);
 	auto entry = cached ? cached->catalog_set.GetEntryById(table_id) : nullptr;
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		return string();
@@ -574,7 +576,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
                                                                           TableIndex table_id, idx_t schema_version) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
-		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
+		auto last_change = GetLastSchemaChange(transaction, table_id);
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
 			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
 			if (current) {
@@ -599,19 +601,26 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	if (query_entry) {
 		return query_entry;
 	}
-	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
-	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
+	auto find_cached = [&]() {
+		auto entry = GetCachedSchema(snapshot.schema_version);
+		// a newer transaction can see other inlined data tables, commits create them and flushes drop them
+		if (entry && entry->loaded_snapshot.snapshot_id > snapshot.snapshot_id &&
+		    entry->loaded_snapshot.snapshot_id > transaction.GetMetadataSnapshot().snapshot_id) {
+			entry.reset();
+		}
+		return entry;
+	};
+	auto cached = find_cached();
 	if (!cached) {
+		auto key = SchemaCacheKey(snapshot.schema_version);
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
 		SharedLoadGuard shared_load(*this, key);
-		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
+		cached = find_cached();
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
-			lock_guard<mutex> guard(cache_entries_lock);
-			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
-			                                                     GetNewUncommittedCatalogVersion());
-			TrackCacheEntry(key, cached);
+			cached = make_shared_ptr<DuckLakeSchemaCacheEntry>(
+			    std::move(catalog_set), GetNewUncommittedCatalogVersion(), transaction.GetMetadataSnapshot());
+			PutCacheEntry(std::move(key), cached);
 		}
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
@@ -1714,20 +1723,19 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
-DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTransaction &transaction,
-                                                                    TableIndex table_id) {
+optional_idx DuckLakeCatalog::GetLastSchemaChange(DuckLakeTransaction &transaction, TableIndex table_id) {
 	auto snapshot = transaction.GetSnapshot();
 	{
 		lock_guard<mutex> guard(schema_version_snapshot_lock);
-		auto entry = table_schema_versions.find(table_id.index);
-		if (entry != table_schema_versions.end() && entry->second.first == snapshot.schema_version) {
+		auto entry = last_schema_changes.find(table_id.index);
+		if (entry != last_schema_changes.end() && entry->second.first == snapshot.schema_version) {
 			return entry->second.second;
 		}
 	}
-	auto schema_versions = transaction.GetMetadataManager().GetTableSchemaVersions(table_id, snapshot);
+	auto last_schema_change = transaction.GetMetadataManager().GetLastSchemaChange(table_id, snapshot);
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	table_schema_versions[table_id.index] = make_pair(snapshot.schema_version, schema_versions);
-	return schema_versions;
+	last_schema_changes[table_id.index] = make_pair(snapshot.schema_version, last_schema_change);
+	return last_schema_change;
 }
 
 bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
@@ -1856,6 +1864,33 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
 	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetCachedSchema(idx_t schema_version) {
+	auto &cache = GetObjectCacheInstance();
+	auto schema = cache.Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
+	// read once, a slower commit can set it back
+	const idx_t advanced_version = advanced_schema_version;
+	if (!schema && schema_version < advanced_version) {
+		// a later commit that only created inlined data tables moved the schema to its own version
+		schema = cache.Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(advanced_version));
+		if (schema && schema->loaded_snapshot.schema_version > schema_version) {
+			schema.reset();
+		}
+	}
+	return schema;
+}
+
+void DuckLakeCatalog::AdvanceSchemaCache(shared_ptr<DuckLakeSchemaCacheEntry> schema, idx_t schema_version,
+                                         const map<TableIndex, DuckLakeInlinedTableInfo> &created_tables) {
+	for (auto &created : created_tables) {
+		auto inlined_table = created.second;
+		inlined_table.added_version = schema_version;
+		auto &table = schema->catalog_set.GetEntryById(created.first)->Cast<DuckLakeTableEntry>();
+		table.AddInlinedDataTable(std::move(inlined_table));
+	}
+	PutCacheEntry(SchemaCacheKey(schema_version), std::move(schema));
+	advanced_schema_version = schema_version;
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {

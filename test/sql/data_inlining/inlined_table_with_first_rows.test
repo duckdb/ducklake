@@ -1,0 +1,104 @@
+# name: test/sql/data_inlining/inlined_table_with_first_rows.test
+# description: a table gets its inlined data table in the commit that writes its first inlined rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+# rows above the limit are not inlined
+statement ok
+INSERT INTO dl.a FROM range(20)
+
+statement ok
+ALTER TABLE dl.b ADD COLUMN j INTEGER
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.a VALUES (20)
+
+statement ok
+INSERT INTO dl.b VALUES (1, 2)
+
+# no inlined data table comes before the rows of the transaction
+query II
+SELECT filename, file_index FROM dl.b
+----
+__ducklake_inlined_transaction_local_data	0
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.a VALUES (21)
+
+query III
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_3	3
+
+query I
+SELECT filename FROM dl.b
+----
+ducklake_inlined_data_2_3
+
+# only the commit that creates the inlined tables raises the schema version
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('dl') WHERE snapshot_id >= 4 ORDER BY ALL
+----
+4	3
+5	4
+6	4
+
+# schema changes replace the inlined tables that exist
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.b ADD COLUMN k INTEGER
+
+statement ok
+COMMIT
+
+query III
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+1	ducklake_inlined_data_1_5	5
+2	ducklake_inlined_data_2_3	3
+2	ducklake_inlined_data_2_5	5
+
+query II
+SELECT count(*), sum(i) FROM dl.a
+----
+22	231
+
+query III
+FROM dl.b
+----
+1	2	NULL

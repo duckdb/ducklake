@@ -52,9 +52,12 @@ SELECT count(*) FROM dl2.a
 ----
 1
 
+statement ok
+SET VARIABLE latest_version = (SELECT max(schema_version) FROM ducklake_snapshots('dl'))
+
 # the response holds the committed snapshot, which other commits moved ahead of the snapshot 1 that the request is based on
 query IIIII
-SELECT status, response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schema_version', response->>'$.snapshot.next_catalog_id', response->>'$.snapshot.next_file_id'
+SELECT status, response->>'$.snapshot.snapshot_id', (response->>'$.snapshot.schema_version')::INTEGER - getvariable('latest_version'), response->>'$.snapshot.next_catalog_id', response->>'$.snapshot.next_file_id'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"snapshot_id": 1, "requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
 ----
-200	6	4	4	2
+200	6	1	4	2

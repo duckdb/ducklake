@@ -149,8 +149,27 @@ bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optiona
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
 
-bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_change) const {
+vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(optional_idx schema_version) const {
+	lock_guard<mutex> guard(inlined_data_tables_lock);
+	vector<DuckLakeInlinedTableInfo> result;
 	for (auto &inlined_table : inlined_data_tables) {
+		if (schema_version.IsValid() && inlined_table.added_version.IsValid() &&
+		    inlined_table.added_version.GetIndex() > schema_version.GetIndex()) {
+			// the metadata transaction of an older snapshot does not have the table
+			continue;
+		}
+		result.push_back(inlined_table);
+	}
+	return result;
+}
+
+void DuckLakeTableEntry::AddInlinedDataTable(DuckLakeInlinedTableInfo inlined_table) {
+	lock_guard<mutex> guard(inlined_data_tables_lock);
+	inlined_data_tables.push_back(std::move(inlined_table));
+}
+
+bool DuckLakeTableEntry::HasCurrentInlinedDataTable(DuckLakeSnapshot snapshot, optional_idx last_schema_change) const {
+	for (auto &inlined_table : GetInlinedDataTables(snapshot.schema_version)) {
 		if (IsCurrentInlinedDataTable(inlined_table.schema_version, last_schema_change)) {
 			return true;
 		}
@@ -162,7 +181,7 @@ bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_cha
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change)
     : DuckLakeTableEntry(parent.ParentCatalog(), parent.ParentSchema(), info, parent.GetTableId(),
                          parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.next_column_id,
-                         parent.inlined_data_tables, local_change) {
+                         parent.GetInlinedDataTables(), local_change) {
 	oid = parent.oid;
 	if (parent.partition_data) {
 		partition_data = make_uniq<DuckLakePartition>(*parent.partition_data);

@@ -1,0 +1,52 @@
+# name: benchmark/micro/read/attach_many_tables.benchmark
+# description: Attach a lake with 2000 empty tables and read one small table, three times
+# group: [read]
+
+argument tables 2000
+
+name Attach Many Tables
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file attach_many_tables_${tables}_ready.marker
+
+load
+EXPORT DATABASE '${BENCHMARK_DIR}/attach_many_tables_${tables}_ddl';
+COPY (SELECT 'CREATE TABLE lake.empty_' || i || ' (' || (SELECT string_agg('c' || j || ' VARCHAR', ', ')
+FROM range(6) u(j)) || ');' FROM range(${tables}) t(i))
+TO '${BENCHMARK_DIR}/attach_many_tables_${tables}_ddl/schema.sql' (HEADER false, QUOTE '');
+@create attach_many_tables_${tables}
+@attach attach_many_tables_${tables} AS lake (DATA_PATH '${BENCHMARK_DIR}/attach_many_tables_${tables}_files')
+BEGIN;
+IMPORT DATABASE '${BENCHMARK_DIR}/attach_many_tables_${tables}_ddl';
+CREATE TABLE lake.small AS SELECT r AS id FROM range(100) t(r);
+COMMIT;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal attach_many_tables_${tables}
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/attach_many_tables_${tables}_ready.marker' (FORMAT CSV);
+@attach attach_many_tables_${tables} AS lake
+
+reload
+@attach attach_many_tables_${tables} AS lake
+
+# Three cold attaches
+run
+DETACH lake;
+@attach attach_many_tables_${tables} AS lake
+SELECT count(*) FROM lake.small;
+DETACH lake;
+@attach attach_many_tables_${tables} AS lake
+SELECT count(*) FROM lake.small;
+DETACH lake;
+@attach attach_many_tables_${tables} AS lake
+SELECT count(*) FROM lake.small;
+
+result_query I
+SELECT * FROM __answer
+----
+100

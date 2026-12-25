@@ -2,15 +2,18 @@
 # description: A lake with an empty table that inlines up to 100000 rows and its pristine metadata
 # group: [fixtures]
 
-argument lake inlined_insert
+argument lake inlined_insert_v1
 
 cache_file ${lake}_ready.marker
 
+# The row that is inserted and deleted gives the table its inlined data table up front
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL lake.set_option('data_inlining_row_limit', 100000);
 CREATE TABLE lake.t (a BIGINT, b INTEGER, c DOUBLE, d DECIMAL(18,3), e DATE, f VARCHAR);
+INSERT INTO lake.t (a) VALUES (0);
+DELETE FROM lake.t;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;
 COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))

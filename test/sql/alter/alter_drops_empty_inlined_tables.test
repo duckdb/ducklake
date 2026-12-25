@@ -22,6 +22,13 @@ CREATE TABLE ducklake.r (i INTEGER)
 statement ok
 INSERT INTO ducklake.r VALUES (1), (2), (3)
 
+# the flush leaves the inlined data table of p empty
+statement ok
+INSERT INTO ducklake.p VALUES (0)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'p')
+
 loop k 0 20
 
 statement ok
@@ -109,6 +116,15 @@ statement ok
 CREATE TABLE ducklake.e (i INTEGER)
 
 statement ok
+INSERT INTO ducklake.e VALUES (0)
+
+statement ok
+DELETE FROM ducklake.e
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'e')
+
+statement ok
 CREATE TABLE ducklake.s (i INTEGER)
 
 statement ok
@@ -162,6 +178,15 @@ SELECT (SELECT count(*) FROM ducklake.e_renamed), (SELECT sum(i) FROM ducklake.s
 # a concurrent ALTER drops the empty inlined table that a pending flush did not write to
 statement ok
 CREATE TABLE ducklake.c (i INTEGER)
+
+statement ok
+INSERT INTO ducklake.c VALUES (0)
+
+statement ok
+DELETE FROM ducklake.c
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'c')
 
 statement ok con1
 BEGIN

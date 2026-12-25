@@ -270,6 +270,8 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! The newest snapshot that the metadata transaction sees, which can start after the snapshot was read
+	DuckLakeSnapshot GetMetadataSnapshot();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
@@ -679,6 +681,8 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	//! The newest snapshot that the running metadata transaction sees, once it has read it
+	unique_ptr<DuckLakeSnapshot> metadata_snapshot;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

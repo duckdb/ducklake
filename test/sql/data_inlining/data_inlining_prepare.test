@@ -20,7 +20,12 @@ statement ok
 CREATE TABLE IF NOT EXISTS test_tbl (id INTEGER);
 
 statement ok
-PREPARE q AS FROM ducklake_flush_inlined_data('ducklake', table_name => 'test_tbl');
+INSERT INTO test_tbl VALUES (1);
 
 statement ok
+PREPARE q AS FROM ducklake_flush_inlined_data('ducklake', table_name => 'test_tbl');
+
+query TTI
 EXECUTE q;
+----
+main	test_tbl	1

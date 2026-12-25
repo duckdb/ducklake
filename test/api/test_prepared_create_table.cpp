@@ -25,7 +25,7 @@ TEST_CASE("test/api/test_prepared_create_table.cpp", "[ducklake]") {
 	REQUIRE_NO_FAIL(con.Query("ATTACH 'ducklake:" + TestCreatePath("prepared_create_table.db") +
 	                          "' AS lake (DATA_PATH '" + TestCreatePath("prepared_create_table") + "')"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA lake.s"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lake.t (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lake.t AS SELECT 0 AS i"));
 
 	// PREPARE does not take these statements, a client can prepare them
 	for (auto &statement : {"CREATE TABLE lake.s.created (i INTEGER)",

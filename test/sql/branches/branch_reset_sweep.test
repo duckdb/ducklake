@@ -34,7 +34,6 @@ query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
 ----
 ducklake_inlined_data_1_1
-ducklake_inlined_data_2_2
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_delete_2
@@ -159,7 +158,7 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 3\b')), len(regexp_extract_a
     regexp_matches(query, '\bUPDATE\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-45	45	true	false	false
+44	44	true	false	false
 
 # the changes rows of the swept id stay, the key the reset took above its head stands once
 query III
@@ -361,7 +360,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%'),
         'parent_branch_snapshot) VALUES (21, %fresh%, 0, 14);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	45	0	1
+1	44	0	1
 
 query IIII
 SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 20),
@@ -474,7 +473,7 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 29\b')), len(regexp_extract_
     regexp_matches(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, 29\)')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-45	1	true	true	false
+44	1	true	true	false
 
 # the swept row leaves the key it held, the row of the id 31 holds its two commits and the key above its head
 query II

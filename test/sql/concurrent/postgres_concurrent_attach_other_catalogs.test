@@ -27,13 +27,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS busy_{i} (DATA_PATH '{DATA_PATH}/busy
 
 endloop
 
-# every connection creates tables in its catalog and attaches new catalogs, whose attach clears the metadata cache
+# every connection creates tables with inlined rows in its catalog and attaches new catalogs, whose attach clears the
+# metadata cache
 concurrentloop i 0 5
 
 loop n 0 4
 
 statement ok
-CREATE TABLE busy_{i}.t_{n} (a INTEGER)
+CREATE TABLE busy_{i}.t_{n} AS SELECT 1 AS a
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS fresh_other_{i}_{n} CASCADE')

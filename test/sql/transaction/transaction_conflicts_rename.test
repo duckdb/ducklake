@@ -191,3 +191,25 @@ SELECT * FROM ducklake.r_c ORDER BY ALL
 ----
 42
 43
+
+# an alter of a table that another transaction renames still commits, the rename replaced its empty inlined data table
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE ducklake.r_c ADD COLUMN j INTEGER
+
+statement ok con2
+ALTER TABLE ducklake.r_c RENAME TO r_d
+
+statement ok con1
+COMMIT
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE ducklake.r_d)
+----
+i	INTEGER
+j	INTEGER
