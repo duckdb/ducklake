@@ -1896,7 +1896,7 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 }
 
 void DuckLakeTransactionState::CheckMergedInlinedColumns(
-    const DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain, const DuckLakeSnapshot &target_snapshot,
+    DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain, const DuckLakeSnapshot &target_snapshot,
     bool row_visibility, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor) {
 	auto head_snapshot = target_snapshot;
 	head_snapshot.snapshot_id = merge.head;
@@ -1908,18 +1908,21 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 	};
 	// the columns of a table by id, name, type and parent, a nested column counts with every field
 	auto read_columns = [&](TableIndex table_id, const DuckLakeBranchChain &read_chain,
-	                        const DuckLakeSnapshot &snapshot) {
+	                        const DuckLakeSnapshot &snapshot, optional_ptr<vector<Identifier>> top_level_columns) {
 		set<string> columns;
 		auto rows =
 		    read(snapshot, DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, row_visibility, read_chain));
 		for (const auto &row : *rows) {
 			columns.insert(StringUtil::Format("%d %s %s %s", row.GetValue<idx_t>(0), row.GetValue<string>(1),
 			                                  row.GetValue<string>(2), row.IsNull(3) ? "" : row.GetValue<string>(3)));
+			if (top_level_columns && row.IsNull(3)) {
+				top_level_columns->push_back(row.GetValue<Identifier>(1));
+			}
 		}
 		return columns;
 	};
 	map<TableIndex, set<string>> target_columns;
-	for (const auto &table : merge.inlined_tables) {
+	for (auto &table : merge.inlined_tables) {
 		if (!table.holds_rows) {
 			continue;
 		}
@@ -1927,7 +1930,7 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 		auto target = target_columns.find(table_id);
 		if (target == target_columns.end()) {
 			// the table of main that takes the rows is current, so its columns are those main reads
-			auto columns = read_columns(table_id, DuckLakeBranchChain::Main(), target_snapshot);
+			auto columns = read_columns(table_id, DuckLakeBranchChain::Main(), target_snapshot, nullptr);
 			target = target_columns.emplace(table_id, std::move(columns)).first;
 		}
 		// the table was bound at the columns an attach of the branch at its head reads it with
@@ -1938,7 +1941,7 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 		for (const auto &row : *bound) {
 			bound_snapshot.snapshot_id = row.GetValue<idx_t>(0);
 		}
-		if (read_columns(table_id, chain, bound_snapshot) != target->second) {
+		if (read_columns(table_id, chain, bound_snapshot, table.columns) != target->second) {
 			throw NotImplementedException("Cannot merge branch \"%s\" yet, its inlined rows of table %d do not have "
 			                              "the columns main reads the table with",
 			                              merge.branch.name, table_id.index);
@@ -3566,10 +3569,6 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 	auto source = merge.branch.branch_id;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto col_names = context.InlinedColNames();
-	// the columns of a table are those the branch reads at its head
-	auto &chain = merged_chains.at(source);
-	auto head_snapshot = commit_state.commit_snapshot;
-	head_snapshot.snapshot_id = merge.head;
 	string moved_snapshot;
 	if (merge.snapshot_offset > 0) {
 		moved_snapshot = StringUtil::Format(" + %llu", merge.snapshot_offset);
@@ -3584,16 +3583,10 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		auto payload =
 		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
 		merged_inlined_targets[table.table_id].push_back(payload);
-		auto columns = context.query_metadata_with_snapshot(
-		    head_snapshot,
-		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table.table_id, context.SupportsRowVisibility(), chain));
-		columns->ThrowIfError("Failed to read the columns of a table of a merged branch from DuckLake: ");
 		string column_list;
-		for (auto &row : *columns) {
-			if (row.IsNull(3)) {
-				// an inlined data table holds a column for each top level column
-				column_list += StringUtil::Format("%s, ", row.GetValue<Identifier>(1));
-			}
+		for (auto &column : table.columns) {
+			// an inlined data table holds a column for each top level column
+			column_list += StringUtil::Format("%s, ", column);
 		}
 		// every version is a row, it lands as far above its snapshot as main has moved since the fork
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s (%s, %s, %s%s) SELECT %s, %s%s, %s%llu FROM "
