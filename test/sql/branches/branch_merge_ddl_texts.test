@@ -134,6 +134,19 @@ CALL ducklake_merge_branch('dl', 'b_call')
 ----
 the view "fed" of the branch reads a table at a version above
 
+# a view can also call a function that writes
+foreach call cherry_pick create_branch reset_branch create_tag replace_tag expire_snapshots
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'FROM ducklake_{call}(''dl'', ''b_call'', 3)' WHERE view_name = 'fed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_call')
+----
+the view "fed" of the branch reads a table at a version above
+
+endloop
+
 # an id at the fork names the same snapshot behind the merge
 statement ok
 UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', 0, 2) WHERE i < 100' WHERE view_name = 'fed'

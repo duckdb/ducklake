@@ -1291,9 +1291,19 @@ string StringConstantContent(const string &word) {
 
 //! Whether a function takes the ids of snapshots among its arguments
 bool TakesSnapshotIds(const string &function_name) {
-	static const case_insensitive_set_t NAMES = {
-	    "table_changes",          "table_insertions",          "table_deletions",         "ducklake_list_files",
-	    "ducklake_table_changes", "ducklake_table_insertions", "ducklake_table_deletions"};
+	static const case_insensitive_set_t NAMES = {"table_changes",
+	                                             "table_insertions",
+	                                             "table_deletions",
+	                                             "ducklake_list_files",
+	                                             "ducklake_table_changes",
+	                                             "ducklake_table_insertions",
+	                                             "ducklake_table_deletions",
+	                                             "ducklake_cherry_pick",
+	                                             "ducklake_create_branch",
+	                                             "ducklake_reset_branch",
+	                                             "ducklake_create_tag",
+	                                             "ducklake_replace_tag",
+	                                             "ducklake_expire_snapshots"};
 	return NAMES.find(function_name) != NAMES.end();
 }
 
