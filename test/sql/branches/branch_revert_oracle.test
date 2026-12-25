@@ -148,7 +148,7 @@ statement ok
 COMMIT
 
 # a revert returns the rows the pick of the inverse returns, counted as what it wrote
-query TTIII rowsort reverted
+query TTIII rowsort
 CALL ducklake_revert('lake', 2)
 ----
 main	td	2	0	0
@@ -156,7 +156,7 @@ main	ti	0	0	2
 main	tm	1	1	2
 main	tu	0	2	0
 
-query TTIII rowsort reverted
+query TTIII rowsort
 CALL ducklake_cherry_pick('twin', 'undo', 4)
 ----
 main	td	2	0	0
