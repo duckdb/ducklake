@@ -21,7 +21,7 @@ statement ok
 INSERT INTO dl.t VALUES (1)
 
 # each branch forks from main at 2 and writes one kind of text that reads its own snapshot 3
-foreach branch b_scalar b_tbl b_def b_vw b_call
+foreach branch b_scalar b_tbl b_def b_vw b_call b_ids
 
 statement ok
 CALL ducklake_create_branch('dl', '{branch}', version => 2)
@@ -57,7 +57,11 @@ CREATE MACRO b_call.changed(a, b) AS TABLE SELECT i FROM b_call.table_changes('t
 statement ok
 CREATE VIEW b_call.recent AS SELECT i FROM table_changes('t', now()::TIMESTAMP - INTERVAL 7 DAY, now())
 
-foreach branch b_scalar b_tbl b_def b_vw b_call
+# the catalog keeps the list as a call
+statement ok
+CREATE MACRO b_ids.expired(c) AS TABLE SELECT snapshot_id FROM ducklake_expire_snapshots(c, versions => [2, 3])
+
+foreach branch b_scalar b_tbl b_def b_vw b_call b_ids
 
 statement ok
 DETACH {branch}
@@ -85,6 +89,11 @@ statement error
 CALL ducklake_{call}_branch('dl', 'b_call')
 ----
 <REGEX>:.*the view "fed" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+statement error
+CALL ducklake_{call}_branch('dl', 'b_ids')
+----
+<REGEX>:.*the macro "expired" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
 
 endloop
 
@@ -134,11 +143,20 @@ CALL ducklake_merge_branch('dl', 'b_call')
 ----
 the view "fed" of the branch reads a table at a version above
 
-# a view can also call a function that writes
-foreach call cherry_pick create_branch reset_branch create_tag replace_tag expire_snapshots
+# a view can also call a function that writes, a cast keeps its id
+statement ok
+UPDATE meta.ducklake_view SET sql = 'FROM ducklake_cherry_pick(''dl'', ''b_call'', CAST(3 AS BIGINT))'
+WHERE view_name = 'fed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_call')
+----
+the view "fed" of the branch reads a table at a version above
+
+foreach call create_branch reset_branch create_tag replace_tag
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'FROM ducklake_{call}(''dl'', ''b_call'', 3)' WHERE view_name = 'fed'
+UPDATE meta.ducklake_view SET sql = 'FROM ducklake_{call}(''dl'', ''b_call'', version => 3)' WHERE view_name = 'fed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_call')
@@ -154,10 +172,10 @@ UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', 0, 2) WH
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'b_call')
 ----
-3	8
-4	9
-5	10
-6	11
+3	9
+4	10
+5	11
+6	12
 
 query I
 SELECT i FROM dl.fed

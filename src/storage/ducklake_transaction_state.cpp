@@ -1307,6 +1307,12 @@ bool TakesSnapshotIds(const string &function_name) {
 	return NAMES.find(function_name) != NAMES.end();
 }
 
+//! Whether the constants between the brackets behind a word are values of the argument itself
+bool KeepsConstants(const string &word) {
+	return StringUtil::CIEquals(word, "cast") || StringUtil::CIEquals(word, "try_cast") ||
+	       StringUtil::CIEquals(word, "list_value");
+}
+
 //! Whether a text reads a table at a snapshot id above the fork or at a version that cannot be judged
 bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) {
 	// no text a user writes holds a query in a string in a string this often
@@ -1355,16 +1361,25 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		}
 	}
 	auto fork_snapshot = NumericCast<int64_t>(fork);
-	// the open brackets of a call that takes the ids of snapshots
+	// the open brackets of a call that takes the ids of snapshots, and those of an expression among its arguments
 	idx_t call_depth = 0;
+	idx_t expression_depth = 0;
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
 		bool is_string = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
-		if (word == "(" && (call_depth > 0 || (word_idx > 0 && TakesSnapshotIds(words[word_idx - 1])))) {
+		if (word == "(" && call_depth > 0) {
+			if (expression_depth == 0 && KeepsConstants(words[word_idx - 1])) {
+				call_depth++;
+			} else {
+				expression_depth++;
+			}
+		} else if (word == "(" && word_idx > 0 && TakesSnapshotIds(words[word_idx - 1])) {
 			call_depth++;
+		} else if (word == ")" && expression_depth > 0) {
+			expression_depth--;
 		} else if (word == ")" && call_depth > 0) {
 			call_depth--;
-		} else if (call_depth == 1) {
+		} else if (call_depth > 0 && expression_depth == 0) {
 			// every argument that reads as an integer counts as an id, a number as well as a string
 			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(is_string ? StringConstantContent(word) : word));
 			if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
