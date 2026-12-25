@@ -157,7 +157,7 @@ def start_sidecar(duckdb_bin: Path, port: int, token: str, log_path: Path) -> su
         # The pre-flight installed the locally-built quack, which LOAD finds
         "LOAD httpfs;\n"
         "LOAD quack;\n"
-        f"SELECT * FROM quack_serve('quack://localhost:{port}/', token := '{token}');\n"
+        f"SELECT * FROM quack_serve('quack://localhost:{port}', token := '{token}');\n"
     )
     # Pipe the SQL in as stdin via a separate write; duckdb processes it and then waits for
     # more input, without using the CPU, until we stop it.
