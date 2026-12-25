@@ -2047,7 +2047,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_bran
 			continue;
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		if (!switches_branch && OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
 		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
 		    (metadata_database.expired() || other.metadata_database.lock() != metadata_database.lock()) &&
 		    (other.options.takes_metadata_catalog || other.MetadataType() != MetadataType() ||

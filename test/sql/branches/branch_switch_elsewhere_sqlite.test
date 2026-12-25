@@ -17,6 +17,9 @@ statement ok
 ATTACH 'ducklake:s' AS lake
 
 statement ok
+ATTACH 'ducklake:s' AS second (METADATA_CATALOG '__ducklake_metadata_lake')
+
+statement ok
 CALL ducklake_create_branch('lake', 'dev')
 
 statement ok
