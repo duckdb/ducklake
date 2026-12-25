@@ -7160,15 +7160,18 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
                                                       const vector<DuckLakeTableInfo> &new_tables,
                                                       const set<TableIndex> &replaced_tables) {
 	auto &catalog = transaction.GetCatalog();
+	bool on_demand = catalog.CreatesInlinedTablesOnDemand();
 	vector<TableIndex> table_ids;
 	vector<reference<const DuckLakeTableInfo>> inlining_tables;
 	for (auto &table : new_tables) {
-		if (!replaced_tables.count(table.id) ||
-		    catalog.DataInliningRowLimit(context, {table.schema_id, table.id}) == 0) {
+		bool is_replaced = replaced_tables.count(table.id) > 0;
+		if ((on_demand && !is_replaced) || catalog.DataInliningRowLimit(context, {table.schema_id, table.id}) == 0) {
 			// a new table gets its inlined table with its first inlined rows
 			continue;
 		}
-		table_ids.push_back(table.id);
+		if (is_replaced) {
+			table_ids.push_back(table.id);
+		}
 		inlining_tables.push_back(table);
 	}
 	// another commit can have replaced the inlined tables since the transaction started
@@ -7180,10 +7183,8 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 		auto &table = table_ref.get();
 		auto latest_table = latest_tables.find(table.id);
 		bool has_inlined_table = latest_table != latest_tables.end();
-		// DuckLake 1.0 does not read the added columns of an inlined table it creates after a schema change
-		bool needs_inlined_table = has_inlined_table || !catalog.SupportsV1_1Metadata();
 		// the rows of columns that cannot be inlined are written to files, see GetInliningLimit
-		if (!needs_inlined_table || !CanInlineColumns(table.columns)) {
+		if ((on_demand && !has_inlined_table) || !CanInlineColumns(table.columns)) {
 			continue;
 		}
 		GetInlinedTableQueries(commit_snapshot, table, inlined_tables, inlined_table_queries);

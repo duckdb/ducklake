@@ -12,11 +12,18 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/inlined_superseded_drop.db' AS dl (DATA_PATH '{DATA_PATH}/isd', DATA_INLINING_ROW_LIMIT 10)
 
+# created with its first rows, so that its inlined table has the same schema version on every catalog version
+statement ok
+BEGIN
+
 statement ok
 CREATE TABLE dl.t (x INT)
 
 statement ok
 INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+COMMIT
 
 statement ok
 ALTER TABLE dl.t ADD COLUMN y INT
@@ -56,7 +63,7 @@ query I
 SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
 ----
 ducklake_inlined_data_1_1
-ducklake_inlined_data_1_3
+ducklake_inlined_data_1_2
 
 statement ok
 DROP TABLE __ducklake_metadata_dl.drop_blocker
@@ -72,7 +79,7 @@ SELECT rows_flushed FROM ducklake_flush_inlined_data('dl')
 query I
 SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
 ----
-ducklake_inlined_data_1_3
+ducklake_inlined_data_1_2
 
 statement error
 SELECT count(*) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1

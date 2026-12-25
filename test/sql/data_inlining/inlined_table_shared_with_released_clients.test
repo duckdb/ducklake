@@ -1,0 +1,84 @@
+# name: test/sql/data_inlining/inlined_table_shared_with_released_clients.test
+# description: on a catalog that released clients share, no table lacks an inlined data table that such a client would create
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the first inlined rows find the table and keep the schema version
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT filename, file_index FROM dl.t
+----
+__ducklake_inlined_transaction_local_data	1
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.t RENAME TO t2
+
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('dl') ORDER BY ALL
+----
+0	0
+1	1
+2	1
+3	2
+4	3
+5	4
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_4	4
+ducklake_inlined_data_2_3	3
+
+# every version is one that a change of the table wrote, a released client looks the columns up by it
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE (table_id, schema_version) NOT IN (SELECT (table_id, schema_version) FROM meta.ducklake_schema_versions)
+----
+0
+
+statement ok
+INSERT INTO dl.u VALUES (1, 2)
+
+query II
+FROM dl.u
+----
+1	2
+
+query I
+FROM dl.t2
+----
+1
+
+statement ok
+DETACH dl
+
+endloop

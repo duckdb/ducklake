@@ -793,7 +793,8 @@ public:
 	DuckLakeBranchFiles ListBranchFiles(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept);
 	//! The listing of the inlined deletion tables the transaction's snapshot shares
 	shared_ptr<const unordered_set<string>> InlinedDeletionTables();
-	//! Replaces the inlined data tables of the replaced tables, on a 1.0 catalog each of them gets one
+	//! Replaces the inlined data tables of the replaced tables. On a catalog that does not create them on demand, every
+	//! new or replaced table gets one
 	virtual string WriteNewInlinedTables(ClientContext &context, DuckLakeSnapshot commit_snapshot,
 	                                     const vector<DuckLakeTableInfo> &tables,
 	                                     const set<TableIndex> &replaced_tables);

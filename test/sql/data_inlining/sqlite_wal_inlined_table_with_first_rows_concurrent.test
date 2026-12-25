@@ -17,7 +17,8 @@ set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
 
 # the catalog file keeps the journal mode of the attach that creates it
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
 
 statement ok
 DETACH dl

@@ -4085,7 +4085,7 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 	}
 	if (column_schema_change) {
 		// we changed the column definitions of an existing table - we need to replace its inlined data table
-		// (if data inlining is enabled and it has one, see WriteNewInlinedTables)
+		// (if data inlining is enabled, and on a 2.0 catalog only if it has one, see WriteNewInlinedTables)
 		// for newly created tables this is already handled in the CREATED case above
 		auto &table = tables.front().get();
 		auto committed_id = commit_state.GetTableId(table);

@@ -413,6 +413,12 @@ public:
 	bool SupportsRowVisibility() const {
 		return duckdb::SupportsRowVisibility(ducklake_version);
 	}
+	//! Whether a table gets its inlined data table with its first inlined rows, and not when it is created. Released
+	//! clients share the catalogs before 2.0. One that creates a missing inlined data table itself caches an old
+	//! catalog for the schema version of that table, and reads the wrong rows of other tables at that version
+	bool CreatesInlinedTablesOnDemand() const {
+		return SupportsRowVisibility();
+	}
 	//! Whether the files scheduled for deletion record their size
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();

@@ -89,11 +89,12 @@ CALL ducklake_flush_inlined_data('dl', table_name => 'u')
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
 ----
-ducklake_inlined_data_1_3
-ducklake_inlined_data_2_4
+ducklake_inlined_data_1_2
+ducklake_inlined_data_2_3
+ducklake_inlined_data_3_4
 
 query I
-SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_3
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2
 ----
 0
 
@@ -198,7 +199,7 @@ statement ok
 DELETE FROM dl.u WHERE i = 3
 
 query IIII
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, i FROM meta.ducklake_inlined_data_2_4
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, i FROM meta.ducklake_inlined_data_2_3
 ----
 2	15	0	3
 
@@ -224,8 +225,8 @@ SELECT i FROM dl.u ORDER BY i
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
 ----
-ducklake_inlined_data_1_3
-ducklake_inlined_data_2_4
+ducklake_inlined_data_1_2
+ducklake_inlined_data_2_3
 
 # an inlined deletion of a file row creates its deletion table in the shape of 2.0, listed after a fresh attach
 statement ok
@@ -255,7 +256,7 @@ SELECT COUNT(*) FROM dl.f
 
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
-    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_1_3')
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_1_2')
 ORDER BY column_index
 ----
 _ducklake_row_id
@@ -266,7 +267,7 @@ _ducklake_branch_id
 
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
-    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_2_4')
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_2_3')
 ORDER BY column_index
 ----
 _ducklake_row_id
