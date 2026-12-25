@@ -55,3 +55,6 @@ query I con1
 SELECT list(i ORDER BY i) FROM lake.altered
 ----
 [1, 2]
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
