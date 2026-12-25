@@ -643,7 +643,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
 ----
 Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns of table "u" on the attached branch
 
-# the tables are tested in the order of their ids, the delete of 7 from t is planned ahead of the columns of u
+# snapshots 8 and 9 alone insert into u, the text names the first commit of the range, which deletes from t
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
