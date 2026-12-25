@@ -2128,7 +2128,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
 WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
   AND %s AND added.is_delete = FALSE AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL)
 GROUP BY col.column_order, col.column_name, col.column_type
-ORDER BY col.column_order;)",
+ORDER BY col.column_order ASC;)",
 	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
 	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
 	                          ChainConjunct(source, "added", "snapshot_id"));
