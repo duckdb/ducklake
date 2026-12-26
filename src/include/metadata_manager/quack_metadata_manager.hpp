@@ -38,6 +38,7 @@ public:
 	                            const DuckLakeRetryConfig &retry_config) override;
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
+	unique_ptr<QueryResult> Execute(string &query) override;
 	unique_ptr<QueryResult> ExecuteInTransaction(string &query) override;
 	unique_ptr<QueryResult> Query(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
@@ -51,6 +52,8 @@ public:
 	void BeginMigration() override;
 	void CommitMigration() override;
 	void RollbackMigration() override;
+	void ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
+	                      const string &to_version) override;
 	bool HasV1_1Additions() override;
 
 protected:
@@ -62,8 +65,12 @@ protected:
 	}
 
 private:
-	//! Whether a migration holds a server transaction open across its statements
+	//! Whether a migration collects the statements of a batch
 	bool migration_transaction = false;
+	//! The statements of the batch, which one request sends in a server transaction
+	string migration_batch;
+	//! The error text of the step the batch belongs to
+	string migration_error;
 };
 
 } // namespace duckdb

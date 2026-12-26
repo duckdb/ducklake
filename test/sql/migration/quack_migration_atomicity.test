@@ -1,5 +1,5 @@
 # name: test/sql/migration/quack_migration_atomicity.test
-# description: a failed 1.0 migration on Quack leaves the catalog as it was
+# description: a failed batch of a migration on Quack leaves the catalog as it was before that batch
 # group: [migration]
 
 require ducklake
@@ -27,6 +27,9 @@ CALL quack_query_by_name('meta', 'ALTER TABLE ducklake_data_file ADD COLUMN row_
 statement ok
 DETACH dl
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
 ----
@@ -45,7 +48,7 @@ SELECT * FROM dl.t
 ----
 42
 
-# without the extra column the migration gets to 2.0, which converts no inlined rows, and its refusal leaves 1.0 too
+# without the extra column the step to 1.1 commits, then the step to 2.0 refuses the inlined row and leaves 1.1
 statement ok
 CALL quack_query_by_name('meta', 'ALTER TABLE ducklake_data_file DROP COLUMN row_group_count')
 
@@ -58,7 +61,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATI
 converts no inlined rows
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT * FROM dl.t
+----
+42
 
 # the flush writes the row to a file, then the migration completes
 statement ok
@@ -66,9 +74,6 @@ CALL ducklake_flush_inlined_data('dl')
 
 statement ok
 DETACH dl
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
@@ -81,15 +86,24 @@ SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
 ----
 2.0-dev1
 
-# the renames of the first batch commit before the copies, each batch in a server transaction of its own
+# a rollback request follows every failed step to 1.1, then each batch goes as one request with BEGIN and COMMIT
 query I
-SELECT string_agg(CASE WHEN query LIKE '%''BEGIN TRANSACTION;'')' THEN 'begin' WHEN query LIKE '%''COMMIT;'')' THEN 'commit'
-    WHEN query LIKE '%RENAME TO ducklake_snapshot_old%' THEN 'rename' ELSE 'copy' END, ' ' ORDER BY timestamp)
+SELECT regexp_matches(string_agg(CASE WHEN query LIKE '%''ROLLBACK;'')' THEN 'rollback'
+    WHEN query LIKE '%RENAME TO ducklake_snapshot_old%' THEN 'rename' WHEN query LIKE '%2.0-dev1%' THEN 'copy'
+    ELSE 'step' END, ' ' ORDER BY timestamp), '^(step rollback )+step rename copy$')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%''BEGIN TRANSACTION;'')' OR query LIKE '%''COMMIT;'')' OR query LIKE '%RENAME TO ducklake_snapshot_old%'
-    OR query LIKE '%2.0-dev1%'
+WHERE query LIKE '%''ROLLBACK;'')' OR (query LIKE '%''BEGIN TRANSACTION;%COMMIT;'')'
+    AND (query LIKE '%RENAME TO ducklake_snapshot_old%' OR query LIKE '%2.0-dev1%'
+    OR query LIKE '%SET value = ''''1.1''''%'))
 ----
-begin rename commit begin copy commit
+true
+
+# no request begins a server transaction without a COMMIT in its own text
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION%' AND query NOT LIKE '%''BEGIN TRANSACTION;%COMMIT;'')'
+----
+0
 
 query I
 SELECT * FROM dl.t
