@@ -3609,10 +3609,6 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::LoadInlinedDataTables(
 		DuckLakeInlinedTableInfo inlined_data_table;
 		inlined_data_table.table_name = struct_children[0].GetValue<Identifier>();
 		inlined_data_table.schema_version = struct_children[1].GetValue<idx_t>();
-		if (struct_children.size() > 2) {
-			// a branch attach loads the branch that registered the table
-			inlined_data_table.branch_id = struct_children[2].GetValue<idx_t>();
-		}
 		result.push_back(std::move(inlined_data_table));
 	}
 	return result;
@@ -4032,7 +4028,7 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
 	if (transaction.GetCatalog().OnBranch()) {
-		// inlined rows raise the schema version of a branch, a restored catalog can give it another list of tables
+		// a restored catalog can hold another list of tables under the schema version of the cached one
 		return GetRegisteredInlinedTables(table.GetTableId());
 	}
 	auto &inlined_data_tables = table.GetInlinedDataTables();
@@ -4131,14 +4127,10 @@ WHERE %s
 	    {"key", "key"},
 	    {"value", "value"},
 	};
-	vector<pair<string, string>> inlined_data_tables_fields = {
+	static const vector<pair<string, string>> INLINED_DATA_TABLES_FIELDS = {
 	    {"name", "table_name"},
 	    {"schema_version", "schema_version"},
 	};
-	if (chain.OnBranch()) {
-		// a branch reads the inlined tables of its chain, each with the branch that registered it
-		inlined_data_tables_fields.emplace_back("branch_id", "branch_id");
-	}
 	static const vector<pair<string, string>> VIEW_COLUMN_TAG_FIELDS = {
 	    {"column_name", "column_name"},
 	    {"key", "key"},
@@ -4179,7 +4171,7 @@ WHERE %s
 ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 )",
 	                                 ListAggregation(TAG_FIELDS), LiveRowFilter(row_visibility, chain, "tag", "tag"),
-	                                 ListAggregation(inlined_data_tables_fields), in_chain, ListAggregation(TAG_FIELDS),
+	                                 ListAggregation(INLINED_DATA_TABLES_FIELDS), in_chain, ListAggregation(TAG_FIELDS),
 	                                 LiveRowFilter(row_visibility, chain, "col_tag", "column_tag"),
 	                                 LiveRowFilter(row_visibility, chain, "col", "column"),
 	                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));

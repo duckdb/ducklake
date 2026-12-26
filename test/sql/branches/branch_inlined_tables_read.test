@@ -282,10 +282,9 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 CALL disable_logging()
 
-# its load reads the registrations of main and those of its chain, each with the branch that registered it
+# its load reads the registrations of main and those of its chain
 query II
-SELECT count(*) > 0, bool_and(query LIKE '%SELECT LIST({''name'': table_name, ''schema_version'': schema_version, ' ||
-    '''branch_id'': branch_id}) FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
     'inlined_data_tables.table_id = tbl.table_id AND ((inlined_data_tables.branch_id = 0 AND ' ||
     'inlined_data_tables.begin_snapshot <= {dev_fork}) OR inlined_data_tables.branch_id = {dev}) ) ' ||
     'AS inlined_data_tables,%')

@@ -40,7 +40,7 @@ SELECT (SELECT count(*) FROM dev.scratch), (SELECT count(*) FROM dev.approved)
 ----
 1	0
 
-# the catalog is put back to its state before this insert
+# the catalog loses the snapshot of this insert and the table of its row
 statement ok
 SET VARIABLE lost = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 
