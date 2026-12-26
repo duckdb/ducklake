@@ -2886,7 +2886,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	// a branch registers its payloads in the shape of 2.0
 	bool has_branch = HasMetadataColumn("ducklake_inlined_data_tables", "branch_id");
 	auto payloads = Query(StringUtil::Format("SELECT table_id, table_name FROM {METADATA_CATALOG}."
-	                                         "ducklake_inlined_data_tables%s ORDER BY table_name",
+	                                         "ducklake_inlined_data_tables%s ORDER BY table_name ASC",
 	                                         has_branch ? " WHERE branch_id = 0" : ""));
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
 	for (auto &row : *payloads) {
@@ -3940,7 +3940,7 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain) {
 	// a branch reads the tables of its chain, each with its schema version and the branch that registered it
 	string columns = chain.OnBranch() ? ", schema_version, branch_id" : "";
-	string order = chain.OnBranch() ? "\nORDER BY schema_version, branch_id" : "";
+	string order = chain.OnBranch() ? "\nORDER BY schema_version ASC, branch_id ASC" : "";
 	return StringUtil::Format(R"(
 SELECT DISTINCT table_name%s
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
