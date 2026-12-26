@@ -654,7 +654,8 @@ public:
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
 	//! The registered inlined data tables of a table at a snapshot that this transaction sees, the oldest first
 	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id, DuckLakeSnapshot snapshot);
-	//! The inlined data tables of a table that a read at the snapshot sees
+	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, or the
+	//! registered ones where another attach can have dropped some of them
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to

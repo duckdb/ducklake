@@ -1,10 +1,12 @@
 # name: test/sql/quack/quack_flush_between_count_reads.test
-# description: A flush that drops an inlined data table between the reads of a count or a change feed fails them, no row is missed
+# description: A count, a change feed and a REST scan fail when a flush drops their inlined table between their reads
 # group: [quack]
 
 require ducklake
 
 require parquet
+
+require json
 
 require-env DUCKLAKE_CONNECTION quack:localhost:19999
 
@@ -13,12 +15,17 @@ require quack
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
 
-foreach tbl counted fed
+foreach tbl counted fed served served_fed
 
 statement ok
 CREATE TABLE lake.{tbl} (i INTEGER)
+
+# two rows in a file and one inlined row
+statement ok
+INSERT INTO lake.{tbl} VALUES (2), (3)
 
 statement ok
 INSERT INTO lake.{tbl} VALUES (1)
@@ -29,14 +36,26 @@ statement ok
 CREATE VIEW read_counted AS SELECT count(*) AS c FROM lake.counted
 
 statement ok
-CREATE VIEW read_fed AS SELECT count(*) AS c FROM ducklake_table_insertions('lake', 'main', 'fed', 0, 4)
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest
+
+statement ok
+CREATE VIEW read_served AS SELECT count(DISTINCT i) AS c FROM rest.served
+
+statement ok
+CREATE VIEW read_fed AS SELECT count(*) AS c FROM ducklake_table_insertions('lake', 'main', 'fed', 0, 6)
+
+statement ok
+CREATE VIEW read_served_fed AS SELECT count(*) AS c FROM ducklake_table_insertions('rest', 'main', 'served_fed', 0, 12)
 
 include test/template/gate_wait.test_template
 
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
-foreach tbl counted fed
+foreach tbl counted fed served served_fed
 
 concurrentloop threadid 0 2
 
@@ -47,7 +66,7 @@ BEGIN
 
 onlyif threadid=0
 query I
-SELECT i FROM lake.{tbl}
+SELECT i FROM lake.{tbl} WHERE i = 1
 ----
 1
 
@@ -66,7 +85,7 @@ endloop
 # this waits where it reads the data files
 onlyif threadid=0
 statement error
-SELECT CASE WHEN c = 1 THEN true ELSE error('the read missed the row') END FROM read_{tbl}
+SELECT CASE WHEN c = 3 THEN true ELSE error('the read missed the row') END FROM read_{tbl}
 ----
 Table with name ducklake_inlined_data_
 
@@ -121,6 +140,6 @@ endloop
 query I
 SELECT c FROM read_{tbl}
 ----
-1
+3
 
 endloop

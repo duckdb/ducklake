@@ -622,6 +622,16 @@ void DuckLakeMultiFileList::ListInlinedDataTables(DuckLakeTransaction &transacti
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 }
 
+void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+	if (transaction.GetMetadataManager().IsRemote()) {
+		// a remote catalog sends the list with the files
+		ListInlinedDataTables(transaction);
+	}
+	for (auto &table : inlined_data_tables) {
+		files.push_back(InlinedDataEntry(table));
+	}
+}
+
 vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() const {
 	lock_guard<mutex> l(file_lock);
 	vector<DuckLakeFileListExtendedEntry> result;
@@ -806,12 +816,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	}
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
-	auto &metadata_manager = transaction.GetMetadataManager();
-	// a flush moves rows to a file, so inlined data tables are listed first, a remote catalog lists both in one answer
-	bool files_first = metadata_manager.IsRemote();
-	if (!files_first) {
+	if (!transaction.GetMetadataManager().IsRemote()) {
+		// a flush moves rows from an inlined data table to a file, so the tables are listed ahead of the files
 		ListInlinedDataTables(transaction);
 	}
+	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                            GetProjection(), read_info.chain.get());
@@ -830,12 +839,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			files.emplace_back(std::move(file_entry));
 		}
 	}
-	if (files_first) {
-		ListInlinedDataTables(transaction);
-	}
-	for (auto &table : inlined_data_tables) {
-		files.push_back(InlinedDataEntry(table));
-	}
+	AddInlinedDataTables(transaction);
 }
 
 bool DuckLakeMultiFileList::CanUseGlobalStats() const {

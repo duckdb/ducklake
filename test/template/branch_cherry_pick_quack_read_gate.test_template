@@ -47,7 +47,7 @@ CREATE MACRO reads_begun() AS (SELECT began FROM on_server(
 statement ok
 SET VARIABLE paused = 'SELECT waited FROM on_server(''WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
     SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
-        WHERE sequence_name = ''''read_began''''), 0) FROM main.read_arm)
+        WHERE sequence_name = ''''read_began'''' AND i >= 0), 0) FROM main.read_arm)
     FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''''no read waited'''') END AS waited FROM w'')'
 
