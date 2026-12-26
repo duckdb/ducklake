@@ -81,5 +81,24 @@ SELECT * FROM lake.p
 ----
 1	10	x
 
+# the inlined rows of an older schema version are read ahead of those of a later one
+statement ok
+CREATE TABLE lake.s (a INTEGER)
+
+statement ok
+INSERT INTO lake.s VALUES (1)
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO lake.s VALUES (2, 20)
+
+query II
+SELECT * FROM lake.s
+----
+1	NULL
+2	20
+
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')

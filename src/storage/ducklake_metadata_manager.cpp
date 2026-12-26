@@ -3860,7 +3860,7 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
 SELECT DISTINCT table_name, schema_version
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
 WHERE table_id = %d
-ORDER BY schema_version)",
+ORDER BY schema_version ASC)",
 		                          table_id.index);
 	}
 	// the registrations of the lineage form a derived table, read through its alias
@@ -3868,7 +3868,7 @@ ORDER BY schema_version)",
 SELECT DISTINCT idt.table_name, idt.schema_version
 FROM %s idt
 WHERE idt.table_id = %d
-ORDER BY idt.schema_version)",
+ORDER BY idt.schema_version ASC)",
 	                          InlinedTableRegistrations(row_visibility, chain, table_id.index), table_id.index);
 }
 
