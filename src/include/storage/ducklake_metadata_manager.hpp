@@ -634,7 +634,7 @@ public:
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
 	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
 	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
-	                                 idx_t registrar, optional_ptr<const DuckLakeSnapshot> snapshot);
+	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -665,6 +665,8 @@ public:
 	//! The inserts of the given rows into the given table, in batches
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
 	virtual identifier_set_t GetInlinedTableNames(TableIndex table_id);
+	//! The registered inlined data tables of a table in the chain of an attached branch
+	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id);
 	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, without
 	//! the tables that another attach dropped
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
