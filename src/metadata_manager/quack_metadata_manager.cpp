@@ -62,9 +62,60 @@ unique_ptr<QueryResult> QuackMetadataManager::Execute(DuckLakeSnapshot snapshot,
 	return ExecuteInTransaction(query);
 }
 
+unique_ptr<QueryResult> QuackMetadataManager::Execute(string &query) {
+	return migration_transaction ? ExecuteInTransaction(query) : Query(query);
+}
+
+void QuackMetadataManager::BeginMigration() {
+	migration_batch.clear();
+	migration_transaction = true;
+}
+
+void QuackMetadataManager::CommitMigration() {
+	if (!migration_transaction) {
+		return; // LCOV_EXCL_LINE: every caller runs inside a migration batch
+	}
+	migration_transaction = false;
+	if (migration_batch.empty()) {
+		return;
+	}
+	// the batch goes as one request between BEGIN TRANSACTION and COMMIT
+	auto result = ExecuteInTransaction(migration_batch);
+	result->ThrowIfError(migration_error);
+}
+
+void QuackMetadataManager::ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
+                                            const string &to_version) {
+	migration_error = "Failed to migrate DuckLake from v" + from_version + " to v" + to_version + ":";
+	DuckLakeMetadataManager::ExecuteMigration(std::move(migrate_query), allow_failures, from_version, to_version);
+}
+
+void QuackMetadataManager::RollbackMigration() {
+	// the server has nothing of a batch that was not sent
+	migration_transaction = false;
+}
+
+bool QuackMetadataManager::HasV1_1Additions() {
+	// the additions are looked up in the column listing of the schema
+	ResetProbedColumns();
+	for (auto &added : V1_1AddedColumns()) {
+		if (!HasMetadataColumn(added.table, added.column)) {
+			return false;
+		}
+	}
+	return HasMetadataColumn("ducklake_view_column_tag", "view_id");
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query) {
 	// hold the lock through the rollback
 	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
+	if (migration_transaction) {
+		// the statements go to the server with the request of their batch
+		migration_batch += query + "\n";
+		return make_uniq<QueryResult>(StatementType::INVALID_STATEMENT, StatementProperties(), vector<Identifier>(),
+		                              make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator()),
+		                              transaction.GetConnection().context->GetClientProperties());
+	}
 	return DuckLakeMetadataManager::ExecuteInTransaction(query);
 }
 

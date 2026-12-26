@@ -537,6 +537,17 @@ private:
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
 	void UndoConfigOptions();
+	//! Takes the config options this transaction changed as the catalog's values
+	void CommitConfigOptions();
+	//! Takes the options the commit changed from the catalog, for a commit whose outcome is unknown
+	void ReloadConfigOptions(bool catalog_unreadable);
+	//! Takes the option changes of a commit from the catalog into the cache, false when the catalog cannot be read
+	bool TryReloadConfigOptions(const DuckLakeConfigOptionReload &reload, bool catalog_unreadable,
+	                            vector<DuckLakeConfigOption> &unresolved);
+	//! Reloads the option changes of earlier commits whose outcome could not be read
+	void ReloadPendingConfigOptions(Context &context);
+	//! Numbers the options a commit publishes, unless the catalog commits each statement and their writes did
+	void NumberCommitAttempt();
 	//! The SQL that the commit runs for the options this transaction changed
 	string ConfigOptionLockSql() const;
 	//! The last change of the option before the change at the index
@@ -707,8 +718,8 @@ private:
 	vector<MappingIndex> pending_name_map_cache_invalidations;
 	//! Previous values of config options set by this transaction, for rollback
 	vector<DuckLakeConfigOptionUndo> config_option_undo;
-	//! Whether a retried commit attempt wrote the options again
-	bool rewrote_config_options = false;
+	//! The number of the attempt that publishes the options of the tables the commit creates
+	idx_t commit_attempt = 0;
 	//! Expiries and cleanups of the transaction can run in parallel statements
 	mutex maintenance_lock;
 	//! Whether the metadata transaction expired snapshots

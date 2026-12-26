@@ -1,0 +1,59 @@
+# name: test/sql/transaction/option_rollback_open_change.test
+# description: The rollback of the later of two open changes of an option puts the value of the earlier one back
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/option_rollback_open_change', METADATA_CATALOG 'metadata', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE ducklake.t SET (data_inlining_row_limit = 20)
+
+# the second transaction replaces the value of the first in the cache
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE ducklake.t SET (data_inlining_row_limit = 5)
+
+statement ok con2
+ROLLBACK
+
+# the first transaction has its limit of 20 back, so its 10 rows are inlined
+statement ok con1
+INSERT INTO ducklake.t SELECT range FROM range(10)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/option_rollback_open_change/main/t/*.parquet')
+----
+0
+
+# the cache keeps that limit after the commit, so the next 15 rows are inlined too
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(15)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/option_rollback_open_change/main/t/*.parquet')
+----
+0
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+25

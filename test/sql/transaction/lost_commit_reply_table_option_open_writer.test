@@ -1,0 +1,107 @@
+# name: test/sql/transaction/lost_commit_reply_table_option_open_writer.test
+# description: The option of a lost table stays pending while an open transaction changes it on the table with its id
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/lost_commit_reply_table_option_open_writer', METADATA_CATALOG 'metadata', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER)
+
+# a second transaction is open before the commit of the first is lost
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ducklake.t
+----
+0
+
+# the catalog never carries the creation of the table out and cannot be read for the reload
+statement ok
+SET ducklake_debug_lose_commit_reply = 'before_unreadable'
+
+statement error con1
+CREATE TABLE ducklake.a(i INTEGER) WITH (data_inlining_row_limit = 20)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+# the table of the open transaction takes the id of the lost one
+statement ok con2
+CREATE TABLE ducklake.u(i INTEGER) WITH (data_inlining_row_limit = 30)
+
+statement ok con2
+COMMIT
+
+# the catalog cannot be read when the next transaction starts, which changes the option of the new table
+statement ok
+SET ducklake_debug_lose_commit_reply = 'before_unreadable'
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE ducklake.u SET (data_inlining_row_limit = 50)
+
+statement ok
+RESET ducklake_debug_lose_commit_reply
+
+# a new transaction reads the option of that id while the open transaction changes it, so the record stays
+query I
+SELECT count(*) FROM ducklake.u
+----
+0
+
+statement ok con1
+ROLLBACK
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# the record was kept, so the next transaction reads the option once more and the one after it reads no option
+query I
+SELECT count(*) FROM ducklake.u
+----
+0
+
+query I
+SELECT count(*) FROM ducklake.u
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT value%ducklake_metadata%WHERE key = ''data_inlining_row_limit''%'
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# the table has the limit of its row in the catalog, so its 25 rows are inlined
+statement ok
+INSERT INTO ducklake.u SELECT range FROM range(25)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/lost_commit_reply_table_option_open_writer/main/u/*.parquet')
+----
+0
+
+# 40 rows are over that limit and under the one that was rolled back, so they go to a file
+statement ok
+INSERT INTO ducklake.u SELECT range FROM range(40)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/lost_commit_reply_table_option_open_writer/main/u/*.parquet')
+----
+1

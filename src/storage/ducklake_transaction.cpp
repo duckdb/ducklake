@@ -847,14 +847,19 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
-	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
-	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
-	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
 		base_context = client->base_context;
 	}
+	// the options of a commit whose outcome could not be read come from the catalog before their first use
+	if (!context.GetRegisteredState().Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
+		// a transaction of the metadata connection itself would start another one through the reload
+		ReloadPendingConfigOptions(context);
+	}
+	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
+	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
+	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
@@ -907,6 +912,135 @@ void DuckLakeTransaction::UndoConfigOptions() {
 	config_option_undo.clear();
 }
 
+void DuckLakeTransaction::CommitConfigOptions() {
+	if (config_option_undo.empty()) {
+		return;
+	}
+	ducklake_catalog.CommitConfigOptions(config_option_undo);
+	config_option_undo.clear();
+}
+
+void DuckLakeTransaction::ReloadConfigOptions(bool catalog_unreadable) {
+	DuckLakeConfigOptionReload reload;
+	reload.changes = std::move(config_option_undo);
+	reload.table_options = state->committed_table_options;
+	config_option_undo.clear();
+	// the changes of an option stay until the cache holds the catalog's value, which a later transaction brings
+	auto commit_number = ducklake_catalog.AddPendingOptionReload(reload);
+	vector<DuckLakeConfigOption> unresolved;
+	if (TryReloadConfigOptions(reload, catalog_unreadable, unresolved)) {
+		ducklake_catalog.ResolvePendingOptionReloads({commit_number}, unresolved);
+	}
+}
+
+static bool ConfigOptionChangedEarlier(const vector<DuckLakeConfigOptionUndo> &changes, idx_t index) {
+	for (idx_t earlier = 0; earlier < index; earlier++) {
+		if (changes[earlier].option.IsSame(changes[index].option)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool ConfigOptionListed(const vector<DuckLakeConfigOption> &options, const DuckLakeConfigOption &option) {
+	for (auto &listed : options) {
+		if (listed.IsSame(option)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool ConfigOptionReset(const vector<DuckLakeConfigOptionUndo> &changes, const DuckLakeConfigOption &option) {
+	for (auto &change : changes) {
+		if (change.reset && change.option.IsSame(option)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static idx_t ConfigOptionAttempt(const vector<DuckLakeConfigOptionUndo> &changes, const DuckLakeConfigOption &option) {
+	idx_t attempt = 0;
+	for (auto &change : changes) {
+		if (change.option.IsSame(option)) {
+			attempt = MaxValue<idx_t>(attempt, change.attempt);
+		}
+	}
+	return attempt;
+}
+
+bool DuckLakeTransaction::TryReloadConfigOptions(const DuckLakeConfigOptionReload &reload, bool catalog_unreadable,
+                                                 vector<DuckLakeConfigOption> &unresolved) {
+	// one read per option, whose value is the row's, or stays committed without a row unless a change removed it
+	vector<DuckLakeConfigOption> options;
+	for (idx_t i = 0; i < reload.changes.size(); i++) {
+		if (!ConfigOptionChangedEarlier(reload.changes, i)) {
+			options.push_back(reload.changes[i].option);
+		}
+	}
+	// the table options of the commit reach the cache on success alone
+	idx_t change_count = options.size();
+	for (auto &table_option : reload.table_options) {
+		if (!ConfigOptionListed(options, table_option)) {
+			options.push_back(table_option);
+		}
+	}
+	// the publications are counted before the reads, which may share a snapshot
+	vector<idx_t> publications;
+	for (auto &option : options) {
+		publications.push_back(ducklake_catalog.ConfigOptionPublications(option));
+	}
+	vector<bool> has_row;
+	try {
+		if (catalog_unreadable) {
+			throw IOException("The connection to the metadata catalog is lost (ducklake_debug_lose_commit_reply)");
+		}
+		for (auto &option : options) {
+			has_row.push_back(metadata_manager->TryGetConfigOption(option));
+		}
+	} catch (std::exception &) { // NOLINT
+		return false;
+	}
+	for (idx_t i = 0; i < options.size(); i++) {
+		if (i >= change_count && !has_row[i]) {
+			continue;
+		}
+		bool reset = ConfigOptionReset(reload.changes, options[i]);
+		auto attempt = ConfigOptionAttempt(reload.changes, options[i]);
+		if (!ducklake_catalog.ReloadConfigOption(options[i], has_row[i], reset, publications[i], attempt)) {
+			unresolved.push_back(options[i]);
+		}
+	}
+	return true;
+}
+
+void DuckLakeTransaction::ReloadPendingConfigOptions(Context &context) {
+	// a record stays until its reload is applied, so a transaction that starts meanwhile applies it as well
+	auto pending = ducklake_catalog.PendingOptionReloads();
+	if (pending.empty()) {
+		return;
+	}
+	DuckLakeConfigOptionReload merged;
+	for (auto &entry : pending) {
+		auto &record = entry.second;
+		merged.changes.insert(merged.changes.end(), record.changes.begin(), record.changes.end());
+		merged.table_options.insert(merged.table_options.end(), record.table_options.begin(),
+		                            record.table_options.end());
+	}
+	string lose_reply;
+	context.TryGetCurrentSetting("ducklake_debug_lose_commit_reply", lose_reply);
+	vector<DuckLakeConfigOption> unresolved;
+	if (!TryReloadConfigOptions(merged, lose_reply == "before_unreadable", unresolved)) {
+		return;
+	}
+	vector<idx_t> commit_numbers;
+	for (auto &entry : pending) {
+		commit_numbers.push_back(entry.first);
+	}
+	ducklake_catalog.ResolvePendingOptionReloads(commit_numbers, unresolved);
+}
+
 void DuckLakeTransaction::Commit(ClientContext &context) {
 	if (state->picks_in_flight > 0) {
 		// a pick of this transaction began to run and was not recorded
@@ -944,10 +1078,14 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 					VerifyAttachedChain();
 				}
 			}
+			NumberCommitAttempt();
 			try {
 				connection->Commit();
 			} catch (std::exception &ex) {
 				ErrorData error(ex);
+				if (DuckLakeTransactionState::IsDurableCommitError(error)) {
+					CommitConfigOptions();
+				}
 				error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
 			}
 		}
@@ -955,6 +1093,9 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		// a failed commit never reaches Rollback - the transaction manager only reports the error
 		if (!IsPublished()) {
 			UndoConfigOptions();
+		} else {
+			// the options of a published commit are in the catalog, also when it reports an error
+			CommitConfigOptions();
 		}
 		ClearMaintenanceChanges();
 		throw;
@@ -963,21 +1104,10 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		DeleteUnreachableInlinedRowsAfterCommit();
 	}
 	ClearMaintenanceChanges();
-	if (rewrote_config_options) {
-		// the retried commit wrote its options last, also where another transaction set them meanwhile
-		for (auto &change : config_option_undo) {
-			if (change.reset) {
-				ducklake_catalog.ResetConfigOption(change.option);
-			} else {
-				ducklake_catalog.SetConfigOption(change.option);
-			}
-		}
-		rewrote_config_options = false;
-	}
+	CommitConfigOptions();
 	FlushNameMapCacheInvalidations();
 	connection.reset();
 	state->local_changes.Clear();
-	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
 }
@@ -1961,8 +2091,17 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			attempt_guard.shared = std::move(no_expiry_retries);
 		}
 	};
+	string lost_reply_debug;
 	context.commit_connection = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
+		NumberCommitAttempt();
+		string lose_reply;
+		client_context.TryGetCurrentSetting("ducklake_debug_lose_commit_reply", lose_reply);
+		if (lose_reply == "before" || lose_reply == "before_unreadable") {
+			lost_reply_debug = lose_reply;
+			throw IOException("The connection to the metadata catalog was lost at its COMMIT "
+			                  "(ducklake_debug_lose_commit_reply)");
+		}
 		connection->Commit();
 	};
 	context.read_commit_outcome = [&](const DuckLakeSnapshot &commit_snapshot) {
@@ -2136,7 +2275,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.set_table_options = [&](const vector<DuckLakeConfigOption> &options) {
 		for (auto &option : options) {
-			ducklake_catalog.SetConfigOption(option);
+			ducklake_catalog.SetCommittedConfigOption(option, commit_attempt);
 		}
 	};
 	context.invalidate_table_stats_cache = [&](idx_t next_file_id, TableIndex table_id) {
@@ -2160,7 +2299,15 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	}
 	context.snapshot_and_stats_query =
 	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
-	state->Commit(transaction_changes, retry_config, context);
+	try {
+		state->Commit(transaction_changes, retry_config, context);
+	} catch (...) {
+		if (GetCommitOutcome() == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
+			// the catalog can hold the options of a commit whose outcome is unknown
+			ReloadConfigOptions(lost_reply_debug == "before_unreadable");
+		}
+		throw;
+	}
 	if (!committed_expiry.empty()) {
 		try {
 			metadata_manager->CleanupExpiredSnapshots(committed_expiry);
@@ -2194,6 +2341,19 @@ void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) 
 	}
 }
 
+void DuckLakeTransaction::NumberCommitAttempt() {
+	if (metadata_manager->CommitsEachStatement()) {
+		return;
+	}
+	if (config_option_undo.empty() && state->committed_table_options.empty()) {
+		return;
+	}
+	commit_attempt = ducklake_catalog.NextCommitAttempt();
+	for (auto &change : config_option_undo) {
+		change.attempt = commit_attempt;
+	}
+}
+
 void DuckLakeTransaction::ClearMaintenanceChanges() {
 	lock_guard<mutex> guard(maintenance_lock);
 	expired_in_metadata_transaction = false;
@@ -2208,14 +2368,10 @@ string DuckLakeTransaction::ConfigOptionLockSql() const {
 	return metadata_manager->ConfigOptionLockSql();
 }
 
-static bool IsSameConfigOption(const DuckLakeConfigOption &a, const DuckLakeConfigOption &b) {
-	return a.option.key == b.option.key && a.schema_id == b.schema_id && a.table_id == b.table_id;
-}
-
 optional_idx DuckLakeTransaction::EarlierConfigOptionChange(const DuckLakeConfigOption &option,
                                                             idx_t change_index) const {
 	for (idx_t earlier = change_index; earlier > 0; earlier--) {
-		if (IsSameConfigOption(config_option_undo[earlier - 1].option, option)) {
+		if (config_option_undo[earlier - 1].option.IsSame(option)) {
 			return earlier - 1;
 		}
 	}
@@ -2237,7 +2393,7 @@ bool DuckLakeTransaction::ConfigOptionsWrittenByOthers() {
 		// the last change of an option decides the rows it has
 		bool changed_again = false;
 		for (idx_t later = i + 1; later < config_option_undo.size(); later++) {
-			changed_again = changed_again || IsSameConfigOption(config_option_undo[later].option, change.option);
+			changed_again = changed_again || config_option_undo[later].option.IsSame(change.option);
 		}
 		if (changed_again) {
 			continue;
@@ -2267,7 +2423,6 @@ void DuckLakeTransaction::RewriteConfigOptions() {
 		} else {
 			change.metadata_rows = ConfigOptionRows(i, metadata_manager->SetConfigOption(change.option));
 		}
-		rewrote_config_options = true;
 	}
 }
 

@@ -1,0 +1,154 @@
+# name: test/sql/migration/quack_migration_atomicity.test
+# description: a failed batch of a migration on Quack leaves the catalog as it was before that batch
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/migration_atomicity', METADATA_CATALOG 'meta',
+DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+# the column the migration adds already exists, so the migration fails after the renames
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE ducklake_data_file ADD COLUMN row_group_count BIGINT')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+row_group_count
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.0
+
+query I
+SELECT * FROM dl.t
+----
+42
+
+# without the extra column the step to 1.1 commits, then the step to 2.0 refuses the inlined row and leaves 1.1
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE ducklake_data_file DROP COLUMN row_group_count')
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+converts no inlined rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT * FROM dl.t
+----
+42
+
+# the flush writes the row to a file, then the migration completes
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+# a rollback request follows every failed step to 1.1, then each batch goes as one request with BEGIN and COMMIT
+query I
+SELECT regexp_matches(string_agg(CASE WHEN query LIKE '%''ROLLBACK;'')' THEN 'rollback'
+    WHEN query LIKE '%RENAME TO ducklake_snapshot_old%' THEN 'rename' WHEN query LIKE '%2.0-dev1%' THEN 'copy'
+    ELSE 'step' END, ' ' ORDER BY timestamp), '^(step rollback )+step rename copy$')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%''ROLLBACK;'')' OR (query LIKE '%''BEGIN TRANSACTION;%COMMIT;'')'
+    AND (query LIKE '%RENAME TO ducklake_snapshot_old%' OR query LIKE '%2.0-dev1%'
+    OR query LIKE '%SET value = ''''1.1''''%'))
+----
+true
+
+# no request begins a server transaction without a COMMIT in its own text
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION%' AND query NOT LIKE '%''BEGIN TRANSACTION;%COMMIT;'')'
+----
+0
+
+query I
+SELECT * FROM dl.t
+----
+42
+
+# a table under the name of the column id counter stops the second batch behind the step of the id counter
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv
+
+statement ok
+CALL quack_query_by_name('srv', 'DROP TABLE ducklake_id_counter; DROP TABLE ducklake_column_id_counter;
+    CREATE TABLE ducklake_column_id_counter(stopper INTEGER)')
+
+statement ok
+DETACH dl
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+Could not rename "ducklake_column_id_counter_pending" to "ducklake_column_id_counter"
+
+# the batch rolled back, the id counter it had put in place and both pending tables are gone
+query I
+CALL quack_query_by_name('srv', 'SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE ''ducklake_id_counter%''
+    OR table_name = ''ducklake_column_id_counter_pending''')
+----
+0
+
+statement ok
+CALL quack_query_by_name('srv', 'DROP TABLE ducklake_column_id_counter')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+CALL quack_query_by_name('srv', 'SELECT (SELECT count(*) FROM ducklake_id_counter),
+    (SELECT count(*) FROM ducklake_column_id_counter)')
+----
+1	1
+
+query I
+SELECT * FROM dl.t
+----
+42
