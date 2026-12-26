@@ -492,6 +492,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					catalog_version = DuckLakeVersion::V1_1;
 				}
 				if (catalog_version == DuckLakeVersion::V1_1 && catalog_version < target_version) {
+					// on a catalog that commits each statement the step to 1.1 commits before the step to 2.0 probes
+					metadata_manager.CommitMigration();
+					metadata_manager.BeginMigration();
 					metadata_manager.MigrateV11(false);
 					catalog_version = DuckLakeVersion::V2_0_DEV1;
 				}

@@ -3006,7 +3006,7 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, co
 		auto undo_query = V2_0RenameUndoSql(layout);
 		if (!undo_query.empty()) {
 			ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
-			// the renames back commit before the refusal rolls the migration transaction back
+			// the renames back commit before the refusal ends the migration
 			CommitMigration();
 			transaction.ReleaseMetadataTransaction();
 		}
@@ -3337,8 +3337,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_table tbl ON idt.table_id = tbl.table_id A
 		return;
 	}
 	// on a re-run one probe over all inlined tables detects an already migrated catalog
-	// a failed probe would abort the migration transaction of a catalog that commits each statement
-	if (probe_renamed && !CommitsEachStatement() && !Query(renamed_probe)->HasError()) {
+	if (probe_renamed && !Query(renamed_probe)->HasError()) {
 		return;
 	}
 	map<Identifier, vector<pair<Identifier, Identifier>>> renames;
