@@ -54,5 +54,42 @@ FROM dl.t ORDER BY k
 1
 2
 
+# the transaction has read its snapshot and loads the table of that snapshot only behind the change
+statement ok
+CREATE TABLE dl.late AS SELECT range AS k, range * 2 AS b FROM range(20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_current_snapshot('reader')
+----
+1
+
+statement ok con2
+ALTER TABLE dl.late RENAME COLUMN b TO d
+
+statement ok con2
+INSERT INTO dl.late VALUES (20, 40)
+
+query II con1
+SELECT count(*), sum(b) FROM reader.late
+----
+20	380
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT count(*), sum(d) FROM reader.late
+----
+21	420
+
+statement ok
+DETACH reader
+
 statement ok
 DETACH dl

@@ -162,6 +162,7 @@
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
         "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
+        "test/sql/data_inlining/open_transaction_dropped_inlined_table_read_committed_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/retry/postgres_commit_error_query_text.test",
@@ -355,6 +356,7 @@
       "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
       "paths": [
         "test/sql/branches/branch_checkpoint_open_writer.test",
+        "test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test",
         "test/sql/branches/branch_create_beside_flush.test",
         "test/sql/branches/branch_create_beside_merge.test",
         "test/sql/branches/branch_create_from_branch_beside_maintenance.test",

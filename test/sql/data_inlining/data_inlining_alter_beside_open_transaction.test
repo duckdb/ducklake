@@ -1,0 +1,84 @@
+# name: test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test
+# description: a transaction reads its inlined rows beside an added column and a flush, later reads keep the values
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(k INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (0)
+
+statement ok con1
+BEGIN
+
+query I con1
+FROM ducklake.t
+----
+0
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN e INTEGER
+
+# the flush leaves no row in the inlined data table of the old columns
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 7), (2, 8)
+
+# this loads the old columns again, now with the inlined data table of the new ones
+query I
+FROM ducklake.t AT (VERSION => 2)
+----
+0
+
+# the inserted rows are now read with the columns of an earlier version
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN f INTEGER
+
+query III
+FROM ducklake.t ORDER BY k
+----
+0	NULL	NULL
+1	7	NULL
+2	8	NULL
+
+# the next read of that version loads its columns again
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [3])
+
+query I con1
+FROM ducklake.t
+----
+0
+
+statement ok con1
+ROLLBACK
+
+query III
+FROM ducklake.t ORDER BY k
+----
+0	NULL	NULL
+1	7	NULL
+2	8	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query III
+FROM ducklake.t ORDER BY k
+----
+0	NULL	NULL
+1	7	NULL
+2	8	NULL

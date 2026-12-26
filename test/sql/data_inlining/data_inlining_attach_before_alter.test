@@ -43,6 +43,19 @@ SELECT i, b FROM at_2.t
 ----
 1	2
 
+# the attach also reads a later version, with the inlined data table of the renamed column
+query II
+SELECT i, d FROM at_2.t AT (VERSION => 4) ORDER BY ALL
+----
+1	2
+3	4
+
+query IIIII
+FROM ducklake_table_changes('at_2', 'main', 't', 2, 4) ORDER BY ALL
+----
+2	0	insert	1	2
+4	1	insert	3	4
+
 statement ok
 DETACH at_2
 

@@ -1,0 +1,54 @@
+# name: test/sql/data_inlining/open_transaction_dropped_inlined_table_read_committed_postgres.test
+# description: on Postgres at READ COMMITTED an open transaction reads the rows of an inlined data table that another attach replaced and flushed
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'writer_metadata',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE writer.t (i INTEGER)
+
+statement ok
+INSERT INTO writer.t VALUES (1)
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_CATALOG 'reader_metadata', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+BEGIN
+
+# this loads the inlined data table of t and does not lock it
+statement ok con1
+DESCRIBE reader.t
+
+statement ok
+ALTER TABLE writer.t ADD COLUMN n INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('writer')
+
+query I
+SELECT count(*) FROM writer_metadata.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1'
+----
+0
+
+query I con1
+SELECT i FROM reader.t
+----
+1
+
+statement ok con1
+COMMIT
