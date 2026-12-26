@@ -1936,8 +1936,8 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 		// the table was bound at the columns an attach of the branch at its head reads it with
 		auto bound_snapshot = head_snapshot;
 		auto bound =
-		    read(head_snapshot, DuckLakeMetadataManager::VersionSnapshotSql(chain, table_id, table.schema_version,
-		                                                                    merge.branch.branch_id, head_snapshot));
+		    read(head_snapshot,
+		         DuckLakeMetadataManager::VersionSnapshotSql(chain, table_id, table.schema_version, head_snapshot));
 		for (const auto &row : *bound) {
 			bound_snapshot.snapshot_id = row.GetValue<idx_t>(0);
 		}

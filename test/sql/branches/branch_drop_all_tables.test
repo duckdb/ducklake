@@ -619,21 +619,22 @@ FROM meta.ducklake_snapshot_tag_visibility WHERE tag_name = 'of_keep'
 ----
 0	of_keep	0	true	true
 
-# the batch of the drop deletes from the three inlined data tables and the deletion table ahead of the other tables
+# the batch of the drop deletes the snapshots first, then from the three inlined data tables and the deletion table
 query II
 SELECT ordinality, replace(target, '"', '')
 FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
         FROM duckdb_logs_parsed('DuckLakeMetadata')
         WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
     unnest(targets) WITH ORDINALITY AS target_list(target, ordinality)
-WHERE ordinality <= 5
+WHERE ordinality <= 6
 ORDER BY ordinality
 ----
-1	ducklake_inlined_data_2_2
-2	ducklake_inlined_data_2_3
-3	ducklake_inlined_data_7_10
-4	ducklake_inlined_delete_7
-5	ducklake_file_visibility
+1	ducklake_snapshot
+2	ducklake_inlined_data_2_2
+3	ducklake_inlined_data_2_3
+4	ducklake_inlined_data_7_10
+5	ducklake_inlined_delete_7
+6	ducklake_file_visibility
 
 # main reads, expires and flushes as before
 query II

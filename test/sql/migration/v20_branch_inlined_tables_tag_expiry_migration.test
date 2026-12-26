@@ -129,7 +129,7 @@ CALL disable_logging()
 statement ok
 SET VARIABLE migrating_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# one batch adds both columns, each once and in that order, in front of the version update
+# one batch adds the expiry time and the branch, each once and in that order, in front of the version update
 query III
 SELECT sum(len(regexp_extract_all(query, 'ducklake_snapshot_tag ADD COLUMN expires_at'))),
        sum(len(regexp_extract_all(query, 'ducklake_inlined_data_tables ADD COLUMN branch_id'))),

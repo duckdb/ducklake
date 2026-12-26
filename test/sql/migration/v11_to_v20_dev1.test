@@ -69,11 +69,10 @@ SELECT COUNT(*) FROM meta.ducklake_snapshot_tag
 ----
 0
 
-# the migration gives each registered inlined data table the snapshot it began at and the branch of main
-query I
-SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables WHERE begin_snapshot IS NULL OR branch_id IS DISTINCT FROM 0
+# the migration adds the begin and the branch of a registration, that of the flushed table goes with the table
+query II
+SELECT begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
 ----
-0
 
 # the schema versions of the 1.1 catalog are those of main
 query II

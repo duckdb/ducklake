@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_drop_beside_expiry_postgres.test
+# description: on Postgres a drop or a reset of a branch waits for an open expiry of it without its inlined data table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_drop_beside_expiry CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_beside_expiry', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# an expiry reads the remapped ids behind its delete of the snapshots
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_beside_expiry.wait_for_expiry(waited_for BOOLEAN)
+RETURNS BOOLEAN LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks e JOIN pg_locks r ON r.pid = e.pid
+                   WHERE e.relation = ''branch_drop_beside_expiry.ducklake_snapshot''::regclass
+                     AND e.mode = ''RowExclusiveLock''
+                     AND r.relation = ''branch_drop_beside_expiry.ducklake_snapshot_remap''::regclass
+                     AND (NOT waited_for OR EXISTS (SELECT 1 FROM pg_locks w
+                                                    WHERE NOT w.granted AND e.pid = ANY(pg_blocking_pids(w.pid))))) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the other session did not get there'';
+END $f$')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dropped continues from snapshot 2, reset from 3, each writes the two snapshots behind it
+foreach branch dropped reset
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_drop_beside_expiry', METADATA_CATALOG 'meta_{branch}', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO {branch}.t VALUES (2)
+
+statement ok
+INSERT INTO {branch}.t VALUES (3)
+
+endloop
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.branch_drop_beside_expiry.ducklake_snapshot
+WHERE branch_id <> 0 GROUP BY branch_id ORDER BY branch_id
+----
+1	[3, 4]
+2	[4, 5]
+
+foreach branch dropped reset
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('{branch}', older_than => now())
+
+onlyif threadid=1
+query I
+SELECT * FROM postgres_query('pg', 'SELECT branch_drop_beside_expiry.wait_for_expiry(false)')
+----
+true
+
+onlyif threadid=1
+onlyif branch=dropped
+statement ok
+CALL ducklake_drop_branch('dl', 'dropped')
+
+# the expiry is a commit of the branch, so the reset behind it is refused as on a branch without inlined rows
+onlyif threadid=1
+onlyif branch=reset
+statement error
+CALL ducklake_reset_branch('dl', 'reset', version => 3)
+----
+another transaction has committed snapshot 6 on it
+
+# the commit takes the inlined data table of the branch, the waiting call must not hold it yet
+onlyif threadid=0
+query I
+SELECT * FROM postgres_query('pg', 'SELECT branch_drop_beside_expiry.wait_for_expiry(true)')
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+query III
+SELECT (SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')),
+       (SELECT list(branch_id) FROM meta.branch_drop_beside_expiry.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT list(i ORDER BY i) FROM reset.t)
+----
+[main, reset]	[2]	[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_drop_beside_expiry CASCADE')
