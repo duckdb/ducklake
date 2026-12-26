@@ -1,0 +1,77 @@
+# name: test/sql/settings/parquet_dictionary_size_limit.test
+# description: parquet_dictionary_size_limit reaches the Parquet writer for inserts and compaction, globally and per table
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_dictionary_size_limit', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+# by default a low-cardinality column is dictionary encoded
+statement ok
+INSERT INTO dl.t SELECT 'value_' || (range % 10) FROM range(1000)
+
+query I
+SELECT bool_and(dictionary_page_offset IS NOT NULL) FROM parquet_metadata('{DATA_PATH}/parquet_dictionary_size_limit/main/t/**')
+----
+true
+
+# a limit of 0 disables dictionary encoding
+statement ok
+CALL dl.set_option('parquet_dictionary_size_limit', 0)
+
+query II
+SELECT option_name, value FROM dl.options() WHERE option_name = 'parquet_dictionary_size_limit'
+----
+parquet_dictionary_size_limit	0
+
+statement ok
+INSERT INTO dl.t SELECT 'value_' || (range % 10) FROM range(1000)
+
+query II
+SELECT count(DISTINCT file_name), count(dictionary_page_offset) FROM parquet_metadata('{DATA_PATH}/parquet_dictionary_size_limit/main/t/**')
+----
+2	1
+
+# compaction writes the merged file with the option too
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT count(DISTINCT file_name), count(dictionary_page_offset) FROM parquet_metadata('{DATA_PATH}/parquet_dictionary_size_limit/main/t/**')
+----
+1	0
+
+query II
+SELECT count(*), count(DISTINCT s) FROM dl.t
+----
+2000	10
+
+# a table can override the global value
+statement ok
+CREATE TABLE dl.d (s VARCHAR) WITH (parquet_dictionary_size_limit = 1000000)
+
+statement ok
+INSERT INTO dl.d SELECT 'value_' || (range % 10) FROM range(1000)
+
+query I
+SELECT bool_and(dictionary_page_offset IS NOT NULL) FROM parquet_metadata('{DATA_PATH}/parquet_dictionary_size_limit/main/d/**')
+----
+true
+
+statement error
+CALL dl.set_option('parquet_dictionary_size_limit', -1)
+----
+<REGEX>:.*(out of range|Could not convert|Conversion).*

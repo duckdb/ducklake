@@ -549,7 +549,8 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 	static const pair<const char *, const char *> PARQUET_OPTIONS[] = {
 	    {"parquet_compression", "compression"},
 	    {"parquet_version", "parquet_version"},
-	    {"parquet_compression_level", "compression_level"}};
+	    {"parquet_compression_level", "compression_level"},
+	    {"parquet_dictionary_size_limit", "dictionary_size_limit"}};
 	for (auto &option : PARQUET_OPTIONS) {
 		string option_value;
 		if (catalog.TryGetConfigOption(option.first, option_value, scope)) {
