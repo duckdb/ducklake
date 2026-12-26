@@ -316,11 +316,16 @@ SELECT (SELECT list(c ORDER BY c) FROM dev.t), (SELECT list(y) FROM dev.o)
 [2, 11, 22, 33]	[2]
 
 # dev reads the replaced tables at the version in front of the replacement, main keeps its table
-query TTT
+query TT
 SELECT (SELECT list(b ORDER BY b) FROM dev.t AT (VERSION => 9)),
-       (SELECT list(b ORDER BY b) FROM dev.o AT (VERSION => 10)), (SELECT list(b ORDER BY b) FROM dl.t)
+       (SELECT list(b ORDER BY b) FROM dev.o AT (VERSION => 10))
 ----
-[1, 10, 20, 30]	[10, 20, 30]	[1, 40]
+[1, 10, 20, 30]	[10, 20, 30]
+
+query T
+SELECT list(b ORDER BY b) FROM dl.t
+----
+[1, 40]
 
 # dev holds the raises of its seven schema changes and the ids its commits took, main moved nothing but its own file
 query IIII

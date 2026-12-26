@@ -293,10 +293,15 @@ dev	main
 dl	f main s
 kid	e f k main own s
 
-query II
-SELECT (SELECT count(*) FROM dev.s.t AT (VERSION => 15)), (SELECT count(*) FROM kid.s.t)
+query I
+SELECT count(*) FROM dev.s.t AT (VERSION => 15)
 ----
-0	0
+0
+
+query I
+SELECT count(*) FROM kid.s.t
+----
+0
 
 # main bears the schema g with a table and in it the schema h with a table at 18 to 21, each table has one file
 statement ok
