@@ -1099,6 +1099,7 @@
         "test/sql/branches/branch_add_files_transaction.test",
         "test/sql/branches/branch_add_files_update.test",
         "test/sql/branches/branch_add_files_warm_cache.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test",
         "test/sql/branches/branch_attach_compacted.test",
         "test/sql/branches/branch_attach_inlined.test",
         "test/sql/branches/branch_attach_read.test",

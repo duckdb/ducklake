@@ -224,7 +224,7 @@ query II
 SELECT count(*), bool_and(query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 2 AND ' ||
     '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR (branch_id = {dev} AND begin_snapshot <= 5) OR ' ||
     'branch_id = {early})%')
-FROM statements('early') WHERE query LIKE '%SELECT DISTINCT table_name FROM %'
+FROM statements('early') WHERE query LIKE '%SELECT DISTINCT table_name, schema_version, branch_id FROM %'
 ----
 1	true
 
@@ -310,7 +310,7 @@ CALL disable_logging()
 # the listing of the scan over the chain, its bindings of the numbers 2 and 3 and its row reads of both tables
 statement ok
 CREATE MACRO dev_scan() AS TABLE
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name FROM %ducklake_inlined_data_tables WHERE ' ||
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name, % FROM %ducklake_inlined_data_tables WHERE ' ||
            'table_id = 2 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
            '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
@@ -338,7 +338,7 @@ FROM dev_scan()
 
 endloop
 
-# a scan of a table whose entry holds no inlined data table lists none
+# a scan of a table without an inlined data table asks for the registered ones once
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -356,7 +356,7 @@ CALL disable_logging()
 query II
 SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%inlined_data_tables%') FROM statements('dev')
 ----
-true	0
+true	1
 
 # the feed lists the rows dev inherits at their snapshot of main and its own row at its snapshot 6
 query IIII

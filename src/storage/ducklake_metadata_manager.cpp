@@ -3942,11 +3942,14 @@ ORDER BY column_order ASC)",
 
 string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility,
                                                         const DuckLakeBranchChain &chain) {
+	// a branch reads the tables of its chain, each with its schema version and the branch that registered it
+	string columns = chain.OnBranch() ? ", schema_version, branch_id" : "";
+	string order = chain.OnBranch() ? "\nORDER BY schema_version, branch_id" : "";
 	return StringUtil::Format(R"(
-SELECT DISTINCT table_name
+SELECT DISTINCT table_name%s
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
-WHERE table_id = %d%s)",
-	                          table_id.index, BirthChainFilter(row_visibility, chain, ""));
+WHERE table_id = %d%s%s)",
+	                          columns, table_id.index, BirthChainFilter(row_visibility, chain, ""), order);
 }
 
 string DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
@@ -4028,6 +4031,10 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
+	if (transaction.GetCatalog().OnBranch()) {
+		// inlined rows raise the schema version of a branch, a restored catalog can give it another list of tables
+		return GetRegisteredInlinedTables(table.GetTableId());
+	}
 	auto &inlined_data_tables = table.GetInlinedDataTables();
 	if (transaction.GetCatalog().SupportsRowVisibility()) {
 		for (auto &inlined_table : inlined_data_tables) {
@@ -4039,7 +4046,7 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 	bool may_be_dropped = inlined_data_tables.size() > 1;
 	if (inlined_data_tables.size() == 1) {
 		// the only inlined table can be superseded after an older or pinned snapshot
-		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() || transaction.GetCatalog().OnBranch() ||
+		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() ||
 		                 snapshot.schema_version < transaction.GetSnapshot().schema_version;
 	}
 	if (!may_be_dropped) {
@@ -4053,6 +4060,23 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		}
 	}
 	return result;
+}
+
+vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id) {
+	auto &catalog = transaction.GetCatalog();
+	auto result = Query(GetInlinedTableNamesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
+	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
+	vector<DuckLakeInlinedTableInfo> inlined_tables;
+	for (auto &row : *result) {
+		DuckLakeInlinedTableInfo inlined_table;
+		inlined_table.table_name = row.GetValue<Identifier>(0);
+		inlined_table.schema_version = row.GetValue<idx_t>(1);
+		inlined_table.branch_id = row.GetValue<idx_t>(2);
+		VerifyInlinedTableName(inlined_table.table_name, table_id, inlined_table.branch_id,
+		                       inlined_table.schema_version);
+		inlined_tables.push_back(std::move(inlined_table));
+	}
+	return inlined_tables;
 }
 
 identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_id) {

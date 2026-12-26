@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_attach_after_lost_snapshot.test
+# description: A branch attach reads the inlined rows that another one writes after the catalog lost a snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.orders AS SELECT range AS i FROM range(11)
+
+statement ok
+CREATE TABLE ducklake.scratch (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.approved (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('ducklake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.scratch VALUES (1)
+
+query II
+SELECT (SELECT count(*) FROM dev.scratch), (SELECT count(*) FROM dev.approved)
+----
+1	0
+
+# the catalog is put back to its state before this insert
+statement ok
+SET VARIABLE lost = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+
+set variable lost <variable:lost>
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 4 AND branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4 AND branch_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
+
+statement ok
+DROP TABLE meta."{lost}"
+
+# this commit takes the snapshot and the schema version of the lost one
+statement ok
+INSERT INTO other.approved VALUES (1), (2)
+
+statement ok
+DELETE FROM dev.orders WHERE i NOT IN (SELECT i FROM dev.approved)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.orders
+----
+[1, 2]
+
+# the table of the lost insert is not read, the next insert registers one again
+query I
+SELECT count(i) FROM dev.scratch
+----
+0
+
+statement ok
+INSERT INTO dev.scratch VALUES (3)
+
+query II
+SELECT (SELECT list(i) FROM dev.scratch), (SELECT list(i) FROM other.scratch)
+----
+[3]	[3]
