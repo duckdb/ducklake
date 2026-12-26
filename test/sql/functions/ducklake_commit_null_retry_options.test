@@ -1,5 +1,5 @@
 # name: test/sql/functions/ducklake_commit_null_retry_options.test
-# description: NULL retry options of ducklake_commit keep the defaults, while NULL positional arguments are rejected
+# description: ducklake_commit defaults NULL retry options, rejects NULL positional arguments and unknown versions
 # group: [functions]
 
 require ducklake
@@ -23,3 +23,27 @@ statement error
 SELECT * FROM ducklake_commit(NULL, 1, max_retry_count => NULL)
 ----
 ducklake_commit arguments cannot be NULL
+
+# the commit function reads its schema in the default catalog of the database
+statement ok
+RESET schema
+
+# a metadata table holds a catalog version that the commit function does not know
+statement ok
+CREATE TABLE ducklake_metadata AS SELECT 'version' AS key, '9.9' AS value
+
+# a rejection in front of the commit loop keeps the type of its error and names the commit function
+statement error
+SELECT * FROM ducklake_commit('main', 1)
+----
+Invalid Input Error: Server-side ducklake_commit failed: Unsupported ducklake_version '9.9'
+
+# the function knows this version, and the session holds no staging table of a commit
+statement ok
+UPDATE ducklake_metadata SET value = '1.0'
+
+# a rejection of another type keeps its type the same way
+statement error
+SELECT * FROM ducklake_commit('main', 1)
+----
+Catalog Error: Server-side ducklake_commit failed: Table with name ducklake_staged_commit does not exist!

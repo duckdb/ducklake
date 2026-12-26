@@ -1,0 +1,118 @@
+# name: test/sql/alter/drop_field_nested_not_struct.test
+# description: A map key, a map value or a list element cannot be dropped at any depth of a nested column
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/drop_field_nested_not_struct')
+
+statement ok
+CREATE TABLE ducklake.t (
+	s STRUCT(m MAP(INTEGER, VARCHAR), l INTEGER[]),
+	m MAP(INTEGER, STRUCT(a INTEGER, l INTEGER[])),
+	l STRUCT(m MAP(INTEGER, VARCHAR), a INTEGER)[],
+	ll INTEGER[][],
+	mm MAP(INTEGER, MAP(INTEGER, VARCHAR))
+)
+
+statement ok
+INSERT INTO ducklake.t VALUES ({'m': MAP {1: 'a'}, 'l': [1, 2]}, MAP {7: {'a': 1, 'l': [3]}}, [{'m': MAP {2: 'b'}, 'a': 9}], [[1]], MAP {1: MAP {2: 'x'}})
+
+# below a struct
+statement error
+ALTER TABLE ducklake.t DROP COLUMN s.m.key
+----
+Cannot drop field "key" from column "s" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN s.m.value
+----
+Cannot drop field "value" from column "s" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN s.l.element
+----
+Cannot drop field "element" from column "s" - it's not a struct
+
+# below a struct that is a map value or a list element
+statement error
+ALTER TABLE ducklake.t DROP COLUMN m.value.l.element
+----
+Cannot drop field "element" from column "m" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN l.element.m.key
+----
+Cannot drop field "key" from column "l" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN l.element.m.value
+----
+Cannot drop field "value" from column "l" - it's not a struct
+
+# directly below a list or a map
+statement error
+ALTER TABLE ducklake.t DROP COLUMN ll.element.element
+----
+Cannot drop field "element" from column "ll" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN mm.value.key
+----
+Cannot drop field "key" from column "mm" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN mm.value.value
+----
+Cannot drop field "value" from column "mm" - it's not a struct
+
+# the message has the names as the statement spells them
+statement error
+ALTER TABLE ducklake.t DROP COLUMN S.M.KEY
+----
+Cannot drop field "KEY" from column "S" - it's not a struct
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN MM.KEY
+----
+Cannot drop field "KEY" from column "MM" - it's not a struct
+
+# the component exists, so IF EXISTS does not skip the statement
+statement error
+ALTER TABLE ducklake.t DROP COLUMN IF EXISTS s.m.key
+----
+Cannot drop field "key" from column "s" - it's not a struct
+
+# the refused statements changed neither a type nor the row
+query II
+SELECT column_name, column_type FROM (DESCRIBE ducklake.t) ORDER BY column_name
+----
+l	STRUCT(m MAP(INTEGER, VARCHAR), a INTEGER)[]
+ll	INTEGER[][]
+m	MAP(INTEGER, STRUCT(a INTEGER, l INTEGER[]))
+mm	MAP(INTEGER, MAP(INTEGER, VARCHAR))
+s	STRUCT(m MAP(INTEGER, VARCHAR), l INTEGER[])
+
+query IIIII
+SELECT * FROM ducklake.t
+----
+{'m': {1=a}, 'l': [1, 2]}	{7={'a': 1, 'l': [3]}}	[{'m': {2=b}, 'a': 9}]	[[1]]	{1={2=x}}
+
+# struct fields below a map value or a list element can still be dropped
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN m.value.l
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN l.element.m
+
+query IIIII
+SELECT * FROM ducklake.t
+----
+{'m': {1=a}, 'l': [1, 2]}	{7={'a': 1}}	[{'a': 9}]	[[1]]	{1={2=x}}

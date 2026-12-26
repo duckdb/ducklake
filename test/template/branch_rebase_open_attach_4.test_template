@@ -1,0 +1,501 @@
+# Statements held across a move of their branch, needs what part 3 leaves, dl.n, gate_wait, arm, began and release
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# every branch of this part continues from snapshot 15 of main, the insert into n, main commits snapshot 16 behind it
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+# a scan of the reading attach waits at its read of the inlined data tables while its branch moves
+foreach event rebase reset drop merge
+
+statement ok
+CALL ducklake_create_branch('dl', 'held_{event}', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}')
+
+# the branch commits a row into the table that inlines, an attach of a branch writes it as a file
+statement ok
+INSERT INTO held_{event}.n VALUES (50)
+
+concurrentloop threadid 0 2
+
+# the transaction reads its head by the scan it runs again
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50]
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv', 1, {wait})
+
+endloop
+
+# the scan lists its files behind the move and is refused, a rebase and a reset to the fork leave the name
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT list(i ORDER BY i) FROM held_rebase_reader.n
+----
+The branch "held_rebase" that DuckLake "held_rebase_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+statement error
+SELECT list(i ORDER BY i) FROM held_reset_reader.n
+----
+The branch "held_reset" that DuckLake "held_reset_reader" is attached at was reset: detach and attach it again
+
+# a drop and a merge leave no row of the name
+onlyif threadid=0
+onlyif event=drop
+statement error
+SELECT list(i ORDER BY i) FROM held_drop_reader.n
+----
+The branch "held_drop" that DuckLake "held_drop_reader" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+statement error
+SELECT list(i ORDER BY i) FROM held_merge_reader.n
+----
+The branch "held_merge" that DuckLake "held_merge_reader" is attached at was dropped
+
+# the engine ends the statement behind the refused one and the commit rolls back
+onlyif threadid=0
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv'
+
+# the move commits once the scan waits and the scan goes on behind it
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'held_rebase')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'held_reset', version => 15)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'held_drop')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'held_merge')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+DETACH held_{event}_reader
+
+statement ok
+DETACH held_{event}
+
+endloop
+
+# the same scan in autocommit waits behind its head read and is refused behind the rebase
+statement ok
+CALL ducklake_create_branch('dl', 'held_auto', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_auto (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_auto')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_auto_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_auto')
+
+statement ok
+INSERT INTO held_auto.n VALUES (50)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_auto.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_auto.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+SELECT list(i ORDER BY i) FROM held_auto_reader.n
+----
+The branch "held_auto" that DuckLake "held_auto_reader" is attached at was reset: detach and attach it again
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_auto.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_auto.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'held_auto')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+DETACH held_auto_reader
+
+statement ok
+DETACH held_auto
+
+foreach reads <variable:writer_reads>
+
+# a scan and a delete of the writing attach wait the same way while their branch is rebased
+foreach held scan delete
+
+statement ok
+CALL ducklake_create_branch('dl', 'held_{held}', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+
+statement ok
+INSERT INTO held_{held}.n VALUES (50)
+
+statement ok
+SET VARIABLE staged = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT list(i ORDER BY i) FROM held_{held}.n
+----
+[40, 41, 50]
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{held}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv', 1, {wait})
+
+endloop
+
+# where the writing attach reads what is committed the scan is refused
+onlyif threadid=0
+onlyif held=scan
+onlyif reads=committed
+statement error
+SELECT list(i ORDER BY i) FROM held_scan.n
+----
+The branch "held_scan" that DuckLake "held_scan" is attached at was reset: detach and attach it again
+
+# so is the delete of the row the branch wrote, it stages no file
+onlyif threadid=0
+onlyif held=delete
+onlyif reads=committed
+statement error
+DELETE FROM held_delete.n WHERE i = 50
+----
+The branch "held_delete" that DuckLake "held_delete" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif reads=committed
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+onlyif reads=committed
+statement ok
+COMMIT
+
+# where it holds one snapshot the scan answers what its transaction read, so does the next one and it commits
+onlyif threadid=0
+onlyif held=scan
+onlyif reads=snapshot
+query T
+SELECT list(i ORDER BY i) FROM held_scan.n
+----
+[40, 41, 50]
+
+onlyif threadid=0
+onlyif held=scan
+onlyif reads=snapshot
+query T
+SELECT list(i ORDER BY i) FROM held_scan.n
+----
+[40, 41, 50]
+
+onlyif threadid=0
+onlyif held=scan
+onlyif reads=snapshot
+statement ok
+COMMIT
+
+# there the delete finds the row and its commit is told that the row of its attach is gone
+onlyif threadid=0
+onlyif held=delete
+onlyif reads=snapshot
+query I
+DELETE FROM held_delete.n WHERE i = 50
+----
+1
+
+onlyif threadid=0
+onlyif held=delete
+onlyif reads=snapshot
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "held_delete" that DuckLake "held_delete" is attached at was reset: detach and attach it again\s*
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{held}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{held}.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'held_{held}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# neither a refused statement nor a refused commit left a file
+query I
+SELECT count(*) - getvariable('staged') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH held_{held}
+
+endloop
+
+endloop
+
+# a reset to a snapshot of the branch and a commit of another writer leave the row of the branch id
+foreach event own commit
+
+statement ok
+CALL ducklake_create_branch('dl', 'held_{event}', version => 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}')
+
+# the snapshots 16 and 17 of the branch
+statement ok
+INSERT INTO held_{event}.n VALUES (50)
+
+statement ok
+INSERT INTO held_{event}.n VALUES (51)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50, 51]
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv', 1, {wait})
+
+endloop
+
+# the held scan answers what its transaction read, so does the next one and the transaction commits
+onlyif threadid=0
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50, 51]
+
+onlyif threadid=0
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50, 51]
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+# the reset to snapshot 16 of the branch drops its second commit and leaves the old row without its name
+onlyif threadid=1
+onlyif event=own
+statement ok
+CALL ducklake_reset_branch('dl', 'held_own', version => 16)
+
+onlyif threadid=1
+onlyif event=commit
+statement ok
+INSERT INTO held_commit.n VALUES (52)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+DETACH held_{event}_reader
+
+statement ok
+DETACH held_{event}
+
+endloop
+
+# the rows that hold a name hold the commits made before their held statement and the insert of the other writer
+query TI
+SELECT b.branch_name, count(s.snapshot_id)
+FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
+WHERE starts_with(b.branch_name, 'held_') GROUP BY ALL ORDER BY ALL
+----
+held_auto	1
+held_commit	3
+held_delete	1
+held_own	0
+held_rebase	1
+held_reset	0
+held_scan	1
+
+# main reads the row of the merged branch, the data path holds the files of the inserts that landed and no other
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.n),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+[40, 41, 50]	13

@@ -1,0 +1,18 @@
+# Counts the data files that rows of a branch name and the delete files of a branch that miss their row or their file
+
+# a named file without a row in meta has no path
+statement ok
+CREATE OR REPLACE TEMP TABLE named_files AS
+SELECT f.path FROM (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+                    UNION SELECT d.data_file_id FROM meta.ducklake_delete_file d
+                    JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id <> 0) named
+LEFT JOIN meta.ducklake_data_file f USING (data_file_id)
+UNION ALL SELECT d.path FROM meta.ducklake_delete_file_visibility v
+LEFT JOIN meta.ducklake_delete_file d USING (delete_file_id) WHERE v.branch_id <> 0
+
+query TI
+SELECT count(*) > 0, count(*) FILTER (WHERE n.path IS NULL OR NOT EXISTS (
+    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, n.path)))
+FROM named_files n
+----
+true	0

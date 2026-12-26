@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_add_files_empty_file.test
+# description: a file without a row that a branch adds is a commit of the branch with a name map and no data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+COPY (SELECT 20 AS i, 'p' AS j LIMIT 0) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/empty.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/empty.parquet')
+
+query I
+SELECT count(*) FROM dev.t
+----
+2
+
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_column_mapping)
+----
+3	1	1
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+2	2
+
+# the next file takes the row ids behind main and the map that stands
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query IIII
+SELECT i, j, rowid, snapshot_id FROM dev.t WHERE rowid >= 2 ORDER BY rowid
+----
+10	x	2	4
+11	y	3	4
+12	z	4	4
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+1

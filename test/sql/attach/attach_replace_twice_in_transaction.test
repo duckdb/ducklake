@@ -1,0 +1,174 @@
+# name: test/sql/attach/attach_replace_twice_in_transaction.test
+# description: A transaction does not attach a DuckLake under a name while it holds pending writes through that name
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake (DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DELETE FROM lake.t
+
+# the expiry of a snapshot schedules its file for deletion
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+# an expiry writes no snapshot on a catalog before 2.0 and holds the next replacement back as an insert does
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+# so does a cleanup of the scheduled files
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# the flush of an inlined row leaves its inlined table empty
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+# a flush that finds only empty inlined tables holds the next replacement back as well
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# the refused expiry is not committed
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 2, 3]
+
+# an insert holds the next replacement back also behind a replacement by another connection
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
+
+# and the next attach behind a detach by another connection, where no DuckLake stands under the name
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok con2
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# a write through a DuckLake under another name holds no attach back
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_twice_inlined.db' AS side
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO side.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM side.t
+----
+[1, 2]

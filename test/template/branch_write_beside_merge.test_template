@@ -1,0 +1,315 @@
+# Each write of a branch that names an inherited file commits beside a merge of main, in both orders
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# twelve data files, file k holds the rows 10k + 1 to 10k + 3
+loop k 0 12
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+# dev forks from main at 13 and deletes a row of the files 4 and 10, kid forks from dev behind that commit
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (41, 101)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 14)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# main adds two files behind the fork, a merge has those to take
+loop k 12 14
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+# the files of main at or below the fork and behind it, their rows and the files an event of main ends
+query TIII
+SELECT a.snapshot_id <= 13, count(*), sum(f.record_count), count(e.data_file_id)
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
+GROUP BY ALL ORDER BY ALL
+----
+false	2	6	0
+true	12	36	0
+
+# the transaction of main begins and reads, then dev and kid commit six writes on the files 0 to 5
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT count(*) FROM dl.t
+----
+42
+
+# a delete file of dev on file 0
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+# an end event of dev on file 1
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 11 AND 13
+
+# the update of dev writes a delete file on file 2 and a data file of dev
+statement ok
+UPDATE dev.t SET i = i + 1000 WHERE i = 22
+
+# the MERGE of dev updates a row of file 3 and inserts a row
+statement ok
+MERGE INTO dev.t USING (SELECT * FROM (VALUES (32), (37)) v(i)) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = src.i + 2000 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+# the second delete of dev on file 4 replaces its delete file
+statement ok
+DELETE FROM dev.t WHERE i = 42
+
+# a delete file of kid on file 5
+statement ok
+DELETE FROM kid.t WHERE i = 52
+
+# the merge of main takes the two files behind the fork, the twelve at or below it stay
+query II con_main
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok con_main
+COMMIT
+
+query TIII
+SELECT a.snapshot_id <= 13, count(*), sum(f.record_count), count(e.data_file_id)
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
+GROUP BY ALL ORDER BY ALL
+----
+false	1	6	0
+true	12	36	0
+
+# the delete files of dev and of kid, the rows they delete and the data files each of the two ended
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	5	6	1
+2	1	1	0
+
+# main reads every row, dev and kid read theirs at their head and the rows of the six files their fork holds
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE i < 60) FROM dl.t
+----
+42	2814	18
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 60 OR i IN (1022, 2032)
+----
+[1, 3, 21, 23, 31, 33, 37, 43, 51, 52, 53, 1022, 2032]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 13) WHERE i < 60
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43, 51, 52, 53]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i < 60
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33, 42, 43, 51, 53]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 14) WHERE i < 60
+----
+[1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 33, 42, 43, 51, 52, 53]
+
+# the feeds of dev and of kid hold each commit at its snapshot
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 15, 19) GROUP BY ALL ORDER BY ALL
+----
+15	delete	[2]
+16	delete	[11, 12, 13]
+17	update_postimage	[1022]
+17	update_preimage	[22]
+18	insert	[37]
+18	update_postimage	[2032]
+18	update_preimage	[32]
+19	delete	[42]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('t', 15, 15) WHERE change_type = 'delete'
+----
+15	52
+
+# main adds two files again, the transactions of dev and of kid write on the files 6 to 11 and stay open
+loop k 14 16
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({k} * 10 + 1, {k} * 10 + 4)
+
+endloop
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 62
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i BETWEEN 71 AND 73
+
+statement ok con_dev
+UPDATE dev.t SET i = i + 1000 WHERE i = 82
+
+statement ok con_dev
+MERGE INTO dev.t USING (SELECT * FROM (VALUES (92), (97)) v(i)) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = src.i + 2000 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 102
+
+statement ok con_kid
+BEGIN
+
+statement ok con_kid
+DELETE FROM kid.t WHERE i = 112
+
+# main merges in a statement of its own, then dev and kid commit
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+3	1
+
+statement ok con_dev
+COMMIT
+
+statement ok con_kid
+COMMIT
+
+query TIII
+SELECT a.snapshot_id <= 13, count(*), sum(f.record_count), count(e.data_file_id)
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.branch_id = 0 AND NOT a.is_delete
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
+GROUP BY ALL ORDER BY ALL
+----
+false	1	12	0
+true	12	36	0
+
+query IIII
+SELECT v.branch_id, count(*), sum(d.delete_count),
+       (SELECT count(*) FROM meta.ducklake_file_visibility e WHERE e.branch_id = v.branch_id AND e.is_delete)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	8	10	2
+2	2	2	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE i BETWEEN 60 AND 120) FROM dl.t
+----
+48	3696	18
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 60 AND 120 OR i IN (1082, 2092)
+----
+[61, 63, 81, 83, 91, 93, 97, 103, 111, 112, 113, 1082, 2092]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 13) WHERE i BETWEEN 60 AND 120
+----
+[61, 62, 63, 71, 72, 73, 81, 82, 83, 91, 92, 93, 101, 102, 103, 111, 112, 113]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i BETWEEN 60 AND 120
+----
+[61, 62, 63, 71, 72, 73, 81, 82, 83, 91, 92, 93, 102, 103, 111, 113]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 14) WHERE i BETWEEN 60 AND 120
+----
+[61, 62, 63, 71, 72, 73, 81, 82, 83, 91, 92, 93, 102, 103, 111, 112, 113]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dev.table_changes('t', 20, 20) GROUP BY ALL ORDER BY ALL
+----
+20	delete	[62, 71, 72, 73, 102]
+20	insert	[97]
+20	update_postimage	[1082, 2092]
+20	update_preimage	[82, 92]
+
+query II
+SELECT snapshot_id, i FROM kid.table_changes('t', 16, 16) WHERE change_type = 'delete'
+----
+16	112
+
+# an expiry and a cleanup of main remove the files it merged and keep every file dev and kid read
+query T
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+true
+
+query T
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+26	7584
+
+query II
+SELECT count(*), sum(i) FROM dev.t AT (VERSION => 13)
+----
+36	2052
+
+query II
+SELECT count(*), sum(i) FROM kid.t
+----
+32	1746
+
+query II
+SELECT count(*), sum(i) FROM kid.t AT (VERSION => 14)
+----
+34	1910
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+48	3696
+
+query II
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 13)
+----
+36	2052
+
+foreach lake dl dev kid
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

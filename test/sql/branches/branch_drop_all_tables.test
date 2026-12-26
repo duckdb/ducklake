@@ -396,6 +396,16 @@ INSERT INTO meta.ducklake_inlined_delete_7 (file_id, row_id, begin_snapshot, bra
 SELECT data_file_id, 5, getvariable('own'), b
 FROM meta.ducklake_data_file, (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
 
+# a record of merged snapshots of the branch, and one of main for a snapshot that was one of the branch
+statement ok
+INSERT INTO meta.ducklake_snapshot_remap
+    (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id)
+SELECT b, getvariable('far'), 99, 1, getvariable('own')
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+UNION ALL
+SELECT 0, getvariable('far'), b, getvariable('own'), getvariable('far') + b
+FROM (VALUES (getvariable('dev'), 'dev'), (getvariable('keep'), 'keep')) bs(b, name)
+
 # per table the rows that only its first or only its second branch column gives to dev, and the rows of others
 statement ok
 CREATE TEMP TABLE branch_rows(stage VARCHAR, table_name VARCHAR, total BIGINT, first_only BIGINT, second_only BIGINT,
@@ -414,7 +424,7 @@ FROM meta.ducklake_{table}
 
 endloop
 
-foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag
+foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag snapshot_remap
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
@@ -457,7 +467,7 @@ query IIIII
 SELECT count(*), count(second_only), bool_and(first_only > 0), bool_and(second_only > 0), bool_and(others > 0)
 FROM branch_rows
 ----
-33	13	true	true	true
+34	13	true	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -484,7 +494,7 @@ FROM meta.ducklake_{table}
 
 endloop
 
-foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag
+foreach table schema table view column partition_info sort_info macro tag column_tag view_column_tag snapshot_remap
 
 statement ok
 INSERT INTO branch_rows SELECT getvariable('stage'), 'ducklake_{table}', count(*),
@@ -526,12 +536,19 @@ endloop
 query II
 SELECT count(*), count(*) FILTER (WHERE total = others) FROM branch_rows WHERE stage = 'after'
 ----
-33	32
+34	33
 
 query II
 SELECT table_name, total - others FROM branch_rows WHERE stage = 'after' AND total <> others
 ----
 ducklake_snapshot_changes	2
+
+# the record of main still names dev as the branch its snapshot was one of
+query III
+SELECT branch_id, old_snapshot_id = getvariable('own'), new_snapshot_id = getvariable('far') + getvariable('dev')
+FROM meta.ducklake_snapshot_remap WHERE old_branch_id = getvariable('dev')
+----
+0	true	true
 
 # the changes row of the snapshot of dev stays as it was written, the drop added the row under the key above it
 query IIIIII

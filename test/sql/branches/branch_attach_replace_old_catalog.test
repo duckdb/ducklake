@@ -1,0 +1,54 @@
+# name: test/sql/branches/branch_attach_replace_old_catalog.test
+# description: ATTACH OR REPLACE over a catalog before 2.0 is refused with a BRANCH as the attach is, else it is kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# without a branch the statement keeps the attached database
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true
+
+# with a branch it is an attach, which a catalog before 2.0 refuses for every name
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the attached database stays and takes the next insert
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query II
+SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM lake.t) FROM duckdb_databases()
+WHERE database_name = 'lake'
+----
+true	[1, 2]

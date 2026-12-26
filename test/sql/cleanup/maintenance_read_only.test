@@ -1,0 +1,116 @@
+# name: test/sql/cleanup/maintenance_read_only.test
+# description: A read-only transaction allows maintenance previews but cannot change the lake or delete files
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(50)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet'
+
+statement ok
+PREPARE remove_orphans AS FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+
+statement error
+EXECUTE remove_orphans
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet')
+----
+1
+
+# a checkpoint runs the same calls on a connection of its own
+statement ok
+CALL dl.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CHECKPOINT dl
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet')
+----
+1
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_expire_snapshots('dl', older_than => now())
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+foreach action flush_inlined_data merge_adjacent_files rewrite_data_files
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_{action}('dl')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+endloop
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*-delete.*')
+----
+0

@@ -1,0 +1,384 @@
+# Attaches open across a rebase, needs dl, meta, limit 0, reader_reads, writer_reads, {reader_catalog}, {writer_catalog}
+
+# the including file says what a transaction of each attach reads behind a commit of another connection
+query T
+SELECT getvariable('reader_reads') IN (['snapshot'], ['committed'])
+    AND getvariable('writer_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# snapshot 3 of main, the fork
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 4 of main, the branch takes the id 1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# one attach of the branch writes, a second one only reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
+
+# a third attach is the default database of a client of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
+
+statement ok home
+USE dev_home
+
+# the snapshots 4 and 5 of the branch, a file of one row each, then snapshot 5 of main
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# a reader reads the head 5 of the branch
+statement ok reader
+BEGIN
+
+query IT reader
+SELECT (SELECT id FROM dev_reader.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_reader.t)
+----
+5	[1, 2, 3, 10, 11]
+
+# two writers read that head, one inserts, one removes the file of the last commit and takes no id
+statement ok inserter
+BEGIN
+
+statement ok inserter
+INSERT INTO dev.t VALUES (12)
+
+statement ok remover
+BEGIN
+
+statement ok remover
+DELETE FROM dev.t WHERE i = 11
+
+# three transactions read the head and write behind the rebase, a fourth begins and reads nothing
+statement ok late_rows
+BEGIN
+
+query T late_rows
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
+
+statement ok late_insert
+BEGIN
+
+query T late_insert
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
+
+statement ok late_delete
+BEGIN
+
+query T late_delete
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
+
+statement ok idle
+BEGIN
+
+# one more writer inserts at that head and stays open across the reset of the second part
+statement ok across
+BEGIN
+
+statement ok across
+INSERT INTO dev.t VALUES (14)
+
+# the rebase is snapshot 6 of main, the name moves to the id 2, which continues from 5
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	NULL	0
+5	7	NULL	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+foreach reads <variable:reader_reads>
+
+# a reader that holds one snapshot reads on what it read
+onlyif reads=snapshot
+query IT reader
+SELECT (SELECT id FROM dev_reader.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_reader.t)
+----
+5	[1, 2, 3, 10, 11]
+
+# one that reads what is committed is refused as its next transaction is
+onlyif reads=committed
+statement error reader
+SELECT (SELECT id FROM dev_reader.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_reader.t)
+----
+The branch "dev" that DuckLake "dev_reader" is attached at was reset: detach and attach it again
+
+endloop
+
+statement ok reader
+COMMIT
+
+# the next transaction of the reading attach ends at its head read
+statement error reader
+SELECT list(i ORDER BY i) FROM dev_reader.t
+----
+The branch "dev" that DuckLake "dev_reader" is attached at was reset: detach and attach it again
+
+foreach reads <variable:writer_reads>
+
+# where the transaction that had read holds one snapshot it deletes and updates rows the branch wrote
+onlyif reads=snapshot
+statement ok late_rows
+DELETE FROM dev.t WHERE i = 11
+
+onlyif reads=snapshot
+statement ok late_rows
+UPDATE dev.t SET i = i + 100 WHERE i = 10
+
+# it finds both rows and its commit is refused
+onlyif reads=snapshot
+query T late_rows
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 110]
+
+onlyif reads=snapshot
+statement error late_rows
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+# where it reads what is committed its delete is refused, so is each statement behind it, and its commit rolls back
+onlyif reads=committed
+statement error late_rows
+DELETE FROM dev.t WHERE i = 11
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error late_rows
+UPDATE dev.t SET i = i + 100 WHERE i = 10
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error late_rows
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok late_rows
+COMMIT
+
+# where it holds one snapshot an insert and a delete of a row of main are staged and refused at the commit
+onlyif reads=snapshot
+statement ok late_insert
+INSERT INTO dev.t VALUES (13)
+
+onlyif reads=snapshot
+statement error late_insert
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement ok late_delete
+DELETE FROM dev.t WHERE i = 1
+
+onlyif reads=snapshot
+statement error late_delete
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+# where it reads what is committed each of the two is refused and its commit rolls back
+onlyif reads=committed
+statement error late_insert
+INSERT INTO dev.t VALUES (13)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok late_insert
+COMMIT
+
+onlyif reads=committed
+statement error late_delete
+DELETE FROM dev.t WHERE i = 1
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok late_delete
+COMMIT
+
+endloop
+
+# the transaction that had read nothing reads its head behind the rebase
+statement error idle
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok idle
+ROLLBACK
+
+# the two writers that staged their change at the last head are told that the row of their attach is gone
+statement error inserter
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+statement error remover
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+# every read of a next transaction of the writing attach ends at its head read
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT id FROM dev.current_snapshot()
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT count(*) FROM dev.table_changes('t', 4, 5)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT table_name FROM ducklake_table_info('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# a transaction that begins with the dry run of an expiry lists the branches and ends there
+statement error
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', dry_run => true, versions => [4, 5])
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# so does every write
+statement error
+INSERT INTO dev.t VALUES (99)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+DELETE FROM dev.t WHERE i = 10
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+UPDATE dev.t SET i = 99 WHERE i = 10
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+MERGE INTO dev.t USING (SELECT 99 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# in the client of the third attach a read of main and the listing of the branches end at the head read of that attach
+statement error home
+SELECT list(i ORDER BY i) FROM dl.t
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+statement error home
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+# the DETACH that text asks for is refused there, and the USE of one part its refusal asks for ends as the reads do
+statement error home
+DETACH dev_home
+----
+Cannot detach database "dev_home" because it is the default database
+
+statement error home
+USE dl
+----
+The branch "dev" that DuckLake "dev_home" is attached at was reset: detach and attach it again
+
+# a USE of two parts leaves the attach, behind it the DETACH passes and the client reads main beside the other attaches
+statement ok home
+USE dl.main
+
+statement ok home
+DETACH dev_home
+
+query TT home
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+[1, 2, 3]	[main, dev]
+
+# no writer landed, the branch holds its two commits under the new id, the old id its changes rows and the key behind
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'dev'
+GROUP BY ALL
+----
+2	5	6	1	[4, 5]	[6, 7]
+
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	[4, 5, 6]	2	0
+2	[6, 7]	2	2
+
+# main holds the snapshot of the rebase and no other, the data path four files that landed and the one still staged
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+6	5
+
+# a new attach reads the branch above the commit of main, with the rows the open transactions wrote to
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_new (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+
+query ITT
+SELECT (SELECT id FROM dev_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_new.t),
+    (SELECT list(i ORDER BY i) FROM dev_new.o)
+----
+7	[1, 2, 3, 10, 11]	[1]

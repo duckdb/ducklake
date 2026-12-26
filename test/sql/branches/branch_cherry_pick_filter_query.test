@@ -1,0 +1,413 @@
+# name: test/sql/branches/branch_cherry_pick_filter_query.test
+# description: a cherry pick is refused beside a filter query that binds a scan or a file function of its lake
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the views are bound here, where a flush and a compaction find nothing to write
+statement ok
+CREATE TEMP VIEW flushed AS SELECT * FROM ducklake_flush_inlined_data('lake')
+
+statement ok
+CREATE TEMP VIEW merged AS SELECT * FROM ducklake_merge_adjacent_files('lake')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev deletes a row of main and writes a delete file for it
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+DETACH dev
+
+# snapshot 4 of main deletes another row of the file, an attach that inlines keeps the deletion inline
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.t WHERE id = 2
+
+statement ok
+DETACH inlining
+
+# the head and the rows of main, the files of its table and the delete files among them
+statement ok
+CREATE MACRO main_rows() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS snapshot,
+    list(id ORDER BY id) AS ids FROM lake.t
+
+statement ok
+CREATE MACRO main_files() AS TABLE SELECT count(*) AS files, count(delete_file) AS delete_files
+    FROM ducklake_list_files('lake', 't')
+
+query II
+FROM main_rows()
+----
+4	[1, 3]
+
+query II
+FROM main_files()
+----
+1	0
+
+# a file of 200 rows outside the lake, the engine reads its filter query on a second connection of the transaction
+statement ok
+COPY (SELECT range AS x FROM range(200)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+statement ok
+SET VARIABLE picked_file = (SELECT filename FROM lake.t WHERE id = 3)
+
+set variable picked_file <variable:picked_file>
+
+# the filter query lists the columns of the view over the flush while the pick runs, the bind of the flush is refused
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''flushed'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info\('flushed'\)\n +\^+\n
+
+# the statement ended with its pick, main holds its rows and no delete file
+query II
+FROM main_rows()
+----
+4	[1, 3]
+
+query II
+FROM main_files()
+----
+1	0
+
+# so is a flush that the filter query calls
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''lake'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data\('lake'\)\n +\^+\n
+
+# a scan of a table of the lake
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+# so is a scan in a filter query of a file that a filter query reads
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM read_parquet([{''filename'': ''{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'', ''filter_query'': ''SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t''}])'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+# the two compactions, also where they find no file to write
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_merge_adjacent_files(''lake'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_merge_adjacent_files\('lake'\)\n +\^+\n
+
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_rewrite_data_files(''lake'', delete_threshold => 0)'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_rewrite_data_files\('lake', delete_threshold => 0\)\n +\^+\n
+
+# a filter query that lists the columns of a view over a compaction binds the compaction, which is refused as its call
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''merged'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info\('merged'\)\n +\^+\n
+
+# and a removal of the file the pick deletes from, which is bound ahead of the read only check of the engine
+statement error
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_remove_data_files(''lake'', ''t'', ''{picked_file}'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_remove_data_files\('lake', 't', .*\n +\^+\n
+
+query II
+FROM main_rows()
+----
+4	[1, 3]
+
+query II
+FROM main_files()
+----
+1	0
+
+# a file read behind the pick is refused as well, the error ends the transaction where a binder error leaves one open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT rows_deleted FROM ducklake_cherry_pick('lake', 'dev', 3)
+UNION ALL
+SELECT x FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+statement error
+FROM main_rows()
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query II
+FROM main_rows()
+----
+4	[1, 3]
+
+query II
+FROM main_files()
+----
+1	0
+
+# a pick that a filter query calls is stopped by the engine, a filter query modifies no database
+statement error
+SELECT count(*), (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_cherry_pick(''lake'', ''dev'', 3)'}]))
+FROM lake.t
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: The filter query must not modify a database\n
+
+# a scan at a snapshot in the filter query shares the statement with the pick, as it does in the statement itself
+statement ok
+BEGIN
+
+query II
+SELECT p.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t AT (VERSION => 4)'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3) p
+----
+1	2
+
+statement ok
+ROLLBACK
+
+# behind a filter query that scanned the lake a scan of the connection itself beside a pick is refused
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+2
+
+statement error
+SELECT count(*), (SELECT sum(rows_deleted) FROM ducklake_cherry_pick('lake', 'dev', 3)) FROM lake.t
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+ROLLBACK
+
+# a filter query that scans the lake in a statement of its own leaves the next statement of its transaction to pick
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	0	0	1
+
+# and scans the lake again behind the pick, whose statement has ended, and reads the rows the pick left
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+1
+
+# a flush behind the statement of the pick writes the deletion main kept inline
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+# main holds the row that neither it nor the pick deleted, the one delete file holds the other two
+query II
+FROM main_rows()
+----
+5	[1]
+
+query II
+FROM main_files()
+----
+1	1
+
+# the delete file of dev holds one row, that of main two
+query I
+SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
+----
+[1, 2]
+
+# an attach of the branch holds its pick alone in the same way, main writes its snapshot 6 for it
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dev.t'}]))
+FROM ducklake_cherry_pick('dev', 'main', 6) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+3	[1, 2]
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	0	0
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(id ORDER BY id) FROM dev.t
+----
+4	[1, 2, 4]
+
+# a view of main over its own table and one over the table of the branch
+statement ok
+CREATE VIEW lake.v_lake AS FROM lake.t
+
+statement ok
+CREATE VIEW lake.v_dev AS FROM dev.t
+
+# snapshot 9 of main and snapshot 5 of dev
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+foreach target,source,commit lake,dev,5 dev,main,9
+
+# a listing binds the view, whose scan is refused beside the pick, and gives one row without a name
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_{target}'''}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+1	1
+
+# behind the statement the view has its column
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+# a listing that binds the view again ends with the refusal, the view keeps its column
+statement error
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''lake.v_{target}'')'}]))
+FROM ducklake_cherry_pick('{target}', '{source}', {commit}) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_{target}'
+----
+id
+
+statement ok
+COMMENT ON COLUMN lake.v_{target}.id IS 'read beside a pick'
+
+endloop
+
+# a view whose table is gone has no columns beside a pick either, and the pick lands
+statement ok
+CREATE TABLE lake.gone (id INTEGER)
+
+statement ok
+CREATE VIEW lake.v_gone AS FROM lake.gone
+
+statement ok
+DROP TABLE lake.gone
+
+# snapshot 7 of dev
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*), NULL::BIT FROM pragma_table_info(''lake.v_gone'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 7) p
+----
+1	0
+
+# a view over a call that is refused beside a pick keeps its column as well
+statement ok
+CREATE VIEW lake.v_flush AS SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+
+# snapshot 8 of dev
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+query II
+SELECT p.rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v_flush'''}]))
+FROM ducklake_cherry_pick('lake', 'dev', 8) p
+----
+1	1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v_flush'
+----
+rows_flushed
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

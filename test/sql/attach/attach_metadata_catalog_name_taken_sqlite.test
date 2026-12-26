@@ -1,0 +1,56 @@
+# name: test/sql/attach/attach_metadata_catalog_name_taken_sqlite.test
+# description: the metadata catalog of a DuckLake on SQLite has the name of another attached database
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# a DuckDB database at the path of the metadata catalog is not the SQLite database
+statement ok
+ATTACH '{TEST_DIR}/name_taken_duck.db' AS duck_meta
+
+statement ok
+CREATE TABLE duck_meta.mine AS SELECT 1 AS id
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_duck.db' AS lake_a (
+	DATA_PATH '{TEST_DIR}/name_taken_sqlite_a/', METADATA_CATALOG 'duck_meta')
+----
+is the name of another attached database
+
+# a SQLite database in memory has no path either
+statement ok
+ATTACH ':memory:' AS memory_sqlite (TYPE sqlite)
+
+statement ok
+CREATE TABLE memory_sqlite.mine AS SELECT 2 AS id
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_lake.sqlite' AS lake_b (
+	DATA_PATH '{TEST_DIR}/name_taken_sqlite_b/', METADATA_CATALOG 'memory_sqlite')
+----
+is the name of another attached database
+
+query II
+SELECT (SELECT id FROM duck_meta.mine), (SELECT id FROM memory_sqlite.mine)
+----
+1	2
+
+# the SQLite database of the metadata catalog is attached again, in any spelling of its path, as before
+statement ok
+ATTACH '{TEST_DIR}/name_taken_pre.sqlite' AS sqlite_meta (TYPE sqlite)
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/./name_taken_pre.sqlite' AS lake_c (
+	DATA_PATH '{TEST_DIR}/name_taken_sqlite_c/', METADATA_CATALOG 'sqlite_meta')
+
+statement ok
+CREATE TABLE lake_c.t AS SELECT 3 AS id
+
+query I
+SELECT id FROM lake_c.t
+----
+3

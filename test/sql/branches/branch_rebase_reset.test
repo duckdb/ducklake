@@ -1,0 +1,777 @@
+# name: test/sql/branches/branch_rebase_reset.test
+# description: a branch that was reset is rebased when it continues from main, and what a reset does to a rebased branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# low commits, is reset below its fork to snapshot 1 of main and commits again
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+statement ok
+INSERT INTO low.t VALUES (30)
+
+statement ok
+DETACH low
+
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+statement ok
+INSERT INTO low.t VALUES (31)
+
+statement ok
+DETACH low
+
+# the new branch continues from main, so it is rebased as a branch that was never reset is
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'low')
+----
+2	6	{tables_inserted_into=[1]}	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low')
+
+query II
+SELECT (SELECT id FROM low.current_snapshot()), (SELECT list(i ORDER BY i) FROM low.t)
+----
+6	[1, 2, 3, 31]
+
+statement ok
+DETACH low
+
+include test/template/branch_write_invariants.test_template
+
+# dev commits its snapshots 7 and 8 and is reset to 7, the new branch continues from the row the reset retired
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+4	(empty)	0	6
+5	dev	4	7
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
+
+# a reset to the fork leaves no row without a name, the branch continues from main and is rebased
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+7	11	{tables_inserted_into=[1]}	NULL
+8	12	{tables_deleted_from=[1]}	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+7	dev	0	10
+
+include test/template/branch_write_invariants.test_template
+
+# a reset by a number noted before the rebase is refused when it names the head the caller saw then
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 7, expected_snapshot => 8)
+----
+Branch "dev" is at snapshot 12, not the expected snapshot 8
+
+# a reset of the rebased branch to its snapshot 11 retires the row the rebase gave the name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 11)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+7	(empty)	0	10
+8	dev	7	11
+
+# the remap rows of the rebase stay with the retired row 7, the changes rows of the ids 6 and 7 end at their keys
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	6	2	2	6
+7	11	6	7	11
+7	11	6	8	12
+
+query ITI
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id), count(changes_made) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (6, 7, 8) GROUP BY ALL ORDER BY ALL
+----
+6	[7, 8, 9]	2
+7	[11, 12, 13]	2
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+11	[1, 2, 3, 20]
+
+statement ok
+DETACH dev
+
+# a reset to the snapshot of main the rebase moved the branch to deletes both rows and the remap rows with them
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 10)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+9	dev	0	10
+
+query TI
+SELECT (SELECT list(branch_id) FROM meta.ducklake_snapshot_remap),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[3]	5
+
+# the changes rows under the ids the rebase and the resets ended stay, so no id is given out twice
+query ITI
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id), count(changes_made) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (6, 7, 8) GROUP BY ALL ORDER BY ALL
+----
+6	[7, 8, 9]	2
+7	[11, 12, 13]	2
+8	[12]	0
+
+include test/template/branch_write_invariants.test_template
+
+# dev commits its snapshot 11 and is rebased above a commit of main, the commit is snapshot 15 now
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+11	15
+
+# a reset by the number 11 the commit had before lands on snapshot 11 of main and removes the commit
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 11)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+11	dev	0	11
+
+query TI
+SELECT (SELECT list(branch_id) FROM meta.ducklake_snapshot_remap),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[3]	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.o)
+----
+11	[1, 2, 3]	[1]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+# a rebase stays the only change of its transaction beside a reset, in either order
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", this transaction reset it
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'other', version => 3)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+COMMIT
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'other', version => 3)
+
+statement error
+COMMIT
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+11	dev	0	11
+12	other	0	16
+
+# kid is a row by hand that continues from snapshot 17 of other and commits
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other')
+
+statement ok
+INSERT INTO other.t VALUES (60)
+
+statement ok
+DETACH other
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (13, 'kid', 12, 17)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid')
+
+statement ok
+INSERT INTO kid.t VALUES (50)
+
+statement ok
+INSERT INTO kid.t VALUES (51)
+
+statement ok
+DETACH kid
+
+# a reset of kid to its snapshot 18 leaves a row without a name between other and kid
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 18)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	5
+11	dev	0	11
+12	other	0	16
+13	(empty)	12	17
+14	kid	13	18
+
+# the branch that continues from other is found through that row
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'other', dry_run => true)
+----
+Cannot rebase branch "other" yet, branch "kid" continues from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'other')
+----
+Cannot rebase branch "other" yet, branch "kid" continues from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
+
+# a rebase of another branch leaves the row without a name and the branch that continues from it as they are
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'low')
+----
+6	19
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+11	dev	0	11
+12	other	0	16
+13	(empty)	12	17
+14	kid	13	18
+15	low	0	18
+
+# the drop of kid takes the row without a name with it, other is rebased with its commit as snapshot 21
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'other')
+----
+17	21
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+11	dev	0	11
+15	low	0	18
+16	other	0	20
+
+include test/template/branch_write_invariants.test_template
+
+# behind the rebase of other a drop of low lists the files of the row 15 alone
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'low')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (15))%v.branch_id NOT IN (15))%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
+----
+2	2
+
+# dev commits twice, a reset to its snapshot 12 retires its row and a reset to its fork deletes both rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+statement ok
+INSERT INTO dev.t VALUES (23)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 12)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 11)
+
+# an expiry and a cleanup of main follow, the rebased branch keeps its rows, its file and the key of its old id
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+16	other	0	20
+18	dev	0	11
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+16	21	12	17	21
+
+query ITI
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id), count(changes_made) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (12, 16) GROUP BY ALL ORDER BY ALL
+----
+12	[17, 18]	1
+16	[21]	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other')
+
+query III
+SELECT (SELECT id FROM other.current_snapshot()), (SELECT list(i ORDER BY i) FROM other.t),
+    (SELECT list(i ORDER BY i) FROM other.t AT (VERSION => 20))
+----
+21	[1, 2, 3, 60]	[1, 2, 3]
+
+statement ok
+DETACH other
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# dev commits and loses its name by hand, no named branch continues from its row any more
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (24)
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'dev'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of a rebase removes that row with its file and no file of the branch it rebases
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'other')
+----
+21	26
+
+statement ok
+CALL disable_logging()
+
+# its two file listings name the swept row 18 and not the row 16 the rebase ends
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (18))%v.branch_id NOT IN (18))%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
+----
+2	2
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other')
+
+query II
+SELECT (SELECT id FROM other.current_snapshot()), (SELECT list(i ORDER BY i) FROM other.t)
+----
+26	[1, 2, 3, 60]
+
+statement ok
+DETACH other
+
+# the file of the swept row is scheduled, the file of the rebased branch is named by its new row
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 19)
+----
+1	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_merge_scheduled_live.test_template
+
+# num commits its snapshots 27 and 28, the number 28 names its head
+statement ok
+CALL ducklake_create_branch('dl', 'num')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'num')
+
+statement ok
+INSERT INTO num.t VALUES (70)
+
+statement ok
+INSERT INTO num.t VALUES (71)
+
+statement ok
+DETACH num
+
+statement error
+CALL ducklake_reset_branch('dl', 'num', version => 28)
+----
+Branch "num" is at snapshot 28 already
+
+# the rebase moves both commits one up, the number 28 lies above the new fork and names the first of them
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'num') ORDER BY source_snapshot
+----
+27	28
+28	29
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	num	0	27
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# a reset by that number is refused when it names the head the caller saw before the rebase
+statement error
+CALL ducklake_reset_branch('dl', 'num', version => 28, expected_snapshot => 28)
+----
+Branch "num" is at snapshot 29, not the expected snapshot 28
+
+# without it the reset lands on the first commit, the second is no commit of the branch any more
+statement ok
+CALL ducklake_reset_branch('dl', 'num', version => 28)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	(empty)	0	27
+22	num	21	28
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'num')
+
+query II
+SELECT (SELECT id FROM num.current_snapshot()), (SELECT list(i ORDER BY i) FROM num.t)
+----
+28	[1, 2, 3, 70]
+
+statement ok
+DETACH num
+
+# the remap rows of the rebase and both commits stay with the row the reset retired, no file is scheduled
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+WHERE branch_id > 19 ORDER BY ALL
+----
+21	28	20	27	28
+21	28	20	28	29
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 21),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[28, 29]	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# tim commits twice, the time of its first commit is a time at which that commit was its head
+statement ok
+CALL ducklake_create_branch('dl', 'tim')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tim')
+
+statement ok
+INSERT INTO tim.t VALUES (80)
+
+statement ok
+INSERT INTO tim.t VALUES (81)
+
+statement ok
+DETACH tim
+
+statement ok
+SET VARIABLE time_of_first = (SELECT snapshot_time::TIMESTAMPTZ FROM meta.ducklake_snapshot
+    WHERE branch_id = 23 AND snapshot_id = 30)
+
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+# before the rebase a reset by that time lands on the first commit
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'tim', timestamp => getvariable('time_of_first'))
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_name = 'tim'
+----
+NULL	tim	23	30
+
+statement ok
+ROLLBACK
+
+# the rebase gives both commits its own time
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'tim') ORDER BY source_snapshot
+----
+30	32
+31	33
+
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time::TIMESTAMPTZ > getvariable('time_of_first'))
+FROM meta.ducklake_snapshot WHERE branch_id = 24
+----
+2	2
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# behind it a reset by the time noted before lands on the snapshot main had then and removes both commits
+statement ok
+CALL ducklake_reset_branch('dl', 'tim', timestamp => getvariable('time_of_first'))
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	other	0	25
+21	(empty)	0	27
+22	num	21	28
+25	tim	0	30
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tim')
+
+query III
+SELECT (SELECT id FROM tim.current_snapshot()), (SELECT list(i ORDER BY i) FROM tim.t),
+    (SELECT list(i ORDER BY i) FROM tim.o)
+----
+30	[1, 2, 3]	[1, 2]
+
+statement ok
+DETACH tim
+
+# the remap rows of the rebase went with its row, the files of both commits are scheduled
+query II
+SELECT (SELECT list(DISTINCT branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot_remap),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[19, 21]	3
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_merge_scheduled_live.test_template

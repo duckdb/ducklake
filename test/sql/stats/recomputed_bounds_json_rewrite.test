@@ -1,0 +1,57 @@
+# name: test/sql/stats/recomputed_bounds_json_rewrite.test
+# description: A rewritten data file recomputes the table bounds of a JSON column with inlined rows, in binary order
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/recomputed_bounds_json_rewrite', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file with 20 rows of "Y" and the inlined rows "Y" and "a"
+statement ok
+CREATE TABLE ducklake.rewritten (id INTEGER, payload JSON)
+
+statement ok
+INSERT INTO ducklake.rewritten SELECT i, '"Y"' FROM range(1, 21) g(i)
+
+statement ok
+INSERT INTO ducklake.rewritten VALUES (21, '"Y"'), (22, '"a"')
+
+statement ok
+DELETE FROM ducklake.rewritten WHERE id = 1
+
+# "a" sorts before "Y" under nocase and after it in binary order
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'rewritten', delete_threshold => 0)
+
+statement ok
+RESET GLOBAL default_collation
+
+query I
+SELECT payload FROM ducklake.rewritten WHERE payload > '"Z"'
+----
+"a"
+
+query II
+SELECT min(payload), max(payload) FROM ducklake.rewritten
+----
+"Y"	"a"
+
+statement ok
+DELETE FROM ducklake.rewritten WHERE payload <= '"Z"'
+
+query II
+SELECT id, payload FROM ducklake.rewritten
+----
+22	"a"

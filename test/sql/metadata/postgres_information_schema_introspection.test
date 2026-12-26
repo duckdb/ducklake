@@ -1,0 +1,130 @@
+# name: test/sql/metadata/postgres_information_schema_introspection.test
+# description: pg_use_information_schema_introspection of a session does not change how DuckLake reads its metadata
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_information_schema_introspection')
+
+statement ok
+CREATE TABLE lake.d (k INTEGER, amount DECIMAL(18,4), wei DECIMAL(38,18), top DECIMAL(18,4))
+
+statement ok
+INSERT INTO lake.d VALUES (1, 12345678901234.5678, 1.123456789012345678, 99999999999999.9999), (2, 1234567890.1234, 12345678901234567890.123456789012345678, 0.0001)
+
+# the rows are inlined
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'd')
+----
+0
+
+# the scanner's information_schema query omits precision and scale, so NUMERIC is read as DOUBLE
+statement ok
+SET pg_use_information_schema_introspection = true
+
+query IIII
+SELECT * FROM lake.d ORDER BY k
+----
+1	12345678901234.5678	1.123456789012345678	99999999999999.9999
+2	1234567890.1234	12345678901234567890.123456789012345678	0.0001
+
+query III
+SELECT count(*) FILTER (amount = 12345678901234.5678), count(*) FILTER (wei = 1.123456789012345678),
+       count(*) FILTER (top = 99999999999999.9999)
+FROM lake.d
+----
+1	1	1
+
+# an UPDATE reads the inlined rows and a flush writes them to a data file
+statement ok
+UPDATE lake.d SET k = k + 10
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) > 0 FROM ducklake_list_files('lake', 'd')
+----
+true
+
+# a CHECKPOINT flushes on a connection of its own
+statement ok
+INSERT INTO lake.d VALUES (3, 98765432109876.5432, 9.876543210987654321, -99999999999999.9999)
+
+statement ok
+CHECKPOINT lake
+
+statement ok
+RESET pg_use_information_schema_introspection
+
+query IIII
+SELECT * FROM lake.d ORDER BY k
+----
+3	98765432109876.5432	9.876543210987654321	-99999999999999.9999
+11	12345678901234.5678	1.123456789012345678	99999999999999.9999
+12	1234567890.1234	12345678901234567890.123456789012345678	0.0001
+
+# the setting of every session, a new connection has no value of its own
+statement ok
+SET GLOBAL pg_use_information_schema_introspection = true
+
+query I con_global
+SELECT current_setting('pg_use_information_schema_introspection')
+----
+true
+
+statement ok con_global
+INSERT INTO lake.d VALUES (4, 11111111111111.1111, 2.222222222222222222, 33333333333333.3333)
+
+query IIII con_global
+SELECT * FROM lake.d WHERE k = 4
+----
+4	11111111111111.1111	2.222222222222222222	33333333333333.3333
+
+# a lake that is attached while the setting is on
+statement ok con_global
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/postgres_information_schema_introspection_other', METADATA_SCHEMA 'metadata_s1')
+
+statement ok con_global
+CREATE TABLE other.d (k INTEGER, amount DECIMAL(18,4))
+
+statement ok con_global
+INSERT INTO other.d VALUES (1, 12345678901234.5678)
+
+query II con_global
+SELECT * FROM other.d
+----
+1	12345678901234.5678
+
+statement ok con_global
+CALL ducklake_flush_inlined_data('other')
+
+statement ok con_global
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+RESET GLOBAL pg_use_information_schema_introspection
+
+query II
+SELECT * FROM other.d
+----
+1	12345678901234.5678
+
+query IIII
+SELECT * FROM lake.d ORDER BY k
+----
+3	98765432109876.5432	9.876543210987654321	-99999999999999.9999
+4	11111111111111.1111	2.222222222222222222	33333333333333.3333
+11	12345678901234.5678	1.123456789012345678	99999999999999.9999
+12	1234567890.1234	12345678901234567890.123456789012345678	0.0001

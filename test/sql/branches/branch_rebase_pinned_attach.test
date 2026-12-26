@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_rebase_pinned_attach.test
+# description: the dry run of a rebase on a lake attached at a snapshot name or number, at the head of main and below it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the creation is snapshot 3 of main, the branch continues from 2 and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 4
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# an attach at the head of main plans as the attach of main does
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_four (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 4)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_four', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# an attach at the name main reads the head of main, the dry run of a rebase plans there as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main', 'dev', dry_run => true)
+----
+3	5	NULL
+
+# a rebase is planned at the head of main, an attach at an older snapshot is refused, above the fork and below it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_three', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 3, a rebase is planned at the head of main, snapshot 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_one', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 4
+
+# a rebase writes, which an attach at a snapshot refuses
+statement error
+CALL ducklake_rebase_branch('at_four', 'dev')
+----
+Cannot write to "at_four", which is attached in read-only mode
+
+# the rebase is snapshot 5 of main, the branch continues from 4
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	5	NULL
+
+# a second rebase is snapshot 6 of main, the attach that planned the first reads main two snapshots below its head
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	6	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('at_four') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_four', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 4, a rebase is planned at the head of main, snapshot 6
+
+# the attach at the snapshot reads main as it stood there
+query I
+SELECT list(i ORDER BY i) FROM at_four.t
+----
+[1, 2]
+
+# the attach of main plans the branch above its head, and so does the attach at the name, which reads the head
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+6	7	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_main', 'dev', dry_run => true)
+----
+6	7	NULL
+
+# a tag names a snapshot below the head of main, its creation is snapshot 7
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_tag (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'first')
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('at_tag', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev" on a DuckLake attached at snapshot 1, a rebase is planned at the head of main, snapshot 7
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH at_tag
+
+statement ok
+DETACH at_main
+
+statement ok
+DETACH at_three
+
+statement ok
+DETACH at_one
+
+statement ok
+DETACH at_four
+
+statement ok
+DETACH dl

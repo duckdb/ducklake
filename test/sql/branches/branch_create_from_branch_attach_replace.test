@@ -1,0 +1,281 @@
+# name: test/sql/branches/branch_create_from_branch_attach_replace.test
+# description: ATTACH OR REPLACE moves an alias between main, a branch and the branches created from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# dev commits through the alias, kid and sib continue from dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (10)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'sib', from_branch => 'dev')
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# from main the statement attaches anew at kid, which reads the rows of dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	kid	[1, 10]
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# without a branch it attaches anew at main
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	NULL	[1]
+
+# gk continues from kid and commits through the alias
+statement ok
+CALL ducklake_create_branch('lake', 'gk', from_branch => 'kid')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'gk')
+
+statement ok
+INSERT INTO lake.t VALUES (30)
+
+# the alias at gk lists the branch rows as they are stored
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+3	sib	1	4
+4	gk	2	4
+
+# ducklake_current_branch answers gk alone, none of the branches it continues from
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('lake')
+----
+4	gk
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# from gk to kid, the head of each of dev, kid and gk is a snapshot 5
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	kid	[1, 10, 20]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# to dev, the branch kid continues from
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	dev	[1, 10]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# from dev back to kid
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	kid	[1, 10, 20]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# to sib, which continues from dev beside kid and holds no snapshot of its own
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sib')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	sib	[1, 10]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# from sib back to kid
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	kid	[1, 10, 20]
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# to gk, the branch that continues from kid
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'gk')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	gk	[1, 10, 20, 30]
+
+# a pin names a snapshot of the chain of the branch, 3 is the insert of dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid', SNAPSHOT_VERSION 3)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 10]
+
+# 4 is the insert of kid and not the snapshot its creation left on dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid', SNAPSHOT_VERSION 4)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 10, 20]
+
+# a snapshot of dev above the one sib continues from
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'sib', SNAPSHOT_VERSION 5)
+----
+No snapshot found at version 5
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# a transaction that moved the alias and created a branch from a branch is refused the next move
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'main')
+
+statement ok
+CALL ducklake_create_branch('lake', 'pending', from_branch => 'dev')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+----
+Database name "lake" was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+# behind the rolled back move the statement attaches the alias again, the creation is gone
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[main, dev, kid, sib, gk]
+
+# at dev the alias is an attach at a branch, which refuses a creation from a branch
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement error
+CALL ducklake_create_branch('lake', 'late', from_branch => 'dev')
+----
+attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+# back at main the call lands, late continues from the head of dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'late', from_branch => 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('lake') WHERE branch_id > 4
+----
+5	late	1	5
+
+# dev is reset and dropped, its row stays without a name for the branches that continue from it
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 2)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('lake') WHERE branch_id < 3
+ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	kid	1	3
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# the alias moves to kid, which reads the insert of that row as before
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'kid')
+
+query III
+SELECT database_oid <> getvariable('oid'), options['branch'], (SELECT list(i ORDER BY i) FROM lake.t)
+FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true	kid	[1, 10, 20]
+
+# no branch holds the name dev
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+----
+No branch with the name "dev" exists

@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_maintenance_concurrent.test
+# description: a merge and an expiry of a branch commit beside each other in either order
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_maintenance_concurrent.test_template
+
+# and a merge of the branch that commits beside an open expiry of the branch
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4, 5]) ORDER BY snapshot_id
+----
+4
+5
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 8 ORDER BY snapshot_id
+----
+9	merge_adjacent
+10	expired_snapshot
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6
+7
+8
+9
+10
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

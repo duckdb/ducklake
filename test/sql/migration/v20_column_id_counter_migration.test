@@ -303,12 +303,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 ----
 DuckLake catalog version is 2.0-dev1, but the catalog lacks the column id counter. To automatically migrate
 
-# a branch attach is read only and does not migrate
+# a branch attach migrates no catalog
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', AUTOMATIC_MIGRATION TRUE)
 ----
-Cannot write to "dev", which is attached in read-only mode
+A BRANCH attach does not create or migrate a DuckLake - attach the catalog without BRANCH first
 
 # none of the refused attaches created the table or its pending name
 statement ok

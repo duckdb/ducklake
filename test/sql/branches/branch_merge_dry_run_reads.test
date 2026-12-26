@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_merge_dry_run_reads.test
+# description: the dry run of a merge is a read of the DuckLake, its plan is stored and read on a read only attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the creation is snapshot 2 of main, the branch continues from 1 and commits its own snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+DETACH dev
+
+# the plan is stored in a table of another database
+statement ok
+CREATE TABLE plan AS SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM plan
+----
+2	3	NULL
+
+# a transaction that planned a merge writes to another database
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+1
+
+statement ok
+CREATE TABLE other (i INTEGER)
+
+statement ok
+COMMIT
+
+# a merge is a write of the DuckLake
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other VALUES (1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a read only attach of main reads the plan and refuses the merge
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+2	3	NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+read-only mode
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+2	3	NULL
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+statement ok
+DETACH dl

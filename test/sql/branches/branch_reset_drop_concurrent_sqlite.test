@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_reset_drop_concurrent_sqlite.test
+# description: on SQLite in WAL mode a reset beside a drop, a second reset, an expiry and a commit of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which the attempts of this test meet
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+# the first attempt of a reset behind a commit of main sends a batch, which meets the lock
+set variable reset_batches 1
+
+include test/template/branch_reset_drop_concurrent.test_template
+
+# a catalog of its own, where the batch of a reset by hand stays open on a connection and holds the lock
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS own (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file_files',
+    METADATA_CATALOG 'own_meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal',
+    META_BUSY_TIMEOUT 100)
+
+statement ok
+CREATE TABLE own.t (i INTEGER)
+
+statement ok
+INSERT INTO own.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, it holds the snapshots 3 to 5 by hand
+statement ok
+CALL ducklake_create_branch('own', 'dev')
+
+loop k 3 6
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# the commits of the build beside an open batch are not sent again
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the batch of a reset of dev to its snapshot 4 stays open
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 0
+    FROM own_meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok con2
+UPDATE own_meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 1
+
+statement ok con2
+INSERT INTO own_meta.ducklake_branch VALUES (2, 'dev', 1, 4)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (6, 1)
+
+statement ok con2
+INSERT INTO own_meta.ducklake_snapshot_changes VALUES (4, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
+    NULL, 0)
+
+# a drop of dev, an insert of main and a second reset of dev each meet the lock of the open batch
+statement error
+CALL ducklake_drop_branch('own', 'dev')
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to flush changes into DuckLake: database is locked
+
+statement error
+INSERT INTO own.t VALUES (5)
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to append: database is locked
+
+statement error
+CALL ducklake_reset_branch('own', 'dev', version => 3)
+----
+Exceeded the maximum retry count of 0 set by the ducklake_max_retry_count setting.
+Consider increasing the value with: e.g., "SET ducklake_max_retry_count = 10;"
+Failed to flush changes into DuckLake: database is locked
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the open batch commits, none of the three left a row
+statement ok con2
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM own_meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query III
+SELECT (SELECT max(snapshot_id) FROM own_meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM own_meta.ducklake_snapshot_changes WHERE branch_id = 1),
+    (SELECT count(*) FROM own_meta.ducklake_data_file)
+----
+4	[3, 4, 5, 6]	1
+
+statement ok
+DETACH own

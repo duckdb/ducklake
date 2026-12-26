@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_merge_reset_sweep.test
+# description: a merge beside the rows a reset retired keeps the row a branch continues from and the files it gives main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev is reset to its snapshot 3 and commits behind the reset: its row continues from the row the reset retired
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other')
+
+statement ok
+INSERT INTO other.t VALUES (60)
+
+statement ok
+DELETE FROM other.t WHERE i = 2
+
+statement ok
+DETACH other
+
+# the merge of another branch leaves the retired row and the branch that continues from it as they are
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'other') ORDER BY source_snapshot
+----
+5	6	{tables_inserted_into=[1]}	NULL
+6	7	{tables_deleted_from=[1]}	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 12]
+
+statement ok
+DETACH dev
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+8	[1, 3, 60]
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+5
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last')
+
+statement ok
+INSERT INTO last.t VALUES (70)
+
+statement ok
+DELETE FROM last.t WHERE i = 3
+
+statement ok
+DETACH last
+
+# by hand the name of dev goes: no named branch continues from its row or from the retired row any more
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'dev'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of the merge removes the two rows with their three files and no file of the branch it merges
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'last') ORDER BY source_snapshot
+----
+9	10	{tables_inserted_into=[1]}	NULL
+10	11	{tables_deleted_from=[1]}	NULL
+
+statement ok
+CALL disable_logging()
+
+# its two file listings name the swept rows 1 and 2 and not the merged branch 4
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (1, 2))%v.branch_id NOT IN (1, 2))%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
+----
+2	2
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
+
+query I
+SELECT list(DISTINCT branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot
+----
+[0]
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+12	[1, 60, 70]
+
+# the remap rows of both merges are rows of main, they stay when the merged branches end
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+0	8	3	5	6
+0	8	3	6	7
+0	12	4	9	10
+0	12	4	10	11
+
+# the delete file of last stands in for the one other gave main, so one delete file is live
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+include test/template/branch_merge_scheduled_live.test_template
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the cleanup leaves the four files of main and no other file
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[1, 60, 70]	4
+
+include test/template/branch_merge_named_files.test_template

@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_drop_writer_expired_fork.test
+# description: a writer open across the drop of its branch and an expiry of its fork ends with the dropped text
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_drop_writer_expired_fork.test_template

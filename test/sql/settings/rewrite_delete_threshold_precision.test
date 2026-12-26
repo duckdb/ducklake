@@ -1,0 +1,39 @@
+# name: test/sql/settings/rewrite_delete_threshold_precision.test
+# description: rewrite_delete_threshold preserves the exact double value across detach and attach
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/rewrite_delete_threshold_precision.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/rewrite_delete_threshold_precision')
+
+statement ok
+CREATE TABLE ducklake.t1(i INTEGER)
+
+statement ok
+CALL ducklake.set_option('rewrite_delete_threshold', 1e-7)
+
+statement ok
+ALTER TABLE ducklake.t1 SET (rewrite_delete_threshold = 0.123456789)
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/rewrite_delete_threshold_precision')
+
+query I
+SELECT value::DOUBLE = 1e-7 FROM ducklake.options() WHERE option_name = 'rewrite_delete_threshold' AND scope = 'GLOBAL'
+----
+true
+
+query I
+SELECT value::DOUBLE = 0.123456789::DOUBLE FROM ducklake.options() WHERE option_name = 'rewrite_delete_threshold' AND scope = 'TABLE' AND scope_entry = 'main.t1'
+----
+true

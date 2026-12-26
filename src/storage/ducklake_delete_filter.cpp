@@ -1,6 +1,7 @@
 #include "storage/ducklake_delete_filter.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
+#include "duckdb/common/allocator.hpp"
 #include "storage/ducklake_deletion_vector.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "common/parquet_file_scanner.hpp"
@@ -54,6 +55,20 @@ bool DuckLakeDeleteData::HasEmbeddedSnapshots() const {
 	return !snapshot_ids.empty();
 }
 
+void DuckLakeDeleteData::TrimToSnapshot(idx_t snapshot_id) {
+	idx_t kept_count = 0;
+	for (idx_t i = 0; i < deleted_rows.size(); i++) {
+		if (snapshot_ids[i] > snapshot_id) {
+			continue;
+		}
+		deleted_rows[kept_count] = deleted_rows[i];
+		snapshot_ids[kept_count] = snapshot_ids[i];
+		kept_count++;
+	}
+	deleted_rows.resize(kept_count);
+	snapshot_ids.resize(kept_count);
+}
+
 optional_idx DuckLakeDeleteData::GetSnapshotForPosition(idx_t position) const {
 	auto it = scan_snapshot_map.find(position);
 	if (it != scan_snapshot_map.end()) {
@@ -74,7 +89,8 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 	auto file_handle = fs.OpenFile(delete_file.path, FileOpenFlags::FILE_FLAGS_READ);
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
 
-	auto buffer = make_unsafe_uniq_array<data_t>(file_size);
+	// a puffin file can be several times its deletion vector, so count it against memory_limit
+	auto buffer = BufferAllocator::Get(context).Allocate(MaxValue<idx_t>(file_size, 1));
 	file_handle->Read(buffer.get(), file_size);
 
 	DuckLakePuffinReader reader(buffer.get(), file_size, delete_file.path);

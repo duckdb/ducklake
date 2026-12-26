@@ -35,8 +35,57 @@ CALL ducklake_create_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
+# the version answers ahead of the branch to create from
+statement error
+CALL ducklake_create_branch('dl', 'dev', from_branch => '')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the gate answers ahead of the check of the options of a reset
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the refusal is raised when the call is bound
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# the gate answers ahead of the checks of the name and of the snapshot of a pick
+statement error
+CALL ducklake_cherry_pick('dl', NULL, -1)
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
@@ -67,6 +116,158 @@ statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake 1.1 does not support branches
+
+statement ok
+DETACH dl
+
+# a 1.0 catalog answers with its version, a DuckDB file holds it under every configuration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS v10 (DATA_PATH '{DATA_PATH}/branch_version_gate_v10_files',
+    DUCKLAKE_VERSION '1.0')
+
+statement error
+CALL ducklake_create_branch('v10', 'dev')
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_drop_branch('v10', 'dev')
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_reset_branch('v10', 'dev', version => 1)
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_cherry_pick('v10', 'dev', 1)
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement ok
+DETACH v10
+
+# a function that describes a branch against another one is gated ahead of its arguments
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_version_gate_files')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_shared_snapshot('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+FROM ducklake_snapshots_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_snapshots_since('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_table_insertions_since('dl', NULL, NULL, NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_table_deletions_since('dl', NULL, NULL, NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_table_net_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement ok
+CALL disable_logging()
+
+# the refused calls issue no statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+CALL disable_logging()
+
+# a read of the table is in the log
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
 
 statement ok
 DETACH dl

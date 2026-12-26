@@ -1,0 +1,29 @@
+# name: test/sql/branches/branch_merge_replay_delete_files_failed_puffin.test
+# description: a merge whose attempts fail at their batch removes the deletion vector file each of them wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_write_deletion_vectors = true
+
+include test/template/branch_merge_replay_delete_files_failed.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the delete file the merge wrote in the end is a deletion vector file as the one of the branch was
+query I
+SELECT list(DISTINCT format) FROM meta.ducklake_delete_file
+----
+[puffin]
+
+statement ok
+DETACH dl

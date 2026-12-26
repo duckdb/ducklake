@@ -1,0 +1,201 @@
+# Writers, a reader and an expiry of the branch open across a rebase, needs parts 1 to 3, branch_reads, {writer_catalog}
+
+# the including file says whether a transaction of a branch attach holds one snapshot or reads what is committed
+query T
+SELECT getvariable('branch_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+# the creation is snapshot 19 of main, the branch takes the id 11, continues from 18 and commits its snapshot 19
+statement ok
+CALL ducklake_create_branch('dl', 'open')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'open')
+
+statement ok
+INSERT INTO open.t VALUES (40)
+
+# two writers read the head 19, one removes the file of that commit and takes no id, one inserts
+statement ok remover
+BEGIN
+
+statement ok remover
+DELETE FROM open.t WHERE i = 40
+
+statement ok early
+BEGIN
+
+statement ok early
+INSERT INTO open.t VALUES (41)
+
+# the branch commits its snapshot 20, a third writer inserts and a reader reads at that head
+statement ok
+INSERT INTO open.t VALUES (42)
+
+statement ok late
+BEGIN
+
+statement ok late
+INSERT INTO open.t VALUES (43)
+
+statement ok reader
+BEGIN
+
+query TT reader
+SELECT (SELECT list(i ORDER BY i) FROM open.t), (SELECT list(i ORDER BY i) FROM open.o)
+----
+[1, 40, 42]	[1, 2, 3, 4, 5]
+
+foreach reads <variable:branch_reads>
+
+# a branch attach that reads what is committed writes only on a catalog that commits each statement
+onlyif reads=committed
+statement ok expirer
+BEGIN
+
+# an expiry waits for its commit there, so one stays open beside the four
+onlyif reads=committed
+query I expirer
+SELECT snapshot_id FROM ducklake_expire_snapshots('open', versions => [19])
+----
+19
+
+endloop
+
+# main commits its snapshot 20 and the rebase lands as 21 beside the four
+statement ok
+INSERT INTO dl.o VALUES (6)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'open')
+----
+19	21
+20	22
+
+foreach reads <variable:branch_reads>
+
+# a transaction that holds one snapshot reads on what it read
+onlyif reads=snapshot
+query TT reader
+SELECT (SELECT list(i ORDER BY i) FROM open.t), (SELECT list(i ORDER BY i) FROM open.o)
+----
+[1, 40, 42]	[1, 2, 3, 4, 5]
+
+# one that reads what is committed is refused as its next transaction is
+onlyif reads=committed
+statement error reader
+SELECT (SELECT list(i ORDER BY i) FROM open.t), (SELECT list(i ORDER BY i) FROM open.o)
+----
+The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
+
+endloop
+
+statement ok reader
+COMMIT
+
+# the next transaction of the attach ends at its head read
+statement error reader
+SELECT list(i ORDER BY i) FROM open.t
+----
+The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
+
+# the writer that read the head and the one that read an older head and inserted are told of the branch
+statement error late
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "open" that DuckLake "open" is attached at was reset: detach and attach it again\s*
+
+statement error early
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "open" that DuckLake "open" is attached at was reset: detach and attach it again\s*
+
+foreach reads <variable:branch_reads>
+
+# the writer that takes no id meets the changes row the rebase kept at the key above the head it read
+onlyif reads=snapshot
+statement error remover
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+# where its commit reads what is committed it lists no row of its branch and is told as the other two
+onlyif reads=committed
+statement error remover
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "open" that DuckLake "open" is attached at was reset: detach and attach it again\s*
+
+# the expiry read no head, its commit reads one and ends as a next transaction of the attach does
+onlyif reads=committed
+statement error expirer
+COMMIT
+----
+Failed to commit: The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
+
+endloop
+
+# no writer landed under the old id or under the new one, the files the two inserts staged are gone
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'open'
+GROUP BY ALL
+----
+12	20	21	11	[19, 20]	[21, 22]
+
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (11, 12) GROUP BY ALL ORDER BY ALL
+----
+11	[19, 20, 21]	2	0
+12	[21, 22]	2	2
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+21	12
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before')
+----
+-2
+
+# the attach that stayed open writes no more, a new one reads the branch above the commit of main
+statement error
+INSERT INTO open.t VALUES (44)
+----
+The branch "open" that DuckLake "open" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH open
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'open')
+
+query ITT
+SELECT (SELECT id FROM open.current_snapshot()), (SELECT list(i ORDER BY i) FROM open.t),
+    (SELECT list(i ORDER BY i) FROM open.o)
+----
+22	[1, 40, 42]	[1, 2, 3, 4, 5, 6]
+
+statement ok
+DETACH open
+
+# no snapshot, file or remap row names a branch id whose row ended, the ids that ended hold changes rows alone
+query II
+SELECT (SELECT count(*) FROM (SELECT branch_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_snapshot_remap) r
+        WHERE r.branch_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+0	[0, 7, 8, 10, 12]

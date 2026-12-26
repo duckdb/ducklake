@@ -1,0 +1,491 @@
+# name: test/sql/branches/branch_snapshot_tags_attach_replace.test
+# description: a name moved by ATTACH OR REPLACE lists, resolves and writes snapshot tags in the lineage it stands for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# base and gone are tags of main in front of the fork of dev, the snapshots 3 and 4
+statement ok
+CALL ducklake_create_tag('dl', 'base', version => 2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'gone', version => 1)
+
+# dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# late is a tag of main past the fork of dev, the snapshot 7
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 6)
+
+# other continues from 7
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+# the name that moves stands at dev first
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits 5 to 8, a row, a tag of its own on 5, the end of an inherited tag and a row
+statement ok
+INSERT INTO mv.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('mv', 'own')
+
+statement ok
+CALL ducklake_drop_tag('mv', 'gone')
+
+statement ok
+INSERT INTO mv.t VALUES (11)
+
+# the name at dev beside a new attach of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('fr')),
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('mv') t) IS NOT DISTINCT FROM
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('fr') t)
+----
+[(base, 2, 3), (own, 5, 6)]	[(base, 2, 3), (own, 5, 6)]	true
+
+statement ok
+DETACH fr
+
+# the name moves to main by a statement without a branch
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'mv'),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('fr')),
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('mv') t) IS NOT DISTINCT FROM
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('fr') t)
+----
+NULL	[(base, 2, 3), (gone, 1, 4), (late, 6, 7)]	[(base, 2, 3), (gone, 1, 4), (late, 6, 7)]	true
+
+foreach attach mv fr
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'base')),
+       (SELECT count(*) FROM {attach}.t AT (VERSION => 'gone')),
+       (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'late'))
+----
+[1]	0	[1, 2]
+
+endloop
+
+# the head 8 of main stands above the birth of the tag of dev, which is no tag of main
+foreach attach mv fr
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'own')
+----
+No snapshot tag with the name "own" exists, nor does a branch
+
+statement error
+CALL ducklake_drop_tag('{attach}', 'own')
+----
+A snapshot tag with the name "own" does not exist
+
+statement error
+CALL ducklake_create_tag('{attach}', 'gone')
+----
+A snapshot tag with the name "gone" already exists
+
+endloop
+
+# a tag written through the moved name is a row of main, its snapshot 9 names its snapshot 8
+statement ok
+CALL ducklake_create_tag('mv', 'm_tag')
+
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+WHERE tag_name = 'm_tag'
+----
+m_tag	8	9	0	0
+
+statement ok
+DETACH fr
+
+# the name moves back to dev
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'mv'),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('fr')),
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('mv') t) IS NOT DISTINCT FROM
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('fr') t)
+----
+dev	[(base, 2, 3), (own, 5, 6)]	[(base, 2, 3), (own, 5, 6)]	true
+
+foreach attach mv fr
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'base')),
+       (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'own'))
+----
+[1]	[1, 10]
+
+endloop
+
+# a snapshot of main is no snapshot of the branch the name stands for now
+statement error
+CALL ducklake_create_tag('mv', 'early', version => 2)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+# a tag written through the moved name is a row of dev, its snapshot 9 names its snapshot 8
+statement ok
+CALL ducklake_create_tag('mv', 'd_tag')
+
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+WHERE tag_name = 'd_tag'
+----
+d_tag	8	9	1	1
+
+# the head 9 of dev stands at the birth of the tag of main and above the birth of late and the end of gone
+foreach attach mv fr
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'm_tag')
+----
+No snapshot tag with the name "m_tag" exists, nor does a branch
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'late')
+----
+No snapshot tag with the name "late" exists, nor does a branch
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'gone')
+----
+No snapshot tag with the name "gone" exists, nor does a branch
+
+statement error
+CALL ducklake_drop_tag('{attach}', 'late')
+----
+A snapshot tag with the name "late" does not exist
+
+statement error
+CALL ducklake_set_tag_expiry('{attach}', 'gone', NULL)
+----
+A snapshot tag with the name "gone" does not exist
+
+statement error
+CALL ducklake_create_tag('{attach}', 'base')
+----
+A snapshot tag with the name "base" already exists
+
+endloop
+
+query II
+SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('fr'))
+----
+[base, d_tag, own]	[base, d_tag, own]
+
+foreach attach mv fr
+
+query I
+SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'd_tag')
+----
+[1, 10, 11]
+
+endloop
+
+statement ok
+DETACH fr
+
+# the name moves to the second branch
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'mv'),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('fr')),
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('mv') t) IS NOT DISTINCT FROM
+       (SELECT list(t ORDER BY tag_name) FROM ducklake_tags('fr') t)
+----
+other	[(base, 2, 3), (gone, 1, 4), (late, 6, 7)]	[(base, 2, 3), (gone, 1, 4), (late, 6, 7)]	true
+
+foreach attach mv fr
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'base')),
+       (SELECT count(*) FROM {attach}.t AT (VERSION => 'gone')),
+       (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'late'))
+----
+[1]	0	[1, 2]
+
+endloop
+
+# the snapshot 6 is a snapshot of dev for dev and a snapshot of main for other
+statement error
+CALL ducklake_create_tag('mv', 'six', version => 6)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+# other commits 8 to 10 through the moved name, a row, a tag of its own on 8 and the end of an inherited tag
+statement ok
+INSERT INTO mv.t VALUES (20)
+
+statement ok
+CALL ducklake_create_tag('mv', 'o_tag')
+
+statement ok
+CALL ducklake_drop_tag('mv', 'late')
+
+# the head 10 of other stands above the births of the tags of dev and of the tag main wrote behind its fork
+foreach attach mv fr
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'own')
+----
+No snapshot tag with the name "own" exists, nor does a branch
+
+statement error
+SELECT * FROM {attach}.t AT (VERSION => 'm_tag')
+----
+No snapshot tag with the name "m_tag" exists, nor does a branch
+
+statement error
+CALL ducklake_drop_tag('{attach}', 'd_tag')
+----
+A snapshot tag with the name "d_tag" does not exist
+
+endloop
+
+query II
+SELECT (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list((tag_name, snapshot_id, created_snapshot_id) ORDER BY tag_name) FROM ducklake_tags('fr'))
+----
+[(base, 2, 3), (gone, 1, 4), (o_tag, 8, 9)]	[(base, 2, 3), (gone, 1, 4), (o_tag, 8, 9)]
+
+foreach attach mv fr
+
+query I
+SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'o_tag')
+----
+[1, 2, 20]
+
+endloop
+
+statement ok
+DETACH fr
+
+# the name at dev again, a prepared listing follows it
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+PREPARE listing AS SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')
+
+query I
+EXECUTE listing
+----
+[base, d_tag, own]
+
+statement error
+SELECT * FROM mv.t AT (VERSION => 'o_tag')
+----
+No snapshot tag with the name "o_tag" exists, nor does a branch
+
+# a pin by a tag that dev wrote is looked up in the lineage of the branch that the statement names
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev',
+    SNAPSHOT_VERSION 'own', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT options['branch'], readonly, (SELECT id FROM mv.current_snapshot()), (SELECT list(i ORDER BY i) FROM mv.t)
+FROM duckdb_databases() WHERE database_name = 'mv'
+----
+dev	true	5	[1, 10]
+
+# the pinned attach is read only and writes no tag
+statement error
+CALL ducklake_create_tag('mv', 'pinned')
+----
+Cannot write to "mv", which is attached in read-only mode
+
+# the heads of other and of main stand above the birth of that tag, which pins neither
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'other',
+    SNAPSHOT_VERSION 'own', DATA_INLINING_ROW_LIMIT 0)
+----
+No snapshot tag with the name "own" exists, nor does a branch
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'own',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+No snapshot tag with the name "own" exists, nor does a branch
+
+query II
+SELECT options['branch'], (SELECT list(i ORDER BY i) FROM mv.t) FROM duckdb_databases() WHERE database_name = 'mv'
+----
+dev	[1, 10]
+
+# the name at main again
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+EXECUTE listing
+----
+[base, gone, late, m_tag]
+
+foreach attach mv dl
+
+query I
+SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 'm_tag')
+----
+[1, 2]
+
+endloop
+
+# one transaction moves the name to dev and on to other, each attach lists and resolves in its own lineage
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list(i ORDER BY i) FROM mv.t AT (VERSION => 'own'))
+----
+[base, d_tag, own]	[1, 10]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list(i ORDER BY i) FROM mv.t AT (VERSION => 'o_tag'))
+----
+[base, gone, o_tag]	[1, 2, 20]
+
+statement ok
+COMMIT
+
+query I
+SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'mv'
+----
+other
+
+# a transaction moves the name to dev and writes a tag there, the snapshot 10 of dev
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS mv (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('mv', 'in_tx')
+
+# the pending tag is listed and resolves through the name
+query II
+SELECT (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('mv')),
+       (SELECT list(i ORDER BY i) FROM mv.t AT (VERSION => 'in_tx'))
+----
+[base, d_tag, in_tx, own]	[1, 10, 11]
+
+statement ok
+COMMIT
+
+# the name stands at dev and ends a tag that dev wrote itself, the snapshot 11 of dev
+statement ok
+CALL ducklake_drop_tag('mv', 'd_tag')
+
+# every tag row and every end stands under the branch the name stood for when it was written
+query IIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, tag_name
+----
+base	2	3	0	0
+gone	1	4	0	0
+late	6	7	0	0
+m_tag	8	9	0	0
+d_tag	8	9	1	1
+in_tx	9	10	1	1
+own	5	6	1	1
+o_tag	8	9	2	2
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, tag_name
+----
+1	d_tag	1	9	11
+1	gone	0	4	7
+2	late	0	7	10
+
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE contains(changes_made, '_tag:') AND branch_id > 0 ORDER BY branch_id, snapshot_id
+----
+1	6	created_tag:"own"
+1	7	dropped_tag:"gone"
+1	9	created_tag:"d_tag"
+1	10	created_tag:"in_tx"
+1	11	dropped_tag:"d_tag"
+2	9	created_tag:"o_tag"
+2	10	dropped_tag:"late"
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[5, 6, 7, 8, 9, 10, 11]	[8, 9, 10]
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

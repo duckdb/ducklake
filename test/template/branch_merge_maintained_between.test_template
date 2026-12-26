@@ -1,0 +1,161 @@
+# A merge whose branch merges its files, expires a snapshot or rewrites between the call and the commit of the merge
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the creation is snapshot 3 of main, the branch continues from 2 and inserts as its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compacted.t VALUES (2)
+
+statement ok
+INSERT INTO compacted.t VALUES (3)
+
+# the branch merges its two files as its snapshot 5 behind the call, the commit of the merge replays that too
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'compacted')
+----
+3	4
+4	5
+
+query II con2
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('compacted')
+----
+2	1
+
+statement ok con1
+COMMIT
+
+query ITI
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT count(DISTINCT rowid) FROM dl.t)
+----
+7	[1, 2, 3]	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	merge_adjacent:1
+7	merged_branch:"compacted"
+
+statement ok
+DETACH compacted
+
+# the creation is snapshot 8 of main, the second branch continues from 7 and inserts as its snapshots 8 and 9
+statement ok
+CALL ducklake_create_branch('dl', 'expired')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (4)
+
+statement ok
+INSERT INTO expired.t VALUES (5)
+
+# the branch expires its snapshot 8 as its snapshot 10 behind the call, main gets no snapshot for the expired one
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'expired')
+----
+8	9
+9	10
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [8])
+----
+8
+
+statement ok con1
+COMMIT
+
+query ITI
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t),
+    (SELECT count(DISTINCT rowid) FROM dl.t)
+----
+12	[1, 2, 3, 4, 5]	5
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 7
+----
+[8, 10, 11, 12]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (9, 10, 12)
+ORDER BY snapshot_id
+----
+9	inserted_into_table:1
+10	inserted_into_table:1
+12	merged_branch:"expired"
+
+statement ok
+DETACH expired
+
+# the creation is snapshot 13 of main, the third branch continues from 12, inserts and deletes as its 13 and 14
+statement ok
+CALL ducklake_create_branch('dl', 'rewritten')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewritten', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rewritten.t SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM rewritten.t WHERE i BETWEEN 20 AND 25
+
+# the branch rewrites its file as its snapshot 15 behind the call, the commit of the merge plans again and takes it
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'rewritten')
+----
+13	14
+14	15
+
+query II con2
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritten', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+17	[1, 2, 3, 4, 5, 26, 27, 28, 29]
+
+# the merge ended the branch, its attach reads no more
+statement error
+SELECT list(i ORDER BY i) FROM rewritten.t WHERE i > 5
+----
+The branch "rewritten" that DuckLake "rewritten" is attached at was dropped
+
+statement ok
+DETACH rewritten

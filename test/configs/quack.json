@@ -20,6 +20,12 @@
   ],
   "skip_tests": [
     {
+      "reason": "Sets the memory limit of the client for a view of the metadata catalog, a Quack server runs the view under its own",
+      "paths": [
+        "test/sql/branches/branch_merge_failed_listing.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
@@ -56,8 +62,26 @@
         "test/sql/retry/column_id_counter_conflict_sqlite.test",
         "test/sql/retry/id_counter_row_ids_sqlite.test",
         "test/sql/retry/id_counter_sqlite_native_cast.test",
+        "test/sql/branches/branch_reset_commit_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite.test",
+        "test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test",
+        "test/sql/branches/branch_reset_drop_files_retry_sqlite.test",
+        "test/sql/branches/branch_reset_open_attach_sqlite.test",
+        "test/sql/branches/branch_reset_writer_at_once_sqlite.test",
+        "test/sql/branches/branch_reset_writer_sqlite.test",
+        "test/sql/retry/commit_batch_error_conflict_words.test",
         "test/sql/branches/column_id_counter_hand_commit_read_sqlite.test",
         "test/sql/branches/id_counter_hand_commit_read_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_feed_chain_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_two_attaches_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_beside_target_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -68,6 +92,7 @@
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
+        "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
@@ -75,6 +100,8 @@
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/retry/postgres_localized_conflict_retry.test",
         "test/sql/retry/postgres_commit_connection_loss.test",
+        "test/sql/retry/postgres_commit_outcome.test",
+        "test/sql/rest/rest_commit_outcome_postgres.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_other_catalogs.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
@@ -86,6 +113,7 @@
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
+        "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
@@ -98,15 +126,43 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
+        "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
+        "test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test",
+        "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
+        "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_beside_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_held_listing_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_create_from_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_head_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_name_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/branches/postgres_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_call.test",
+        "test/sql/branches/postgres_branch_rebase_held_listing.test",
+        "test/sql/branches/postgres_branch_rebase_held_read.test",
+        "test/sql/branches/postgres_branch_rebase_held_read_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_since_read_committed.test",
+        "test/sql/branches/postgres_branch_rebase_held_statement_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_drop_files_retry_read_committed.test",
+        "test/sql/branches/postgres_branch_since_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_held_listing.test",
+        "test/sql/branches/postgres_branch_reset_open_attach_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_wait.test",
+        "test/sql/branches/postgres_branch_reset_writer_at_once_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_writer_read_committed.test",
+        "test/sql/branches/postgres_branch_reset_writer_wait.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",
         "test/sql/retry/id_counter_conflict_postgres.test",
@@ -114,11 +170,61 @@
         "test/sql/retry/id_counter_row_ids_postgres.test",
         "test/sql/retry/id_counter_batch_order_postgres.test",
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
+        "test/sql/retry/branch_create_batch_order_postgres.test",
         "test/sql/retry/branch_drop_batch_order_postgres.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
+        "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_expiry_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_target_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/postgres_expire_beside_other_attach.test",
+        "test/sql/concurrent/postgres_expiry_retry_error_codes.test",
+        "test/sql/concurrent/postgres_expiry_retry_large_tables.test",
+        "test/sql/concurrent/postgres_expiry_retry_lock.test",
+        "test/sql/concurrent/postgres_expiry_retry_lock_timeout.test",
+        "test/sql/concurrent/postgres_expiry_retry_open_option.test",
+        "test/sql/concurrent/postgres_expiry_retry_open_reader.test",
+        "test/sql/concurrent/postgres_expiry_retry_staleness_check.test",
+        "test/sql/concurrent/postgres_expiry_retry_start_over.test",
+        "test/sql/concurrent/postgres_expiry_retry_system_table.test",
+        "test/sql/concurrent/postgres_expiry_retry_waits_for_retry.test",
+        "test/sql/concurrent/postgres_expiry_retry_writes_before_batch.test",
+        "test/sql/concurrent/postgres_expiry_retry_zero_retries.test",
+        "test/sql/concurrent/postgres_lock_timeout_without_tags.test",
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_retry_postgres.test",
+        "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
+        "test/sql/branches/branch_write_statements_postgres.test",
+        "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
+        "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
+        "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_expiry_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_orphan_cleanup_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/partitioning/postgres_identity_partition_lookup.test"
       ]
     },
     {
@@ -140,6 +246,7 @@
       "paths": [
         "test/sql/delete/delete_legacy_missing_mapping_after_rename_add_files.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/stats/json_bounds_other_type.test",
         "test/sql/stats/nan_column_stats_missing_max.test",
         "test/sql/stats/nan_column_stats_missing_min.test",
         "test/sql/stats/numeric_stats_one_bound.test"
@@ -176,6 +283,7 @@
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/metadata/postgres_text_protocol.test",
+        "test/sql/metadata/postgres_information_schema_introspection.test",
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/issues/issue_sqlite_snapshot_time.test",
         "test/sql/metadata/ducklake_settings_s3.test"
@@ -201,6 +309,12 @@
       ]
     },
     {
+      "reason": "Snapshots expire when the transaction commits on quack, so the change feed of the same transaction still reads the snapshots it expired.",
+      "paths": [
+        "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
+      ]
+    },
+    {
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a reader that began before a concurrent TRUNCATE reads the post-truncate record counts from ducklake_table_stats.",
       "paths": [
         "test/sql/metadata/duckdb_tables_record_counts_concurrent.test"
@@ -216,7 +330,8 @@
     {
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so an expiry in a transaction that began before a concurrent tag commit already sees the tag.",
       "paths": [
-        "test/sql/tags/tags_expire_conflict.test"
+        "test/sql/tags/tags_expire_conflict.test",
+        "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test"
       ]
     },
     {
@@ -224,13 +339,36 @@
       "paths": [
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
-        "test/sql/remove_orphans/metadata_in_data_path.test"
+        "test/sql/remove_orphans/metadata_in_data_path.test",
+        "test/sql/branches/branch_merge_unknown_publication_files.test",
+        "test/sql/branches/branch_rebase_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_fatal_error.test",
+        "test/sql/transaction/commit_unknown_publication_files.test",
+        "test/sql/transaction/commit_unknown_publication_conflict_words.test",
+        "test/sql/transaction/commit_unknown_publication_initial_database.test",
+        "test/sql/branches/branch_write_unknown_publication_files.test",
+        "test/sql/branches/branch_cherry_pick_unknown_publication.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
+        "test/sql/remove_orphans/orphan_cleanup_head_error.test"
       ]
     },
     {
       "reason": "Test requires the parquet extension to NOT be loaded.",
       "paths": [
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/general/missing_parquet.test"
+      ]
+    },
+    {
+      "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
+      "paths": [
+        "test/sql/transaction/commit_unknown_publication_internal_error.test"
+      ]
+    },
+    {
+      "reason": "A catalog that commits each statement publishes a rebase with its commit batch, so the internal error the test raises behind the batch leaves the rebase in the metadata, test/sql/quack/branch_rebase_unknown_publication_internal_error.test covers the catalog.",
+      "paths": [
+        "test/sql/branches/branch_rebase_unknown_publication_internal_error.test"
       ]
     },
     {
@@ -287,6 +425,7 @@
     {
       "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds no delete file event insert to count",
       "paths": [
+        "test/sql/branches/branchless_file_event_list_texts.test",
         "test/sql/delete/delete_replacement_commit_statements.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test"
       ]
@@ -329,13 +468,75 @@
     {
       "reason": "Quack shows concurrent commits, a transaction lists a branch another connection creates meanwhile",
       "paths": [
-        "test/sql/branches/branch_ref_names_other_connection.test"
+        "test/sql/branches/branch_ref_names_other_connection.test",
+        "test/sql/branches/branch_since_other_connection.test"
       ]
     },
     {
       "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog",
       "paths": [
-        "test/sql/branches/branch_drop_commit_concurrent.test"
+        "test/sql/branches/branch_drop_commit_concurrent.test",
+        "test/sql/branches/branch_merge_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
+      "paths": [
+        "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a merge or a rebase refuses in its first attempt where the test counts a second",
+      "paths": [
+        "test/sql/branches/branch_merge_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
+        "test/sql/branches/branch_merge_fork_above_main.test",
+        "test/sql/branches/branch_merge_refusal_retry_words.test",
+        "test/sql/branches/branch_rebase_concurrent_attempts.test",
+        "test/sql/branches/branch_rebase_refusal_retry_words.test"
+      ]
+    },
+    {
+      "reason": "Quack starts no commit batch beside the transaction a second connection holds open on its catalog, test/sql/quack/branch_reset_fence.test covers the catalog with one call of the server for each commit of the branch",
+      "paths": [
+        "test/sql/branches/branch_reset_commit_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack shows concurrent commits, a transaction open across a reset lists the dry run of an expiry by the rows behind the reset and its next statement is refused behind a reset to the fork, test/sql/quack/branch_reset_open_attach.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_open_attach.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the first attempt of a reset behind a commit of main reads the new head and no batch of it fails, test/sql/quack/branch_reset_drop_concurrent.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_drop_concurrent.test"
+      ]
+    },
+    {
+      "reason": "Quack expires snapshots when the transaction commits, so a reset by a time ahead of a snapshot its transaction expires is taken, test/sql/quack/branch_reset_time_deferred_expiry.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_time_expired_in_transaction.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so a writer of a branch row without a name ends in its first attempt and a reset behind a commit of its branch sends no batch, test/sql/quack/branch_reset_writer.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_writer.test"
+      ]
+    },
+    {
+      "reason": "Two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives, test/sql/quack/branch_reset_writer_at_once.test covers the catalog with a metadata catalog of its own for the attaches of the branch",
+      "paths": [
+        "test/sql/branches/branch_reset_writer_at_once.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the later of two drops in open transactions sweeps the row without a name in its first attempt and no attempt of it lists the files of its row alone, test/sql/quack/branch_reset_drop_files_retry.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_reset_drop_files_retry.test"
       ]
     },
     {
@@ -352,10 +553,90 @@
       ]
     },
     {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and a statement of an open transaction of a branch attach is refused behind it, test/sql/quack/branch_rebase_concurrent.test and test/sql/quack/branch_rebase_concurrent_functions.test cover the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_concurrent.test",
+        "test/sql/branches/branch_rebase_concurrent_functions.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so the one attempt of a rebase plans above a commit that landed behind its call and no attempt of it fails, test/sql/quack/branch_rebase_delete_files_retried.test covers the catalog and test/sql/branches/branch_rebase_delete_files_failed.test the files of failed attempts",
+      "paths": [
+        "test/sql/branches/branch_rebase_delete_files_retried.test"
+      ]
+    },
+    {
+      "reason": "A statement of a Quack client reads what is committed when it runs, so a statement of a transaction of a branch attach that is open across a rebase is refused, a read and a write alike, test/sql/quack/branch_rebase_open_attach.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_rebase_open_attach.test"
+      ]
+    },
+    {
       "reason": "Connections that write through the metadata catalog of one quack attach share its server session, so commits written by hand in threads supersede each other, test/sql/quack/id_counter_concurrent.test and test/sql/quack/column_id_counter_concurrent.test send each of them through a session of its own",
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test"
+      ]
+    },
+    {
+      "reason": "FIXME: two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives",
+      "paths": [
+        "test/sql/branches/branch_write_concurrent_main.test",
+        "test/sql/branches/branch_write_concurrent_branches.test"
+      ]
+    },
+    {
+      "reason": "The calls of one statement on two attaches of a quack catalog run their metadata queries at once, one of them ends with INTERRUPT Error: superseded by a new query",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_two_attaches.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so no attempt of a pick reads the rows of its call behind another commit and a pick ends in its first attempt behind a snapshot row that was removed alone, test/sql/quack/branch_cherry_pick.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_concurrent.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads what is committed when it runs, so a pick onto a branch ends in its first attempt behind a drop of its source, a reset of its source to its fork or an expiry of main, which take no key of its branch, and reads a commit of its branch in its first attempt, test/sql/quack/branch_cherry_pick_onto_branch.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_source.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_target.test and test/sql/quack/branch_cherry_pick_onto_branch_expiry.test cover the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_onto_branch.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_beside_target.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session without allowing the address of the server, which a Quack client then cannot reach, test/sql/quack/branch_cherry_pick_onto_branch_failed_call.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_onto_branch_failed_call.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_failed_call_files.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
+        "test/sql/data_inlining/flush_failure_removes_delete_files.test"
+      ]
+    },
+    {
+      "reason": "A quack catalog commits each statement, so a migration leaves no step open for a cleanup in its transaction to wait on",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
+      ]
+    },
+    {
+      "reason": "The commit batch of a quack catalog is sent through quack_query_by_name, so the client log holds one literal between BEGIN TRANSACTION and COMMIT, each statement one position later with its strings quoted twice, and test/sql/branches/branch_rebase_statements.test attaches its two lakes at {DUCKLAKE_CONNECTION}_merged and {DUCKLAKE_CONNECTION}_rebased, which names no second catalog on Quack",
+      "paths": [
+        "test/sql/branches/branch_merge_batch_pinned.test",
+        "test/sql/branches/branch_rebase_statements.test"
       ]
     }
   ]

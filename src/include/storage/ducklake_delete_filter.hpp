@@ -23,6 +23,8 @@ struct DuckLakeDeleteData {
 	             optional_idx snapshot_filter = optional_idx()) const;
 
 	bool HasEmbeddedSnapshots() const;
+	//! Drops the deletes dated past the snapshot
+	void TrimToSnapshot(idx_t snapshot_id);
 
 	optional_idx GetSnapshotForPosition(idx_t position) const;
 };

@@ -1,0 +1,17 @@
+# name: test/sql/branches/branch_create_beside_merge.test
+# description: a merge of main is refused when a branch was created while its transaction was open, in both orders
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_create_beside_merge.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

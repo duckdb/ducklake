@@ -1,0 +1,126 @@
+# name: test/sql/branches/branch_reset_drop_concurrent_sqlite_journal.test
+# description: on SQLite in its rollback journal mode a reset beside an open transaction ends with the lock and its hint
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, this test checks them
+set ignore_error_messages
+
+# the catalog runs in the rollback journal mode, the default of SQLite
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_BUSY_TIMEOUT 100)
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+delete
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, it holds the snapshots 3 to 5 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 3 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT {k}, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)
+
+endloop
+
+# a transaction that read the catalog is open on another connection
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+4
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# no commit lands beside it, a reset ends with the lock of the catalog and the hint of its profile
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+----
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
+
+statement ok
+CALL disable_logging()
+
+# the lock met the commit of the batch and not a statement of it, so the reset sent one batch and was not sent again
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')
+----
+1
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# a drop of dev is open in its transaction, a reset of dev beside it ends the same way
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+----
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
+
+statement ok con1
+ROLLBACK
+
+# a reset of dev is open in its transaction, a drop of dev beside it ends the same way and the reset then lands
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:[\s\S]*META_JOURNAL_MODE[\s\S]*\nFailed to commit: Failed to execute query: database is locked[\s\S]*
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+4	[3, 4, 5, 6]
+
+statement ok
+DETACH dl

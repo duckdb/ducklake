@@ -1,0 +1,392 @@
+# name: test/sql/rest/rest_branch_read.test
+# description: A REST client at a branch reads what the attachment of the server at that branch reads
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds a file with a delete file, n three inlined rows and p a file for each of three partition values
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2), (3)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 1
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.n (i INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10, table_name => 'n')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.n VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.p (k INTEGER, v VARCHAR)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.p SET PARTITIONED BY (k)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.p VALUES (1, 'a'), (2, 'b'), (2, 'c'), (3, 'd')
+
+# dev continues from the snapshot of the files of p
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 8)
+
+# behind the fork main replaces the delete file of t with one that dates its rows at 3 and 9 and begins at 3
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 2
+
+# it also ends an inlined row, adds a column and a table and a file of a fourth partition value
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.n WHERE i = 2
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ADD COLUMN extra INTEGER
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.later (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.p VALUES (4, 'e')
+
+# dev holds two snapshots of its own
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT own.snapshot_id, NOW(), s.schema_version, s.next_catalog_id,
+    s.next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot s, (VALUES (9), (10)) own(snapshot_id)
+    WHERE s.snapshot_id = 8 AND s.branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (9, NULL, NULL, NULL, NULL, 1),
+    (10, NULL, NULL, NULL, NULL, 1)
+
+# at its 9 dev adds a file to t whose row is outside the statistics that main holds for the table
+statement ok
+COPY (SELECT 100::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_file.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_data_file (data_file_id, table_id, path, path_is_relative,
+    file_format, record_count, file_size_bytes, row_id_start) SELECT 1000, 1, file_name, false, 'parquet', 1,
+    file_size_bytes, 100 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_file.parquet')
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility VALUES (1, 1, 1000, 9, false)
+
+# at its 10 dev ends the third inlined row of n and the file of the third partition value of p
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_visibility VALUES (2, 2, 0, 5, 1, 10)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility SELECT 1, table_id, data_file_id, 10, true
+FROM __ducklake_metadata_rest_lake.ducklake_file_partition_value WHERE table_id = 3 AND partition_value = '3'
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# main reads its own deletes and inserts
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake.n),
+    (SELECT list(v ORDER BY v) FROM rest_lake.p)
+----
+[3]	[1, 3]	[a, b, c, d, e]
+
+# the branch keeps the row that main deleted behind the fork, the delete file of main counts up to the fork
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.n),
+    (SELECT list(v ORDER BY v) FROM rest_lake_dev.p)
+----
+[2, 3, 100]	[1, 2]	[a, b, c]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.n),
+    (SELECT list(v ORDER BY v) FROM dev.p)
+----
+[2, 3, 100]	[1, 2]	[a, b, c]
+
+# the rows are counted and bounded from the files of the branch, the statistics of main count one row
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake_dev.t
+----
+3
+
+query I
+SELECT count(*) FROM dev.t
+----
+3
+
+query II rest_db:rest_server_con
+SELECT min(i), max(i) FROM rest_lake_dev.t
+----
+2	100
+
+query II
+SELECT min(i), max(i) FROM dev.t
+----
+2	100
+
+# a filter above the largest value in the statistics of main finds the row of the branch
+query I rest_db:rest_server_con
+SELECT i FROM rest_lake_dev.t WHERE i > 50
+----
+100
+
+query I
+SELECT i FROM dev.t WHERE i > 50
+----
+100
+
+# the catalog is the one at the fork, without the column and the table that main added behind it
+query II rest_db:rest_server_con
+SELECT (SELECT list(column_name) FROM (DESCRIBE rest_lake_dev.t)),
+    (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'rest_lake_dev')
+----
+[i]	[n, p, t]
+
+query II
+SELECT (SELECT list(column_name) FROM (DESCRIBE dev.t)),
+    (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dev')
+----
+[i]	[n, p, t]
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(column_name) FROM (DESCRIBE rest_lake.t)),
+    (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'rest_lake')
+----
+[i, extra]	[later, n, p, t]
+
+# the snapshots are those of main up to the fork and those of the branch, the branches those of the DuckLake
+query II rest_db:rest_server_con
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('rest_lake_dev')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake_dev'))
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	[main, dev]
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dev')),
+    (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dev'))
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	[main, dev]
+
+# a version is a snapshot of the chain, the 2 with the catalog of its time, main names the fork and dev its head
+query IIIIII rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM rest_lake_dev.n AT (VERSION => 9)),
+    (SELECT list(v ORDER BY v) FROM rest_lake_dev.p AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 2)),
+    (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM rest_lake_dev.t AT (VERSION => 'dev'))
+----
+[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[1, 2, 3]	[2, 3]	[2, 3, 100]
+
+query IIIIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dev.n AT (VERSION => 9)),
+    (SELECT list(v ORDER BY v) FROM dev.p AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'dev'))
+----
+[2, 3, 100]	[1, 2, 3]	[a, b, c, d]	[1, 2, 3]	[2, 3]	[2, 3, 100]
+
+# a snapshot that main committed behind the fork is no snapshot of the branch
+statement error rest_db:rest_server_con
+SELECT * FROM rest_lake_dev.t AT (VERSION => 11)
+----
+No snapshot found at version 11
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 11)
+----
+No snapshot found at version 11
+
+# the files of t are the file of main with its delete file and the file of dev
+query III rest_db:rest_server_con
+SELECT count(*), count(delete_file), count(*) FILTER (data_file LIKE '%_dev_file.parquet')
+FROM ducklake_list_files('rest_lake_dev', 't')
+----
+2	1	1
+
+query III
+SELECT count(*), count(delete_file), count(*) FILTER (data_file LIKE '%_dev_file.parquet')
+FROM ducklake_list_files('dev', 't')
+----
+2	1	1
+
+# the table sizes count the files of the branch
+query III rest_db:rest_server_con
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('rest_lake_dev') ORDER BY table_name
+----
+n	0	0
+p	2	0
+t	2	1
+
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dev') ORDER BY table_name
+----
+n	0	0
+p	2	0
+t	2	1
+
+# a filter on the partition column selects the file of its partition value
+query I rest_db:rest_server_con
+SELECT list(v ORDER BY v) FROM rest_lake_dev.p WHERE k = 2
+----
+[b, c]
+
+query I
+SELECT list(v ORDER BY v) FROM dev.p WHERE k = 2
+----
+[b, c]
+
+query I
+SELECT list_transform(partition_values, lambda x: x.partition_value)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/3/scan',
+    '{"filters": {"expressions": ["k = 2"]}}', part := 'files')
+----
+[2]
+
+# a top-N reads the files of the branch
+query I rest_db:rest_server_con
+SELECT v FROM rest_lake_dev.p ORDER BY v DESC LIMIT 2
+----
+c
+b
+
+query I
+SELECT v FROM dev.p ORDER BY v DESC LIMIT 2
+----
+c
+b
+
+# the change feed of the inlined rows has the row that dev ended, the insertions come without an end
+query IIIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i, s FROM rest_lake_dev.table_changes('n', 0, 10) ORDER BY ALL
+----
+5	0	insert	1	a
+5	1	insert	2	b
+5	2	insert	3	c
+10	2	delete	3	c
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, i, s FROM dev.table_changes('n', 0, 10) ORDER BY ALL
+----
+5	0	insert	1	a
+5	1	insert	2	b
+5	2	insert	3	c
+10	2	delete	3	c
+
+# a client pinned at the 9 of dev reads what the attachment of the server reads at that version
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS pinned (BRANCH 'dev', SNAPSHOT_VERSION 9)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM pinned.t), (SELECT list(i ORDER BY i) FROM pinned.n),
+    (SELECT list(v ORDER BY v) FROM pinned.p)
+----
+[2, 3, 100]	[1, 2, 3]	[a, b, c, d]
+
+statement ok
+DETACH pinned
+
+# a client of main beside it reads the 9 of main, and is told to attach the branch when it names it
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM main_client.t AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))
+----
+[3]	[2, 3, 100]
+
+statement error
+SELECT * FROM main_client.t AT (VERSION => 'dev')
+----
+Reading branch "dev" requires attaching it with the BRANCH option
+
+statement ok
+DETACH main_client
+
+# the server lists one file a page from here on, the scan of p at the 9 of dev has two more pages
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, files_per_page := 1)
+
+query III
+SELECT status, json_array_length(response->'$.files'), json_array_length(response->'$.page_tokens')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/3/scan', '{"snapshot_id": 9}')
+----
+200	1	2
+
+# the client reads the pages of the branch
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(v ORDER BY v) FROM dev.p),
+    (SELECT list(v ORDER BY v) FROM dev.p AT (VERSION => 9))
+----
+[2, 3, 100]	[a, b, c]	[a, b, c, d]
+
+# a transaction of the client and one of the attachment of the server are open while the branch is dropped
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 100]
+
+statement ok rest_db:rest_reader_con
+BEGIN
+
+query I rest_db:rest_reader_con
+SELECT list(i ORDER BY i) FROM rest_lake_dev.t
+----
+[2, 3, 100]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+# the attachment reads in the metadata transaction that it opened ahead of the drop
+query III rest_db:rest_reader_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.n),
+    (SELECT list(v ORDER BY v) FROM rest_lake_dev.p)
+----
+[2, 3, 100]	[1, 2]	[a, b, c]
+
+# the requests of the client carry its snapshot and read no head, the server checks the branch in each of them
+statement error
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.n),
+    (SELECT list(v ORDER BY v) FROM dev.p)
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement ok
+COMMIT
+
+statement ok rest_db:rest_reader_con
+COMMIT
+
+# the next transaction of each reads the head, which fails
+statement error rest_db:rest_reader_con
+SELECT list(i ORDER BY i) FROM rest_lake_dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

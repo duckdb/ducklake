@@ -30,7 +30,7 @@ SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_n
 statement ok con2
 SET VARIABLE head = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
-# nothing commits on a branch yet, a second connection writes the rows of such a commit by hand in one transaction
+# a second connection writes the rows of a commit of the branch by hand in one transaction
 statement ok con2
 BEGIN
 

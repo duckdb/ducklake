@@ -1,0 +1,222 @@
+# name: test/sql/branches/branch_write_stats_both_orders.test
+# description: main and a branch insert into one table in either order and neither commit touches a row of the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u table 2, each holds the rows 1, 2 and 3 in one file
+foreach tbl t u
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1), (2), (3)
+
+endloop
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the logged statements of a catalog, a Quack client logs those of dev and none of a staged commit of main
+statement ok
+CREATE MACRO commit_reads(name) AS TABLE
+SELECT CASE WHEN counted THEN branch_names ELSE 0 END AS branch_names,
+       CASE WHEN counted THEN main_reads ELSE 0 END AS main_reads,
+       CASE WHEN counted THEN counter_reads ELSE 2 END AS counter_reads,
+       CASE WHEN counted THEN statements > 0 ELSE true END AS logged
+FROM (SELECT (SELECT catalog_type IN ('duckdb', 'sqlite', 'postgres') OR (catalog_type = 'quack' AND name = 'dev')
+              FROM ducklake_settings('dl')) AS counted,
+             count(*) FILTER (WHERE regexp_matches(query, 'branch_id = [1-9]')
+                              OR regexp_matches(query, 'ducklake_branch\b')) AS branch_names,
+             count(*) FILTER (WHERE regexp_replace(query,
+                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= 4\)',
+                 'CAPPED', 'g') LIKE '%branch_id = 0%') AS main_reads,
+             count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %'
+                              OR regexp_matches(query, 'SELECT table_id, next_row_id\s+FROM ')) AS counter_reads,
+             count(*) AS statements
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = name)
+
+include test/template/branch_lake_state.test_template
+
+# main inserts into t first
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# no statement of the commit of main names a branch, no row of the branch changes
+query III
+SELECT (SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), branch_names, logged
+FROM commit_reads('dl')
+----
+1	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev inserts into t after main
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# dev reads the id counter row and the row counter of t and nothing of main past the fork, no row of main changes
+query IIII
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, counter_reads,
+       logged
+FROM commit_reads('dev')
+----
+1	0	2	true
+
+# dev moved the row counter of t behind its row, the count is the one main stored with its own insert
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	4	5
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev inserts into u before main
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query IIII
+SELECT (SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), main_reads, counter_reads,
+       logged
+FROM commit_reads('dev')
+----
+1	0	2	true
+
+# main left u alone since the fork, dev moved its row counter and no count, size or bound of main
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+2	3	4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main inserts into u after dev
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT (SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)), branch_names, logged
+FROM commit_reads('dl')
+----
+1	0	true
+
+# each lineage holds its own rows of both tables, the counts and the bounds are those of the rows of main
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 10]	[1, 2, 3, 10]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u)
+----
+[1, 2, 3, 20]	[1, 2, 3, 20]
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4	5
+2	4	5
+
+query IT
+SELECT table_id, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
+----
+1	10
+2	10
+
+# each lineage numbered its row behind the row the other one added before
+query II
+SELECT (SELECT rowid FROM dl.t WHERE i = 10), (SELECT rowid FROM dl.u WHERE i = 10)
+----
+3	4
+
+query II
+SELECT (SELECT rowid FROM dev.t WHERE i = 20), (SELECT rowid FROM dev.u WHERE i = 20)
+----
+4	3
+
+query II
+SELECT (SELECT count(*) FROM dl.t WHERE i > 10), (SELECT count(*) FROM dl.u WHERE i >= 10)
+----
+0	1
+
+query II
+SELECT (SELECT count(*) FROM dev.t WHERE i > 10), (SELECT count(*) FROM dev.u WHERE i >= 10)
+----
+1	1
+
+include test/template/branch_write_invariants.test_template

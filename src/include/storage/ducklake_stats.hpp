@@ -34,6 +34,11 @@ inline bool FileStatsShowNulls(const LogicalType &type) {
 	return !type.IsNested() && type.id() != LogicalTypeId::INTERVAL;
 }
 
+//! Whether stored NULL statistics are reliable for this type, DuckDB 1.5 and older counted no NULL in TIMETZ either
+inline bool StoredStatsShowNulls(const LogicalType &type) {
+	return FileStatsShowNulls(type) && type.id() != LogicalTypeId::TIME_TZ;
+}
+
 //! Bounds that cannot be cast are unknown
 optional<Value> TryCastStatsBound(const string &bound, const LogicalType &type);
 //! Orders two stats bounds of the same type, TIMETZ by instant as SQL does
@@ -104,6 +109,8 @@ public:
 	void CopyMinFrom(const DuckLakeColumnStats &other);
 	void CopyMaxFrom(const DuckLakeColumnStats &other);
 	static bool BoundsSurviveTypePromotion(const LogicalType &source, const LogicalType &target);
+	//! Whether the stored min and max of a type are the bounds of its values, which older versions broke for JSON
+	static bool BoundsAreTrusted(const LogicalType &type);
 	//! Whether the statistics of a type are built from its min, max and NaN flag
 	static bool StatsFromBounds(const LogicalType &type);
 	unique_ptr<BaseStatistics> ToStats() const;

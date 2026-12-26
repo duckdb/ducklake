@@ -1,0 +1,56 @@
+# name: test/sql/merge/merge_update_insert_parallel.test
+# description: Test merge into with update/insert running on multiple threads
+# group: [merge]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/merge_update_insert_parallel', METADATA_CATALOG 'ducklake_meta')
+
+statement ok
+USE ducklake
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE target AS SELECT i AS id, 0 AS v FROM range(1000000) t(i)
+
+statement ok
+CREATE TABLE source AS SELECT i AS id FROM range(500000, 1500000) t(i)
+
+statement ok
+CALL enable_logging('PhysicalOperator')
+
+query I
+MERGE INTO target USING source ON target.id = source.id
+WHEN MATCHED THEN UPDATE SET v = v + 1
+WHEN NOT MATCHED THEN INSERT VALUES (source.id, 2)
+----
+1000000
+
+statement ok
+CALL disable_logging()
+
+# actions that run one after the other buffer the rows of the later action in a spool
+query I
+SELECT count(*) FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE operator_type = 'MERGE_ACTION_SOURCE' AND event = 'SpoolCreated'
+----
+0
+
+query IIII
+SELECT count(*), count(DISTINCT id), count(DISTINCT rowid), sum(v) FROM target
+----
+1500000	1500000	1500000	1500000
+
+query II
+SELECT v, count(*) FROM target GROUP BY v ORDER BY v
+----
+0	500000
+1	500000
+2	500000

@@ -11,7 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/set.hpp"
+#include "storage/ducklake_deleted_rows.hpp"
 
 namespace duckdb {
 class FileSystem;
@@ -23,6 +23,8 @@ struct DuckLakePuffinBlob {
 	optional_idx snapshot_id;
 	idx_t offset = 0;
 	idx_t length = 0;
+	//! Number of positions, only known to the writer
+	idx_t cardinality = 0;
 };
 
 struct DuckLakePuffinWriteResult {
@@ -35,12 +37,12 @@ struct DuckLakePuffinWriteResult {
 struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
-		//! Complete deletion vector as of snapshot_id (cumulative, not a delta)
-		optional_ptr<const set<idx_t>> positions;
+		//! Positions deleted since the blob before it, the written blob holds the complete deletion vector
+		optional_ptr<const DuckLakeDeletedRows> positions;
 	};
 
-	static DuckLakePuffinWriteResult Write(FileSystem &fs, const string &path, const string &data_file_path,
-	                                       const vector<BlobInput> &blobs);
+	static DuckLakePuffinWriteResult Write(ClientContext &context, FileSystem &fs, const string &path,
+	                                       const string &data_file_path, const vector<BlobInput> &blobs);
 };
 
 //! Reads deletion vectors from an Iceberg puffin container

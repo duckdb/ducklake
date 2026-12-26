@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_replay_delete_file_undated.test
+# description: a merge above commits of main refuses a delete file that stands in for one of main and dates no deletion
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork, its creation is snapshot 4 of main
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the first delete file on a data file is dated by its event and holds no snapshot ids
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), list(partial_max) FROM meta.ducklake_delete_file
+----
+1	[NULL]
+
+# by hand main holds a delete file on that data file from before the fork, as a writer that folds nothing leaves it
+statement ok
+CREATE TEMP TABLE main_file AS SELECT * FROM meta.ducklake_delete_file
+
+statement ok
+UPDATE main_file SET delete_file_id = 900
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM main_file
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility VALUES (0, 1, 900, 3, false)
+
+# the file of main is older than the fork, its id lies below the next file id of the fork
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = 1000 WHERE branch_id = 0 AND snapshot_id = 3
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the delete file of the branch would have to date the deletion of main, the dry run counts it as written again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	1	NULL
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge branch "dev", its delete file \S+ holds no snapshot ids for the deletions main made on its data file before the fork.*
+
+# nothing is written and no file is left
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM files_before)
+----
+0
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+5
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1
+
+statement ok
+DETACH dl

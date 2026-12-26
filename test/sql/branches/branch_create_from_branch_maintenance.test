@@ -1,0 +1,237 @@
+# name: test/sql/branches/branch_create_from_branch_maintenance.test
+# description: a merge and an expiry of a branch around branches created from it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes three files at its snapshots 3, 4 and 5
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+# kid continues from snapshot 4 of dev, its creation is snapshot 6 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 4)
+
+# dev writes two more files at 7 and 8
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+SET VARIABLE dev5 = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = 5)
+
+# a merge leaves the two files at or below the snapshot kid continues from and takes the three above it
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	3	1
+
+# the merged file begins at snapshot 5, where its first source began
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	false
+4	false
+5	false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11, 12, 13, 14]
+
+# late continues from snapshot 7 of dev, inside the merged file, and reads the rows of that file up to its snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)
+----
+[1, 2, 10, 11, 12, 13]
+
+# the merged file lies below the snapshot late continues from now, a merge takes the two files dev writes above it
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	4
+3	late	1	7
+
+# every insert, merge and creation is one snapshot of dev
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	created_branch:"kid"
+7	inserted_into_table:1
+8	inserted_into_table:1
+9	merge_adjacent:1
+10	created_branch:"late"
+11	inserted_into_table:1
+12	inserted_into_table:1
+13	merge_adjacent:1
+
+# an expiry of dev by time keeps the snapshots 4 and 7 the two branches continue from and its head
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', older_than => now()) ORDER BY snapshot_id
+----
+3
+5
+6
+8
+9
+10
+11
+12
+
+query I
+SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4
+7
+13
+14
+
+# the snapshots the two creations left on dev are gone, their changes rows stay with those of every expired snapshot
+query IT
+SELECT snapshot_id, replace(changes_made, 'expired_snapshot:', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND (changes_made LIKE 'created_branch%' OR snapshot_id = 14) ORDER BY snapshot_id
+----
+6	created_branch:"kid"
+10	created_branch:"late"
+14	3,5,6,8,9,10,11,12
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+12
+
+# the five sources of the two merges are scheduled, the expiry ended no file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+5	5
+
+# the branches read as before
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 10, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11, 12, 13, 14, 15, 16]
+
+# a snapshot dev expired below the snapshot late continues from is gone for late as well
+statement error
+SELECT * FROM late.t AT (VERSION => 5)
+----
+No snapshot found at version 5
+
+# a creation from dev at an expired snapshot is refused, also at the snapshot a creation left
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 5)
+----
+No snapshot found at version 5 of branch "dev"
+
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', version => 6)
+----
+No snapshot found at version 6 of branch "dev"
+
+# a time ahead of the expired snapshots is refused with the words the attach of dev has for it
+statement error
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev', timestamp => getvariable('dev5'))
+----
+snapshots 8 to 12 were expired and their commit times are not kept
+
+statement error
+SELECT * FROM dev.t AT (TIMESTAMP => getvariable('dev5'))
+----
+snapshots 8 to 12 were expired and their commit times are not kept
+
+# at a snapshot the expiry kept a creation lands, the snapshot it leaves on dev is the one above the expiry
+statement ok
+CALL ducklake_create_branch('dl', 'late_b', from_branch => 'dev', version => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 3
+----
+4	late_b	1	7
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 14
+----
+15	created_branch:"late_b"
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

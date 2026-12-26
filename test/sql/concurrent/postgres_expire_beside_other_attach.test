@@ -1,0 +1,29 @@
+# name: test/sql/concurrent/postgres_expire_beside_other_attach.test
+# description: Expiries commit while another attach of the Postgres catalog keeps committing
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (a BIGINT, b BIGINT)
+
+# the commits of two attaches meet in the server alone, like those of two processes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+set variable writer other
+
+include test/template/expire_beside_writer.test_template

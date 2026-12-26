@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_write_row_ids.test
+# description: the rows of a branch are numbered from the row counter of their table, which every lineage moves
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at the insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the first rows of the branch are numbered behind the rows of main, a second commit continues after them
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL disable_logging()
+
+# the counter is the stats row of the table, the second commit read it and no row id of a data file
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%row_id_start%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, next_row_id\s+FROM \S*ducklake_table_stats'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+0	1
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	5
+
+# the files of one commit advance the counter, each table has its own
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+INSERT INTO dev.t VALUES (14), (15)
+
+statement ok
+INSERT INTO dev.u VALUES (100)
+
+statement ok
+COMMIT
+
+query II
+SELECT i, rowid FROM dev.t ORDER BY i
+----
+1	0
+2	1
+10	2
+11	3
+12	4
+13	5
+14	6
+15	7
+
+query II
+SELECT i, rowid FROM dev.u
+----
+100	0
+
+# the counter is found again by a new attach
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+query III
+SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
+----
+8	9	9
+
+query III
+SELECT f.table_id, row_id_start, record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+1	2	2
+1	4	1
+1	5	1
+1	6	2
+1	8	1
+2	0	1
+
+# a table has one stats row for every lineage, the first row of u holds its counter, no count and no size
+query IIIT
+SELECT table_id, record_count, next_row_id, file_size_bytes > 0 FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	2	9	true
+2	0	1	false
+
+include test/template/branch_lake_state.test_template
+
+# main keeps its rows and numbers its next row behind the rows of dev
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT i, rowid FROM dl.t ORDER BY i
+----
+1	0
+2	1
+3	9
+
+include test/template/branch_lake_state.test_template
+
+# an update keeps the row ids of an inherited and an own row, its file takes the next start of the counter
+statement ok
+SET VARIABLE last_row_id = (SELECT max(rowid) FROM dev.t)
+
+statement ok
+UPDATE dev.t SET i = i + 1000 WHERE i IN (1, 10)
+
+query II
+SELECT i, rowid FROM dev.t WHERE i > 1000 ORDER BY i
+----
+1001	0
+1010	2
+
+query III
+SELECT max(rowid), count(*), count(DISTINCT rowid) FROM dev.t
+----
+8	9	9
+
+query II
+SELECT row_id_start, record_count FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id)
+WHERE branch_id = 1 AND NOT is_delete AND row_id_start > getvariable('last_row_id')
+----
+10	2
+
+include test/template/branch_lake_state.test_template
+
+# the update changed no row of main
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+include test/template/branch_write_invariants.test_template

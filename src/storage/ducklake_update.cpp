@@ -213,7 +213,28 @@ DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, Physi
 	return update_op;
 }
 
-//! Whether the plan is the input of a MERGE action, which cannot hold a MERGE of its own
+//! Sink of a MERGE action that splits its updated rows, a MERGE builds the pipelines of an action below its sink
+class DuckLakeUpdateSplitSink : public PhysicalOperator {
+public:
+	DuckLakeUpdateSplitSink(PhysicalPlan &physical_plan, PhysicalOperator &child)
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality) {
+		children.push_back(child);
+	}
+
+	bool IsSink() const override {
+		return true;
+	}
+
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+
+	string GetName() const override {
+		return "DUCKLAKE_UPDATE_SPLIT";
+	}
+};
+
+//! Whether the plan is the input of a MERGE action
 static bool IsMergeActionInput(PhysicalOperator &plan) {
 	reference<PhysicalOperator> op = plan;
 	while (op.get().type == PhysicalOperatorType::PROJECTION && !op.get().children.empty()) {
@@ -235,7 +256,7 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, table, update_op);
 
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	if (!transaction.HasTransactionLocalInserts(table.GetTableId()) || IsMergeActionInput(child_plan)) {
+	if (!transaction.HasTransactionLocalInserts(table.GetTableId())) {
 		return PlanUpdateInsert(context, planner, table, verified_plan, copy_input);
 	}
 	// rows inserted in this transaction get their row ids at commit, so their new versions are written without them
@@ -264,8 +285,12 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &matched_actions = actions[MergeActionCondition::WHEN_MATCHED];
 	matched_actions.push_back(std::move(local_rows));
 	matched_actions.push_back(std::move(committed_rows));
-	return planner.Make<PhysicalMergeInto>(op.types, verified_plan, std::move(actions), row_id_index, optional_idx(),
-	                                       true, false);
+	auto &split = planner.Make<PhysicalMergeInto>(op.types, verified_plan, std::move(actions), row_id_index,
+	                                              optional_idx(), true, false);
+	if (!IsMergeActionInput(child_plan)) {
+		return split;
+	}
+	return planner.Make<DuckLakeUpdateSplitSink>(split);
 }
 
 PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -276,7 +301,7 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, Phys
 	                                                   table.name, nullptr, false, GetInliningLimit(context, table));
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert_op = DuckLakeInsert::PlanInsert(context, planner, table, std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert_op, physical_copy);
+	return pipeline.AttachInsert(planner, insert_op, physical_copy);
 }
 
 void DuckLakeTableEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,

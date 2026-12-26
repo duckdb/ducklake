@@ -1,0 +1,41 @@
+# name: test/sql/branches/sqlite_wal_branch_write_two_branches.test
+# description: on a SQLite catalog in WAL mode a later commit of another lineage meets the lock and lands with a retry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# the first write of a transaction that read before another commit meets the lock, whatever it writes
+statement ok
+SET VARIABLE conflict_text = 'database is locked'
+
+set variable conflict_text <variable:conflict_text>
+
+set variable file_conflict_text <variable:conflict_text>
+
+set variable later_fails true
+
+# the lock answers a commit that takes no id as well
+set variable no_id_fails true
+
+# and the later commit of a delete of main that empties a table and an insert of a branch into it
+set variable stats_pair_fails true
+
+include test/template/branch_write_two_branches.test_template
+
+include test/template/branch_write_invariants.test_template

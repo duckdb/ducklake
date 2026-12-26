@@ -828,7 +828,7 @@ SELECT rowid, i FROM dl.v ORDER BY rowid
 statement error
 UPDATE meta.ducklake_table_stats SET record_count=5, file_size_bytes=0, next_row_id=CAST(CASE WHEN next_row_id = 26 THEN '28' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
 ----
-Could not convert string 'Transaction conflict - another commit moved the row id counter of table 1' to INT64
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the row id counter of table 1' to INT64|invalid input syntax for type bigint: "Transaction conflict - another commit moved the row id counter of table 1").*
 
 # it lands when the row holds the counter it names
 statement ok
@@ -842,7 +842,7 @@ UPDATE meta.ducklake_table_stats SET record_count=3, file_size_bytes=file_size_b
 statement error
 INSERT INTO meta.ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM meta.ducklake_table_stats WHERE table_id = 2) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT), 0)
 ----
-Could not convert string 'Transaction conflict - another commit moved the row id counter of table 2' to INT64
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the row id counter of table 2' to INT64|invalid input syntax for type bigint: "Transaction conflict - another commit moved the row id counter of table 2").*
 
 # and lands for a table without one
 statement ok

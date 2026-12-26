@@ -1,0 +1,484 @@
+# name: test/sql/branches/branch_merge_schema_changes.test
+# description: a merge gives main the schema changes of a branch, the catalog rows end as commits of main leave them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.u VALUES (7)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# the snapshots 5 to 32 change the schema, insert and tag, they become the commits of a branch
+statement ok
+CREATE TABLE dl.n (a INTEGER, b VARCHAR)
+
+statement ok
+INSERT INTO dl.n VALUES (1, 'x')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+statement ok
+CREATE VIEW dl.v AS SELECT i FROM t
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+ALTER TABLE dl.n RENAME TO n2
+
+statement ok
+CREATE SCHEMA dl.s2
+
+statement ok
+CREATE TABLE dl.s2.w (x INTEGER)
+
+statement ok
+ALTER TABLE dl.n2 SET PARTITIONED BY (a)
+
+statement ok
+ALTER TABLE dl.n2 SET SORTED BY (a)
+
+statement ok
+CREATE MACRO dl.plus_one(x) AS x + 1
+
+statement ok
+COMMENT ON TABLE dl.t IS 'the table'
+
+statement ok
+COMMENT ON COLUMN dl.t.k IS 'the column'
+
+statement ok
+COMMENT ON COLUMN dl.v.i IS 'the view column'
+
+statement ok
+CALL ducklake_create_tag('dl', 'mark', version => 8)
+
+# each kind of catalog row gets an end as well
+statement ok
+COMMENT ON TABLE dl.t IS 'the table again'
+
+statement ok
+COMMENT ON COLUMN dl.t.k IS 'the column again'
+
+statement ok
+COMMENT ON COLUMN dl.v.i IS 'the view column again'
+
+statement ok
+ALTER TABLE dl.n2 SET PARTITIONED BY (b)
+
+statement ok
+ALTER TABLE dl.n2 SET SORTED BY (b)
+
+statement ok
+CREATE MACRO dl.gone(x) AS x
+
+statement ok
+DROP MACRO dl.gone
+
+statement ok
+CREATE VIEW dl.v2 AS SELECT 1 AS one
+
+statement ok
+DROP VIEW dl.v2
+
+statement ok
+CREATE SCHEMA dl.s3
+
+statement ok
+DROP SCHEMA dl.s3
+
+statement ok
+CALL ducklake_replace_tag('dl', 'mark', version => 9)
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+32
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 32
+----
+26
+
+statement ok
+CREATE TEMP TABLE want_table_stats AS SELECT * FROM meta.ducklake_table_stats
+
+foreach kind schema table view column partition_info sort_info
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+foreach kind macro tag column_tag view_column_tag snapshot_tag schema_versions
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+CREATE TEMP TABLE want_{kind}_visibility AS SELECT * FROM meta.ducklake_{kind}_visibility
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 4
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 4
+
+foreach kind schema table view column partition_info sort_info
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 4
+
+endloop
+
+foreach kind macro tag column_tag view_column_tag snapshot_tag schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 4
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_tag SET snapshot_branch_id = 1 WHERE snapshot_id > 4
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 4
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 4
+
+endloop
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main is at the fork again
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(table_name ORDER BY table_name)
+    FROM duckdb_tables() WHERE database_name = 'dl')
+----
+4	[t, u]
+
+query I
+SELECT * FROM dl.t ORDER BY i
+----
+1
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query T
+SELECT list(schema_name || '.' || table_name ORDER BY schema_name, table_name) FROM duckdb_tables()
+WHERE database_name = 'dev'
+----
+[main.n2, main.t, s2.w]
+
+query II
+SELECT * FROM dev.t ORDER BY i
+----
+1	NULL
+2	NULL
+3	30
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+28
+
+# main reads the catalog and the rows of the branch
+query I
+SELECT id FROM dl.current_snapshot()
+----
+33
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 33
+----
+26
+
+query T
+SELECT list(schema_name || '.' || table_name ORDER BY schema_name, table_name) FROM duckdb_tables()
+WHERE database_name = 'dl'
+----
+[main.n2, main.t, s2.w]
+
+query II
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL
+2	NULL
+3	30
+
+query II
+SELECT * FROM dl.n2
+----
+1	x
+
+query I
+SELECT * FROM dl.v ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM dl.s2.w
+----
+0
+
+statement error
+SELECT * FROM dl.u
+----
+does not exist
+
+query I
+SELECT dl.plus_one(41)
+----
+42
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' AND comment IS NOT NULL
+----
+t	the table again
+
+query TT
+SELECT column_name, comment FROM duckdb_columns() WHERE database_name = 'dl' AND comment IS NOT NULL
+ORDER BY column_name
+----
+i	the view column again
+k	the column again
+
+# the tag of the branch names the snapshot it named
+query II
+SELECT * FROM dl.t AT (VERSION => 'mark') ORDER BY i
+----
+1	NULL
+2	NULL
+3	30
+
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+mark	9
+
+# main reads its own past and the past of the branch
+query I
+SELECT j FROM dl.u AT (VERSION => 9)
+----
+7
+
+query II
+SELECT * FROM dl.n AT (VERSION => 6)
+----
+1	x
+
+query I
+SELECT * FROM dl.t AT (VERSION => 4) ORDER BY i
+----
+1
+2
+
+# every catalog row and every end is as the commits of main had left it
+foreach kind schema table view column partition_info sort_info
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})
+    UNION ALL (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind}))
+----
+0
+
+endloop
+
+foreach kind macro tag column_tag view_column_tag snapshot_tag schema_versions
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})
+    UNION ALL (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind}))
+----
+0
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+CREATE TEMP TABLE got_{kind}_visibility AS SELECT * FROM meta.ducklake_{kind}_visibility
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_{kind}_visibility EXCEPT SELECT * FROM want_{kind}_visibility)
+    UNION ALL (SELECT * FROM want_{kind}_visibility EXCEPT SELECT * FROM got_{kind}_visibility))
+----
+0
+
+endloop
+
+# every table of the catalog held a row to move, every companion an end
+query I
+SELECT (SELECT count(*) FROM want_partition_info) > 0 AND (SELECT count(*) FROM want_sort_info) > 0
+    AND (SELECT count(*) FROM want_macro) > 0 AND (SELECT count(*) FROM want_tag) > 0
+    AND (SELECT count(*) FROM want_column_tag) > 0 AND (SELECT count(*) FROM want_view_column_tag) > 0
+    AND (SELECT count(*) FROM want_snapshot_tag) > 0
+----
+true
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+query I
+SELECT count(*) > 0 FROM want_{kind}_visibility
+----
+true
+
+endloop
+
+# the counts, the sizes and the next row ids of the tables are those the commits of main wrote
+statement ok
+CREATE TEMP TABLE got_table_stats AS SELECT * FROM meta.ducklake_table_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM got_table_stats EXCEPT SELECT * FROM want_table_stats)
+    UNION ALL (SELECT * FROM want_table_stats EXCEPT SELECT * FROM got_table_stats))
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE k > 10
+----
+[3]
+
+query I
+SELECT count(*) FROM dl.n2 WHERE a >= 1 AND b = 'x'
+----
+1
+
+# main goes on, its next table, column and file take ids above those of the branch
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+statement ok
+CREATE TABLE dl.z (c INTEGER)
+
+statement ok
+INSERT INTO dl.z VALUES (5)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40, 400)
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL	NULL
+2	NULL	NULL
+3	30	NULL
+4	40	400
+
+# a table, a view and a schema never share an id, a renamed table keeps its own
+statement ok
+CREATE TEMP TABLE ids AS SELECT DISTINCT table_id AS id FROM meta.ducklake_table
+
+statement ok
+INSERT INTO ids SELECT DISTINCT view_id FROM meta.ducklake_view
+
+statement ok
+INSERT INTO ids SELECT DISTINCT schema_id FROM meta.ducklake_schema
+
+query I
+SELECT count(*) = count(DISTINCT id) FROM ids
+----
+true
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(schema_name || '.' || table_name ORDER BY schema_name, table_name) FROM duckdb_tables()
+WHERE database_name = 'dl'
+----
+[main.n2, main.t, main.z, s2.w]
+
+statement ok
+DETACH dl

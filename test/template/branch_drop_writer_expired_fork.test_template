@@ -1,0 +1,258 @@
+# A commit of a branch that finds no snapshot of its lineage ends with a text of the branch, never an internal error
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+# bare continues from the head of main, a row by hand in a lake whose tables hold no row and so no stats row
+statement ok
+INSERT INTO meta.ducklake_branch
+SELECT 1, 'bare', 0, max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'bare', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO bare.e VALUES (21)
+
+# the next key of the branch is taken, so the first attempt of the writer fails and the next one reads its lineage
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT parent_branch_snapshot + 1, 1 FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# by hand no snapshot of main at or below the fork is left while the row of the branch stands unchanged
+statement ok
+DELETE FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 1)
+
+query I
+SELECT count(*) FROM meta.ducklake_table_stats
+----
+0
+
+# the read of the lineage returns no row at all, the commit ends at the fork check
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*\.\nCorrupt DuckLake - branch 1 forks at snapshot \d+, which the branch it continues from does not hold.*
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	0
+
+statement ok
+DETACH bare
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CREATE TEMP TABLE dev_fork AS
+SELECT parent_branch_snapshot AS fork FROM meta.ducklake_branch WHERE branch_name = 'dev'
+
+# a writer of dev is open across the drop of dev and an expiry of main that takes the snapshot dev continued from
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the lineage of dev holds no snapshot any more
+query II
+SELECT count(*) FILTER (WHERE branch_id <> 0), count(*) FILTER (WHERE snapshot_id <= (SELECT fork FROM dev_fork))
+FROM meta.ducklake_snapshot
+----
+0	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped.*
+
+# the refused commit removed its file and left no snapshot and no event of the branch
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+----
+0	0
+
+statement error
+INSERT INTO dev.t VALUES (12)
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok
+DETACH dev
+
+# hand continues from the head of main, a row by hand, and its table holds rows
+statement ok
+INSERT INTO meta.ducklake_branch
+SELECT 3, 'hand', 0, max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hand', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO hand.t VALUES (21)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT parent_branch_snapshot + 1, 3 FROM meta.ducklake_branch WHERE branch_id = 3
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 3)
+
+# a stats row is the first row the read of the lineage returns, no head is taken from it
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*\.\nCorrupt DuckLake - branch 3 forks at snapshot \d+, which the branch it continues from does not hold.*
+
+# that commit left no snapshot of the branch and no file, main reads its rows
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+----
+0	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+statement ok
+DETACH hand
+
+# island is a root, a row by hand without a parent that holds the head and the catalog rows of main under its id
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'island', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_schema (schema_id, schema_uuid, begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, branch_id) SELECT 100, uuid(), begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, 4 FROM meta.ducklake_schema WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id) SELECT table_id, table_uuid, begin_snapshot, 100, table_name, path, path_is_relative, 4
+    FROM meta.ducklake_table WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    SELECT column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value,
+    nulls_allowed, parent_column, default_value_type, default_value_dialect, 4 FROM meta.ducklake_column
+    WHERE branch_id = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', DATA_INLINING_ROW_LIMIT 0)
+
+# the root commits
+statement ok
+INSERT INTO island.t VALUES (30)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO island.t VALUES (31)
+
+# the next key of the root is taken and its snapshots go by hand while its row stands
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, branch_id)
+SELECT max(snapshot_id) + 1, 4 FROM meta.ducklake_snapshot WHERE branch_id = 4
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 4
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+6
+
+# a root has no fork to name, its commit ends with the text of a lineage without a snapshot
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nNo snapshot found in DuckLake.*
+
+# that commit left no snapshot of the root and removed its file, main reads its rows
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]

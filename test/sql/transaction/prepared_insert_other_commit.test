@@ -1,0 +1,78 @@
+# name: test/sql/transaction/prepared_insert_other_commit.test
+# description: A prepared INSERT is bound again after an expiry dropped the cached schema, a statement reads one schema
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/prepared_insert_other_commit', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (k BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (-1, 'first')
+
+# an expiry between PREPARE and EXECUTE drops the cached schema of a version that stays the latest
+statement ok
+PREPARE to_file AS INSERT INTO lake.t SELECT range, 'x' FROM range(1000)
+
+statement ok
+PREPARE inlined AS INSERT INTO lake.t SELECT range, 'i' FROM range(3)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+EXECUTE to_file
+
+statement ok
+EXECUTE inlined
+
+query I
+SELECT count(*) FROM lake.t
+----
+1004
+
+# a statement reads one loaded schema: after its expiry it lists the tables without loading the schema again
+# Quack expires at the commit, there this section only checks the result
+statement ok
+SET disabled_optimizers = 'join_order,build_side_probe_side'
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO lake.t
+SELECT 5000, t.table_name
+FROM duckdb_tables() t, (SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => now())) e
+WHERE t.database_name = 'lake' AND e.expired >= 0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+statement ok
+RESET disabled_optimizers
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT schema_id, ducklake_macro.macro_id%'
+----
+0
+
+query II
+SELECT k, v FROM lake.t WHERE k = 5000
+----
+5000	t

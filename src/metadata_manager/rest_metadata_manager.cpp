@@ -48,6 +48,14 @@ static int64_t ToRequestId(idx_t id) {
 	return NumericCast<int64_t>(id);
 }
 
+template <class T>
+static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
+	auto request = make_uniq<T>();
+	auto &result = *request;
+	requests.push_back(std::move(request));
+	return result;
+}
+
 DuckLakeRESTClient &RESTMetadataManager::GetClient() {
 	return transaction.GetCatalog().GetRESTClient();
 }
@@ -196,11 +204,11 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 }
 
 unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-                                                              idx_t newest_snapshot_id) {
+                                                              idx_t newest_snapshot_id,
+                                                              optional_ptr<ClientContext> context) {
 	auto value = at_clause.GetValue();
 	if (at_clause.Unit() == "timestamp") {
-		auto context = transaction.context.lock();
-		value = value.CastAs(*context, LogicalType::TIMESTAMP_TZ);
+		value = value.CastAs(context ? *context : *transaction.GetConnection().context, LogicalType::TIMESTAMP_TZ);
 	}
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());
@@ -350,7 +358,7 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 		return;
 	}
 	vector<RESTColumnIdentifier> columns;
-	for (auto &column : projection.columns) {
+	for (auto &column : projection.fields) {
 		columns.push_back(ToColumnIdentifier(column.first, column.second));
 	}
 	request.columns = RESTOptional<vector<RESTColumnIdentifier>>(std::move(columns));
@@ -359,27 +367,25 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 RESTMetadataManager::InlinedRowsPlan
 RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
-	auto wanted = RESTInlinedProjection::From(projection);
+	auto wanted = RESTInlinedField::From(projection);
 	if (inlined_rows_cache.Covers(key, wanted)) {
 		return {false, wanted};
 	}
 	if (inlined_rows_cache.HasResponse(key)) {
 		// other scans of the table need other columns: get all of them, so that no scan has to ask again
-		wanted = RESTInlinedProjection();
+		wanted = RESTInlinedField();
 	}
 	return {true, wanted};
 }
 
-vector<DuckLakeFileListEntry>
-RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                                      const FilterPushdownInfo *filter_info, bool include_local_changes,
-                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
-	if (IsTransactionLocal(table.GetTableId())) {
-		return {};
-	}
+RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                    const FilterPushdownInfo *filter_info,
+                                                    optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                                    bool extended) {
 	RESTSelectRequest request;
 	request.snapshot = snapshot;
 	request.table_id = table.GetTableId().index;
+	request.extended = extended;
 	// the inlined rows of an earlier scan at this snapshot can have the columns already
 	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
 	auto plan = PlanInlinedRows(inlined_key, projection);
@@ -398,11 +404,24 @@ RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapsho
 		    page_request.page_token = page_token;
 		    return GetClient().Select(page_request);
 	    },
-	    [&](RESTSelectResponse &page) { AppendEntries(response.files, page.files); });
+	    [&](RESTSelectResponse &page) {
+		    AppendEntries(response.files, page.files);
+		    AppendEntries(response.extended_files, page.extended_files);
+	    });
 	if (plan.fetch) {
 		inlined_rows_cache.Add(inlined_key, plan.projection, std::move(response.inlined_data));
 	}
-	return std::move(response.files);
+	return response;
+}
+
+vector<DuckLakeFileListEntry>
+RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                      const FilterPushdownInfo *filter_info, bool include_local_changes,
+                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+	if (IsTransactionLocal(table.GetTableId())) {
+		return {};
+	}
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, false).files);
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -410,42 +429,17 @@ RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLak
                                               const FilterPushdownInfo *filter_info,
                                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
-	RESTSelectRequest request;
-	request.snapshot = snapshot;
-	request.table_id = table.GetTableId().index;
-	request.extended = true;
-	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
-	auto plan = PlanInlinedRows(inlined_key, projection);
-	SetProjection(request, plan);
-	if (filter_info) {
-		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
-	}
-	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
-	auto response = GetClient().Select(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
-	AddPages<RESTSelectResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
-	    [&](const string &page_token) {
-		    RESTSelectRequest page_request;
-		    page_request.table_id = table.GetTableId().index;
-		    page_request.page_token = page_token;
-		    return GetClient().Select(page_request);
-	    },
-	    [&](RESTSelectResponse &page) { AppendEntries(response.extended_files, page.extended_files); });
-	if (plan.fetch) {
-		inlined_rows_cache.Add(inlined_key, plan.projection, std::move(response.inlined_data));
-	}
-	return std::move(response.extended_files);
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, true).extended_files);
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ToQueryResult(RESTRowSet rows) {
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<Identifier> names;
 	for (auto &column : rows.columns) {
 		names.emplace_back(column.name);
 	}
 	return make_uniq<QueryResult>(StatementType::SELECT_STATEMENT, StatementProperties(), std::move(names),
-	                              std::move(rows.rows.owned_rows), context->GetClientProperties());
+	                              std::move(rows.rows.owned_rows), context.GetClientProperties());
 }
 
 shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const RESTInlinedRowsKey &key,
@@ -468,7 +462,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		inlined_data = std::move(GetClient().TableChanges(request).inlined_data);
 		// LCOV_EXCL_STOP
 	}
-	return inlined_rows_cache.Add(key, RESTInlinedProjection(), std::move(inlined_data));
+	return inlined_rows_cache.Add(key, RESTInlinedField(), std::move(inlined_data));
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRowsKind kind,
@@ -499,7 +493,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 	lock_guard<mutex> read_guard(rows_ptr->read_lock);
 	auto &rows = rows_ptr->rows;
 	// the columns to read are column names, optionally cast to the type to read them as
-	auto context = transaction.context.lock();
+	auto &context = *transaction.GetConnection().context;
 	vector<idx_t> column_indexes;
 	vector<LogicalType> types;
 	for (auto &column : columns_to_read) {
@@ -511,7 +505,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 		optional<LogicalType> cast_type;
 		if (column_ref->GetExpressionClass() == ExpressionClass::CAST) {
 			auto &cast = column_ref->Cast<CastExpression>();
-			cast_type = TransformStringToLogicalType(cast.TargetType().ToString(), *context);
+			cast_type = TransformStringToLogicalType(cast.TargetType().ToString(), context);
 			column_ref = cast.Child();
 		}
 		if (column_ref->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
@@ -679,7 +673,7 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 
 // LCOV_EXCL_START
 // the bind of the expiry refuses REST catalogs
-void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	ThrowMaintenanceOnServer("expiring snapshots");
 }
 // LCOV_EXCL_STOP
@@ -688,7 +682,11 @@ vector<DuckLakeSnapshotTagInfo> RESTMetadataManager::GetSnapshotTags(bool with_s
 	throw NotImplementedException("DuckLake REST catalogs do not support snapshot tags");
 }
 
-vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const string &older_than) {
+vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
+	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
+}
+
+vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &) {
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
@@ -696,7 +694,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadMetadataTable(const string &tab
 	throw NotImplementedException("DuckLake REST catalogs do not have metadata tables to read");
 }
 
-vector<string> RESTMetadataManager::GetKnownFilePaths() {
+vector<string> RESTMetadataManager::GetKnownFilePaths(CleanupType, const string &) {
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 
@@ -714,14 +712,14 @@ static RESTOptionSetting GetOptionSetting(const DuckLakeConfigOption &option) {
 }
 
 idx_t RESTMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddCommitRequest<RESTSetOptionRequest>();
+	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	// the server writes the option when the transaction commits
 	return 1;
 }
 
 bool RESTMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddCommitRequest<RESTSetOptionRequest>();
+	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	request.reset = true;
 	return true;
@@ -812,16 +810,20 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                         DuckLakeSnapshot snapshot,
-                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
 }
 
 vector<DuckLakeDeleteScanEntry>
 RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                        DuckLakeSnapshot snapshot, bool include_local_changes,
-                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
 }
 
@@ -836,7 +838,7 @@ void RESTMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 // Catalog Changes
 //===--------------------------------------------------------------------===//
 void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
-	auto &request = AddCommitRequest<RESTCreateSchemaRequest>();
+	auto &request = AddRequest<RESTCreateSchemaRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(schema.GetSchemaId().index);
 	created_oids[request.placeholder_id] = schema.oid;
 	auto parent = schema.ParentDuckLakeSchema();
@@ -850,7 +852,7 @@ void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
 
 void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,
                                         const DuckLakeTableEntry &table) {
-	auto &request = AddCommitRequest<RESTCreateTableRequest>();
+	auto &request = AddRequest<RESTCreateTableRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(table.GetTableId().index);
 	created_oids[request.placeholder_id] = table.oid;
 	request.schema_id = ToRequestId(schema.GetSchemaId().index);
@@ -882,7 +884,7 @@ void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const Creat
 }
 
 void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
-	auto &request = AddCommitRequest<RESTCreateViewRequest>();
+	auto &request = AddRequest<RESTCreateViewRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(view.GetViewId().index);
 	created_oids[request.placeholder_id] = view.oid;
 	request.schema_id = ToRequestId(view.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId().index);
@@ -890,9 +892,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 	request.view_uuid = view.GetViewUUID();
 	request.dialect = "duckdb";
 	request.sql = view.GetQuerySQL();
-	for (auto &alias : view.aliases) {
-		request.column_aliases.push_back(alias.GetIdentifierName());
-	}
+	request.column_aliases = IdentifiersToStrings(view.aliases);
 	if (!view.comment.IsNull()) {
 		request.comment = view.comment.ToString();
 	}
@@ -905,7 +905,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 }
 
 void RESTMetadataManager::OnCreateMacro(MacroCatalogEntry &macro) {
-	auto &request = AddCommitRequest<RESTCreateMacroRequest>();
+	auto &request = AddRequest<RESTCreateMacroRequest>(catalog_requests);
 	// macros have no id before the commit: the placeholder id is a local id
 	auto placeholder_id = ToRequestId(transaction.GetLocalCatalogId());
 	local_macros[macro] = placeholder_id;
@@ -953,7 +953,7 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
-void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) {
+void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
 		return;
 	}
@@ -962,18 +962,17 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 		DuckLakeTypes::ToString(altered_type);
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
-	auto &request = AddCommitRequest<RESTAlterRequest>();
+	auto &request = AddRequest<RESTAlterRequest>(catalog_requests);
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
 	} else {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	auto context = transaction.context.lock();
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(*context, info);
+	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
-	auto &request = AddCommitRequest<RESTDropRequest>();
+	auto &request = AddRequest<RESTDropRequest>(catalog_requests);
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY:
 		request.entry_type = "schema";
@@ -1011,12 +1010,15 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
@@ -1037,14 +1039,6 @@ void RESTMetadataManager::OnDropFile(TableIndex table_id, DataFileIndex data_fil
 //===--------------------------------------------------------------------===//
 // Commit
 //===--------------------------------------------------------------------===//
-template <class T>
-static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
-	auto request = make_uniq<T>();
-	auto &result = *request;
-	requests.push_back(std::move(request));
-	return result;
-}
-
 void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transaction_changes,
                                      vector<unique_ptr<RESTCommitRequest>> &requests) {
 	auto &dropped_tables = transaction_changes.dropped_tables;
@@ -1146,7 +1140,7 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 	return entry->second;
 }
 
-void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                  DuckLakeSnapshot transaction_snapshot,
                                                  const TransactionChangeInformation &transaction_changes,
                                                  const DuckLakeRetryConfig &retry_config) {
@@ -1154,10 +1148,30 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	for (auto &branch : flush_transaction.GetDroppedBranches()) {
+		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+		drop_branch.branch_name = branch.name;
+		drop_branch.branch_id = branch.branch_id;
+	}
+	for (auto &branch : flush_transaction.GetNewBranches()) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
@@ -1170,10 +1184,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	request.retry->retry_backoff = retry_config.retry_backoff;
 	// a group commit lets the server publish the transaction in a snapshot that it shares with other transactions
 	bool group_commit = false;
-	auto context = transaction.context.lock();
-	if (context) {
-		context->TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
-	}
+	context.TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
 	RESTCommitTransactionResponse response;
 	try {
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);

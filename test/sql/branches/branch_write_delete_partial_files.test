@@ -1,0 +1,215 @@
+# name: test/sql/branches/branch_write_delete_partial_files.test
+# description: a branch deletes from a merged file and from a flushed file of main whose rows carry snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of main inlines its small inserts and deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# main merges three files into one whose rows carry the snapshots 2 to 4 and deletes a row of it
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 4)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(11, 14)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(21, 24)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+3	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 21
+
+# main inlines six rows and deletes one of them
+statement ok
+INSERT INTO dli.t SELECT range FROM range(101, 107)
+
+statement ok
+DELETE FROM dli.t WHERE i = 101
+
+# dev forks from main at 8, old at 3 below the merge
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 8), (2, 'old', 0, 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+# past the fork main deletes an inlined row and updates another, its flush writes their ends of 8 to 10 as a delete file
+statement ok
+DELETE FROM dli.t WHERE i = 102
+
+statement ok
+UPDATE dli.t SET i = 203 WHERE i = 103
+
+statement ok
+CALL ducklake_flush_inlined_data('dli')
+
+query IIII
+SELECT data_file_id, record_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f ORDER BY ALL
+----
+3	9	4	2
+7	7	10	7
+
+query III
+SELECT data_file_id, delete_count,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d ORDER BY ALL
+----
+3	1	6
+7	3	8
+
+include test/template/branch_lake_state.test_template
+
+# dev reads the rows of its fork, the flushed file up to the one deletion main dated at 8
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 11, 12, 13, 22, 23, 102, 103, 104, 105, 106]
+
+# dev deletes from the merged file beside the deletion of main and from the flushed file beside the one it inherits
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 12, 22)
+
+statement ok
+DELETE FROM dev.t WHERE i = 104
+
+query IIII
+SELECT data_file_id, delete_count, partial_max,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility
+                         WHERE branch_id = 1 AND NOT is_delete) ORDER BY ALL
+----
+3	4	9	9
+7	2	10	10
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9))
+----
+[1, 3, 11, 13, 23, 102, 103, 105, 106]	[1, 3, 11, 13, 23, 102, 103, 104, 105, 106]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[1, 2, 3, 11, 12, 13, 22, 23, 102, 103, 104, 105, 106]	[1, 2, 3, 11, 12, 13, 21, 22, 23]
+
+# the feed of dev across its fork holds the deletions of main up to the fork and its own
+query IIII
+FROM dev.table_changes('t', 6, 10) WHERE change_type = 'delete' ORDER BY ALL
+----
+6	6	delete	21
+8	9	delete	101
+9	1	delete	2
+9	4	delete	12
+9	7	delete	22
+10	12	delete	104
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 6, 10)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_insertions('dev', 'main', 't', 6, 10))
+----
+[2, 12, 21, 22, 101, 104]	[101, 102, 103, 104, 105, 106]
+
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('dev', 't')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('dev'))
+----
+(2, 2)	(2, 2)
+
+# old reads the rows of the merged file up to its fork and deletes each of them, the file keeps the rows of main
+query I
+SELECT list(i ORDER BY i) FROM old.t
+----
+[1, 2, 3, 11, 12, 13]
+
+statement ok
+DELETE FROM old.t WHERE i < 20
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2), data_file_id, delete_count,
+       (SELECT snapshot_id FROM meta.ducklake_delete_file_visibility v WHERE v.delete_file_id = d.delete_file_id)
+FROM meta.ducklake_delete_file d
+WHERE delete_file_id IN (SELECT delete_file_id FROM meta.ducklake_delete_file_visibility
+                         WHERE branch_id = 2 AND NOT is_delete)
+----
+0	3	6	4
+
+query II
+SELECT (SELECT count(*) FROM old.t), (SELECT list(i ORDER BY i) FROM old.t AT (VERSION => 3))
+----
+0	[1, 2, 3, 11, 12, 13]
+
+query ITT
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM old.table_changes('t', 2, 4) GROUP BY ALL ORDER BY ALL
+----
+2	insert	[1, 2, 3]
+3	insert	[11, 12, 13]
+4	delete	[1, 2, 3, 11, 12, 13]
+
+query II
+SELECT (SELECT (count(*), count(delete_file)) FROM ducklake_list_files('old', 't')),
+       (SELECT (file_count, delete_file_count) FROM ducklake_table_info('old'))
+----
+(1, 1)	(1, 1)
+
+statement ok
+INSERT INTO old.t VALUES (61), (62)
+
+include test/template/branch_lake_state.test_template
+
+# no row of main changed, main and the branches read their own rows
+query I
+SELECT count(DISTINCT main) FROM lake_state
+----
+1
+
+# the three files scheduled for deletion are the files main merged
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11, 12, 13, 22, 23, 104, 105, 106, 203]
+
+query II
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM old.t
+----
+[61, 62]	true
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+include test/template/branch_write_invariants.test_template

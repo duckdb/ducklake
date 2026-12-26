@@ -1,0 +1,544 @@
+# name: test/sql/branches/branch_write_beside_main_read_committed_postgres.test
+# description: main under READ COMMITTED commits beside branches that write through metadata catalogs of their own
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# file 0 of t holds the row id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# n holds eight files of one row, a delete of one value ends a whole file and takes no id
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+ALTER TABLE dl.n SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.n SELECT range FROM range(8)
+
+# four tables of one row in one file, a delete of main that empties one takes no id and writes its stats row
+foreach tbl z0 z1 y0 y1
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1)
+
+endloop
+
+# f and g hold a data file of twenty rows and an inlined deletion on it
+foreach tbl f g
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{tbl}')
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(1, 21)
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 1
+
+endloop
+
+# each branch writes through a metadata catalog of its own, which reads at the default level
+foreach branch dev qa rel
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_{branch}', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query TTTT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_dev', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_qa', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_rel', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read	repeatable read	repeatable read
+
+query TT
+SELECT database_name, readonly FROM duckdb_databases() WHERE database_name IN ('dl', 'dev', 'qa', 'rel') ORDER BY ALL
+----
+dev	false
+dl	false
+qa	false
+rel	false
+
+# the snapshots of each lineage and whether they follow one another without a hole
+statement ok
+CREATE MACRO lineages() AS TABLE
+SELECT branch_id, count(*) AS snapshots, max(snapshot_id) - min(snapshot_id) + 1 = count(*) AS contiguous
+FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+
+# what an attach logged, its reads of the id counter row, its conflict reads and those that name the given branch
+statement ok
+CREATE MACRO commit_log(attach, branch) AS TABLE
+SELECT count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
+       count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+       count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = ' || branch || ' %')
+           AS own_reads
+FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q,
+             query LIKE '%ducklake_snapshot_changes c%' AS conflict_read
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+10	15
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# two connections, first without a retry and then with one
+loop count 0 2
+
+statement ok
+SET ducklake_max_retry_count = {count}
+
+# an insert of main behind an insert of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (100 + {count})
+
+statement ok
+INSERT INTO dev.t VALUES (300 + {count})
+
+statement ok con1
+COMMIT
+
+# the attempt of main reads the id counter row as dev left it and lands without a retry
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dl', 0)
+----
+1	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an insert of dev behind an insert of main
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (310 + {count})
+
+statement ok
+INSERT INTO dl.t VALUES (110 + {count})
+
+include test/template/branch_lake_state.test_template
+
+onlyif count=0
+statement error con1
+COMMIT
+----
+could not serialize access due to concurrent update
+
+onlyif count=1
+statement ok con1
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+# without a retry the commit of dev left every row as it was and no file on storage
+onlyif count=0
+query II
+SELECT count(DISTINCT meta),
+       arg_max(files, rowid) - (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(*) FROM meta.ducklake_delete_file)
+       - (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM (SELECT rowid, * FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	0
+
+# with one retry it landed, moved both counters and changed no row and no statistics of main
+onlyif count=1
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2
+
+# its conflict read named the branch 1
+onlyif count=1
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dev', 1)
+----
+2	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a delete of main that empties z behind an insert of dev into z, the two write one stats row
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.z{count}
+
+statement ok
+INSERT INTO dev.z{count} VALUES (2)
+
+statement ok con1
+COMMIT
+
+# the delete of main lands without a retry and reads no id counter row
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dl', 0)
+----
+0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an insert of dev into y behind a delete of main that empties y
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.y{count} VALUES (2)
+
+statement ok
+DELETE FROM dl.y{count}
+
+include test/template/branch_lake_state.test_template
+
+onlyif count=0
+statement error con1
+COMMIT
+----
+could not serialize access due to concurrent update
+
+onlyif count=1
+statement ok con1
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+onlyif count=0
+query II
+SELECT count(DISTINCT meta),
+       arg_max(files, rowid) - (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(*) FROM meta.ducklake_delete_file)
+       - (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM (SELECT rowid, * FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	0
+
+onlyif count=1
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2
+
+onlyif count=1
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dev', 1)
+----
+2	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# every commit but the two of dev without a retry landed, each row took the next row id behind the commit before it
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dl.t
+----
+[(0, 0), (100, 2), (101, 5), (110, 3), (111, 6)]
+
+query I
+SELECT list((i, rowid) ORDER BY i) FROM dev.t
+----
+[(0, 0), (300, 1), (301, 4), (311, 7)]
+
+# the stats rows of the emptied tables hold the count 0 of main and the row counter behind the row of dev
+query IIII
+SELECT table_name, table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+JOIN meta.ducklake_table USING (table_id) WHERE table_name IN ('t', 'z0', 'z1', 'y0', 'y1') ORDER BY table_id
+----
+t	1	5	8
+z0	4	0	2
+z1	5	0	2
+y0	6	0	1
+y1	7	0	2
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.z0), (SELECT list(i ORDER BY i) FROM dev.z1),
+       (SELECT list(i ORDER BY i) FROM dev.y0), (SELECT list(i ORDER BY i) FROM dev.y1)
+----
+[1, 2]	[1, 2]	[1]	[1, 2]
+
+query IIII
+SELECT (SELECT count(*) FROM dl.z0), (SELECT count(*) FROM dl.z1), (SELECT count(*) FROM dl.y0),
+       (SELECT count(*) FROM dl.y1)
+----
+0	0	0	0
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+10	25
+
+query IIT
+FROM lineages()
+----
+0	31	true
+1	6	true
+
+statement ok
+SET ducklake_max_retry_count = 10
+
+# a delete of dev on the file of f, which holds an inlined deletion of main, and a flush of main in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.f WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'f')
+
+statement ok
+COMMIT
+
+# the flush took a file id, so the commit of dev behind it is sent again once
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dev', 1)
+----
+2	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# on g the transaction of dev stays open across the flush of main
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dev.g WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+statement ok con1
+COMMIT
+
+query III
+SELECT id_reads, conflict_reads, own_reads FROM commit_log('dev', 1)
+----
+2	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev reads neither the row main deleted in front of the fork nor its own, main reads the row dev deleted
+foreach tbl f g
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i <= 2) FROM dev.{tbl}
+----
+18	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i <= 2) FROM dl.{tbl}
+----
+19	1
+
+endloop
+
+# each delete file of dev holds both rows and is dated at the snapshot of dev that wrote it
+query IIIII
+SELECT t.table_name, d.delete_count, d.partial_max, v.snapshot_id, v.branch_id FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) JOIN meta.ducklake_table t ON t.table_id = d.table_id
+WHERE v.branch_id = 1 AND NOT v.is_delete ORDER BY ALL
+----
+f	2	26	26	1
+g	2	27	27	1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+10	29
+
+query IIT
+FROM lineages()
+----
+0	33	true
+1	8	true
+
+# threads commit at once, two of main, one of dev, one of qa that takes no id and one of rel
+statement ok
+SET ducklake_max_retry_count = 200
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+# the threads of a round end before the next round starts, so a round starts with no commit open
+loop round 0 8
+
+concurrentloop threadid 0 5
+
+# a table of main takes a catalog id, an insert a file id and a row id
+onlyif threadid=0
+statement ok
+CREATE TABLE dl.m_{round} (i INTEGER)
+
+onlyif threadid=0
+statement ok
+INSERT INTO dl.t VALUES (1000 + {round})
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (2000 + {round})
+
+onlyif threadid=2
+statement ok
+INSERT INTO dev.t VALUES (3000 + {round})
+
+# qa ends a whole file of n
+onlyif threadid=3
+statement ok
+DELETE FROM qa.n WHERE i = {round}
+
+onlyif threadid=4
+statement ok
+INSERT INTO rel.t VALUES (4000 + {round})
+
+endloop
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the id counter row is its value before the threads plus the ids the commits took, a failed attempt took none
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+18	61
+
+# every commit of main landed, main holds its own snapshots alone and each of its changes rows names a change
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+21	21
+
+query II
+SELECT count(*), count(*) FILTER (WHERE changes_made IS NULL) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0
+----
+57	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table WHERE table_name LIKE 'm\_%' ESCAPE '\'
+----
+8
+
+# the snapshots of each lineage follow one another without a hole
+query IIT
+FROM lineages()
+----
+0	57	true
+1	16	true
+2	8	true
+3	8	true
+
+# every snapshot has its changes row
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDER BY ALL
+----
+0	57
+1	16
+2	8
+3	8
+
+# every insert of dev and of rel landed, each row with its own row id
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.t
+----
+12	12
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM rel.t
+----
+9	9
+
+# qa reads the row of its fork alone
+query II
+SELECT count(*), count(DISTINCT rowid) FROM qa.t
+----
+1	1
+
+# every delete of qa landed, main reads its eight rows of n
+query I
+SELECT count(*) FROM qa.n
+----
+0
+
+query I
+SELECT count(*) FROM dl.n
+----
+8
+
+# the row counter of t lies behind the rows of the three lineages that inserted, its count is the one of main
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	21	40
+
+# a commit of qa names no id counter and reads no conflict, each wrote its snapshot with one attempt
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'qa'
+----
+0	0	8
+
+# no catalog id is held twice among the schema, the tables and the partition of n
+query II
+SELECT count(*), count(DISTINCT id)
+FROM (SELECT schema_id AS id FROM meta.ducklake_schema UNION ALL SELECT table_id FROM meta.ducklake_table
+      UNION ALL SELECT partition_id FROM meta.ducklake_partition_info)
+----
+18	18
+
+include test/template/branch_write_invariants.test_template

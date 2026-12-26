@@ -1,0 +1,33 @@
+# name: test/sql/rest/rest_scheduled_file_size.test
+# description: A delete file that a DuckLake REST commit replaces is scheduled for deletion with its size
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok con1
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+CREATE TABLE dl.t AS SELECT i FROM range(100) t(i)
+
+# the second and third deletes each replace the delete file of the one before
+statement ok con1
+DELETE FROM dl.t WHERE i < 10
+
+statement ok con1
+DELETE FROM dl.t WHERE i >= 10 AND i < 20
+
+statement ok con1
+DELETE FROM dl.t WHERE i >= 20 AND i < 30
+
+# the REST server owns the catalog, so we read the schedule on its connection
+query II rest_db:rest_server_con
+SELECT count(*), count(*) FILTER (WHERE file_size_bytes > 0)
+FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+----
+2	2
+
+statement ok con1
+DETACH dl
+
+include test/template/rest_teardown.test_template

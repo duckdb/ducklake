@@ -1,0 +1,68 @@
+# name: test/sql/branches/branch_add_files_columns.test
+# description: a branch adds a file whose columns stand in another order, a file that misses a column only when allowed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT 'x' AS j, 10 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/reordered.parquet'
+
+statement ok
+COPY (SELECT 'q' AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/second_column.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/reordered.parquet')
+
+query III
+SELECT i, j, rowid FROM dev.t WHERE rowid >= 2
+----
+10	x	2
+
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/second_column.parquet')
+----
+Column "i" exists in table "t" but was not found in file
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/second_column.parquet',
+    allow_missing => true)
+
+query III
+SELECT i, j, rowid FROM dev.t WHERE rowid >= 2 ORDER BY rowid
+----
+10	x	2
+NULL	q	3
+
+# each file has a name map of its own
+query II
+SELECT count(*), count(DISTINCT mapping_id) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL
+----
+2	2
+
+query I
+SELECT count(*) FROM dl.t
+----
+2

@@ -1,0 +1,51 @@
+# name: test/sql/branches/branch_write_chain_check_conflict_words.test
+# description: the chain check of a commit names its branch where the name of the branch is the conflict text of the id counter
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the name of the branch is the text the cast of the guarded id counter fails with
+statement ok
+CALL ducklake_create_branch('dl', 'Transaction conflict - another commit moved the id counter')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'Transaction conflict - another commit moved the id counter',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO named.t VALUES (70)
+
+query I
+SELECT list(i ORDER BY i) FROM named.t
+----
+[1, 2, 70]
+
+# its row changes, the text of the chain check names the branch
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 1
+
+# the commit fails for good at its first attempt with the text of the chain check
+statement error
+INSERT INTO named.t VALUES (71)
+----
+<REGEX>:.*\.\nBranch "Transaction conflict - another commit moved the id counter" was dropped or changed since it was attached: detach and attach it again.*

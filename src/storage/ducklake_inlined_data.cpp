@@ -1,9 +1,18 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+
 #include <algorithm>
 #include <numeric>
 
 namespace duckdb {
+
+unique_ptr<ColumnDataCollection> DuckLakeInlinedData::CreateCollection(ClientContext &context,
+                                                                       vector<LogicalType> types) {
+	// the buffer manager of the context ends with its connection
+	return make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), std::move(types));
+}
 
 idx_t DuckLakeInlinedData::Count() const {
 	if (data) {

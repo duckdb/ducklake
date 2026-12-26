@@ -1,0 +1,147 @@
+# A reset of the rebased branch behind the rebase, needs {writer_catalog} and what part 1 leaves attached and open
+
+# the new attach commits snapshot 8 of the branch, a writer reads that head and inserts
+statement ok
+INSERT INTO dev_new.t VALUES (20)
+
+statement ok behind
+BEGIN
+
+statement ok behind
+INSERT INTO dev_new.t VALUES (21)
+
+# the reset to snapshot 7 of the branch is snapshot 7 of main, the row of the id 2 stays without its name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	5
+3	dev	2	7
+
+# the writer that was open across the reset alone finds the row of its attach without the name
+statement error behind
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev_new" is attached at was reset: detach and attach it again\s*
+
+# the writer that was open across the rebase and the reset finds no row of its attach
+statement error across
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
+
+# the next transaction of the attach the reset ended ends at its head read as well
+statement error
+SELECT list(i ORDER BY i) FROM dev_new.t
+----
+The branch "dev" that DuckLake "dev_new" is attached at was reset: detach and attach it again
+
+statement error
+INSERT INTO dev_new.t VALUES (22)
+----
+The branch "dev" that DuckLake "dev_new" is attached at was reset: detach and attach it again
+
+# each statement that reads every attached catalog fails while the client holds an attach that stayed open
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+<REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
+
+statement error
+SELECT name FROM (SHOW ALL TABLES) WHERE database = 'dl'
+----
+<REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
+
+statement error
+SELECT count(*) FROM information_schema.tables
+----
+<REGEX>:.*The branch "dev" that DuckLake "dev(_reader|_new)?" is attached at was reset: detach and attach it again.*
+
+# reads of main and the listing of the branches answer beside the three
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl'))
+----
+[1, 2, 3]	[main, '', dev]
+
+# with one attach of the three left the three statements fail on it
+statement ok
+DETACH dev_reader
+
+statement ok
+DETACH dev_new
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT name FROM (SHOW ALL TABLES) WHERE database = 'dl'
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT count(*) FROM information_schema.tables
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# behind the last detach the three answer
+statement ok
+DETACH dev
+
+query T
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+o
+t
+
+query T
+SELECT name FROM (SHOW ALL TABLES) WHERE database = 'dl' ORDER BY name
+----
+o
+t
+
+query T
+SELECT table_name FROM information_schema.tables WHERE table_catalog = 'dl' ORDER BY table_name
+----
+o
+t
+
+# neither writer landed, the row without a name holds its three commits and the record of the rebase
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id <> 0 GROUP BY ALL ORDER BY ALL
+----
+1	[4, 5, 6]	2	0
+2	[6, 7, 8, 9]	3	3
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+2	6	1	4	6
+2	6	1	5	7
+
+# main holds the reset as its last snapshot, the data path the five files of the commits that landed
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+7	5
+
+# a new attach of the name reads the two commits the reset kept
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+7	[1, 2, 3, 10, 11]
+
+statement ok
+DETACH dev

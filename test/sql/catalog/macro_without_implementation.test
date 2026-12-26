@@ -1,0 +1,113 @@
+# name: test/sql/catalog/macro_without_implementation.test
+# description: A macro whose implementations are missing in the catalog cannot be called and the lake stays usable
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_without_implementation')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CREATE MACRO lake.plus_one(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.numbers(n) AS TABLE SELECT * FROM range(n)
+
+statement ok
+CREATE MACRO lake.kept(x) AS x * 2
+
+# the implementations of two macros are deleted by hand, their rows in ducklake_macro stay
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_macro_parameters WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name IN ('plus_one', 'numbers'))
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name IN ('plus_one', 'numbers'))
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_without_implementation')
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT lake.kept(id) FROM lake.t ORDER BY ALL
+----
+2
+4
+6
+
+# the catalog has no parameters for the macro either, so only a call without arguments reaches the message
+statement error
+SELECT lake.plus_one()
+----
+<REGEX>:.*Binder Error.*Macro plus_one has no implementation that DuckDB can call, the catalog has none.*
+
+statement error
+SELECT lake.plus_one(1)
+----
+<REGEX>:.*Binder Error.*Macro plus_one\(\) does not support the supplied arguments.*
+
+# without an implementation the catalog does not say that numbers was a table macro
+statement error
+SELECT lake.numbers()
+----
+<REGEX>:.*Binder Error.*Macro numbers has no implementation that DuckDB can call, the catalog has none.*
+
+statement error
+CREATE MACRO lake.plus_one(x) AS x + 1
+----
+<REGEX>:.*already exists.*
+
+statement ok
+CHECKPOINT lake
+
+statement ok
+CREATE OR REPLACE MACRO lake.plus_one(x) AS x + 1
+
+statement ok
+DROP MACRO lake.numbers
+
+query I
+SELECT lake.plus_one(1)
+----
+2
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_without_implementation')
+
+query II
+SELECT lake.plus_one(id), lake.kept(id) FROM lake.t ORDER BY ALL
+----
+2	2
+3	4
+4	6
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'lake' AND function_name = 'numbers'
+----
+0

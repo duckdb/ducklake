@@ -1,0 +1,364 @@
+# name: test/sql/branches/branch_drop_written_hand_rows.test
+# description: a drop removes the files that dropped branches alone name, a file another branch names by an event stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two files of main
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+# the function gives dev the id 1, dev commits a file of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# by hand the first file of main gets an add event of dev
+statement ok
+INSERT INTO meta.ducklake_file_visibility
+SELECT 1, table_id, data_file_id, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1), FALSE
+FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file)
+
+# dev deletes every row of the second file of main, which ends it
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 4)
+
+statement ok
+DETACH dev
+
+# the events of dev, two on files of main and the add event of its own file
+query II
+SELECT count(*) FILTER (WHERE NOT is_delete::BOOLEAN), count(*) FILTER (WHERE is_delete::BOOLEAN)
+FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+2	1
+
+statement ok
+CREATE TEMP TABLE main_files AS
+SELECT f.path FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = 0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# the two files of main keep their rows and their events of main, the file of dev is gone and scheduled
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+2	1
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file f JOIN main_files m ON m.path = f.path
+----
+2
+
+query III
+SELECT count(*), count(*) FILTER (WHERE branch_id = 0 AND NOT is_delete::BOOLEAN),
+       count(DISTINCT data_file_id)
+FROM meta.ducklake_file_visibility
+----
+2	2	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+# parent holds two files, kid continues from it by a row by hand
+statement ok
+CALL ducklake_create_branch('dl', 'parent')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS parent (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'parent', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO parent.t VALUES (20), (21)
+
+statement ok
+INSERT INTO parent.t VALUES (22), (23)
+
+statement ok
+INSERT INTO meta.ducklake_branch
+SELECT 3, 'kid', branch_id, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id)
+FROM meta.ducklake_branch b WHERE branch_name = 'parent'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# kid writes a delete file on the first file of parent, ends the second and adds a file of its own
+statement ok
+DELETE FROM kid.t WHERE i = 20
+
+statement ok
+DELETE FROM kid.t WHERE i IN (22, 23)
+
+statement ok
+INSERT INTO kid.t VALUES (30)
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 2, 3, 4, 21, 30]
+
+statement ok
+DETACH kid
+
+statement ok
+DETACH parent
+
+# the second file of parent holds an add event of parent and an end of kid, the delete file of kid names the first
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_file_visibility v JOIN meta.ducklake_branch b USING (branch_id)
+        WHERE b.branch_name = 'kid' AND v.is_delete::BOOLEAN)
+----
+5	1	1
+
+# a parent and its child are dropped in one transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'parent')
+
+statement ok
+COMMIT
+
+# no file row of either is left, the three data files and the delete file are scheduled beside the file of dev
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE path LIKE '%delete%')
+----
+2	0	5	1
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file f WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_file_visibility v WHERE v.data_file_id = f.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_column_stats c WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = c.data_file_id)),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility)
+----
+0	0	0	0
+
+include test/template/branch_write_invariants.test_template
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+# held wrote a file, heir continues from it by a row by hand
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO held.t VALUES (40)
+
+statement ok
+DETACH held
+
+statement ok
+INSERT INTO meta.ducklake_branch
+SELECT 5, 'heir', branch_id, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot s WHERE s.branch_id = b.branch_id)
+FROM meta.ducklake_branch b WHERE branch_name = 'held'
+
+include test/template/branch_lake_state.test_template
+
+# a drop that is refused because a branch continues from the branch leaves every row and every file
+statement error
+CALL ducklake_drop_branch('dl', 'held')
+----
+Cannot drop branch "held", branch "heir" continues from it
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+3	5
+
+# the cleanup of main removes the five scheduled files, the file of held stays beside the two of main
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+3	0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# main adds a third file and deletes from it, the function gives away the id 6 and stay the id 7
+statement ok
+INSERT INTO dl.t VALUES (5), (6), (7)
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'away')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stay')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS away (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'away', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 0)
+
+# away writes two delete files, the first on the file that holds the delete file of main, and adds two files
+statement ok
+DELETE FROM away.t WHERE i = 6
+
+statement ok
+DELETE FROM away.t WHERE i = 3
+
+statement ok
+INSERT INTO away.t VALUES (50)
+
+statement ok
+INSERT INTO away.t VALUES (51)
+
+statement ok
+INSERT INTO stay.t VALUES (60)
+
+query I
+SELECT list(i ORDER BY i) FROM stay.t
+----
+[1, 2, 3, 4, 6, 7, 60]
+
+statement ok
+DETACH away
+
+statement ok
+DETACH stay
+
+statement ok
+SET VARIABLE named_file = (SELECT min(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 6)
+
+statement ok
+SET VARIABLE named_delete = (SELECT min(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 6)
+
+# the named delete file is the second delete file of its data file, the other one is of main
+query II
+SELECT count(*), count(*) FILTER (WHERE v.branch_id = 0)
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE d.data_file_id = (SELECT data_file_id FROM meta.ducklake_delete_file
+                        WHERE delete_file_id = getvariable('named_delete'))
+----
+2	1
+
+# by hand stay names the first file away added and that delete file by an add event of its own at its head
+statement ok
+INSERT INTO meta.ducklake_file_visibility
+SELECT 7, table_id, data_file_id, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 7), FALSE
+FROM meta.ducklake_file_visibility WHERE branch_id = 6 AND data_file_id = getvariable('named_file')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility
+SELECT 7, table_id, delete_file_id, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 7), FALSE
+FROM meta.ducklake_delete_file_visibility WHERE branch_id = 6 AND delete_file_id = getvariable('named_delete')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+7	3
+
+statement ok
+CALL ducklake_drop_branch('dl', 'away')
+
+# the other file and the other delete file of away are gone and scheduled
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE path LIKE '%delete%')
+----
+6	2	2	1
+
+# both named files keep their rows, the data file its statistics row
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('named_file')),
+       (SELECT count(*) FROM meta.ducklake_file_column_stats WHERE data_file_id = getvariable('named_file')),
+       (SELECT count(*) FROM meta.ducklake_delete_file WHERE delete_file_id = getvariable('named_delete'))
+----
+1	1	1
+
+# no event of away is left, each named file holds the event of stay alone
+query ITT
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 6)
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 6),
+       (SELECT list(branch_id) FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('named_file')),
+       (SELECT list(branch_id) FROM meta.ducklake_delete_file_visibility
+        WHERE delete_file_id = getvariable('named_delete'))
+----
+0	[7]	[7]
+
+# the cleanup of main removes the two scheduled files, stay reads through both files it names
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+8	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM stay.t
+----
+[1, 2, 3, 4, 7, 50, 60]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 6, 7]

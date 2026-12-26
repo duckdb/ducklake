@@ -156,11 +156,12 @@ void DuckLakeMissingField::AddStats(idx_t count, map<FieldIndex, DuckLakeColumnS
 		result.emplace(field_index, std::move(stats));
 		return;
 	}
-	// the statistics of a non NULL default are left unknown
+	// the statistics of a non NULL default are left unknown, variant statistics without fields already are
 	DuckLakeColumnStats unknown_stats(field_type);
-	if (unknown_stats.extra_stats) {
-		// extra statistics cannot be unknown, so the column gets no statistics
-		return;
+	if (unknown_stats.extra_stats && unknown_stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
+		auto &geo_stats = unknown_stats.extra_stats->Cast<DuckLakeColumnGeoStats>();
+		geo_stats.SetUnknownExtent();
+		geo_stats.SetUnknownTypes();
 	}
 	result.emplace(field_index, std::move(unknown_stats));
 }
@@ -310,27 +311,14 @@ void DuckLakeColumnStats::MergeStats(const DuckLakeColumnStats &new_stats) {
 	if (types_differ) {
 		type = new_stats.type;
 	}
-	if (!new_stats.has_null_count) {
-		has_null_count = false;
-	} else if (has_null_count) {
-		// both stats have a null count - add them up
-		null_count += new_stats.null_count;
-	}
-	if (!new_stats.has_num_values) {
-		has_num_values = false;
-	} else if (has_num_values) {
-		// both stats have a null count - add them up
-		num_values += new_stats.num_values;
-	}
+	// a count or the NaN flag stays known only if both stats know it
+	has_null_count = has_null_count && new_stats.has_null_count;
+	null_count += has_null_count ? new_stats.null_count : 0;
+	has_num_values = has_num_values && new_stats.has_num_values;
+	num_values += has_num_values ? new_stats.num_values : 0;
 	column_size_bytes += new_stats.column_size_bytes;
-	if (!new_stats.has_contains_nan) {
-		has_contains_nan = false;
-	} else if (has_contains_nan) {
-		// both stats have a null count - add them up
-		if (new_stats.contains_nan) {
-			contains_nan = true;
-		}
-	}
+	has_contains_nan = has_contains_nan && new_stats.has_contains_nan;
+	contains_nan = contains_nan || (has_contains_nan && new_stats.contains_nan);
 
 	if (!new_stats.AnyValid()) {
 		// all values in the source are NULL - don't update min/max
@@ -375,10 +363,8 @@ void DuckLakeTableStats::MergeStats(FieldIndex col_id, const DuckLakeColumnStats
 
 void DuckLakeTableStats::MergeFileStats(const DuckLakeDataFile &file,
                                         const map<FieldIndex, DuckLakeColumnStats> &column_stats) {
-	if (!file.max_partial_file_snapshot.IsValid()) {
-		record_count += file.row_count;
-		next_row_id += file.row_count;
-	}
+	record_count += file.AddedRowCount();
+	next_row_id += file.AddedRowCount();
 	table_size_bytes += file.file_size_bytes;
 	for (auto &entry : column_stats) {
 		MergeStats(entry.first, entry.second);
@@ -442,6 +428,10 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateGeometryStats() const {
 
 unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	auto stats = StringStats::CreateUnknown(type);
+	if (!BoundsAreTrusted(type)) {
+		SetValidity(stats);
+		return stats.ToUnique();
+	}
 	if (has_min) {
 		StringStats::SetMin(stats, string_t(min),
 		                    EffectiveMinIsExact() ? StringStatsType::EXACT_STATS : StringStatsType::TRUNCATED_STATS);
@@ -452,6 +442,11 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	}
 	SetValidity(stats);
 	return stats.ToUnique();
+}
+
+bool DuckLakeColumnStats::BoundsAreTrusted(const LogicalType &type) {
+	// older versions changed columns of any type to JSON and kept the bounds of the old type for its files
+	return !type.IsJSONType();
 }
 
 bool DuckLakeColumnStats::StatsFromBounds(const LogicalType &type) {

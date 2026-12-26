@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 
 #include <cstring>
 
@@ -203,8 +204,12 @@ public:
 
 	void Check(idx_t position, idx_t length) const {
 		if (position > size || length > size - position) {
-			throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
+			ThrowCorrupt();
 		}
+	}
+
+	[[noreturn]] static void ThrowCorrupt() {
+		throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
 	}
 
 	//! The table that the root offset refers to
@@ -221,6 +226,10 @@ class FlatTable {
 public:
 	FlatTable(const FlatBufferReader &reader, idx_t position) : reader(reader), position(position) {
 		auto offset = reader.Read<int32_t>(position);
+		if (offset > 0 && NumericCast<idx_t>(offset) > position) {
+			// the vtable would be in front of the buffer
+			FlatBufferReader::ThrowCorrupt();
+		}
 		vtable = NumericCast<idx_t>(NumericCast<int64_t>(position) - offset);
 		vtable_size = reader.Read<uint16_t>(vtable);
 	}
@@ -615,15 +624,28 @@ struct ArrowIPCWriter {
 		out.append(padded - metadata.size(), '\0');
 	}
 
+	//! A fixed width buffer of a batch that holds NULL rows
+	struct NullValues {
+		idx_t buffer_index;
+		const uint8_t *validity;
+		idx_t width;
+		idx_t count;
+	};
+
 	//! The buffers and nodes of an array, in the order of the stream. The buffers refer to the memory of the array
 	struct BatchLayout {
 		vector<pair<int64_t, int64_t>> nodes;
 		//! The pointer and the length of each buffer
 		vector<pair<const uint8_t *, idx_t>> buffers;
+		vector<NullValues> null_values;
 	};
 
 	static idx_t Bytes(idx_t count, idx_t width) {
 		return count * width;
+	}
+
+	static bool IsNull(const uint8_t *validity, idx_t row) {
+		return !TemplatedValidityMask<uint8_t>::RowIsValid(validity[row / 8], row % 8);
 	}
 
 	static void AddArray(const ArrowSchema &schema, const ArrowArray &array, BatchLayout &layout) {
@@ -649,7 +671,7 @@ struct ArrowIPCWriter {
 			// LCOV_EXCL_START: DuckDB sets the null count
 			null_count = 0;
 			for (idx_t i = 0; i < length; i++) {
-				if (!(validity[i / 8] & (1 << (i % 8)))) {
+				if (IsNull(validity, i)) {
 					null_count++;
 				}
 			}
@@ -692,8 +714,11 @@ struct ArrowIPCWriter {
 			layout.buffers.emplace_back(reinterpret_cast<const uint8_t *>(array.buffers[1]), (length + 7) / 8);
 			// LCOV_EXCL_STOP
 		} else {
-			layout.buffers.emplace_back(reinterpret_cast<const uint8_t *>(array.buffers[1]),
-			                            Bytes(length, ArrowValueWidth(format)));
+			auto width = ArrowValueWidth(format);
+			if (null_count > 0) {
+				layout.null_values.push_back({layout.buffers.size(), validity, width, length});
+			}
+			layout.buffers.emplace_back(reinterpret_cast<const uint8_t *>(array.buffers[1]), Bytes(length, width));
 		}
 		if (schema.n_children != array.n_children) {
 			throw InternalException("Arrow IPC: the array does not have the children of its schema");
@@ -1033,6 +1058,9 @@ struct ArrowIPCReader {
 		auto &root = *holder->nodes.back();
 		root.Init();
 		root.length = batch.Get<int64_t>(0, 0);
+		if (root.length < 0) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: negative length");
+		}
 		root.null_count = 0;
 		root.offset = 0;
 		root.dictionary = nullptr;
@@ -1126,6 +1154,14 @@ string RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &
 			auto &buffer = layout.buffers[i];
 			if (buffer.second > 0) {
 				memcpy(&out[body_start + NumericCast<idx_t>(buffers[i].first)], buffer.first, buffer.second);
+			}
+		}
+		for (auto &values : layout.null_values) {
+			auto start = &out[body_start + NumericCast<idx_t>(buffers[values.buffer_index].first)];
+			for (idx_t row = 0; row < values.count; row++) {
+				if (ArrowIPCWriter::IsNull(values.validity, row)) {
+					memset(start + row * values.width, 0, values.width);
+				}
 			}
 		}
 	}

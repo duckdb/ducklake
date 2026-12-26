@@ -1,0 +1,397 @@
+# name: test/sql/branches/branch_write_delete_inherited.test
+# description: a branch deletes rows of inherited data files with a delete file of its own and ends the files it empties
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# six data files, file k holds the rows from 10k + 1 on
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+INSERT INTO dl.t VALUES (11), (12), (13), (14)
+
+statement ok
+INSERT INTO dl.t VALUES (21), (22), (23), (24)
+
+statement ok
+INSERT INTO dl.t VALUES (31), (32), (33)
+
+statement ok
+INSERT INTO dl.t VALUES (41), (42), (43)
+
+statement ok
+INSERT INTO dl.t VALUES (51), (52), (53)
+
+# main deletes a row of the files 1, 2 and 4, each gets a delete file
+statement ok
+DELETE FROM dl.t WHERE i IN (11, 21, 41)
+
+# dev forks from main at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# file 0 has no delete file, the first delete file of dev on it holds its own positions without dates
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+
+query IIIT
+SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 1
+----
+1	9	9	false
+
+# main deletes another row of the file, each attach reads the delete file of its own lineage
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM dl.t
+----
+[1, 2, 4]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 10) FROM dev.t
+----
+[1, 3, 4]
+
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE data_file_id = 0 AND NOT is_delete
+GROUP BY ALL ORDER BY ALL
+----
+0	1
+1	1
+
+# file 1 has a delete file of main, two deletes of one transaction of dev leave one delete file that copies it
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+DELETE FROM dev.t WHERE i = 13
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 10 AND 19
+----
+[14]
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# the copy keeps the snapshot of main, the positions of dev are dated at its commit
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+1	3	10
+
+query I
+SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 10, 10)
+----
+[12, 13]
+
+# the delete file of main stays, nothing is scheduled and a cleanup of main finds nothing to remove
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 0 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+1	1	NULL
+2	1	NULL
+4	1	NULL
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# main deletes past the fork from the files 1 and 2 and replaces its delete files, no row of dev changes
+statement ok
+DELETE FROM dl.t WHERE i IN (14, 22)
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT branch_1) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 0 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+1	2	11
+2	2	11
+4	1	NULL
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 10 AND 29) FROM dl.t
+----
+[12, 13, 23, 24]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 10 AND 29) FROM dev.t
+----
+[14, 22, 23, 24]
+
+# the delete file dev writes on file 2 copies what main deleted up to the fork and not its later delete
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev.t WHERE i = 23
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+1	3	10
+2	2	11
+
+# dev reads the row main deleted past the fork at every version
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 20 AND 29),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10) WHERE i BETWEEN 20 AND 29),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8) WHERE i BETWEEN 20 AND 29),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7) WHERE i BETWEEN 20 AND 29)
+----
+[22, 24]	[22, 23, 24]	[22, 23, 24]	[21, 22, 23, 24]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11) WHERE i BETWEEN 20 AND 29),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10) WHERE i BETWEEN 20 AND 29)
+----
+[23, 24]	[22, 23, 24]
+
+# the feeds of dev date every delete at the snapshot of its lineage, across the fork and above it
+query IIII
+FROM dev.table_changes('t', 8, 11) ORDER BY ALL
+----
+8	4	delete	11
+8	8	delete	21
+8	15	delete	41
+9	1	delete	2
+10	5	delete	12
+10	6	delete	13
+11	10	delete	23
+
+query IIII
+FROM dev.table_changes('t', 9, 11) ORDER BY ALL
+----
+9	1	delete	2
+10	5	delete	12
+10	6	delete	13
+11	10	delete	23
+
+query IIII
+FROM dl.table_changes('t', 10, 11) ORDER BY ALL
+----
+10	2	delete	3
+11	7	delete	14
+11	9	delete	22
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 11, 11)),
+       (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 2, 8)),
+       (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 11))
+----
+[23]	[11, 21, 41]	21
+
+# each attach lists the six data files with the delete files of its lineage
+foreach lake dev dl
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('{lake}', 't')
+----
+6	4
+
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('{lake}')
+----
+6	4
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# main ends file 5 past the fork, dev deletes every row of file 3 and then truncates the table
+statement ok
+DELETE FROM dl.t WHERE i > 50
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 31 AND 33
+
+statement ok
+TRUNCATE dev.t
+
+include test/template/branch_lake_state.test_template
+
+query I
+SELECT count(DISTINCT main) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1
+
+# every file ends by an event of dev, also the file main ended past the fork, and no delete file is written
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY ALL
+----
+0	5	12
+1	0	13
+1	1	13
+1	2	13
+1	3	12
+1	4	13
+1	5	13
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	1	NULL
+1	3	10
+2	2	11
+
+query II
+SELECT snapshot_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id >= 11 ORDER BY ALL
+----
+11	15
+12	15
+13	15
+
+query II
+SELECT (SELECT count(*) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 12))
+----
+0	[1, 3, 4, 14, 22, 24, 42, 43, 51, 52, 53]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 4, 12, 13, 23, 24, 31, 32, 33, 42, 43]
+
+query IIII
+FROM dev.table_changes('t', 12, 13) ORDER BY ALL
+----
+12	12	delete	31
+12	13	delete	32
+12	14	delete	33
+13	0	delete	1
+13	2	delete	3
+13	3	delete	4
+13	7	delete	14
+13	9	delete	22
+13	11	delete	24
+13	16	delete	42
+13	17	delete	43
+13	18	delete	51
+13	19	delete	52
+13	20	delete	53
+
+query I
+SELECT file_count FROM ducklake_table_info('dev')
+----
+0
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+5
+
+include test/template/branch_write_invariants.test_template
+
+# a cleanup of main removes the two delete files main replaced and keeps every file dev reads
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT branch_1), max(files) - min(files) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	2
+
+# the cleanup left no file scheduled for deletion
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11) WHERE i > 20),
+       (SELECT count(DISTINCT rowid) = count(*) FROM dev.t AT (VERSION => 11))
+----
+[22, 24, 31, 32, 33, 42, 43, 51, 52, 53]	true

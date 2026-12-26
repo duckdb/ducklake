@@ -13,11 +13,14 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_name_map.hpp"
+#include "common/ducklake_snapshot.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/enums/order_type.hpp"
@@ -117,6 +120,11 @@ struct DuckLakeTableInfo {
 	optional_idx next_column_id;
 };
 
+//! Empty dialects default to DuckDB
+inline bool IsDuckDBDialect(const string &dialect) {
+	return dialect.empty() || StringUtil::CIEquals(dialect, "duckdb");
+}
+
 //! Stores the information on macro parameters
 struct DuckLakeMacroParameters {
 	Identifier parameter_name;
@@ -163,11 +171,6 @@ struct DuckLakeVariantStatsInfo {
 	DuckLakeColumnStatsInfo field_stats;
 };
 
-struct DuckLakeFilePartitionInfo {
-	idx_t partition_column_idx;
-	Value partition_value;
-};
-
 struct DuckLakeFileInfo {
 	DataFileIndex id;
 	TableIndex table_id;
@@ -183,7 +186,7 @@ struct DuckLakeFileInfo {
 	string encryption_key;
 	MappingIndex mapping_id;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
-	vector<DuckLakeFilePartitionInfo> partition_values;
+	vector<DuckLakeFilePartition> partition_values;
 	//! The ends of other branches on the rows of a flushed file
 	vector<DuckLakeRehomedDeletion> rehomed_deletions;
 };
@@ -351,6 +354,34 @@ struct DuckLakeSnapshotInfo {
 	Value commit_extra_info;
 };
 
+//! A snapshot of a side that has a snapshot row, a changes row or both
+struct DuckLakeBranchStep {
+	idx_t snapshot_id;
+	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
+	bool has_snapshot;
+	//! The change list of the snapshot, empty without a changes row
+	string changes_made;
+};
+
+//! The snapshot ids of a side that have no snapshot row
+struct DuckLakeExpiredBranchSteps {
+	idx_t count = 0;
+	//! The oldest and the newest of them, read when there is one
+	idx_t first_snapshot = 0;
+	idx_t last_snapshot = 0;
+};
+
+//! A version row of a table in the view of a side, with whether it lives at the two ends of the side
+struct DuckLakeTableVersion {
+	TableIndex table_id;
+	idx_t begin_snapshot;
+	SchemaIndex schema_id;
+	string table_name;
+	//! Whether the row lives at the head of the side, and at the snapshot the side begins above
+	bool at_head;
+	bool at_shared;
+};
+
 //! The row of the id counter table, the next catalog id and file id of every branch
 struct DuckLakeIdCounter {
 	idx_t next_catalog_id = 0;
@@ -369,12 +400,115 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether the parent held a name when the branch was queued, false on a committed row
+	bool parent_named = false;
 };
 
 //! The inlined tables a branch drop clears
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
+};
+
+//! A snapshot of a merged branch and the snapshot of the target it becomes
+struct DuckLakeMergedSnapshot {
+	idx_t source_snapshot = 0;
+	idx_t snapshot = 0;
+	string changes_made;
+	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
+	string conflict;
+	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
+	idx_t rewritten_files = 0;
+};
+
+//! The delete file of a merged branch on a data file, with what the target holds on that data file
+struct DuckLakeMergedDeleteFile {
+	DataFileIndex delete_file_id;
+	TableIndex table_id;
+	DataFileIndex data_file_id;
+	string path;
+	bool path_is_relative = false;
+	//! The snapshot of the add event of the delete file
+	idx_t begin_snapshot = 0;
+	//! The newest snapshot the file holds, set when it holds deletions of more than one snapshot
+	optional_idx partial_max;
+	//! The snapshot at which the branch ended the file, as a rewrite of its data file does
+	optional_idx end_snapshot;
+	//! What a reader of the file and the writer of its successor need
+	DeleteFileFormat format = DeleteFileFormat::PARQUET;
+	idx_t file_size_bytes = 0;
+	idx_t footer_size = 0;
+	string encryption_key;
+	string data_file_path;
+	bool data_file_path_is_relative = false;
+	//! The delete file of the target that the file of the branch stands in for
+	DuckLakeOverwrittenDeleteFile replaced;
+	bool replaced_path_is_relative = false;
+	optional_idx replaced_begin_snapshot;
+	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
+	optional_idx folded_begin_snapshot;
+	//! Whether the merge writes the data file again, its delete file then names the new file
+	bool data_file_moved = false;
+	//! The file the merge wrote in place of this one, without a name when the merge keeps the file
+	DuckLakeDeleteFile rewritten {};
+
+	//! Whether the file holds snapshot ids, a merge above commits of the target has to move them
+	bool HoldsSnapshots() const {
+		return partial_max.IsValid() || replaced_begin_snapshot.IsValid() || folded_begin_snapshot.IsValid();
+	}
+};
+
+//! A data file of a merged branch that holds the snapshot of each of its rows
+struct DuckLakeMergedDataFile {
+	DataFileIndex data_file_id;
+	TableIndex table_id;
+	SchemaIndex schema_id;
+	string path;
+	bool path_is_relative = false;
+	//! The snapshot of the add event of the file
+	idx_t begin_snapshot = 0;
+	idx_t file_size_bytes = 0;
+	idx_t footer_size = 0;
+	string encryption_key;
+	//! The types of the columns of its table by field id, as the branch holds them at its head
+	map<idx_t, LogicalType> column_types;
+	//! The variant columns the catalog holds shredded fields of this file for
+	set<idx_t> variant_columns;
+	//! The file the merge wrote in place of this one
+	DuckLakeDataFile rewritten {};
+};
+
+//! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
+struct DuckLakeBranchMerge {
+	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
+	DuckLakeBranchInfo branch;
+	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
+	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
+	//! Whether the commit rebases the branch
+	bool rebase = false;
+	//! The branch that takes the rows of the branch
+	idx_t moved_to = 0;
+	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
+	idx_t head = 0;
+	//! The highest schema version the snapshots of the source recorded, zero when it holds none
+	idx_t schema_version = 0;
+	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
+	idx_t snapshot_offset = 0;
+	idx_t schema_version_offset = 0;
+	//! The snapshots the merge replays, oldest first
+	vector<DuckLakeMergedSnapshot> snapshots;
+	//! The delete files of the branch, read where the snapshots of the branch move
+	vector<DuckLakeMergedDeleteFile> delete_files;
+	//! The data files of the branch that hold snapshot ids
+	vector<DuckLakeMergedDataFile> data_files;
+
+	//! The verb that names the operation in the texts of its refusals
+	static const char *Verb(bool rebase) {
+		return rebase ? "rebase" : "merge";
+	}
+	const char *Verb() const {
+		return Verb(rebase);
+	}
 };
 
 struct DuckLakeSnapshotTagInfo {
@@ -394,7 +528,7 @@ struct DuckLakeSnapshotTagInfo {
 //! What the expiries of a transaction delete in a commit attempt
 struct DuckLakeExpiry {
 	vector<DuckLakeSnapshotInfo> snapshots;
-	//! The live tags whose expiry time has passed
+	//! The tags of the attached branch whose expiry time has passed
 	vector<DuckLakeSnapshotTagInfo> tags;
 };
 
@@ -498,6 +632,10 @@ struct DuckLakeFileListEntry {
 	vector<idx_t> snapshot_filter_excluded;
 	//! Upper bound for the dated deletes of an inherited delete file on a branch
 	optional_idx delete_snapshot_filter_max;
+	//! The delete file a branch chose for the data file, the snapshot of its add event and the branch that wrote it
+	DataFileIndex delete_file_id;
+	optional_idx delete_file_begin_snapshot;
+	idx_t delete_file_branch_id = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by
@@ -508,6 +646,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions (row positions that have been deleted and stored in the metadata database)
 	set<idx_t> inlined_file_deletions;
+	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
+	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
@@ -600,6 +740,8 @@ struct DuckLakeFileForCleanup {
 	DataFileIndex id;
 	string path;
 	timestamp_tz_t time;
+	//! The size of the file, unknown before 2.0
+	optional_idx file_size_bytes;
 };
 
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {
@@ -683,6 +825,19 @@ struct DuckLakePath {
 	bool path_is_relative;
 };
 
+//! A data file or delete file with its path as its row stores it
+struct DuckLakeBranchFile {
+	DataFileIndex id;
+	TableIndex table_id;
+	DuckLakePath path;
+};
+
+//! The files a branch drop removes, those no branch but the dropped ones names
+struct DuckLakeBranchFiles {
+	vector<DuckLakeBranchFile> data_files;
+	vector<DuckLakeBranchFile> delete_files;
+};
+
 struct DuckLakeSnapshotCommit {
 	//! Author of the commit
 	Value author;
@@ -692,6 +847,34 @@ struct DuckLakeSnapshotCommit {
 	Value commit_extra_info;
 	//! If the user set the commit info for the snapshot
 	bool is_commit_info_set = false;
+};
+
+//! A commit of a branch as a cherry pick reads it in the lineage of the name
+struct DuckLakePickedCommit {
+	//! The stored name of the branch and the chain it reads
+	string branch_name;
+	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
+	//! The snapshot of the commit under the branch that owns it
+	DuckLakeSnapshot snapshot;
+	//! Whether an expiry removed the snapshot row, the changes row outlives it
+	bool snapshot_expired = false;
+	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
+	optional_idx previous_branch_id;
+	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
+	bool snapshots_found = false;
+	//! The change list, author, message and extra info of the commit
+	string changes_made;
+	DuckLakeSnapshotCommit commit_info;
+};
+
+//! A column or a nested field of a table as its column row holds it
+struct DuckLakeColumnRow {
+	Identifier name;
+	LogicalType type;
+	//! The field that holds it, unset for a column
+	optional_idx parent_column;
+	//! The value a scan fills in for the rows of a file that does not hold it
+	Value initial_default;
 };
 
 struct DuckLakeConfigOption {

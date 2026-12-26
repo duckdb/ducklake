@@ -4,6 +4,10 @@
 #include "common/ducklake_types.hpp"
 
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/execution/operator/set/physical_cte.hpp"
+#include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -15,6 +19,58 @@
 
 namespace duckdb {
 
+//! Counts the rows that a sort or window reads, so their number is known before it returns the first one
+class DuckLakeCountRows : public PhysicalOperator {
+public:
+	DuckLakeCountRows(PhysicalPlan &physical_plan, PhysicalOperator &child, atomic<idx_t> &counted_rows)
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
+	      counted_rows(counted_rows) {
+		children.push_back(child);
+	}
+
+	atomic<idx_t> &counted_rows;
+
+public:
+	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
+	                           GlobalOperatorState &gstate, OperatorState &state) const override {
+		counted_rows += input.size();
+		chunk.Reference(input);
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+	bool ParallelOperator() const override {
+		return true;
+	}
+	string GetName() const override {
+		return "DUCKLAKE_COUNT_ROWS";
+	}
+};
+
+//! Counts the rows of each sort and window whose rows all reach the insert
+static void CountRows(PhysicalPlanGenerator &planner, PhysicalOperator &plan, atomic<idx_t> &counted_rows) {
+	switch (plan.type) {
+	case PhysicalOperatorType::ORDER_BY:
+	case PhysicalOperatorType::WINDOW:
+		// both return every row, a window that is limited to the first rows of a partition has a filter above it
+		plan.children[0] = planner.Make<DuckLakeCountRows>(plan.children[0].get(), counted_rows);
+		break;
+	case PhysicalOperatorType::PROJECTION:
+	case PhysicalOperatorType::SECURE_VIEW:
+	case PhysicalOperatorType::UNION:
+		for (auto &child : plan.children) {
+			CountRows(planner, child, counted_rows);
+		}
+		break;
+	case PhysicalOperatorType::CTE:
+		// the second child is the query that reads the CTE
+		CountRows(planner, plan.children[1], counted_rows);
+		break;
+	default:
+		if (dynamic_cast<DuckLakeVerifyNotNull *>(&plan)) {
+			CountRows(planner, plan.children[0], counted_rows);
+		}
+	}
+}
+
 DuckLakeInlineData::DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOperator &child, Catalog &catalog,
                                        idx_t inline_row_limit)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
@@ -22,21 +78,65 @@ DuckLakeInlineData::DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOper
 	children.push_back(child);
 }
 
+void DuckLakeInlineData::PreserveOrder(PhysicalPlanGenerator &planner) {
+	preserve_order = true;
+	CountRows(planner, children[0], counted_rows);
+}
+
+void DuckLakeInlineData::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) {
+	counted_rows = 0;
+	PhysicalOperator::BuildPipelines(current, meta_pipeline);
+}
+
 enum class InlinePhase { INLINING_ROWS, EMITTING_PREVIOUSLY_INLINED_ROWS, PASS_THROUGH_ROWS };
 
 class InlineDataState : public OperatorState {
 public:
-	explicit InlineDataState() {
-	}
-
 	InlinePhase phase = InlinePhase::INLINING_ROWS;
 	unique_ptr<ColumnDataCollection> inlined_data;
 	ColumnDataScanState emit_scan;
 };
 
+//! Whether a source reads a CTE while it is computed
+static bool ReadsUnfinishedCTE(const PhysicalOperator &source) {
+	if (source.type != PhysicalOperatorType::CTE_SCAN) {
+		return false;
+	}
+	auto &cte_source = source.Cast<PhysicalColumnDataScan>().cte_source;
+	if (!cte_source) {
+		return false;
+	}
+	auto &consumer = cte_source->Cast<PhysicalCTEConsumerSource>();
+	return consumer.exchange->GetConsumerMode(consumer.consumer_idx) == PipelineBroadcastExchangeConsumerMode::BUFFERED;
+}
+
+//! Whether the rows of the first source only stay in order if a single thread holds them back
+static bool RequiresOneThread(const DuckLakeInlineData &op) {
+	if (!op.preserve_order) {
+		return false;
+	}
+	auto &source = op.GetSources()[0].get();
+	if (ReadsUnfinishedCTE(source)) {
+		// threads can share a batch, which the copy refuses once held back rows end up in it
+		return true;
+	}
+	if (source.type == PhysicalOperatorType::WINDOW) {
+		// the query did not ask for this order, so it must not cost a large insert its threads
+		return dynamic_cast<const DuckLakeCountRows *>(&source.children[0].get()) != nullptr;
+	}
+	return source.SourceOrder() == OrderPreservationType::FIXED_ORDER;
+}
+
 class InlineDataGlobalState : public GlobalOperatorState {
 public:
-	explicit InlineDataGlobalState(const DuckLakeInlineData &op) : op(op), total_inlined_rows(0) {
+	explicit InlineDataGlobalState(const DuckLakeInlineData &op) : op(op), one_thread(RequiresOneThread(op)) {
+	}
+
+	idx_t MaxThreads(idx_t source_max_threads) override {
+		lock_guard<mutex> guard(lock);
+		// rows that are held back for inlining only keep their order on one thread
+		bool holds_back_rows = !InliningStopped() || global_inlined_data;
+		return one_thread && holds_back_rows ? 1 : source_max_threads;
 	}
 
 	InlinePhase AddRows(InlineDataState &state, idx_t new_rows, bool can_inline) {
@@ -46,10 +146,7 @@ public:
 			inlining_stopped = true;
 		}
 		if (InliningStopped()) {
-			if (global_inlined_data) {
-				// if we have any global inlined data - add it to the local inlined data so we can emit it
-				AddToCollection(std::move(global_inlined_data), state.inlined_data);
-			}
+			TakeGlobalData(state);
 			return InlinePhase::PASS_THROUGH_ROWS;
 		}
 		// we are still inlining rows
@@ -57,21 +154,29 @@ public:
 	}
 
 	bool InliningStopped() const {
-		return inlining_stopped || total_inlined_rows > op.inline_row_limit;
+		return inlining_stopped || total_inlined_rows > op.inline_row_limit || op.counted_rows > op.inline_row_limit;
+	}
+
+	//! Puts the rows of threads and pipelines that finished earlier in front of the rows of this thread
+	void TakeGlobalData(InlineDataState &state) {
+		AddToCollection(std::move(state.inlined_data), global_inlined_data);
+		state.inlined_data = std::move(global_inlined_data);
 	}
 
 	static void AddToCollection(unique_ptr<ColumnDataCollection> source, unique_ptr<ColumnDataCollection> &target) {
 		if (!target) {
 			target = std::move(source);
-			return;
+		} else if (source) {
+			target->Append(*source);
 		}
-		target->Append(*source);
 	}
 
 	const DuckLakeInlineData &op;
 	mutex lock;
 	idx_t total_inlined_rows = 0;
 	bool inlining_stopped = false;
+	//! Whether the next pipeline needs a single thread for the order of rows that are held back
+	bool one_thread;
 	unique_ptr<ColumnDataCollection> global_inlined_data;
 };
 
@@ -121,7 +226,7 @@ OperatorResultType DuckLakeInlineData::Execute(ExecutionContext &context, DataCh
 	}
 	// we are inlining these rows - append to the local collection
 	if (!state.inlined_data) {
-		state.inlined_data = make_uniq<ColumnDataCollection>(context.client, types);
+		state.inlined_data = DuckLakeInlinedData::CreateCollection(context.client, types);
 	}
 	state.inlined_data->Append(input);
 	return OperatorResultType::NEED_MORE_INPUT;
@@ -142,14 +247,17 @@ OperatorFinalizeResultType DuckLakeInlineData::FinalExecute(ExecutionContext &co
 		state.inlined_data.reset();
 		return OperatorFinalizeResultType::FINISHED;
 	}
+	lock_guard<mutex> guard(gstate.lock);
+	// the next child of a UNION ALL emits the rows that are held back here before its own
+	gstate.one_thread = preserve_order;
 	if (!state.inlined_data) {
 		// no inlined data, we are done
 		return OperatorFinalizeResultType::FINISHED;
 	}
 	// push the inlined data into the global inlined data
-	lock_guard<mutex> guard(gstate.lock);
 	if (gstate.InliningStopped()) {
 		// we have changed our mind on inlining - we need to emit the rows again
+		gstate.TakeGlobalData(state);
 		state.inlined_data->InitializeScan(state.emit_scan);
 		state.phase = InlinePhase::EMITTING_PREVIOUSLY_INLINED_ROWS;
 		return OperatorFinalizeResultType::HAVE_MORE_OUTPUT;
@@ -175,9 +283,6 @@ struct StatsNumericFallbackOperator {
 	static bool GreaterThan(const LogicalType &type, string_t left, string_t right) {
 		return StatsBoundLessThan(Value(right).DefaultCastAs(type), Value(left).DefaultCastAs(type));
 	}
-	static string GetFinalStats(string_t input) {
-		return input.GetString();
-	}
 };
 
 struct StatsFallbackOperator {
@@ -187,17 +292,15 @@ struct StatsFallbackOperator {
 	static bool GreaterThan(const LogicalType &type, string_t left, string_t right) {
 		return left > right;
 	}
-	static string GetFinalStats(string_t input) {
-		return input.GetString();
-	}
 };
 
-template <class T, class OP>
-DuckLakeColumnStats TemplatedUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
+//! The statistics of values cast to strings, which OP orders
+template <class OP>
+static DuckLakeColumnStats StringUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
 	UnifiedVectorFormat format;
 	input_vec.ToUnifiedFormat(format);
 
-	auto data = UnifiedVectorFormat::GetData<T>(format);
+	auto data = UnifiedVectorFormat::GetData<string_t>(format);
 	auto &validity = format.validity;
 	DuckLakeColumnStats result(type);
 	result.any_valid = false;
@@ -227,8 +330,8 @@ DuckLakeColumnStats TemplatedUpdateStats(Vector &input_vec, const LogicalType &t
 	if (min_idx.IsValid()) {
 		result.has_min = true;
 		result.has_max = true;
-		result.min = OP::GetFinalStats(data[min_idx.GetIndex()]);
-		result.max = OP::GetFinalStats(data[max_idx.GetIndex()]);
+		result.min = data[min_idx.GetIndex()].GetString();
+		result.max = data[max_idx.GetIndex()].GetString();
 		result.min_is_exact = true;
 		result.max_is_exact = true;
 	}
@@ -283,7 +386,7 @@ static DuckLakeColumnStats GetVariantStats(Vector &input_vec, idx_t row_count) {
 	return result;
 }
 
-DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
+static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	auto &type = input_vec.GetType();
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return GetVariantStats(input_vec, row_count);
@@ -293,9 +396,9 @@ DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	// FIXME: we can be more efficient here by templating on other types (numerics...)
 	DuckLakeColumnStats result(type);
 	if (RequiresValueComparison(type)) {
-		result = TemplatedUpdateStats<string_t, StatsNumericFallbackOperator>(str_vector, type, row_count);
+		result = StringUpdateStats<StatsNumericFallbackOperator>(str_vector, type, row_count);
 	} else {
-		result = TemplatedUpdateStats<string_t, StatsFallbackOperator>(str_vector, type, row_count);
+		result = StringUpdateStats<StatsFallbackOperator>(str_vector, type, row_count);
 	}
 	if (type.id() == LogicalTypeId::FLOAT) {
 		result.has_contains_nan = true;
@@ -307,8 +410,8 @@ DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	return result;
 }
 
-void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, idx_t row_count,
-                 const DuckLakeFieldId &field_id, const unordered_set<idx_t> &skipped_fields) {
+static void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, idx_t row_count,
+                        const DuckLakeFieldId &field_id, const unordered_set<idx_t> &skipped_fields) {
 	if (c >= stats.size()) {
 		if (c != stats.size()) {
 			throw InternalException("Column stats not accessed in order?");
@@ -363,7 +466,7 @@ void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector &data, 
 	}
 }
 
-void SetFinalStats(DuckLakeBaseColumnStats &stats, DuckLakeInlinedData &result) {
+static void SetFinalStats(DuckLakeBaseColumnStats &stats, DuckLakeInlinedData &result) {
 	if (stats.has_stats) {
 		result.column_stats.insert(make_pair(stats.field_id, std::move(stats.stats)));
 	}
@@ -484,7 +587,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	if (inlined_data.Types().size() > physical_col_count) {
 		// If we have extra columns, we need to extract the physical columns
 		vector<LogicalType> phys_types(inlined_data.Types().begin(), inlined_data.Types().begin() + physical_col_count);
-		auto phys_data = make_uniq<ColumnDataCollection>(context, phys_types);
+		auto phys_data = DuckLakeInlinedData::CreateCollection(context, phys_types);
 		ColumnDataAppendState append_state;
 		phys_data->InitializeAppend(append_state);
 		for (auto &chunk : inlined_data.Chunks()) {
@@ -518,7 +621,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	                              catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change))) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
-	transaction.AppendInlinedData(table.GetTableId(), std::move(result));
+	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));
 	return OperatorFinalResultType::FINISHED;
 }
 

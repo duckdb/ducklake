@@ -2,7 +2,7 @@
 # description: Benchmark adding many small parquet files using ducklake_add_data_files
 # group: [ingest]
 
-argument file_count 1000
+argument file_count ${files}
 
 argument lake ${lake_prefix}_${file_count}
 

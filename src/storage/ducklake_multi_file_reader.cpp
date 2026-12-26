@@ -64,7 +64,7 @@ static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx
 	if (!reader.filters->HasFilter(filter_idx)) {
 		// the adaptive filter cache expects one global index per filter, in column order
 		idx_t filter_pos = 0;
-		for (auto &entry : *reader.filters) {
+		for (auto &entry : reader.filters->ColumnFilters()) {
 			if (entry.GetIndex() < filter_idx) {
 				filter_pos++;
 			}
@@ -105,6 +105,9 @@ static bool CanSkipFileByTopNDynamicFilter(const DuckLakeFileColumnStats &column
 	ExpressionType comparison_type = ExpressionType::INVALID;
 	Value constant;
 	if (!filter_data || !TryGetTopNBoundary(*filter_data, comparison_type, constant)) {
+		return false;
+	}
+	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type)) {
 		return false;
 	}
 	auto casted_constant = constant.DefaultTryCastAs(column_filter.column_type);
@@ -189,13 +192,13 @@ static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, 
 }
 
 static MultiFileColumnDefinition RowIdColumn() {
-	MultiFileColumnDefinition column("_ducklake_internal_row_id", LogicalType::BIGINT);
+	MultiFileColumnDefinition column(DuckLakeInsert::ROW_ID_COLUMN, LogicalType::BIGINT);
 	column.identifier = Value::INTEGER(MultiFileReader::ROW_ID_FIELD_ID);
 	return column;
 }
 
 static MultiFileColumnDefinition SnapshotIdColumn() {
-	MultiFileColumnDefinition column("_ducklake_internal_snapshot_id", LogicalType::BIGINT);
+	MultiFileColumnDefinition column(DuckLakeInsert::SNAPSHOT_ID_COLUMN, LogicalType::BIGINT);
 	column.identifier = Value::INTEGER(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
 	return column;
 }
@@ -230,14 +233,14 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 	if (read_info.include_local_changes) {
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
-		transaction_local_data = transaction.GetTransactionLocalInlinedData(read_info.table_id);
+		transaction_local_data = transaction.GetTransactionLocalInlinedData(context, read_info.table_id);
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
 	return std::move(result);
 }
 
-MultiFileColumnDefinition CreateColumnFromFieldId(const DuckLakeFieldId &field_id, bool emit_key_value) {
+static MultiFileColumnDefinition CreateColumnFromFieldId(const DuckLakeFieldId &field_id, bool emit_key_value) {
 	MultiFileColumnDefinition column(field_id.Name(), field_id.Type());
 	column.default_expression = field_id.GetInitialDefault();
 	column.identifier = Value::INTEGER(NumericCast<int32_t>(field_id.GetFieldIndex().index));
@@ -328,7 +331,22 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
+	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
+	// for once the files outnumber its threads.
+	set<idx_t> mapping_ids;
+	for (auto &file : files) {
+		if (file.mapping_id.IsValid()) {
+			mapping_ids.insert(file.mapping_id.index);
+		}
+	}
+	if (!mapping_ids.empty()) {
+		auto transaction = read_info.GetTransaction();
+		for (auto mapping_id : mapping_ids) {
+			transaction->GetMappingById(MappingIndex(mapping_id));
+		}
+	}
 
 	optional_idx deletion_scan_snapshot_col;
 	optional_idx deletion_scan_file_row_number_col;
@@ -383,8 +401,32 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			if (!file_entry.delete_file.path.empty()) {
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
+			auto txn = read_info.GetTransaction();
+			bool has_local_delete = read_info.include_local_changes && txn &&
+			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
-				auto delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
+				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
+				auto &copy_bound = file_entry.delete_snapshot_filter_max;
+				if (copy_bound.IsValid() && !has_local_delete && delete_data_copy->HasEmbeddedSnapshots()) {
+					// the deletes an ancestor dated past its cap never applied on the branch
+					delete_data_copy->TrimToSnapshot(copy_bound.GetIndex());
+				}
+			}
+			if (delete_map && txn->GetCatalog().OnBranch()) {
+				// a delete of a branch takes all it reads about the deletes of the file from one scan
+				DuckLakeScannedDeletes scanned_deletes;
+				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
+				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
+					auto &committed_delete_file = scanned_deletes.delete_file;
+					committed_delete_file.delete_file_id = file_entry.delete_file_id;
+					committed_delete_file.path = file_entry.delete_file.path;
+					committed_delete_file.branch_id = file_entry.delete_file_branch_id;
+					committed_delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+				}
+				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
+				                              std::move(delete_data_copy));
+			} else if (delete_data_copy) {
 				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
@@ -393,9 +435,6 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				inlined_deletes.rows = file_entry.inlined_file_deletions;
 				delete_filter->Initialize(inlined_deletes);
 			}
-			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
 			if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 				// only the deletes of the snapshot that inserted the rows
 				delete_filter->SetSnapshotFilter(file_entry.snapshot_id.GetIndex());
@@ -570,10 +609,10 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 }
 // LCOV_EXCL_STOP
 
-vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
-                                             const vector<MultiFileColumnDefinition> &global_map,
-                                             const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
-                                             bool parent_is_list = false) {
+static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
+                                                    const vector<MultiFileColumnDefinition> &global_map,
+                                                    const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
+                                                    bool parent_is_list = false) {
 	// create a map of field id -> column map index for the mapping at this level
 	unordered_map<idx_t, idx_t> field_id_map;
 	for (idx_t column_map_idx = 0; column_map_idx < column_maps.size(); column_map_idx++) {
@@ -633,12 +672,6 @@ vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileRe
 	return result;
 }
 
-vector<MultiFileColumnDefinition> CreateNewMapping(ClientContext &context, MultiFileReaderData &reader_data,
-                                                   const vector<MultiFileColumnDefinition> &global_map,
-                                                   const DuckLakeNameMap &name_map) {
-	return MapColumns(context, reader_data, global_map, name_map.column_maps);
-}
-
 // LCOV_EXCL_START
 ReaderInitializeType DuckLakeMultiFileReader::CreateMapping(
     ClientContext &context, MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &global_columns,
@@ -671,7 +704,7 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		auto transaction = read_info.GetTransaction();
 		auto mapping = transaction->GetMappingById(MappingIndex(mapping_id));
 		// use the mapping to generate a new set of global columns for this file
-		auto mapped_columns = CreateNewMapping(context, reader_data, global_columns, *mapping);
+		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
@@ -699,11 +732,14 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExpression(
     ClientContext &context, MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &local_columns,
     const idx_t column_id, const LogicalType &type, MultiFileLocalIndex local_idx) {
+	// a file added with a name mapping holds new rows of the table, the lineage columns it may carry are not read
+	const auto &file_info = reader_data.file_to_be_opened.extended_info;
+	bool mapped = file_info && file_info->options.find("mapping_id") != file_info->options.end();
 	if (column_id == COLUMN_IDENTIFIER_ROW_ID) {
 		// row id column
 		// this is computed as row_id_start + file_row_number OR read from the file
 		// first check if the row id is explicitly defined in this file
-		if (FindColumnByFieldId(local_columns, MultiFileReader::ROW_ID_FIELD_ID).IsValid()) {
+		if (!mapped && FindColumnByFieldId(local_columns, MultiFileReader::ROW_ID_FIELD_ID).IsValid()) {
 			return MultiFileReaderVirtualColumnBinding(*row_id_column.get());
 		}
 		// get the row id start for this file
@@ -735,7 +771,7 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		if (!scans_deleted_rows &&
+		if (!scans_deleted_rows && !mapped &&
 		    FindColumnByFieldId(local_columns, MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID).IsValid()) {
 			return MultiFileReaderVirtualColumnBinding(*snapshot_id_column.get());
 		}

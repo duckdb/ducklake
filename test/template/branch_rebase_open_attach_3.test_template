@@ -1,0 +1,1226 @@
+# Transactions open across a rebase by statement, needs reader_reads, writer_reads, both catalogs and what part 2 leaves
+
+# side, gone and calm take the branch ids 4 to 6 and continue from snapshot 7 of main
+foreach branch side gone calm
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH '{branch}')
+
+endloop
+
+# a third attach of side is the default database of a client of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'side')
+
+statement ok home
+USE side_home
+
+# side commits a row as its snapshot 8, the tag own on it as 9 and a second row as 10
+statement ok
+INSERT INTO side.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('side', 'own')
+
+statement ok
+INSERT INTO side.t VALUES (11)
+
+# gone and calm commit two rows each as their snapshots 8 and 9, then main commits its snapshot 11
+foreach branch gone calm
+
+statement ok
+INSERT INTO {branch}.t VALUES (20)
+
+statement ok
+INSERT INTO {branch}.t VALUES (21)
+
+endloop
+
+statement ok
+DETACH gone
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+# ten transactions of the reading attach read the head 10, nine by the statement they run again behind the rebase
+statement ok r_scan
+BEGIN
+
+query T r_scan
+SELECT list(i ORDER BY i) FROM side_reader.t
+----
+[1, 2, 3, 10, 11]
+
+statement ok r_count
+BEGIN
+
+query I r_count
+SELECT count(*) FROM side_reader.t
+----
+5
+
+statement ok r_version
+BEGIN
+
+query T r_version
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 8)
+----
+[1, 2, 3, 10]
+
+statement ok r_tag
+BEGIN
+
+query T r_tag
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 'own')
+----
+[1, 2, 3, 10]
+
+statement ok r_head
+BEGIN
+
+query I r_head
+SELECT id FROM side_reader.current_snapshot()
+----
+10
+
+statement ok r_snapshots
+BEGIN
+
+query T r_snapshots
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('side_reader')
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+statement ok r_tags
+BEGIN
+
+query T r_tags
+SELECT list(tag_name || ' ' || snapshot_id ORDER BY tag_name) FROM ducklake_tags('side_reader')
+----
+[own 8]
+
+statement ok r_feed
+BEGIN
+
+query T r_feed
+SELECT list(i ORDER BY i) FROM side_reader.table_changes('t', 8, 10)
+----
+[10, 11]
+
+statement ok r_since
+BEGIN
+
+query T r_since
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('side_reader', 'main')
+----
+[8, 9, 10]
+
+# the dry run of an expiry reads no head, its transaction reads one by a count first
+statement ok r_expiry
+BEGIN
+
+query I r_expiry
+SELECT count(*) FROM side_reader.t
+----
+5
+
+query T r_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('side_reader', dry_run => true,
+    versions => [8, 9])
+----
+[9]
+
+# one more reads its head for the statements that ask for no snapshot, and one in the client of the third attach
+statement ok r_quiet
+BEGIN
+
+query I r_quiet
+SELECT count(*) FROM side_reader.t
+----
+5
+
+statement ok home
+BEGIN
+
+query I home
+SELECT count(*) FROM t
+----
+5
+
+# seven transactions of the writing attach read that head
+statement ok w_insert
+BEGIN
+
+statement ok w_insert
+SELECT count(*) FROM side.t
+
+statement ok w_delete
+BEGIN
+
+statement ok w_delete
+SELECT count(*) FROM side.t
+
+statement ok w_update
+BEGIN
+
+statement ok w_update
+SELECT count(*) FROM side.t
+
+statement ok w_delete_main
+BEGIN
+
+statement ok w_delete_main
+SELECT count(*) FROM side.t
+
+statement ok w_update_main
+BEGIN
+
+statement ok w_update_main
+SELECT count(*) FROM side.t
+
+statement ok w_merge
+BEGIN
+
+statement ok w_merge
+SELECT count(*) FROM side.t
+
+statement ok w_tag
+BEGIN
+
+statement ok w_tag
+SELECT count(*) FROM side.t
+
+foreach reads <variable:writer_reads>
+
+# an expiry waits for its commit where the catalog commits each statement, so one reads that head there as well
+onlyif reads=committed
+statement ok w_expiry
+BEGIN
+
+onlyif reads=committed
+statement ok w_expiry
+SELECT count(*) FROM side.t
+
+endloop
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# one more of the writing attach stages an insert ahead of the rebase, its file stands above that count
+statement ok w_staged
+BEGIN
+
+statement ok w_staged
+INSERT INTO side.t VALUES (12)
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# the rebase is snapshot 12 of main, the name moves to the id 7, which continues from 11
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'side')
+----
+8	12	NULL	0
+9	13	NULL	0
+10	14	NULL	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 3
+ORDER BY branch_id
+----
+5	gone	0	7
+6	calm	0	7
+7	side	0	11
+
+foreach reads <variable:reader_reads>
+
+# where the reading attach holds one snapshot each statement answers what it answered
+onlyif reads=snapshot
+query T r_scan
+SELECT list(i ORDER BY i) FROM side_reader.t
+----
+[1, 2, 3, 10, 11]
+
+onlyif reads=snapshot
+query I r_count
+SELECT count(*) FROM side_reader.t
+----
+5
+
+onlyif reads=snapshot
+query T r_version
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 8)
+----
+[1, 2, 3, 10]
+
+onlyif reads=snapshot
+query T r_tag
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 'own')
+----
+[1, 2, 3, 10]
+
+onlyif reads=snapshot
+query I r_head
+SELECT id FROM side_reader.current_snapshot()
+----
+10
+
+onlyif reads=snapshot
+query T r_snapshots
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('side_reader')
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+onlyif reads=snapshot
+query T r_tags
+SELECT list(tag_name || ' ' || snapshot_id ORDER BY tag_name) FROM ducklake_tags('side_reader')
+----
+[own 8]
+
+onlyif reads=snapshot
+query T r_feed
+SELECT list(i ORDER BY i) FROM side_reader.table_changes('t', 8, 10)
+----
+[10, 11]
+
+onlyif reads=snapshot
+query T r_since
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('side_reader', 'main')
+----
+[8, 9, 10]
+
+onlyif reads=snapshot
+query T r_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('side_reader', dry_run => true,
+    versions => [8, 9])
+----
+[9]
+
+# where it reads what is committed each statement is refused as the next transaction of the attach is
+onlyif reads=committed
+statement error r_scan
+SELECT list(i ORDER BY i) FROM side_reader.t
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_count
+SELECT count(*) FROM side_reader.t
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_version
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 8)
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_tag
+SELECT list(i ORDER BY i) FROM side_reader.t AT (VERSION => 'own')
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_head
+SELECT id FROM side_reader.current_snapshot()
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_snapshots
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('side_reader')
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_tags
+SELECT list(tag_name || ' ' || snapshot_id ORDER BY tag_name) FROM ducklake_tags('side_reader')
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_feed
+SELECT list(i ORDER BY i) FROM side_reader.table_changes('t', 8, 10)
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_since
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('side_reader', 'main')
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+# the dry run is refused on the branch rows it lists itself, the name stands under another id
+onlyif reads=committed
+statement error r_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('side_reader', dry_run => true,
+    versions => [8, 9])
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+# behind a refused statement the engine ends a statement beside the attach
+onlyif reads=committed
+statement error r_scan
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_count
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_version
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_tag
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_head
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_snapshots
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_tags
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_feed
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_since
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error r_expiry
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+endloop
+
+# the commit of each answers success, the one of a refused transaction rolls back
+statement ok r_scan
+COMMIT
+
+statement ok r_count
+COMMIT
+
+statement ok r_version
+COMMIT
+
+statement ok r_tag
+COMMIT
+
+statement ok r_head
+COMMIT
+
+statement ok r_snapshots
+COMMIT
+
+statement ok r_tags
+COMMIT
+
+statement ok r_feed
+COMMIT
+
+statement ok r_since
+COMMIT
+
+statement ok r_expiry
+COMMIT
+
+foreach reads <variable:reader_reads>
+
+# the listing of the branches asks for no snapshot, it reads the rows of the transaction where the attach holds one
+onlyif reads=snapshot
+query T r_quiet
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('side_reader')
+----
+[main, '', dev, side, gone, calm]
+
+# where the catalog reads what is committed it reads the rows that stand, side under its new id
+onlyif reads=committed
+query T r_quiet
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('side_reader')
+----
+[main, '', dev, gone, calm, side]
+
+# a read of a metadata table answers by the same rows, the branch table holds side under its old id or its new one
+onlyif reads=snapshot
+query I r_quiet
+SELECT branch_id FROM ducklake_metadata_table('side_reader', 'ducklake_branch') WHERE branch_name = 'side'
+----
+4
+
+onlyif reads=committed
+query I r_quiet
+SELECT branch_id FROM ducklake_metadata_table('side_reader', 'ducklake_branch') WHERE branch_name = 'side'
+----
+7
+
+endloop
+
+# the settings and the dry runs of the two cleanups ask for no snapshot either
+query I r_quiet
+SELECT count(*) FROM ducklake_settings('side_reader')
+----
+1
+
+query I r_quiet
+SELECT count(*) FROM ducklake_cleanup_old_files('side_reader', dry_run => true, cleanup_all => true)
+----
+0
+
+query I r_quiet
+SELECT count(*) FROM ducklake_delete_orphaned_files('side_reader', dry_run => true, cleanup_all => true)
+----
+0
+
+# nor does a statement that binds no function and no table in the client whose default database it is
+query I home
+SELECT 42
+----
+42
+
+foreach reads <variable:reader_reads>
+
+# the engine binds a function through the default database, so a sum of that client asks the attach as a scan does
+onlyif reads=snapshot
+query I home
+SELECT 1 + 1
+----
+2
+
+# behind them a scan answers at the head of its transaction where the attach holds one snapshot
+onlyif reads=snapshot
+query I r_quiet
+SELECT count(*) FROM side_reader.t
+----
+5
+
+onlyif reads=snapshot
+query I home
+SELECT count(*) FROM t
+----
+5
+
+# where it reads what is committed the sum and the scan of each are refused
+onlyif reads=committed
+statement error home
+SELECT 1 + 1
+----
+The branch "side" that DuckLake "side_home" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error r_quiet
+SELECT count(*) FROM side_reader.t
+----
+The branch "side" that DuckLake "side_reader" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error home
+SELECT count(*) FROM t
+----
+The branch "side" that DuckLake "side_home" is attached at was reset: detach and attach it again
+
+endloop
+
+statement ok r_quiet
+COMMIT
+
+statement ok home
+COMMIT
+
+# on every catalog the sum is refused in the next transaction of that client
+statement error home
+SELECT 1 + 1
+----
+The branch "side" that DuckLake "side_home" is attached at was reset: detach and attach it again
+
+# a USE of two parts leaves the attach that ended
+statement ok home
+USE dl.main
+
+statement ok home
+DETACH side_home
+
+foreach reads <variable:writer_reads>
+
+# where the writing attach holds one snapshot the writer that staged ahead scans its row and its commit is refused
+onlyif reads=snapshot
+query I w_staged
+SELECT count(*) FROM side.t
+----
+6
+
+onlyif reads=snapshot
+statement error w_staged
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+# where it reads what is committed its scan is refused and its commit rolls the insert back
+onlyif reads=committed
+statement error w_staged
+SELECT count(*) FROM side.t
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement ok w_staged
+COMMIT
+
+# either end removes the file it staged
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# where the writing attach holds one snapshot each write is staged
+onlyif reads=snapshot
+statement ok w_insert
+INSERT INTO side.t VALUES (13)
+
+onlyif reads=snapshot
+query I w_delete
+DELETE FROM side.t WHERE i = 11
+----
+1
+
+onlyif reads=snapshot
+query I w_update
+UPDATE side.t SET i = i + 100 WHERE i = 10
+----
+1
+
+onlyif reads=snapshot
+query I w_delete_main
+DELETE FROM side.t WHERE i = 1
+----
+1
+
+onlyif reads=snapshot
+query I w_update_main
+UPDATE side.t SET i = i + 100 WHERE i = 2
+----
+1
+
+onlyif reads=snapshot
+query I w_merge
+MERGE INTO side.t USING (SELECT 99 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+1
+
+onlyif reads=snapshot
+statement ok w_tag
+CALL ducklake_create_tag('side', 'late')
+
+# where it reads what is committed each write is refused
+onlyif reads=committed
+statement error w_insert
+INSERT INTO side.t VALUES (13)
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_delete
+DELETE FROM side.t WHERE i = 11
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_update
+UPDATE side.t SET i = i + 100 WHERE i = 10
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_delete_main
+DELETE FROM side.t WHERE i = 1
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_update_main
+UPDATE side.t SET i = i + 100 WHERE i = 2
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_merge
+MERGE INTO side.t USING (SELECT 99 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_tag
+CALL ducklake_create_tag('side', 'late')
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+onlyif reads=committed
+statement error w_expiry
+SELECT snapshot_id FROM ducklake_expire_snapshots('side', versions => [9])
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+# no refused statement staged a file
+onlyif reads=committed
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the engine ends a statement beside the attach in each of them and each commit rolls back
+onlyif reads=committed
+statement error w_insert
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_delete
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_update
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_delete_main
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_update_main
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_merge
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_tag
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement error w_expiry
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif reads=committed
+statement ok w_insert
+COMMIT
+
+onlyif reads=committed
+statement ok w_delete
+COMMIT
+
+onlyif reads=committed
+statement ok w_update
+COMMIT
+
+onlyif reads=committed
+statement ok w_delete_main
+COMMIT
+
+onlyif reads=committed
+statement ok w_update_main
+COMMIT
+
+onlyif reads=committed
+statement ok w_merge
+COMMIT
+
+onlyif reads=committed
+statement ok w_tag
+COMMIT
+
+onlyif reads=committed
+statement ok w_expiry
+COMMIT
+
+# where the writes were staged each commit is told that the row of its attach is gone
+onlyif reads=snapshot
+statement error w_insert
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_delete
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_update
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_delete_main
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_update_main
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_merge
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+onlyif reads=snapshot
+statement error w_tag
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
+
+endloop
+
+# no file of a refused transaction is left under the data path
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# no writer landed, side holds its three commits under the id 7 and the old id its changes rows and the key behind
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (4, 7) GROUP BY ALL ORDER BY ALL
+----
+4	[8, 9, 10, 11]	3	0
+7	[12, 13, 14]	3	3
+
+statement ok
+DETACH side
+
+statement ok
+DETACH side_reader
+
+# two transactions of the reading attach of gone read its head 9, one of them lists the dry run of an expiry
+statement ok g_scan
+BEGIN
+
+query T g_scan
+SELECT list(i ORDER BY i) FROM gone_reader.t
+----
+[1, 2, 3, 20, 21]
+
+statement ok g_expiry
+BEGIN
+
+query I g_expiry
+SELECT count(*) FROM gone_reader.t
+----
+5
+
+query T g_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('gone_reader', dry_run => true,
+    versions => [8])
+----
+[8]
+
+# the drop is snapshot 13 of main, no row holds the name
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+foreach reads <variable:reader_reads>
+
+# where the attach holds one snapshot both answer what they answered
+onlyif reads=snapshot
+query T g_scan
+SELECT list(i ORDER BY i) FROM gone_reader.t
+----
+[1, 2, 3, 20, 21]
+
+onlyif reads=snapshot
+query T g_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('gone_reader', dry_run => true,
+    versions => [8])
+----
+[8]
+
+# where it reads what is committed the scan is refused with the text of a drop
+onlyif reads=committed
+statement error g_scan
+SELECT list(i ORDER BY i) FROM gone_reader.t
+----
+The branch "gone" that DuckLake "gone_reader" is attached at was dropped
+
+# the dry run lists no snapshot there, as it does in a new transaction of the attach of a dropped branch
+onlyif reads=committed
+query T g_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('gone_reader', dry_run => true,
+    versions => [8])
+----
+NULL
+
+endloop
+
+statement ok g_scan
+COMMIT
+
+statement ok g_expiry
+COMMIT
+
+statement ok
+DETACH gone_reader
+
+# a transaction of calm stays open across a commit of another writer of its branch and nothing else
+statement ok c_open
+BEGIN
+
+query T c_open
+SELECT list(i ORDER BY i) FROM calm.t
+----
+[1, 2, 3, 20, 21]
+
+statement ok
+INSERT INTO calm.t VALUES (22)
+
+# it reads on at its head and its insert commits, on every catalog
+query T c_open
+SELECT list(i ORDER BY i) FROM calm.t
+----
+[1, 2, 3, 20, 21]
+
+statement ok c_open
+INSERT INTO calm.t VALUES (23)
+
+statement ok c_open
+COMMIT
+
+query T
+SELECT list(i ORDER BY i) FROM calm.t
+----
+[1, 2, 3, 20, 21, 22, 23]
+
+# the listings of the branch rows an attach sent to its catalog since the log was emptied
+statement ok
+CREATE TEMP MACRO listings(lake) AS TABLE SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = lake AND query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
+    AND query LIKE '%ducklake_branch;%'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a scan in autocommit lists the branches at its head read, so does the first scan of a transaction
+statement ok
+SELECT count(*) FROM calm_reader.t
+
+statement ok c_reader
+BEGIN
+
+statement ok c_reader
+SELECT count(*) FROM calm_reader.t
+
+foreach reads <variable:reader_reads>
+
+# each of the two lists them again behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+4
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+2
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_reader
+SELECT count(*) FROM calm_reader.t
+
+foreach reads <variable:reader_reads>
+
+# a scan behind the head read lists them at its bind and behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+0
+
+endloop
+
+statement ok c_reader
+COMMIT
+
+# the client home makes the reading attach its default database and reads its head, then it runs a PRAGMA
+statement ok home
+USE calm_reader
+
+statement ok home
+BEGIN
+
+statement ok home
+SELECT count(*) FROM t
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok home
+PRAGMA table_info('t')
+
+foreach reads <variable:reader_reads>
+
+# the engine binds a PRAGMA before its query and again in it, two listings where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+0
+
+endloop
+
+statement ok home
+COMMIT
+
+statement ok home
+USE dl.main
+
+# an insert in autocommit lists them at its head read and at its commit
+statement ok
+INSERT INTO calm.t VALUES (24)
+
+query I
+FROM listings('calm')
+----
+2
+
+statement ok c_writer
+BEGIN
+
+statement ok c_writer
+SELECT count(*) FROM calm.t
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_writer
+INSERT INTO calm.t VALUES (25)
+
+foreach reads <variable:writer_reads>
+
+# an insert behind the head read lists them once where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm')
+----
+1
+
+onlyif reads=snapshot
+query I
+FROM listings('calm')
+----
+0
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_writer
+DELETE FROM calm.t WHERE i = 99
+
+foreach reads <variable:writer_reads>
+
+# a delete with a filter lists them at its bind and behind each of its three file lists there
+onlyif reads=committed
+query I
+FROM listings('calm')
+----
+4
+
+onlyif reads=snapshot
+query I
+FROM listings('calm')
+----
+0
+
+# each listing behind the first follows a list, the second list is the one with the row counts of the files
+onlyif reads=committed
+query T
+SELECT list(CASE WHEN query LIKE '%ducklake_branch;%' THEN 'branches' WHEN query LIKE '%data.record_count%'
+    THEN 'row counts' ELSE 'files' END ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'calm' AND (query LIKE '%ducklake_branch;%' OR query LIKE '%ducklake_data_file%')
+----
+[branches, files, branches, row counts, branches, files, branches]
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_writer
+COMMIT
+
+# its commit lists them once on every catalog
+query I
+FROM listings('calm')
+----
+1
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# under immediate_transaction_mode a scan in autocommit lists them once at its head read as well
+statement ok
+SELECT count(*) FROM calm_reader.t
+
+foreach reads <variable:reader_reads>
+
+# and again behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+1
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# there BEGIN reads the head of the attach
+statement ok c_reader
+BEGIN
+
+query I
+FROM listings('calm_reader')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok c_reader
+SELECT count(*) FROM calm_reader.t
+
+foreach reads <variable:reader_reads>
+
+# so the first scan behind it lists them at its bind and behind its file list where the catalog reads what is committed
+onlyif reads=committed
+query I
+FROM listings('calm_reader')
+----
+2
+
+onlyif reads=snapshot
+query I
+FROM listings('calm_reader')
+----
+0
+
+endloop
+
+statement ok c_reader
+COMMIT
+
+statement ok
+SET immediate_transaction_mode = false
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH calm
+
+statement ok
+DETACH calm_reader
+
+# a new attach of side reads the branch above the commit of main with the rows it held
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'side')
+
+query ITT
+SELECT (SELECT id FROM side.current_snapshot()), (SELECT list(i ORDER BY i) FROM side.t),
+    (SELECT list(i ORDER BY i) FROM side.o)
+----
+14	[1, 2, 3, 10, 11]	[1, 2]
+
+statement ok
+DETACH side

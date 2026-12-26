@@ -1,0 +1,246 @@
+# name: test/sql/branches/branch_write_read_committed_retry_postgres.test
+# description: a retry of a commit of a branch ends once its metadata catalog is detached or reads at READ COMMITTED
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+# dev forks from main behind the insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# one row for every snapshot a commit wrote, with the level its transaction ran at
+statement ok
+CALL postgres_execute('meta', 'CREATE TABLE commit_levels (branch_id BIGINT, snapshot_id BIGINT, level TEXT)')
+
+# a commit of the held writer waits at its snapshot row while another session holds the lock
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION note_commit() RETURNS TRIGGER LANGUAGE plpgsql AS $note$
+BEGIN
+    IF current_setting(''application_name'') = ''held_writer'' THEN
+        PERFORM pg_advisory_xact_lock(4711);
+    END IF;
+    INSERT INTO commit_levels VALUES (NEW.branch_id, NEW.snapshot_id, current_setting(''transaction_isolation''));
+    RETURN NEW;
+END $note$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER note_commit BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION note_commit()')
+
+# await_lock() returns once a session holds the lock, or once a session waits for it
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION await_lock(is_granted BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $await$
+BEGIN
+    FOR attempt IN 1..6000 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks held JOIN pg_database db ON db.oid = held.database
+                   WHERE held.locktype = ''advisory'' AND held.objid = 4711 AND held.granted = is_granted
+                   AND db.datname = current_database()) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RAISE EXCEPTION ''no session reached the lock'';
+END $await$')
+
+# dev writes through a metadata catalog of its own at the default level, dev_second through another one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} application_name=held_writer' AS dev (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_second (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_second', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS control
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta_dev', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+repeatable read	false
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the commit of dev begins once the other session holds the lock, and waits at its snapshot row
+onlyif threadid=0
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT await_lock(true)')
+
+# its second attempt finds the level and is refused
+onlyif threadid=0
+statement error
+INSERT INTO dev.t VALUES (101)
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+# the lock is used first, so the commit of this transaction releases it last
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT pg_advisory_xact_lock(4711)')
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT await_lock(false)')
+
+# while the commit of dev waits, dev_second takes its snapshot and the metadata catalog of dev is replaced
+onlyif threadid=1
+statement ok
+INSERT INTO dev_second.t VALUES (102)
+
+onlyif threadid=1
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=replaced' AS meta_dev (ISOLATION_LEVEL 'READ COMMITTED')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query T
+SELECT * FROM postgres_query('meta_dev', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# the second attempt read nothing before it was refused, the last statement of dev but for the cache clears is its batch
+query T
+SELECT max_by(CASE WHEN query LIKE '%INSERT INTO%ducklake_snapshot %' THEN 'commit batch' ELSE query END, timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev' AND query NOT LIKE '%clear_catalog_cache%'
+----
+commit batch
+
+# the only snapshot of dev is the one of dev_second, written at the default level
+query IIT
+SELECT * FROM postgres_query('meta', 'SELECT branch_id, snapshot_id, level FROM commit_levels WHERE branch_id = 1')
+----
+1	3	repeatable read
+
+# the refused commit left no row and no file beside the file of main and the file of dev_second
+query II
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i > 100) FROM dev_second.t),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[102]	2
+
+# the metadata catalog of dev is back at the default level, a commit of dev waits at its snapshot row again
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=held_writer' AS meta_dev
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta_dev', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
+----
+repeatable read	false
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT await_lock(true)')
+
+# its second attempt finds no metadata catalog and ends with the text of DuckDB
+onlyif threadid=0
+statement error
+INSERT INTO dev.t VALUES (103)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nCatalog "meta_dev" does not exist!\n
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT pg_advisory_xact_lock(4711)')
+
+onlyif threadid=1
+statement ok
+SELECT * FROM postgres_query('control', 'SELECT await_lock(false)')
+
+# while the commit of dev waits, dev_second takes its snapshot and the metadata catalog of dev is detached
+onlyif threadid=1
+statement ok
+INSERT INTO dev_second.t VALUES (104)
+
+onlyif threadid=1
+statement ok
+DETACH meta_dev
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the second attempt read nothing before it ended
+query T
+SELECT max_by(CASE WHEN query LIKE '%INSERT INTO%ducklake_snapshot %' THEN 'commit batch' ELSE query END, timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev' AND query NOT LIKE '%clear_catalog_cache%'
+----
+commit batch
+
+# dev_second wrote both snapshots of dev at the default level
+query IIT
+SELECT * FROM postgres_query('meta', 'SELECT branch_id, snapshot_id, level FROM commit_levels WHERE branch_id = 1
+    ORDER BY snapshot_id')
+----
+1	3	repeatable read
+1	4	repeatable read
+
+# the attempt that ended left no row and no file beside the file of main and the two files of dev_second
+query II
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i > 100) FROM dev_second.t),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+[102, 104]	3
+
+# the catalog comes back under READ COMMITTED, the next commit of dev finds the level
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_dev (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+INSERT INTO dev.t VALUES (105)
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*

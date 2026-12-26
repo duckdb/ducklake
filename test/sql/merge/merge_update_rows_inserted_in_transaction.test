@@ -1,0 +1,350 @@
+# name: test/sql/merge/merge_update_rows_inserted_in_transaction.test
+# description: rows a MERGE updates in the transaction that inserted them get fresh row ids at commit
+# group: [merge]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/merge_update_rows_inserted_in_transaction',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# two transactions each insert rows and update one of them with a MERGE
+statement ok
+CREATE TABLE ducklake.t (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 10), (2, 20)
+
+statement ok
+SET VARIABLE committed_row_ids = (SELECT list(rowid ORDER BY id) FROM ducklake.t)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, 30), (4, 40)
+
+statement ok
+EXPLAIN MERGE INTO ducklake.t USING (VALUES (1), (3)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+
+query I
+MERGE INTO ducklake.t USING (VALUES (1), (3)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+----
+2
+
+query II
+SELECT id, v FROM ducklake.t ORDER BY id
+----
+1	11
+2	20
+3	31
+4	40
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (5, 50)
+
+query I
+MERGE INTO ducklake.t USING (VALUES (5)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+----
+1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.t
+----
+5	5	true	153
+
+query I
+SELECT list(rowid ORDER BY id) = getvariable('committed_row_ids') FROM ducklake.t WHERE id <= 2
+----
+true
+
+statement ok
+UPDATE ducklake.t SET v = 0 WHERE id IN (3, 5)
+
+statement ok
+SET VARIABLE last_update = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+query II
+SELECT change_type, count(*)
+FROM ducklake_table_changes('ducklake', 'main', 't', getvariable('last_update'), getvariable('last_update'))
+GROUP BY ALL ORDER BY ALL
+----
+update_postimage	2
+update_preimage	2
+
+statement ok
+DELETE FROM ducklake.t WHERE rowid = (SELECT rowid FROM ducklake.t WHERE id = 3)
+
+query II
+SELECT id, v FROM ducklake.t ORDER BY id
+----
+1	11
+2	20
+4	40
+5	0
+
+# a MERGE that matches no row, then a rollback
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (6, 60)
+
+query I
+MERGE INTO ducklake.t USING (VALUES (99)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+----
+0
+
+query I
+MERGE INTO ducklake.t USING (VALUES (2), (6)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+----
+2
+
+query II
+SELECT id, v FROM ducklake.t ORDER BY id
+----
+1	11
+2	21
+4	40
+5	0
+6	61
+
+statement ok
+ROLLBACK
+
+query II
+SELECT id, v FROM ducklake.t ORDER BY id
+----
+1	11
+2	20
+4	40
+5	0
+
+# an update action with a condition beside an insert action, then a MERGE over the rows the first one wrote
+statement ok
+CREATE TABLE ducklake.mixed (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.mixed SELECT i, 0 FROM range(5) t(i)
+
+statement ok
+SET VARIABLE committed_row_ids = (SELECT list(rowid ORDER BY id) FROM ducklake.mixed)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.mixed SELECT i, 0 FROM range(5, 10) t(i)
+
+query I
+MERGE INTO ducklake.mixed USING range(12) s(id) ON mixed.id = s.id
+    WHEN MATCHED AND mixed.id % 2 = 0 THEN UPDATE SET v = v + 1
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 100)
+----
+7
+
+query I
+MERGE INTO ducklake.mixed USING range(12) s(id) ON mixed.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 1
+----
+12
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.mixed
+----
+12	12	true	217
+
+query I
+SELECT list(rowid ORDER BY id) = getvariable('committed_row_ids') FROM ducklake.mixed WHERE id < 5
+----
+true
+
+# an update of the rows the source does not match
+statement ok
+CREATE TABLE ducklake.by_source (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.by_source VALUES (1, 0), (2, 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.by_source VALUES (3, 0), (4, 0)
+
+query I
+MERGE INTO ducklake.by_source USING (VALUES (1), (3)) s(id) ON by_source.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v = 1
+----
+2
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.by_source
+----
+4	4	true	2
+
+# a partitioned table
+statement ok
+CREATE TABLE ducklake.part (p INTEGER, id BIGINT, v INTEGER)
+
+statement ok
+ALTER TABLE ducklake.part SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO ducklake.part SELECT i % 2, i, 0 FROM range(4) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.part SELECT i % 2, i, 0 FROM range(4, 8) t(i)
+
+query I
+MERGE INTO ducklake.part USING range(0, 8, 4) s(id) ON part.id = s.id WHEN MATCHED THEN UPDATE SET v = 1
+----
+2
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.part
+----
+8	8	true	2
+
+# more rows than a vector on both sides of the split
+statement ok
+CREATE TABLE ducklake.big (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.big SELECT i, 0 FROM range(10000) t(i)
+
+statement ok
+SET VARIABLE committed_row_ids = (SELECT list(rowid ORDER BY id) FROM ducklake.big)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.big SELECT i, 0 FROM range(10000, 20000) t(i)
+
+query I
+MERGE INTO ducklake.big USING range(20000) s(id) ON big.id = s.id WHEN MATCHED THEN UPDATE SET v = 1
+----
+20000
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.big
+----
+20000	20000	true	20000
+
+query I
+SELECT list(rowid ORDER BY id) = getvariable('committed_row_ids') FROM ducklake.big WHERE id < 10000
+----
+true
+
+# inlined rows, new versions of committed rows and inserted rows side by side in the transaction
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.inlined (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.inlined VALUES (1, 0), (2, 0)
+
+statement ok
+SET VARIABLE committed_row_ids = (SELECT list(rowid ORDER BY id) FROM ducklake.inlined)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ducklake.inlined SET v = 1 WHERE id = 1
+
+statement ok
+INSERT INTO ducklake.inlined VALUES (3, 0), (4, 0)
+
+query I
+MERGE INTO ducklake.inlined USING (VALUES (1), (2), (3)) s(id) ON inlined.id = s.id
+    WHEN MATCHED THEN UPDATE SET v = v + 10
+----
+3
+
+query II
+SELECT id, v FROM ducklake.inlined ORDER BY id
+----
+1	11
+2	10
+3	10
+4	0
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.inlined
+----
+4	4	true	31
+
+query I
+SELECT list(rowid ORDER BY id) = getvariable('committed_row_ids') FROM ducklake.inlined WHERE id <= 2
+----
+true
+
+# inserted rows that are inlined and inserted rows in a file, more of them than the inlining limit
+statement ok
+SET VARIABLE committed_row_ids = (SELECT list(rowid ORDER BY id) FROM ducklake.inlined)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.inlined SELECT i, 0 FROM range(100, 108) t(i)
+
+statement ok
+INSERT INTO ducklake.inlined SELECT i, 0 FROM range(108, 116) t(i)
+
+statement ok
+INSERT INTO ducklake.inlined SELECT i, 0 FROM range(116, 130) t(i)
+
+query I
+MERGE INTO ducklake.inlined USING range(200) s(id) ON inlined.id = s.id WHEN MATCHED THEN UPDATE SET v = v + 100
+----
+34
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(v) FROM ducklake.inlined
+----
+34	34	true	3431
+
+query I
+SELECT list(rowid ORDER BY id) = getvariable('committed_row_ids') FROM ducklake.inlined WHERE id <= 4
+----
+true

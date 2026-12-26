@@ -1,0 +1,107 @@
+# name: test/sql/add_files/add_files_deprecated_parquet_stats.test
+# description: Deprecated footer statistics of old writers are no bounds for INT96, byte array decimals and strings
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_deprecated_parquet_stats')
+
+# INT96 timestamps of parquet-mr 1.8.1, whose footer has a min after its max
+statement ok
+CREATE TABLE dl.users AS
+SELECT registration_dttm, id, comments FROM 'duckdb/data/parquet-testing/userdata1.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('dl', 'users', 'duckdb/data/parquet-testing/userdata1.parquet',
+                             ignore_extra_columns => true)
+
+query III
+SELECT (SELECT count(*) FROM dl.users WHERE registration_dttm < TIMESTAMP '2016-02-03 12:00:00'),
+       (SELECT count(*) FROM dl.users WHERE registration_dttm = TIMESTAMP '2016-02-03 00:01:00'),
+       (SELECT count(*) FROM dl.users WHERE registration_dttm >= TIMESTAMP '2016-02-03 21:00:00')
+----
+532	1	125
+
+# the integers of the same file were compared as signed values, which is their order
+query III
+SELECT count(*), min(id), max(id) FROM dl.users WHERE id > 990
+----
+10	991	1000
+
+# a non-ASCII string is larger than the max that the writer found by comparing signed bytes
+query I
+SELECT max(comments) > 'zzz' FROM dl.users
+----
+true
+
+# INT96 timestamps whose footer has a min that is not the smallest value
+statement ok
+CREATE TABLE dl.events AS SELECT event_timestamp FROM 'duckdb/data/parquet-testing/aws_kinesis.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('dl', 'events', 'duckdb/data/parquet-testing/aws_kinesis.parquet',
+                             ignore_extra_columns => true)
+
+query II
+SELECT min(event_timestamp), max(event_timestamp) FROM dl.events
+----
+2022-11-22 00:01:00.871	2022-11-22 00:01:20.2
+
+# a decimal in a fixed length byte array of parquet-mr 1.8.2, whose footer has 2.00 as the min
+statement ok
+CREATE TABLE dl.decimals AS FROM 'duckdb/data/parquet-testing/decimal/fixed_length_decimal.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('dl', 'decimals',
+                             'duckdb/data/parquet-testing/decimal/fixed_length_decimal.parquet')
+
+query II
+SELECT min(value), max(value) FROM dl.decimals
+----
+1.00	24.00
+
+# a filter at the min of the footer is not true for every row, so a DELETE with it keeps the smaller value
+query I
+SELECT count(*) FROM dl.decimals WHERE value >= 2
+----
+23
+
+statement ok
+DELETE FROM dl.decimals WHERE value >= 2
+
+query I
+SELECT value FROM dl.decimals
+----
+1.00
+
+# unsigned integers in a file whose footer was rewritten to the min and max that a signed comparison gives
+statement ok
+CREATE TABLE dl.unsigned (u UINTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'unsigned', 'data/parquet/unsigned_deprecated_stats.parquet')
+
+query III
+SELECT count(*), min(u), max(u) FROM dl.unsigned WHERE u < 10
+----
+2	1	5
+
+# and in one whose footer also has a min_value and max_value that are no values of the column, which leaves no bounds
+statement ok
+CREATE TABLE dl.differing (u UINTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'differing', 'data/parquet/unsigned_differing_stats.parquet')
+
+query III
+SELECT (SELECT count(*) FROM dl.differing WHERE u = 1), (SELECT min(u) FROM dl.differing),
+       (SELECT max(u) FROM dl.differing)
+----
+1	1	4000000000
