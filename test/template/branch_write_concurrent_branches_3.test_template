@@ -23,18 +23,31 @@ SELECT count(*), count(DISTINCT rowid), min(i), max(i), (SELECT count(*) FROM b{
 ----
 89	89	10	98	0
 
+# it reads eighty rows of x, the twenty it deleted inlined are gone
+query III
+SELECT count(*), count(DISTINCT rowid), min(i) FROM b{b}.x
+----
+80	80	20
+
 # its feed dates the row of each round at its own snapshot of that round, the deletes of d and the file ends of n
 query I
 SELECT list((snapshot_id - {b}, i) ORDER BY snapshot_id)
-FROM ducklake_table_deletions('b{b}', 'main', 'd', 18 + {b}, 27 + {b})
+FROM ducklake_table_deletions('b{b}', 'main', 'd', 20 + {b}, 29 + {b})
 ----
-[(18, 0), (19, 1), (20, 2), (21, 3), (22, 4), (23, 5), (24, 6), (25, 7), (26, 8), (27, 9)]
+[(20, 0), (21, 1), (22, 2), (23, 3), (24, 4), (25, 5), (26, 6), (27, 7), (28, 8), (29, 9)]
+
+# and the inlined deletions of x, the rounds between them
+query I
+SELECT list((snapshot_id - {b}, i) ORDER BY snapshot_id)
+FROM ducklake_table_deletions('b{b}', 'main', 'x', 30 + {b}, 39 + {b})
+----
+[(30, 0), (31, 1), (32, 2), (33, 3), (34, 4), (35, 5), (36, 6), (37, 7), (38, 8), (39, 9)]
 
 query I
 SELECT list((snapshot_id - {b}, i) ORDER BY snapshot_id)
-FROM ducklake_table_deletions('b{b}', 'main', 'n', 28 + {b}, 37 + {b})
+FROM ducklake_table_deletions('b{b}', 'main', 'n', 40 + {b}, 49 + {b})
 ----
-[(28, 0), (29, 1), (30, 2), (31, 3), (32, 4), (33, 5), (34, 6), (35, 7), (36, 8), (37, 9)]
+[(40, 0), (41, 1), (42, 2), (43, 3), (44, 4), (45, 5), (46, 6), (47, 7), (48, 8), (49, 9)]
 
 endloop
 
@@ -45,6 +58,12 @@ SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.d), (SELECT min(i) 
 ----
 1	99	0	98	10
 
+# and the hundred rows of x, each with its own row id
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.x
+----
+100	100
+
 # each of them with its own row id
 query III
 SELECT (SELECT count(DISTINCT rowid) FROM dl.t), (SELECT count(DISTINCT rowid) FROM dl.d),
@@ -52,42 +71,46 @@ SELECT (SELECT count(DISTINCT rowid) FROM dl.t), (SELECT count(DISTINCT rowid) F
 ----
 1	99	10
 
-# each branch holds thirty snapshots without a hole behind its fork, main none behind the creations of the branches
+# each branch holds sixty snapshots without a hole behind its fork, main none behind the creations of the branches
 query IIIIT
 SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id), max(snapshot_id) - min(snapshot_id) + 1 = count(*)
 FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
 ----
-0	13	0	12	true
-1	30	9	38	true
-2	30	10	39	true
-3	30	11	40	true
-4	30	12	41	true
+0	15	0	14	true
+1	60	11	70	true
+2	60	12	71	true
+3	60	13	72	true
+4	60	14	73	true
 
 # every snapshot has its changes row
 query II
 SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes GROUP BY ALL ORDER BY ALL
 ----
-0	13
-1	30
-2	30
-3	30
-4	30
+0	15
+1	60
+2	60
+3	60
+4	60
 
-# the delete file of a branch holds the row main deleted and its ten, added at its first delete, dated at its tenth
+# a branch holds eleven deletes on the file of d and twenty on the file of x, each file added at its first delete
 query IIIII
 SELECT v.branch_id, d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id FROM meta.ducklake_delete_file d
 JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE NOT v.is_delete ORDER BY ALL
 ----
 0	1	1	NULL	5
-1	1	11	28	19
-2	1	11	29	20
-3	1	11	30	21
-4	1	11	31	22
+1	1	11	30	21
+1	13	20	69	31
+2	1	11	31	22
+2	13	20	70	32
+3	1	11	32	23
+3	13	20	71	33
+4	1	11	33	24
+4	13	20	72	34
 
 query I
 SELECT count(*) FROM meta.ducklake_delete_file
 ----
-5
+9
 
 # every insert added one data file, the forty files of the branches start at forty row ids
 query III
@@ -95,4 +118,4 @@ SELECT count(*), count(DISTINCT data_file_id),
        count(DISTINCT row_id_start) FILTER (WHERE table_id = 1 AND data_file_id > 0)
 FROM meta.ducklake_data_file
 ----
-52	52	40
+53	53	40

@@ -1,0 +1,27 @@
+# name: test/sql/branches/branch_write_inlined_conflict.test
+# description: two inlined commits of a branch conflict by the rules of its lineage and see no change of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the later of two commits of one branch meets the key of its snapshot, Postgres names the constraint
+statement ok
+SET VARIABLE own_key_text = (SELECT CASE WHEN type = 'postgres' THEN 'ducklake_snapshot_pkey'
+    ELSE 'Duplicate key "branch_id: 1, snapshot_id: ' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable own_key_text <variable:own_key_text>
+
+include test/template/branch_write_inlined_conflict.test_template
+
+include test/template/branch_write_invariants.test_template

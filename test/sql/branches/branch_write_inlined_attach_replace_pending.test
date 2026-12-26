@@ -1,0 +1,750 @@
+# name: test/sql/branches/branch_write_inlined_attach_replace_pending.test
+# description: every kind of pending write of a branch attach holds the replacing attach of its name back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a data file of twenty rows and one inlined row of main
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+foreach branch b1 b2 b3 b4 b5 b6
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+endloop
+
+# each branch continues from the head main had when it was created
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	b1	0	3
+2	b2	0	4
+3	b3	0	5
+4	b4	0	6
+5	b5	0	7
+6	b6	0	8
+
+# b1 holds three inlined rows in a table it registered
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (11), (12), (13)
+
+# b3 holds one deletion row on the data file it inherits and no table of its own
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+# b4 holds a registered table that a flush emptied
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b4',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (41)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# behind the flush every attach reads each row id once
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+# b2, b5 and b6 hold nothing of their own, b1 and b4 registered one inlined data table each
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	4	1	ducklake_inlined_data_1_2_1	2
+4	7	1	ducklake_inlined_data_1_2_4	2
+
+# the state of the lake, the fixed tables of meta with the number of files and the rows of the inlined tables
+statement ok
+CREATE TEMP TABLE inlined_rows (content VARCHAR)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the transaction wrote through the name as it stood and asks for the name at another branch and at main
+foreach branch b1 b2 b3 b4
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+foreach target b5 main
+
+statement ok
+BEGIN
+
+# a flush of rows into a data file, one that finds nothing, one of a deletion row and one of an empty table
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# whether the flush wrote a file
+onlyif branch=b1
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+onlyif branch=b2
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+false
+
+onlyif branch=b3
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+onlyif branch=b4
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+false
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+# the commit behind the refusal commits nothing
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# the attach is the one in front of the transaction
+query II
+SELECT database_oid = getvariable('oid'), options['branch'] = '{branch}'
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	true
+
+endloop
+
+endloop
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+# an inlined insert into the table b1 registered, the end of an own inlined row by a delete and by an update
+foreach kind insert delete update
+
+foreach target b5 main
+
+statement ok
+BEGIN
+
+onlyif kind=insert
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+onlyif kind=delete
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+onlyif kind=update
+statement ok
+UPDATE dev.t SET i = 20 WHERE i = 12
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# the attach is the one in front of the transaction
+query II
+SELECT database_oid = getvariable('oid'), options['branch']
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	b1
+
+endloop
+
+endloop
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+# the first inlined insert of a branch and a deletion row for a row of the data file the branch inherits
+foreach kind insert deletion
+
+foreach target b5 main
+
+statement ok
+BEGIN
+
+onlyif kind=insert
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+onlyif kind=deletion
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# the attach is the one in front of the transaction
+query II
+SELECT database_oid = getvariable('oid'), options['branch']
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	b2
+
+endloop
+
+endloop
+
+# the statement without a BRANCH asks for main as well
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# the attach is the one in front of the transaction
+query II
+SELECT database_oid = getvariable('oid'), options['branch']
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	b1
+
+# the transaction moved the name first, which leaves the name unused in DuckDB, and wrote through it
+foreach branch b1 b3 b4
+
+foreach target b5 main
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b6',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a flush of rows into a data file, one of a deletion row and one of an empty table
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# whether the flush wrote a file
+onlyif branch=b1
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+onlyif branch=b3
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+onlyif branch=b4
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+false
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+endloop
+
+endloop
+
+foreach kind insert delete update
+
+foreach target b5 main
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b6',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+onlyif kind=insert
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+onlyif kind=delete
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+onlyif kind=update
+statement ok
+UPDATE dev.t SET i = 20 WHERE i = 12
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+endloop
+
+endloop
+
+foreach kind insert deletion
+
+foreach target b5 main
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b6',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+onlyif kind=insert
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+onlyif kind=deletion
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH '{target}',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+endloop
+
+endloop
+
+# ATTACH IF NOT EXISTS with a BRANCH keeps the attach and the pending inlined row, which commits on b1
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+ATTACH IF NOT EXISTS 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query IIT
+SELECT database_oid = getvariable('oid'), options['branch'],
+       (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t)
+FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	b1	[1, 11, 12, 13, 15]
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 15) FROM meta.ducklake_inlined_data_1_2_1
+----
+4	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+2
+
+# the state behind that commit is the state the next cases are held against
+statement ok
+DROP TABLE lake_state
+
+statement ok
+DELETE FROM inlined_rows
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# a pending write through the name of main, then that name asked at a branch
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dl')
+
+# an inlined insert, a deletion row and a flush of main
+foreach kind insert deletion flush
+
+statement ok
+BEGIN
+
+onlyif kind=insert
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+onlyif kind=deletion
+statement ok
+DELETE FROM dl.t WHERE i = 105
+
+onlyif kind=flush
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# the flush of main wrote a file
+onlyif kind=flush
+query I
+SELECT count(*) > getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# the attach is the one in front of the transaction
+query II
+SELECT database_oid = getvariable('oid'), options['branch']
+FROM duckdb_databases() WHERE database_name = 'dl'
+----
+true	NULL
+
+endloop
+
+# and behind a move of the name of main in the transaction
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', BRANCH 'main',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+# a refusal at the start of the transaction of the new attach leaves the orphan removal of main working
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+25
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO inlined_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
+
+# the lake is as it was
+query II
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM lake_state)), (SELECT count(DISTINCT content) FROM inlined_rows)
+----
+1	1
+
+query I
+SELECT count(*) FROM dev.t
+----
+25
+
+# the tables of b1 and of b4 stand behind their last write
+foreach table 1_2_1 1_2_4
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+1
+
+endloop
+
+include test/template/branch_write_invariants.test_template

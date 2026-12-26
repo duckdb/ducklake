@@ -1,0 +1,377 @@
+# name: test/sql/rest/rest_main_beside_branch_inlined.test
+# description: A REST server serves main alone beside the rows and the file deletions a branch inlined and flushed
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the lake stores the limit, so a client of the server inlines up to ten rows as well
+statement ok rest_db:rest_server_con
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t(i INTEGER)
+
+# a data file of twenty rows and three inlined rows
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev forks at 3 and is written through an attach of the server database, its creation is snapshot 4 of main
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (10)
+
+# the rows of main in the metadata catalog, read before and after the branch writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM meta.ducklake_data_file t
+        JOIN meta.ducklake_file_visibility v ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id = 0
+    UNION ALL SELECT 'inlined row ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_1 t
+    UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+        'file_size_bytes': file_size_bytes}::VARCHAR FROM meta.ducklake_table_stats
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM meta.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# dev inlines rows into a table of its own, ends an own row and reaches the snapshot 7 that main does not hold
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (20), (21)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 20
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (22)
+
+statement ok rest_db:rest_server_con
+UPDATE dev.t SET i = 30 WHERE i = 21
+
+query III rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0), main_rows() = getvariable('main_rows')
+----
+7	5	true
+
+# the table of main for t holds no row of dev, the table of dev its four versions and no row at or below its fork
+query IIITI rest_db:rest_server_con
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	4	1	ducklake_inlined_data_1_2_1	2
+
+query IIII rest_db:rest_server_con
+SELECT * FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+24	4	20	1
+25	4	21	1
+25	7	30	1
+26	6	22	1
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0
+----
+0
+
+# the rows of the branch in the metadata catalog, read before and after the client writes
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO branch_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 1
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 1
+    UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
+    UNION ALL SELECT 'inlined row ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 t
+    UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t WHERE branch_id = 1
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 1))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE branch_rows = branch_rows()
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the client reads the rows and the snapshots of main alone
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM client.t
+----
+[1, 2, 3, 10]	24
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('client')
+----
+[0, 1, 2, 3, 4, 5]
+
+# at the fork, at the creation of dev behind it, which is a snapshot of main, and in front of the fork
+query III
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM client.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM client.t AT (VERSION => 4)),
+       (SELECT count(*) FROM client.t AT (VERSION => 2))
+----
+[1, 2, 3]	[1, 2, 3]	20
+
+# a snapshot of the branch alone is no version of the served catalog
+statement error
+SELECT * FROM client.t AT (VERSION => 7)
+----
+<REGEX>:.*No snapshot found at version 7.*
+
+query IIII
+FROM client.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	20	insert	1
+3	21	insert	2
+3	22	insert	3
+5	23	insert	10
+
+# the client inserts, deletes and updates inlined rows of main, each commit is a snapshot of main
+statement ok
+INSERT INTO client.t VALUES (11)
+
+statement ok
+DELETE FROM client.t WHERE i = 3
+
+statement ok
+UPDATE client.t SET i = 200 WHERE i = 2
+
+query II
+SELECT list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119), count(DISTINCT rowid) FROM client.t
+----
+[1, 10, 11, 200]	24
+
+# it deletes a row of the data file and flushes through the server, which moves the two rows main ended as well
+statement ok
+DELETE FROM client.t WHERE i = 100
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('client')
+----
+main	t	6
+
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119), count(*), count(DISTINCT rowid) FROM client.t
+----
+[1, 10, 11, 200]	23	23
+
+query IIII
+FROM client.table_changes('t', 6, 9) ORDER BY ALL
+----
+6	27	insert	11
+7	22	delete	3
+8	21	update_postimage	200
+8	21	update_preimage	2
+9	0	delete	100
+
+# the branch keeps every row of its own and reads the rows of its lineage as before
+query III rest_db:rest_server_con
+SELECT branch_rows() = getvariable('branch_rows'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+true	7	10
+
+query III rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) FROM dev.t
+----
+[1, 2, 3, 22, 30]	25	25
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	24	insert	20
+4	25	insert	21
+5	24	delete	20
+6	26	insert	22
+7	25	update_postimage	30
+7	25	update_preimage	21
+
+# and keeps writing beside the served catalog, the rows the client committed for main stay as they are
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 22
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 3, 30]
+
+query I rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows')
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119) FROM client.t
+----
+[1, 10, 11, 200]
+
+# the client inserts in a transaction, dev inlines a row through its attach of the server database while it is open
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client.t VALUES (12)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (23)
+
+statement ok
+COMMIT
+
+# the row of the client is numbered behind the row of dev
+query II
+SELECT i, rowid FROM client.t WHERE i IN (11, 12) ORDER BY i
+----
+11	27
+12	29
+
+query II rest_db:rest_server_con
+SELECT i, rowid FROM dev.t WHERE i < 100 AND i > 3 ORDER BY i
+----
+23	28
+30	25
+
+# no row of the table of dev names another branch or a snapshot at or below the fork, no row of main names dev
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_branch_id <> 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_begin_snapshot <= 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0)
+----
+0	0	0
+
+# dev deletes a row of the data file of main, a deletion row of branch 1 in the table the client created
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+query I rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 101
+----
+1
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+
+# the rows of main are those in front of the delete, the table holds no deletion row of main
+query II rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows'),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0)
+----
+true	0
+
+# the client deletes another row of that file, its deletion row stands beside the row of dev
+statement ok
+DELETE FROM client.t WHERE i = 102
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+0	2	12	0
+
+# its flush through the server moves the deletion row of main alone, the row of dev stays
+query III
+SELECT * FROM ducklake_flush_inlined_data('client')
+----
+main	t	1
+
+query IIII rest_db:rest_server_con
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	1	10	1
+
+# the client reads the row dev deleted and neither row it deleted itself, dev reads those two and not its own
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM client.t
+----
+[101, 103]	23	23
+
+query III rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM dev.t
+----
+[100, 102, 103]	24	24
+
+# the feed of the client holds its own delete, the feed of dev the delete of dev
+query IIII
+FROM client.table_changes('t', 12, 12) ORDER BY ALL
+----
+12	2	delete	102
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 10, 10) ORDER BY ALL
+----
+10	1	delete	101
+
+# no deletion row of dev is dated at or below its fork
+query I rest_db:rest_server_con
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 AND begin_snapshot <= 3
+----
+0
+
+# dev flushes through its attach of the server database, the rows of main are those in front of the call
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+query TTI rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	5
+
+query I rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows')
+----
+true
+
+# no deletion row of dev is left on the data file of main, the table of dev is empty and registered
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+----
+0	0	1
+
+# the client and dev read what they read in front of the flush
+query III
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM client.t
+----
+[101, 103]	23	23
+
+query III rest_db:rest_server_con
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), count(*), count(DISTINCT rowid) FROM dev.t
+----
+[100, 102, 103]	24	24
+
+query IIII rest_db:rest_server_con
+FROM dev.table_changes('t', 10, 10) ORDER BY ALL
+----
+10	1	delete	101
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

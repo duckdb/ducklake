@@ -1,0 +1,122 @@
+# name: test/sql/concurrent/postgres_expiry_retry_dropped_branch.test
+# description: The retry of an expiry that drops a branch locks no commit out while it waits for a reader of a table it drops
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+CREATE TABLE dl.dropped AS SELECT 1 AS i
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'gone')
+
+statement ok
+INSERT INTO gone.t VALUES (3)
+
+# a commit that the expiry locks out fails instead of waiting without an end
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=10s''' AS dev (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+include test/template/postgres_wait_for.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif threadid=0
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+# the other connection drops the table meanwhile, so this commit is retried, and reads it at the snapshot before
+onlyif threadid=0
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE relation::regclass::text = ''''ducklake_inlined_data_2_2'''''')', use_transaction = false)
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE relation::regclass::text = ''''ducklake_snapshot'''''')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+DROP TABLE dl.dropped
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+query I
+SELECT i FROM dl.dropped AT (VERSION => 4)
+----
+1
+
+onlyif threadid=1
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE relation::regclass::text = ''''ducklake_inlined_data_2_2'''' AND NOT granted'')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+# the retry dropped the inlined rows of the table and those of the branch
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name LIKE 'ducklake_inlined_data_2_%'),
+       (SELECT list(DISTINCT branch_id) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
+----
+0	[1]
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

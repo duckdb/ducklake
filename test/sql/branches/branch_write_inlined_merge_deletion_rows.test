@@ -1,0 +1,223 @@
+# name: test/sql/branches/branch_write_inlined_merge_deletion_rows.test
+# description: a merge gives main the deletion rows of a branch, main reads them as it reads the delete files of a twin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# each twin gets a table of its own with the same twenty rows in one file
+foreach name ti tf
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'm' FROM range(20)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'devi')
+
+statement ok
+CALL ducklake_create_branch('dl', 'devf', version => 4)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	devi	0	4
+2	devf	0	4
+
+# devi inlines its deletions, devf writes delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'devi', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'devf', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM devi.ti WHERE i = 1
+
+statement ok
+DELETE FROM devi.ti WHERE i IN (2, 3)
+
+statement ok
+DELETE FROM devf.tf WHERE i = 1
+
+statement ok
+DELETE FROM devf.tf WHERE i IN (2, 3)
+
+# the deletions of devi are rows that name it, devi registered no table and devf holds one delete file
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY row_id
+----
+0	1	5	1
+0	2	6	1
+0	3	6	1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+0	1
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM devi.ti
+----
+17	[0, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM devf.tf
+----
+17	[0, 4, 5]
+
+statement ok
+DETACH devi
+
+statement ok
+DETACH devf
+
+# main stands at 6, the snapshots of devi land at 7 and 8 and its merge at 9
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'devi', dry_run => true)
+ORDER BY source_snapshot
+----
+5	7	NULL	0
+6	8	NULL	0
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'devi')
+ORDER BY source_snapshot
+----
+5	7	NULL	0
+6	8	NULL	0
+
+# the snapshots of devf land at 10 and 11, the merge writes its dated delete file again
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'devf')
+ORDER BY source_snapshot
+----
+5	10	NULL	1
+6	11	NULL	0
+
+query IT
+SELECT branch_id, branch_name FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+12
+
+# the deletion rows are rows of main at the snapshots the merge gave them
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY row_id
+----
+0	1	7	0
+0	2	8	0
+0	3	8	0
+
+# main reads the two tables alike at its head
+query I
+SELECT (SELECT list(i ORDER BY i) FROM dl.ti) = (SELECT list(i ORDER BY i) FROM dl.tf)
+----
+true
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.ti
+----
+17	[0, 4, 5]
+
+# and at each replayed snapshot
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.ti AT (VERSION => 6)
+----
+20	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.ti AT (VERSION => 7)
+----
+19	[0, 2, 3, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.ti AT (VERSION => 8)
+----
+17	[0, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.tf AT (VERSION => 9)
+----
+20	[0, 1, 2, 3, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.tf AT (VERSION => 10)
+----
+19	[0, 2, 3, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.tf AT (VERSION => 11)
+----
+17	[0, 4, 5]
+
+# the change feed of main lists the deletions of each twin at its replayed snapshots
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'ti', 5, 12) ORDER BY ALL
+----
+7	1	delete	1
+8	2	delete	2
+8	3	delete	3
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'tf', 5, 12) ORDER BY ALL
+----
+10	1	delete	1
+11	2	delete	2
+11	3	delete	3
+
+# a flush of main folds the rows into a delete file and reads the same
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT (SELECT list(i ORDER BY i) FROM dl.ti) = (SELECT list(i ORDER BY i) FROM dl.tf)
+----
+true
+
+foreach name ti tf
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.{name}
+----
+17	17
+
+endloop
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'ti', 5, 12) ORDER BY ALL
+----
+7	1	delete	1
+8	2	delete	2
+8	3	delete	3
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

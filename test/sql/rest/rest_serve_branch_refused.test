@@ -293,7 +293,7 @@ DETACH dev
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'

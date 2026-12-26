@@ -1,4 +1,4 @@
-# Setup of the threads test of four branches on dl and meta, three tables of main and the branches b1 to b4
+# Setup of the threads test of four branches on dl and meta, four tables of main and the branches b1 to b4
 
 statement ok
 SET ducklake_retry_wait_ms = 10
@@ -36,6 +36,13 @@ ALTER TABLE dl.n SET PARTITIONED BY (i)
 statement ok
 INSERT INTO dl.n SELECT range FROM range(10)
 
+# x is table 5 and holds one file of a hundred rows, its limit lets a branch inline its small deletes of them
+statement ok
+CREATE TABLE dl.x (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.x SELECT range FROM range(100)
+
 # each branch continues from the head of main at its creation
 loop b 1 5
 
@@ -55,4 +62,4 @@ SELECT next_catalog_id, next_file_id,
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 FROM meta.ducklake_id_counter
 ----
-5	13	[(1, 1, 1), (2, 100, 100), (3, 10, 10)]	0
+6	14	[(1, 1, 1), (2, 100, 100), (3, 10, 10), (5, 100, 100)]	0

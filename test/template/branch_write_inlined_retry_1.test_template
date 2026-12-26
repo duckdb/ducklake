@@ -1,0 +1,108 @@
+# Setup of the inlined retry test on dl and meta, tables of main, the branch dev and the log macros
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# a is table 1 with two inlined rows of main, main never writes b, c and e
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+# dev continues from snapshot 5, where the schema version is 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_a = 'ducklake_inlined_data_1_5_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_b = 'ducklake_inlined_data_2_6_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_c = 'ducklake_inlined_data_3_7_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_e = 'ducklake_inlined_data_4_8_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_a <variable:dev_a>
+
+set variable dev_b <variable:dev_b>
+
+set variable dev_c <variable:dev_c>
+
+set variable dev_e <variable:dev_e>
+
+# dev is branch 1, the names and the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# what the commits of dev logged, by kind, and whether the batch that landed registers or creates a table
+statement ok
+CREATE MACRO commit_log() AS TABLE
+SELECT count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS conflict_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_counter_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %')
+           AS lookups,
+       count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches,
+       COALESCE(arg_max(q LIKE '%ducklake_inlined_data_tables VALUES %' OR q LIKE '%CREATE TABLE%', position)
+                    FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %'), false) AS last_creates
+FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+             regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+
+# the rows of a commit are written behind its batch on a DuckDB file and on SQLite and inside it elsewhere
+statement ok
+CREATE MACRO row_statements(table_name, snapshot, tuple) AS (
+    SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+               WHEN 'duckdb' THEN behind_batch WHEN 'sqlite' THEN behind_batch
+               WHEN 'postgres' THEN in_batch WHEN 'quack' THEN in_batch END
+    FROM (SELECT count(*) FILTER (WHERE q LIKE 'INSERT INTO %' || table_name || ' SELECT %'
+                                  AND q LIKE '%, ' || snapshot || ', col1, 1 FROM inlined_data /* %') AS behind_batch,
+                 count(*) FILTER (WHERE q LIKE '%INSERT INTO %' || table_name || ' VALUES ' || tuple || ';%')
+                     AS in_batch
+          FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+                FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')))
+
+# a checksum of the rows a commit of dev writes or moves, one row per capture
+statement ok
+CREATE TEMP TABLE kept (checksum VARCHAR, files BIGINT)
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+5	1	2

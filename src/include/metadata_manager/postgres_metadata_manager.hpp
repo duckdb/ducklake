@@ -48,18 +48,21 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
+	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
+	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Query(string &query) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
+	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
@@ -84,6 +87,10 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! The raw error of the last query of Execute, empty where it succeeded
+	string executed_error;
 };
 
 } // namespace duckdb

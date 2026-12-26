@@ -29,7 +29,7 @@ CALL ducklake_create_branch('dl', 'low')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'low')
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO low.t VALUES (30)
@@ -42,7 +42,7 @@ CALL ducklake_reset_branch('dl', 'low', version => 1)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'low')
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO low.t VALUES (31)
@@ -64,7 +64,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'low')
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM low.current_snapshot()), (SELECT list(i ORDER BY i) FROM low.t)
@@ -82,7 +82,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -120,7 +120,7 @@ CALL ducklake_reset_branch('dl', 'dev', version => 6)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (20)
@@ -190,7 +190,7 @@ Cannot rebase branch "dev" yet, it continues from the commits a reset kept and n
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
@@ -231,7 +231,7 @@ include test/template/branch_write_invariants.test_template
 # dev commits its snapshot 11 and is rebased above a commit of main, the commit is snapshot 15 now
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (21)
@@ -266,7 +266,7 @@ SELECT (SELECT list(branch_id) FROM meta.ducklake_snapshot_remap),
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query III
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
@@ -350,7 +350,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 # kid is a row by hand that continues from snapshot 17 of other and commits
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'other')
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO other.t VALUES (60)
@@ -363,7 +363,7 @@ INSERT INTO meta.ducklake_branch VALUES (13, 'kid', 12, 17)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'kid')
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO kid.t VALUES (50)
@@ -458,7 +458,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT I
 # dev commits twice, a reset to its snapshot 12 retires its row and a reset to its fork deletes both rows
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (22)
@@ -504,7 +504,7 @@ WHERE branch_id IN (12, 16) GROUP BY ALL ORDER BY ALL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'other')
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 query III
 SELECT (SELECT id FROM other.current_snapshot()), (SELECT list(i ORDER BY i) FROM other.t),
@@ -524,7 +524,7 @@ include test/template/branch_stored_files.test_template
 # dev commits and loses its name by hand, no named branch continues from its row any more
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (24)
@@ -565,7 +565,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'other')
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM other.current_snapshot()), (SELECT list(i ORDER BY i) FROM other.t)
@@ -596,7 +596,7 @@ CALL ducklake_create_branch('dl', 'num')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'num')
+    METADATA_CATALOG 'meta', BRANCH 'num', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO num.t VALUES (70)
@@ -650,7 +650,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS num (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'num')
+    METADATA_CATALOG 'meta', BRANCH 'num', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM num.current_snapshot()), (SELECT list(i ORDER BY i) FROM num.t)
@@ -684,7 +684,7 @@ CALL ducklake_create_branch('dl', 'tim')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'tim')
+    METADATA_CATALOG 'meta', BRANCH 'tim', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO tim.t VALUES (80)
@@ -750,7 +750,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tim (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'tim')
+    METADATA_CATALOG 'meta', BRANCH 'tim', DATA_INLINING_ROW_LIMIT 0)
 
 query III
 SELECT (SELECT id FROM tim.current_snapshot()), (SELECT list(i ORDER BY i) FROM tim.t),

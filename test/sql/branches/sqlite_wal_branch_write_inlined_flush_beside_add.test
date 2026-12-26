@@ -1,0 +1,33 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_flush_beside_add.test
+# description: on SQLite in WAL mode a flush of a branch and an add of a file land in both orders of their commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_write_inlined_flush_beside_add.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

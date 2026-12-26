@@ -152,4 +152,27 @@ SELECT count(DISTINCT rowid) = count(*) FROM dev.t
 ----
 true
 
+# a second attach of dev inlines a deletion on file 0, the delete file its flush writes carries a key
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev10 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev10.t WHERE i = 5
+
+query TTI
+CALL ducklake_flush_inlined_data('dev10')
+----
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE encryption_key IS NULL),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
+----
+0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev10.t
+----
+[2, 6, 14, 15, 16, 113]
+
 include test/template/branch_write_invariants.test_template

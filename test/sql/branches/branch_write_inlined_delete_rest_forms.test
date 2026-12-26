@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_write_inlined_delete_rest_forms.test
+# description: a merge, an update, a truncate and a delete at limit 0 of every row left beside deletion rows end no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach scene merge update truncate limit0 own
+
+statement ok
+CREATE TABLE dl.t_{scene} (i INTEGER)
+
+skipif scene=own
+statement ok
+INSERT INTO dl.t_{scene} SELECT range FROM range(30)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the file of own is a file the branch wrote
+statement ok
+INSERT INTO dev.t_own SELECT range FROM range(30)
+
+foreach scene merge update truncate limit0 own
+
+statement ok
+DELETE FROM dev.t_{scene} WHERE i < 3
+
+endloop
+
+# each statement takes the 27 rows left in its file, which holds three deletion rows of dev
+statement ok
+MERGE INTO dev.t_merge AS d USING range(30) AS s(i) ON d.i = s.i WHEN MATCHED THEN DELETE
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+statement ok
+UPDATE dev.t_update SET i = i + 100
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+statement ok
+TRUNCATE dev.t_truncate
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+statement ok
+DELETE FROM dev0.t_limit0
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+statement ok
+DELETE FROM dev.t_own
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+loop table_id 1 6
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_{table_id} WHERE branch_id = 1
+----
+3
+
+endloop
+
+query III
+SELECT count(*), min(delete_count), max(delete_count) FROM meta.ducklake_delete_file
+----
+5	27	27
+
+query III
+SELECT count(*), min(i), max(i) FROM dev.t_update
+----
+27	103	129
+
+foreach scene merge truncate limit0 own
+
+query I
+SELECT count(*) FROM dev.t_{scene}
+----
+0
+
+endloop
+
+# a flush of dev folds the deletion rows, each delete file then holds every row and no file ends
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+loop table_id 1 6
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_{table_id} WHERE branch_id = 1
+----
+0
+
+endloop
+
+query III
+SELECT count(*), min(delete_count), max(delete_count) FROM meta.ducklake_delete_file
+----
+5	30	30

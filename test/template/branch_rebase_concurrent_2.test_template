@@ -6,7 +6,7 @@ CALL ducklake_create_branch('dl', 'refused')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS refused (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'refused')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'refused', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM refused.o WHERE i = 1

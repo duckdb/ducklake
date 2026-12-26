@@ -3,6 +3,10 @@
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
+# from here on a change of n writes a file, the two rows of main stay inlined
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'n')
+
 # every branch of this part continues from snapshot 15 of main, the insert into n, main commits snapshot 16 behind it
 statement ok
 INSERT INTO dl.o VALUES (3)
@@ -15,13 +19,13 @@ CALL ducklake_create_branch('dl', 'held_{event}', version => 15)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}', DATA_INLINING_ROW_LIMIT 0)
 
-# the branch commits a row into the table that inlines, an attach of a branch writes it as a file
+# the branch commits a row into the table that holds inlined rows of main, the row is a file
 statement ok
 INSERT INTO held_{event}.n VALUES (50)
 
@@ -152,11 +156,11 @@ CALL ducklake_create_branch('dl', 'held_auto', version => 15)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_auto (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_auto')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_auto', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_auto_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_auto')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_auto', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO held_auto.n VALUES (50)
@@ -227,7 +231,7 @@ CALL ducklake_create_branch('dl', 'held_{held}', version => 15)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO held_{held}.n VALUES (50)
@@ -380,11 +384,11 @@ CALL ducklake_create_branch('dl', 'held_{event}', version => 15)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'held_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 # the snapshots 16 and 17 of the branch
 statement ok

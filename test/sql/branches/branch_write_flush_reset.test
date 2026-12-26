@@ -1,0 +1,556 @@
+# name: test/sql/branches/branch_write_flush_reset.test
+# description: behind a reset a flush through the name moves what its new row wrote, the retired row keeps its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete files are read as parquet files
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of main writes a data file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the data file 0, the row i stands at the position of its last two digits, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl0.t SELECT range FROM range(100, 120)
+
+# dev is branch 1 and continues from snapshot 3, two is branch 2 and continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+query III
+SELECT branch_id, branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 0 ORDER BY ALL
+----
+1	dev	3
+2	two	4
+
+include test/template/table_count_by_name.test_template
+
+# the statements an attach logged in their order, quotes undoubled and each run of spaces as one
+statement ok
+CREATE MACRO attach_statements(attach) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the path of a delete file below the data path, the directory of its table is matched by a wildcard
+statement ok
+CREATE MACRO delete_file_path(path) AS '{DATA_PATH}/{BASE_TEST_NAME}_files/main/*/' || path
+
+# what a lineage reads of t, a read per row
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, lake VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows at 4, a deletion on the data file at 5, a row at 6 and a deletion at 7
+statement ok
+INSERT INTO dev.t VALUES (41), (42)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+INSERT INTO dev.t VALUES (43)
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement ok
+SET VARIABLE old_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+
+set variable old_t <variable:old_t>
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta."{old_t}" ORDER BY ALL
+----
+20	4	41	1
+21	4	42	1
+22	6	43	1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	0	5	1
+0	1	7	1
+
+statement ok
+DETACH dev
+
+# the reset to snapshot 5 leaves the row of the id 1 without the name, the name stands under the id 3
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	two	0	4
+3	dev	1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_lake_state.test_template
+
+# a flush through the name at once plans no table, the reads of the name stand in front of it and behind it
+foreach step before after
+
+onlyif step=after
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif step=after
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+onlyif step=after
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'head', NULL,
+       {'own': list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119),
+        'file': list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), 'rows': count(*),
+        'ids': count(DISTINCT rowid)}::VARCHAR
+FROM dev.t
+
+loop v 3 6
+
+statement ok
+INSERT INTO reads SELECT '{step}', 'dev', 'at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 4, 5)
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM reads b JOIN reads a ON a.lake = b.lake AND a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+5	0
+
+# the name reads the rows and the deletion of its retired row up to the reset snapshot
+query T
+SELECT value FROM reads WHERE step = 'after' AND read = 'head'
+----
+{'own': [41, 42], 'file': [101, 102, 103], 'rows': 21, 'ids': 21}
+
+# the call committed no snapshot and left every table and every file as it was
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+# no statement of the call names the table of the retired row or the batch of a commit
+query III
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%{old_t}%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot%')
+FROM attach_statements('dev')
+----
+true	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the table of the retired row, its registration and its deletion rows are as they were
+query I
+SELECT count(*) FROM meta."{old_t}"
+----
+3
+
+query III
+SELECT branch_id, begin_snapshot, table_name = '{old_t}' FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1	4	1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	0	5	1
+0	1	7	1
+
+# the name inlines two rows at 6, which creates a table of its new row, and a deletion on the data file at 7
+statement ok
+INSERT INTO dev.t VALUES (51), (52)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+SET VARIABLE new_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3)
+
+set variable new_t <variable:new_t>
+
+query I
+SELECT count(*) FROM meta."{new_t}" WHERE _ducklake_branch_id <> 3 OR _ducklake_begin_snapshot <= 5
+----
+0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 3 AND begin_snapshot <= 5
+----
+0
+
+include test/template/branch_lake_state.test_template
+
+# the flush of the name moves the rows and the deletion row of its new row
+foreach step before2 after2
+
+onlyif step=after2
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'head', NULL,
+       {'own': list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119),
+        'file': list(i ORDER BY i) FILTER (WHERE i BETWEEN 100 AND 103), 'rows': count(*),
+        'ids': count(DISTINCT rowid)}::VARCHAR
+FROM dev.t
+
+loop v 3 8
+
+statement ok
+INSERT INTO reads SELECT '{step}', 'dev', 'at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 4, 7)
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'insertions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_insertions('dev', 'main', 't', 4, 7)
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', 'dev', 'deletions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_deletions('dev', 'main', 't', 4, 7)
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM reads b JOIN reads a ON a.lake = b.lake AND a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before2' AND a.step = 'after2'
+----
+9	0
+
+query T
+SELECT value FROM reads WHERE step = 'after2' AND read = 'head'
+----
+{'own': [41, 42, 51, 52], 'file': [101, 103], 'rows': 22, 'ids': 22}
+
+# around the flush main, the stats rows and the row counters are equal, the id counter row moved
+query IIIII
+SELECT count(*), count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT row_counters),
+       count(DISTINCT id_counter)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1	1	1	2
+
+# the flushed file and the written delete file carry the add event of the new row
+query IIIIII
+SELECT f.data_file_id, f.record_count, f.row_id_start, f.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id <> 0 ORDER BY ALL
+----
+4	2	23	6	6	3
+
+query IIIIII
+SELECT d.delete_file_id, d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+ORDER BY ALL
+----
+5	0	2	7	7	3
+
+# it holds the deletion row of the retired row at or below the reset snapshot at its date and the moved row
+statement ok
+SET VARIABLE delete_file = (SELECT delete_file_path(max(path)) FROM meta.ducklake_delete_file WHERE data_file_id = 0)
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	5
+2	7
+
+# the deletion rows of the retired row stay, the one above the reset snapshot among them
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	0	5	1
+0	1	7	1
+
+# the table of the new row is empty and registered, the table of the retired row keeps its rows
+query I
+SELECT count(*) FROM meta."{new_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3 AND table_id = 1
+----
+1
+
+query I
+SELECT count(*) FROM meta."{old_t}"
+----
+3
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dl.t
+----
+true
+
+# two inlines a row at 5 and a row at 6, ends the first at 7 and flushes at 8
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'two', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO two.t VALUES (61)
+
+statement ok
+INSERT INTO two.t VALUES (62)
+
+statement ok
+DELETE FROM two.t WHERE i = 61
+
+statement ok
+SET VARIABLE two_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
+
+set variable two_t <variable:two_t>
+
+# none of the two rows in the table of two carries another branch or is born at or below its fork
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 2 OR _ducklake_begin_snapshot <= 4) FROM meta."{two_t}"
+----
+2	0
+
+query TTI
+CALL ducklake_flush_inlined_data('two')
+----
+main	t	2
+
+# the table of two is empty and registered, its end left the companion with the row it ended
+query I
+SELECT count(*) FROM meta."{two_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2 AND table_id = 1
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 2
+----
+0
+
+query IIIIII
+SELECT f.data_file_id, f.record_count, f.row_id_start, f.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = 2 ORDER BY ALL
+----
+8	2	25	6	5	2
+
+query IIIII
+SELECT d.data_file_id, d.delete_count, d.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 2 ORDER BY ALL
+----
+8	1	7	7	2
+
+statement ok
+SET VARIABLE two_file = (SELECT max(data_file_id) FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+
+statement ok
+SET VARIABLE two_path = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('two_file'))
+
+statement ok
+DETACH two
+
+# the reset to snapshot 5 stands between the two births, the name stands under the id 4
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	NULL	0	4
+3	dev	1	5
+4	two	2	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'two', DATA_INLINING_ROW_LIMIT 10)
+
+# the name commits three times, its head stands at 8, the snapshot of the flush of its retired row
+loop k 0 3
+
+statement ok
+INSERT INTO two.z VALUES ({k})
+
+endloop
+
+query I
+SELECT id FROM two.current_snapshot()
+----
+8
+
+statement ok
+SET VARIABLE new_z = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 4)
+
+set variable new_z <variable:new_z>
+
+# none of the three rows in the table of its new row carries another branch or is born at or below the reset snapshot
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 4 OR _ducklake_begin_snapshot <= 5) FROM meta."{new_z}"
+----
+3	0
+
+# it reads the row born at the reset snapshot from the flushed file and not the row born above it
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) FROM two.t
+----
+[61]	21	21
+
+# the delete file of the flushed file begins above the reset snapshot, the name lists the file without it
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('two', 't')
+WHERE data_file LIKE '%' || getvariable('two_path')
+----
+1	0
+
+include test/template/branch_write_invariants.test_template
+
+# the rows main reads and the files scheduled in front of the drop
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	2190
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+statement ok
+DETACH dev
+
+# the drop of dev deletes its new row and sweeps its retired row
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	4
+4	two	2	5
+
+# no table and no registration of either id is left
+query I
+{table_count_begin}{old_t}{table_count_end}
+----
+0
+
+query I
+{table_count_begin}{new_t}{table_count_end}
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 3)
+----
+0
+
+# no file row, no event, no snapshot, no end and no deletion row names either id, its two files are scheduled
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id IN (1, 3)),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id IN (1, 3)),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 3)),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id IN (1, 3))
+----
+0	0	0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id IN (1, 3)
+----
+0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_data_file))
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+2	0
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	2190
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH two
+
+statement ok
+DETACH dl0
+
+statement ok
+DETACH dl

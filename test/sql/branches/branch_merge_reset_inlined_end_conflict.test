@@ -43,7 +43,7 @@ DETACH dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
-# no branch attach inlines yet, by hand the kept commit ends the second inlined row of main
+# by hand the kept commit ends the second inlined row of main
 statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility
 SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, 1, 4

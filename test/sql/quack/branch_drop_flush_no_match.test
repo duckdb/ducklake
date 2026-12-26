@@ -1,0 +1,131 @@
+# name: test/sql/quack/branch_drop_flush_no_match.test
+# description: on Quack a dropped branch refuses a write that staged nothing beside a flush that moved nothing
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# one data file of main
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row into a table of its own and flushes it, the table stays registered and holds no row
+statement ok
+INSERT INTO dev.t VALUES (1000)
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1
+
+# on the living branch a delete that matches nothing and a flush that moves nothing commit
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = -1
+----
+0
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+statement ok
+COMMIT
+
+# a writer of dev deletes nothing and flushes nothing before the branch is dropped
+statement ok con_writer
+BEGIN
+
+query I con_writer
+DELETE FROM dev.t WHERE i = -1
+----
+0
+
+query TTI con_writer
+CALL ducklake_flush_inlined_data('dev')
+----
+
+# a second one flushes nothing and then removes no data file
+statement ok con_behind
+BEGIN
+
+query TTI con_behind
+CALL ducklake_flush_inlined_data('dev')
+----
+
+statement ok con_behind
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+
+# a third one inserts the rows of a flush that moves nothing, one statement
+statement ok con_insert
+BEGIN
+
+query I con_insert
+INSERT INTO dev.t SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+0
+
+# a transaction that flushes nothing and holds no write statement
+statement ok con_flush
+BEGIN
+
+query TTI con_flush
+CALL ducklake_flush_inlined_data('dev')
+----
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+# each write statement staged nothing and the flush sent no batch, the commit lists the branches and is refused
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+
+statement error con_behind
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+
+statement error con_insert
+COMMIT
+----
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+
+# the flush alone registers no write, its transaction commits as one that only read does
+statement ok con_flush
+COMMIT
+
+# the next transaction of the writer ends at its head read
+statement error con_writer
+SELECT count(*) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped

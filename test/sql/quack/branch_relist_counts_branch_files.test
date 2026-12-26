@@ -1,0 +1,127 @@
+# name: test/sql/quack/branch_relist_counts_branch_files.test
+# description: a scan of a branch that reads its inlined rows first compares every listed file with the id counter row
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# its snapshot 3 by hand records a file counter far above the id counter row, a state no commit leaves
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 3, NOW(), schema_version, next_catalog_id, 1001, getvariable('dev') FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (3, NULL, NULL, NULL, NULL, getvariable('dev'))
+
+# the file of dev at its 3 carries the id 1000
+statement ok
+COPY (SELECT 30::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relative, file_format, record_count,
+    file_size_bytes, row_id_start) SELECT 1000, 1, '{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet', false, 'parquet', 1,
+    file_size_bytes, 100 FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_dev_3.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_file_visibility VALUES (getvariable('dev'), 1, 1000, 3, false)
+
+# the id counter row stands where the commits of main left it, below the file of dev
+query I
+SELECT next_file_id < 1000 FROM meta.ducklake_id_counter
+----
+true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the file of the branch counts as written since the inlined rows were read, at every attempt
+statement error
+SELECT i FROM dev.t ORDER BY i
+----
+Transaction conflict - the inlined data of table "t" kept moving to files while it was read
+
+# so does that file for a branch of dev, by hand from its snapshot 3
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (getvariable('dev') + 1, 'kid', getvariable('dev'), 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+statement error
+SELECT i FROM kid.t ORDER BY i
+----
+Transaction conflict - the inlined data of table "t" kept moving to files while it was read
+
+# so does a file of main below the fork
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 0, snapshot_id = 2
+
+statement error
+SELECT i FROM dev.t ORDER BY i
+----
+Transaction conflict - the inlined data of table "t" kept moving to files while it was read
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = getvariable('dev'), snapshot_id = 3
+
+# the id counter row lies above the file id and at the record the fixture wrote by hand
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 1001
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+30
+
+# without the id counter row the scan ends with the text a commit has for that state
+statement ok
+SET VARIABLE next_catalog_id = (SELECT next_catalog_id FROM meta.ducklake_id_counter)
+
+statement ok
+DELETE FROM meta.ducklake_id_counter
+
+statement error
+SELECT i FROM dev.t ORDER BY i
+----
+Corrupt DuckLake - the id counter does not hold one row
+
+# with the row back the scan reads again
+statement ok
+INSERT INTO meta.ducklake_id_counter VALUES (getvariable('next_catalog_id'), 1001)
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+3
+30

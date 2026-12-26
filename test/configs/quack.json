@@ -26,6 +26,12 @@
       ]
     },
     {
+      "reason": "Puts a view with a sequence of the metadata catalog in the place of the branch table, a Quack server knows that catalog under another name",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_rows_left.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
@@ -188,6 +194,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/postgres_expire_beside_other_attach.test",
+        "test/sql/concurrent/postgres_expiry_retry_dropped_branch.test",
         "test/sql/concurrent/postgres_expiry_retry_error_codes.test",
         "test/sql/concurrent/postgres_expiry_retry_large_tables.test",
         "test/sql/concurrent/postgres_expiry_retry_lock.test",
@@ -224,6 +231,15 @@
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test",
+        "test/sql/branches/branch_held_inlined_tables_postgres.test",
+        "test/sql/branches/branch_merge_drop_beside_call_postgres.test",
+        "test/sql/branches/branch_write_flush_no_match_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_flush_held_statement_read_committed.test",
+        "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
+        "test/sql/branches/branch_write_inlined_statements_postgres.test",
+        "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test"
       ]
     },

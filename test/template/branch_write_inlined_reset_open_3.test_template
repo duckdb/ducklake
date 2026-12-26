@@ -1,0 +1,109 @@
+# What a reset branch holds behind the refused transactions of its old attach, needs two rows of lake_state
+
+# no refused transaction changed a row of the fixed tables of meta
+query II
+SELECT count(*), count(DISTINCT meta) FROM lake_state
+----
+2	1
+
+# their delete files are gone and every file of before stands
+query I
+SELECT list(file ORDER BY file) = getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# dev registered no inlined data table and holds no delete file, the reset took its deletion row
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+statement ok
+DETACH dev
+
+# the table a commit of the old attach would have created for its inlined rows does not stand
+query I
+{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+----
+0
+
+# a fresh attach of dev reads the rows of its fork, then inlines and flushes under the new id
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) = range(30) FROM dev.t
+----
+true
+
+query I
+SELECT count(*) FROM dev.o
+----
+0
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# the row stands in an inlined data table the new id registered, the deletion in a row of the new id
+statement ok
+SET VARIABLE fresh_table = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2)
+
+set variable fresh_table <variable:fresh_table>
+
+query I
+SELECT count(*) FROM meta."{fresh_table}"
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 2
+----
+1
+
+# dev reads both in front of the flush as behind it
+query I
+SELECT list(i ORDER BY i) = ([0] || range(2, 30) || [100]) FROM dev.t
+----
+true
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT list(i ORDER BY i) = ([0] || range(2, 30) || [100]) FROM dev.t
+----
+true
+
+query I
+SELECT count(*) FROM meta."{fresh_table}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT count(*) FROM dl.t
+----
+30

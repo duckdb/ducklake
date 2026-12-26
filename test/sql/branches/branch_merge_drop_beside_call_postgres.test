@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_merge_drop_beside_call_postgres.test
+# description: on Postgres a merge in an open transaction tells the drop that took an inlined data table of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+foreach function merge rebase
+
+foreach dry_run true false
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first inlined row of dev creates its table
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+DETACH dev
+
+# the transaction reads its catalog ahead of the drop and still lists dev behind it
+statement ok open
+BEGIN
+
+query I open
+SELECT count(*) FROM dl.t
+----
+1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error open
+CALL ducklake_{function}_branch('dl', 'dev', dry_run => {dry_run})
+----
+<REGEX>:.*attempting to (merge|rebase) branch with name dev - but another transaction has dropped, merged, rebased or reset it already.*
+
+statement ok open
+ROLLBACK
+
+endloop
+
+endloop
+
+# a registration of main without its table fails the read of the next call, the branch stands
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_77'
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE FUNCTION wait_for_branch_lock(wanted TEXT, held BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks WHERE relation = ''ducklake_branch''::regclass AND mode = wanted
+                   AND granted = held AND pid <> pg_backend_pid()) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no session asked for the lock'';
+END $f$')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+2
+
+# a session that wants the branch table for itself waits for the transaction that read it
+onlyif threadid=1
+query I
+SELECT * FROM postgres_query('pg', 'SELECT wait_for_branch_lock(''AccessShareLock'', true)')
+----
+true
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SET LOCAL lock_timeout = ''60s''')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'LOCK TABLE ducklake_branch IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=0
+query I
+SELECT * FROM postgres_query('pg', 'SELECT wait_for_branch_lock(''AccessExclusiveLock'', false)')
+----
+true
+
+# the call keeps the error of its read, its look at the branches does not wait behind that session
+onlyif threadid=0
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+ducklake_inlined_data_1_77
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION wait_for_branch_lock')
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
+
+query I
+SELECT list(i) FROM dl.t
+----
+[1]

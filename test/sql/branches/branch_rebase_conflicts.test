@@ -28,7 +28,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.ins_ins VALUES (10)
@@ -128,7 +128,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 # the branch is as it was
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query IIII
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.ins_del),
@@ -145,7 +145,7 @@ CALL ducklake_create_branch('dl', 'ren')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ren (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'ren')
+    METADATA_CATALOG 'meta', BRANCH 'ren', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO ren.r VALUES (10)
@@ -193,7 +193,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ren (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'ren')
+    METADATA_CATALOG 'meta', BRANCH 'ren', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads its rows under the name of main, the name it wrote the table by is gone
 query III
@@ -228,7 +228,7 @@ CALL ducklake_create_branch('dl', 'aged')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS aged (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'aged')
+    METADATA_CATALOG 'meta', BRANCH 'aged', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO aged.e VALUES (10)
@@ -282,7 +282,7 @@ CALL ducklake_create_branch('dl', 'att')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS att (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'att')
+    METADATA_CATALOG 'meta', BRANCH 'att', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -342,7 +342,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 # the branch and main hold the row once each
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS att (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'att')
+    METADATA_CATALOG 'meta', BRANCH 'att', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM att.current_snapshot()), (SELECT list(i ORDER BY i) FROM att.a)

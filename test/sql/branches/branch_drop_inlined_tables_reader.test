@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_drop_inlined_tables_reader.test
+# description: a drop of a branch beside an open transaction that read an inlined data table of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_drop_inlined_tables_reader.test_template
+
+include test/template/branch_write_invariants.test_template

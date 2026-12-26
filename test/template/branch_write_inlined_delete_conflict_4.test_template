@@ -1,0 +1,64 @@
+# The two writers of dev once more with no retry, needs the parts in front of it
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+# both writers delete the row 45, a conflict is no retry and the later commit fails with the same text
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con1
+DELETE FROM dev.t WHERE i = 45
+----
+1
+
+query I con2
+DELETE FROM dev.t WHERE i = 45
+----
+1
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+# the writers delete the rows 46 and 47
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con1
+DELETE FROM dev.t WHERE i = 46
+----
+1
+
+query I con2
+DELETE FROM dev.t WHERE i = 47
+----
+1
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+query TT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
+----
+[5, 6, 7, 8, 9, 10, 11, 12, 13]	[(3, 7), (4, 8), (5, 9), (6, 11), (7, 12), (8, 13)]

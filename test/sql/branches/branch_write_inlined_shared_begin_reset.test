@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_write_inlined_shared_begin_reset.test
+# description: a branch reset to its own snapshot reads main as of its fork where the version rows share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines a row at snapshot 2, renames a column at 3 and inlines a row under the new name at 4
+statement ok
+CREATE TABLE dl.t (k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1)
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN v TO c
+
+statement ok
+INSERT INTO dl.t VALUES (2, 2)
+
+# both version rows of t begin with its creation
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1
+1	2
+
+# dev continues from snapshot 2 and writes its own snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (3, 3)
+
+statement ok
+INSERT INTO dev.t VALUES (4, 4)
+
+statement ok
+DETACH dev
+
+# reset to its snapshot 3, dev reads its row of then and main as of snapshot 2
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT k, v FROM dev.t ORDER BY k
+----
+1	1
+3	3
+
+query II
+SELECT k, v FROM dev.t AT (VERSION => 2)
+----
+1	1
+
+# main reads its rows under the new name
+query II
+SELECT k, c FROM dl.t ORDER BY k
+----
+1	1
+2	2

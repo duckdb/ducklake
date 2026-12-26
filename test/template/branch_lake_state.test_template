@@ -36,7 +36,7 @@ FROM (
 	UNION ALL SELECT NULL, 'files_scheduled_for_deletion ' || t::VARCHAR
 		FROM meta.ducklake_files_scheduled_for_deletion t
 	UNION ALL SELECT NULL, 'id_counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
-	UNION ALL SELECT 0, 'inlined_data_tables ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t
+	UNION ALL SELECT branch_id, 'inlined_data_tables ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t
 	UNION ALL SELECT branch_id, 'inlined_data_visibility ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
 	UNION ALL SELECT branch_id, 'macro ' || t::VARCHAR FROM meta.ducklake_macro t
 	UNION ALL SELECT 0, 'macro_impl ' || t::VARCHAR FROM meta.ducklake_macro_impl t

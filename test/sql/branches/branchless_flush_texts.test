@@ -1,0 +1,272 @@
+# name: test/sql/branches/branchless_flush_texts.test
+# description: a flush of main reads and deletes its inlined rows and file deletions with the texts of branch 0
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of main writes a data file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the statements an attach logged in their order, quotes undoubled and each run of spaces as one
+statement ok
+CREATE MACRO attach_statements(attach) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commit batches an attach logged, in their order
+statement ok
+CREATE MACRO batch_statements(attach) AS TABLE
+SELECT row_number() OVER (ORDER BY position, place) AS position, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM attach_statements(attach) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+
+# t is table 1 with the data file 0, main inlines three rows, ends one of them and inlines a file deletion
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl0.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+UPDATE dl.t SET i = 20 WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+5
+
+# the flush of main in a lake without a branch
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+CALL ducklake_flush_inlined_data('dl')
+----
+main	t	4
+
+statement ok
+CALL disable_logging()
+
+# the source reads the versions born on branch 0 with the ends of branch 0
+query I
+SELECT count(*) FROM attach_statements('dl')
+WHERE query LIKE '%FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %_ducklake_end_snapshot% FROM %'
+  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %ducklake_inlined_data_visibility inlined_data_e%'
+  AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
+  AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 0) inlined_data%WHERE 5 >= %_ducklake_begin_snap%'
+----
+1
+
+# the read of ended versions names branch 0 twice
+query I
+SELECT count(*) FROM attach_statements('dl')
+WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %ducklake_inlined_data_visibility WHERE %'
+  AND query LIKE '% WHERE table_id = 1 AND row_branch_id = 0 AND row_snapshot <= 5 AND (branch_id <> 0 OR %'
+  AND query LIKE '% AND (branch_id <> 0 OR end_snapshot <= 5);%'
+----
+1
+
+# the three deletes of the batch name branch 0, the end delete holds no conjunct in front of its date
+query IIII
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
+                        AND statement LIKE '% WHERE e.branch_id = 0 AND e.end_snapshot <= 5 AND EXISTS ( SELECT 1 %'
+                        AND statement LIKE '% FROM %ducklake_inlined_data_1_1% d WHERE e.table_id = 1 AND e.row_id = %'
+                        AND statement LIKE '% AND d.%_ducklake_branch_id% = e.row_branch_id AND d.%_ducklake_begin_%'
+                        AND statement LIKE '% AND d.%_ducklake_begin_snapshot% = e.row_snapshot)'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_1_1% AS d WHERE d.%_ducklake_branch_%'
+                        AND statement LIKE '% d.%_ducklake_branch_id% = 0 AND d.%_ducklake_begin_snapshot% <= 5'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 0 AND %'
+                        AND statement LIKE '% WHERE branch_id = 0 AND begin_snapshot <= 5'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE %')
+FROM batch_statements('dl')
+----
+1	1	1	3
+
+# the end delete names the birth branch of a version inside its EXISTS alone, and no delete holds a file list
+query II
+SELECT count(*) FILTER (WHERE statement LIKE '%e.row_branch_id = %'),
+       count(*) FILTER (WHERE statement LIKE '%file_id IN %')
+FROM batch_statements('dl')
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main inlines two rows, ends one of them and inlines a second file deletion
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok
+DELETE FROM dl.t WHERE i = 101
+
+# the branch stands in front of the logged flush
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	9
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+# the flush of main in a lake with a branch
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+CALL ducklake_flush_inlined_data('dl')
+----
+main	t	2
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM attach_statements('dl')
+WHERE query LIKE '%FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %_ducklake_end_snapshot% FROM %'
+  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %ducklake_inlined_data_visibility inlined_data_e%'
+  AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
+  AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 0) inlined_data%WHERE 10 >= %_ducklake_begin_snap%'
+----
+1
+
+query I
+SELECT count(*) FROM attach_statements('dl')
+WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %ducklake_inlined_data_visibility WHERE %'
+  AND query LIKE '% WHERE table_id = 1 AND row_branch_id = 0 AND row_snapshot <= 10 AND (branch_id <> 0 OR %'
+  AND query LIKE '% AND (branch_id <> 0 OR end_snapshot <= 10);%'
+----
+1
+
+# the delete file of the first flush is replaced, so the batch deletes its row and its add event as well
+query IIII
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
+                        AND statement LIKE '% WHERE e.branch_id = 0 AND e.end_snapshot <= 10 AND EXISTS ( SELECT 1 %'
+                        AND statement LIKE '% FROM %ducklake_inlined_data_1_1% d WHERE e.table_id = 1 AND e.row_id = %'
+                        AND statement LIKE '% AND d.%_ducklake_branch_id% = e.row_branch_id AND d.%_ducklake_begin_%'
+                        AND statement LIKE '% AND d.%_ducklake_begin_snapshot% = e.row_snapshot)'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_1_1% AS d WHERE d.%_ducklake_branch_%'
+                        AND statement LIKE '% d.%_ducklake_branch_id% = 0 AND d.%_ducklake_begin_snapshot% <= 10'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 0 AND %'
+                        AND statement LIKE '% WHERE branch_id = 0 AND begin_snapshot <= 10'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE %' AND statement NOT LIKE '% WHERE delete_file_id IN (%')
+FROM batch_statements('dl')
+----
+1	1	1	3
+
+query II
+SELECT count(*) FILTER (WHERE statement LIKE '%e.row_branch_id = %'),
+       count(*) FILTER (WHERE statement LIKE '%file_id IN %' AND statement NOT LIKE '% WHERE delete_file_id IN (%')
+FROM batch_statements('dl')
+----
+0	0
+
+# both flushes moved the rows, their ends and the file deletions of main
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+22	2018
+
+# a flush of main that finds no inlined row reads no end
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+CALL ducklake_flush_inlined_data('dl')
+----
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %')
+FROM attach_statements('dl')
+----
+1	0
+
+# a listing of main at a version behind a flush of its transaction reads no deletion row
+statement ok
+DELETE FROM dl.t WHERE i = 102
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) > 0 FROM ducklake_list_files('dl', 't', snapshot_version => 10)
+----
+true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM attach_statements('dl') WHERE query LIKE '%FROM %ducklake_inlined_delete_1%'
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl0
+
+statement ok
+DETACH dl

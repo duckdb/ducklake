@@ -1,0 +1,169 @@
+# Two writers of dev that inline deletions on two data files of one table, needs the parts in front of it
+
+statement ok con2
+RESET SESSION ducklake_max_retry_count
+
+# dev writes two data files of b, the files 11 and 12, a row stands at the position of its last two digits
+statement ok
+INSERT INTO dev.b SELECT range FROM range(200, 220)
+
+statement ok
+INSERT INTO dev.b SELECT range FROM range(300, 320)
+
+query IIII
+SELECT f.data_file_id, v.branch_id, c.next_catalog_id, c.next_file_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id), meta.ducklake_id_counter c
+WHERE f.table_id = 2 ORDER BY ALL
+----
+11	1	5	13
+12	1	5	13
+
+# the reads of the deletion table of b in the commits of dev, and those that do not name branch 1 with a quoted table
+statement ok
+CREATE MACRO deletion_reads() AS TABLE
+SELECT count(*) AS reads,
+       count(*) FILTER (WHERE q NOT LIKE '%"ducklake_inlined_delete_2" WHERE branch_id = 1 AND begin_snapshot > %')
+FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+WHERE q LIKE '%SELECT DISTINCT file_id FROM %ducklake_inlined_delete_2%'
+
+# in round 1 the later writer has no retry
+loop round 0 2
+
+onlyif round=1
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# each writer deletes a row of a data file of its own
+statement ok con1
+DELETE FROM dev.b WHERE i = 200 + {round}
+
+statement ok con2
+DELETE FROM dev.b WHERE i = 300 + {round}
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'deletion row ' || t::VARCHAR FROM meta."ducklake_inlined_delete_2" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the later commit is sent again, reads the deletion rows of branch 1, finds the other file and lands
+onlyif round=0
+statement ok con2
+COMMIT
+
+# without a retry it meets its own key
+onlyif round=1
+statement error con2
+COMMIT
+----
+{own_key_text}
+
+statement ok
+CALL disable_logging()
+
+# the later attempt read the changes of dev and the deletion rows of branch 1, no counter and no registration
+onlyif round=0
+query IIIIIII
+SELECT conflict_reads, id_reads, row_counter_reads, lookups, batches, d.* FROM commit_log(), deletion_reads() d
+----
+1	0	0	0	2	1	0
+
+onlyif round=1
+query IIIIIII
+SELECT conflict_reads, id_reads, row_counter_reads, lookups, batches, d.* FROM commit_log(), deletion_reads() d
+----
+1	0	0	0	1	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'deletion row ' || t::VARCHAR FROM meta."ducklake_inlined_delete_2" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# a later commit that failed left no snapshot, no row in the deletion table, no moved counter and no file
+onlyif round=1
+query II
+SELECT count(DISTINCT checksum), count(DISTINCT files) FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+1	1
+
+endloop
+
+# the deletion table of b exists once and holds the rows of the three commits that landed
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+11	0	19	1
+11	1	21	1
+12	0	20	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# the three commits took no id, each snapshot row stores the pair of the snapshot it continues
+query IIIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE s.branch_id = 1 AND s.snapshot_id > 18 ORDER BY s.snapshot_id
+----
+19	8	5	13	inlined_delete:2
+20	8	5	13	inlined_delete:2
+21	8	5	13	inlined_delete:2
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+5	13
+
+# dev reads the rows of the commits that landed, each row id once
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i % 100 < 3) FROM dev.b
+----
+true	[202, 301, 302]
+
+# main holds the snapshots its own commits wrote and no other, every snapshot of dev has its changes row
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c
+            USING (branch_id, snapshot_id) WHERE c.snapshot_id IS NULL)
+----
+7	0

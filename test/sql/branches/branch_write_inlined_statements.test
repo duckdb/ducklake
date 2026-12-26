@@ -1,0 +1,981 @@
+# name: test/sql/branches/branch_write_inlined_statements.test
+# description: a commit of a branch that writes or ends inlined rows or inlines a file deletion names no row of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, main inlines three rows into ducklake_inlined_data_1_1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_table <variable:dev_table>
+
+# dev is branch 1, the pins below carry its id and count its snapshots from this fork
+query II
+SELECT {dev}, {fork}
+----
+1	2
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+statement ok
+CREATE MACRO attach_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+    '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
+    'CAPPED', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commit batches an attach logged, in their order
+statement ok
+CREATE MACRO batch_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY position, place) AS position, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM attach_statements(attach, fork) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+
+# the commit of the first inlined rows of dev in t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (41), (42), (43)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1 for t
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables WHERE %'
+                        AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
+                        AND query LIKE '%SELECT MAX(schema_version) FROM %ducklake_inlined_data_tables WHERE %'
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%')
+FROM attach_statements('dev', 2)
+----
+1	1	1	1
+
+# the first statement that names the id counter is the read of its row, the row counters and the lookup follow in turn
+query III
+SELECT min(position) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+           = min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %'),
+       min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %')
+FROM attach_statements('dev', 2)
+----
+true	true	true
+
+# the batch begins with the snapshot row of branch 1, which stores a raised schema version and the pair the attempt took
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(3, [^;]*, 2, 2, 2, 1\)$')
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# the move of the id counter row is its second statement, the guarded row counter of t its third
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE %'
+                             AND statement LIKE '%next_catalog_id = 2 AND next_file_id = 1 THEN ''2'' ELSE %'
+                             AND statement LIKE '%moved the id counter'' END AS BIGINT), next_file_id = 2'),
+       min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN %'
+                             AND statement LIKE '%WHEN next_row_id = 3 THEN ''6'' ELSE ''Transaction conflict - %'
+                             AND statement LIKE '%the row id counter of table 1'' END AS BIGINT) WHERE table_id=1')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%')
+----
+2	3
+
+# behind them stand the registration of branch 1 with the branch as a number and the table of that name
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables VALUES (1, %'
+                             AND statement LIKE '%VALUES (1, ''ducklake_inlined_data_1_2_1'', 2, 3, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_2_1%(%'
+                             AND statement LIKE '%_ducklake_row_id% BIGINT, %_ducklake_begin_snapshot% BIGINT, %i% %'
+                             AND statement LIKE '%_ducklake_branch_id% BIGINT DEFAULT 0)')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%')
+----
+4	5
+
+# the changes are a row of branch 1 that holds the inlined insert, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (3, %inlined_insert:1%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one registration and one changes row, it creates one table and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	1	1	1	2	0
+
+# where the rows stand follows the catalog, each tuple and the projection of the prepared insert end with branch 1
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN in_batch = 0 AND behind_batch = 1 AND cache_clears = 0
+           WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1 AND cache_clears = 0
+           WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND cache_clears = 0
+           WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND cache_clears = 1 AND one_call AND clear_follows END
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (3, 3, 41, 1), %'
+                              AND statement LIKE '%VALUES (3, 3, 41, 1), (4, 3, 42, 1), (5, 3, 43, 1)') AS in_batch
+      FROM batch_statements('dev', 2)),
+     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
+                              AND query LIKE '%, 3, col1, 1 FROM inlined_data /* 3 rows */') AS behind_batch,
+             count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+             count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%ducklake_inlined_data_tables VALUES %'
+                              AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_2_1%COMMIT;%') = 1
+                 AS one_call,
+             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+                 > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
+      FROM attach_statements('dev', 2))
+----
+true
+
+# no statement names a stats column or the table of main for t, the lookup and the registration name branch 1
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
+                        OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1 %'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables VALUES (1, %, 2, 3, 1);%')
+FROM attach_statements('dev', 2)
+----
+0	0	0
+
+# no statement names branch 0 outside a capped segment
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%') FROM attach_statements('dev', 2)
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit left the registration of dev and its three rows, numbered behind the rows of main
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	{dev_table}	2
+
+query IIII
+SELECT * FROM meta."{dev_table}" ORDER BY ALL
+----
+3	3	41	1
+4	3	42	1
+5	3	43	1
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 41, 42, 43]
+
+# the commit of an end of an own inlined row
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 41
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the branch rows and sends its batch, it takes no id and reads no counter
+query III
+SELECT count(*),
+       count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM attach_statements('dev', 2)
+----
+2	1	1
+
+# the batch begins with the snapshot row of branch 1, which stores the counters of the snapshot it continues
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(4, [^;]*, 2, 2, 2, 1\)$')
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# the end statement names the table of dev and the branch in its three places
+query I
+SELECT count(*) FROM batch_statements('dev', 2)
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) INSERT INTO %'
+  AND statement LIKE '%ducklake_inlined_data_visibility (branch_id, table_id, row_id, row_branch_id, row_snapshot, %'
+  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
+  AND statement LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
+  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
+  AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
+----
+1
+
+# the changes are a row of branch 1 that holds the inlined delete, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (4, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one end and one changes row, it updates and deletes no row
+query IIIII
+SELECT count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_inlined_data_visibility %'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %'),
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' OR statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	1	1	3	0
+
+# no statement names the id counter, a stats table or its columns, the tables of main for t or a registration
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+                        OR query LIKE '%record_count%' OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE query LIKE '%inlined_data_tables%')
+FROM attach_statements('dev', 2)
+----
+0	0	0	0
+
+# no statement names branch 0 outside a capped segment, none creates a table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%'),
+       count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+FROM attach_statements('dev', 2)
+----
+0	0
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit of an update of an own inlined row through an attach at limit 0, its new version goes to a data file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+query I
+UPDATE dev0.t SET i = 420 WHERE i = 42
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the branch rows, the id counter row and the row counter of t, then sends its batch
+query IIIII
+SELECT count(*),
+       count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM attach_statements('dev0', 2)
+----
+4	1	1	1	1
+
+# the first statement that names the id counter is the read of its row, the read of the row counters stands behind it
+query II
+SELECT min(position) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+           = min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
+FROM attach_statements('dev0', 2)
+----
+true	true
+
+# the batch begins with the snapshot row of branch 1, which stores the pair the attempt ended at
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(5, [^;]*, 2, 2, 3, 1\)$')
+FROM batch_statements('dev0', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# the move of the id counter row is the second statement of the batch
+query I
+SELECT statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND %'
+       AND statement LIKE '%AND next_file_id = 2 THEN ''2'' ELSE ''Transaction conflict - another commit moved the %'
+       AND statement LIKE '%moved the id counter'' END AS BIGINT), next_file_id = 3'
+FROM batch_statements('dev0', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1 OFFSET 1
+----
+true
+
+# the batch moves the row counter of t by the row of the data file, from the value the attempt read
+query I
+SELECT count(*) FROM batch_statements('dev0', 2)
+WHERE statement LIKE 'UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 6 THEN ''7'' ELSE %'
+  AND statement LIKE '%another commit moved the row id counter of table 1'' END AS BIGINT) WHERE table_id=1'
+----
+1
+
+# the end statement names the table of dev and the branch in its three places
+query I
+SELECT count(*) FROM batch_statements('dev0', 2)
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) INSERT INTO %'
+  AND statement LIKE '%ducklake_inlined_data_visibility (branch_id, table_id, row_id, row_branch_id, row_snapshot, %'
+  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 5 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
+  AND statement LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
+  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 5 GROUP BY %'
+  AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
+----
+1
+
+# the changes are a row of branch 1 that holds the insert and the inlined delete, the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%branch_id) VALUES (5, %inserted_into_table:1,inlined_delete:1%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev0', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row and one changes row, it names the id counter and the stats table once each
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%'
+                        OR statement LIKE '%ducklake_table_column_stats%'),
+       count(*) FILTER (WHERE statement LIKE '%DELETE FROM %'), count(*) FILTER (WHERE statement LIKE '%UPDATE %')
+FROM batch_statements('dev0', 2)
+----
+1	1	1	1	0	2
+
+# the appender writes the file rows on a DuckDB file and on SQLite, on Postgres and on Quack they stand in the batch
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN file_rows = 0 WHEN 'sqlite' THEN file_rows = 0
+           WHEN 'postgres' THEN file_rows = 1 WHEN 'quack' THEN file_rows = 1 END
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_data_file %') AS file_rows
+      FROM batch_statements('dev0', 2))
+----
+true
+
+# the attempt looks no table up, no statement names a stats column or the table of main for t
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
+                        OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%')
+FROM attach_statements('dev0', 2)
+----
+0	0	0
+
+# no statement names branch 0 outside a capped segment, none creates a table
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%'), count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+FROM attach_statements('dev0', 2)
+----
+0	0
+
+# the new version keeps its row id in the one data file of dev
+query II
+SELECT rowid, i FROM dev.t WHERE i > 40 ORDER BY rowid
+----
+4	420
+5	43
+
+query IIII
+SELECT f.record_count, f.row_id_start, v.branch_id, v.snapshot_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+----
+1	6	1	5
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	4
+1	4	1	3	1	5
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit of a later insert of dev into t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (44)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1 again
+query IIIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables WHERE %'
+                        AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%'),
+       min(position) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+           = min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%')
+FROM attach_statements('dev', 2)
+----
+1	1	1	1	true
+
+# the batch begins with the snapshot row of branch 1, which keeps the schema version and stores the pair it took
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(6, [^;]*, 2, 2, 4, 1\)$')
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# the move, the guarded row counter of t and the changes row follow, the batch registers and creates no table
+query IIIII
+SELECT min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE %'
+                             AND statement LIKE '%next_file_id = 3 THEN ''2'' ELSE %, next_file_id = 4'),
+       min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN %'
+                             AND statement LIKE '%WHEN next_row_id = 7 THEN ''8'' ELSE ''Transaction conflict - %'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, %'
+                             AND statement LIKE '%VALUES (6, %inlined_insert:1%, NULL, NULL, NULL, 1)%'),
+       count(*) FILTER (WHERE statement LIKE '%ducklake_inlined_data_tables%'),
+       count(*) FILTER (WHERE statement LIKE '%CREATE TABLE%')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev', 2)
+      WHERE statement LIKE '%ducklake_%' AND statement NOT LIKE '%ducklake_inlined_data_1_2_1 %')
+----
+2	3	4	0	0
+
+# the batch writes one snapshot row and one changes row, it updates the two counters alone and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	0	1	0	2	0
+
+# the row stands in the batch on Postgres and on Quack and follows it elsewhere, no cache is cleared
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0
+           WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 END AND cache_clears = 0
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (7, 6, 44, 1)')
+                 AS in_batch
+      FROM batch_statements('dev', 2)),
+     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
+                              AND query LIKE '%, 6, col1, 1 FROM inlined_data /* 1 rows */') AS behind_batch,
+             count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears
+      FROM attach_statements('dev', 2))
+----
+true
+
+# no statement names a stats column, the table of main for t or branch 0 outside a capped segment, the lookup branch 1
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
+                        OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1 %'),
+       count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%')
+FROM attach_statements('dev', 2)
+----
+0	0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit of an update of an own inlined row, its new version is inlined
+statement ok
+BEGIN
+
+query I
+UPDATE dev.t SET i = 430 WHERE i = 43
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the id counter row, the row counter of t and the registrations of branch 1
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'),
+       min(position) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+           = min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%')
+FROM attach_statements('dev', 2)
+----
+1	1	1	true
+
+# the batch begins with the snapshot row of branch 1, the move is its second statement
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (snapshot_id, %'
+                             AND regexp_matches(statement, 'branch_id\) VALUES \(7, [^;]*, 2, 2, 5, 1\)$')),
+       min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE %'
+                             AND statement LIKE '%next_file_id = 4 THEN ''2'' ELSE %, next_file_id = 5')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%')
+----
+1	2
+
+# the commit numbered no row, its batch holds no stats statement, the end names the branch in its three places
+query III
+SELECT count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
+                        OR statement LIKE '%record_count%' OR statement LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (5) ) INSERT INTO %'
+                        AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+                        AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 7 GROUP %'
+                        AND statement LIKE '%WHERE t._ducklake_branch_id = 1'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, %'
+                        AND statement LIKE '%VALUES (7, %inlined_insert:1,inlined_delete:1%, NULL, NULL, NULL, 1)%')
+FROM batch_statements('dev', 2)
+----
+0	1	1
+
+# the batch writes one snapshot row and one changes row, it updates the id counter row alone and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	0	1	0	1	0
+
+# the new version stands in front of the end in the batch on Postgres and on Quack, elsewhere it follows the batch
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND before_end
+           WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND before_end END
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, 7, 430, 1)')
+                 AS in_batch,
+             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, %')
+                 < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
+      FROM batch_statements('dev', 2)),
+     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
+                              AND query LIKE '%, 7, col1, 1 FROM inlined_data /* 1 rows */') AS behind_batch
+      FROM attach_statements('dev', 2))
+----
+true
+
+# no statement names a stats column, the table of main for t or branch 0 outside a capped segment, the lookup branch 1
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
+                        OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%'),
+       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1 %'),
+       count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%')
+FROM attach_statements('dev', 2)
+----
+0	0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rows of the table of dev behind the two commits, the update kept the row id of the version it replaced
+query IIII
+SELECT * FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot > 5 ORDER BY ALL
+----
+5	7	430	1
+7	6	44	1
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	5	8
+
+# main creates u behind the fork of dev and never writes it, dev2 continues from that snapshot
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+SET VARIABLE dev2 = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev2')
+
+statement ok
+SET VARIABLE fork2 = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev2')
+
+statement ok
+SET VARIABLE dev2_table = 'ducklake_inlined_data_2_3_' || getvariable('dev2')
+
+set variable dev2 <variable:dev2>
+
+set variable fork2 <variable:fork2>
+
+set variable dev2_table <variable:dev2_table>
+
+# dev2 is branch 2, the pins below carry its id
+query II
+SELECT {dev2}, {fork2}
+----
+2	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
+
+# the commit of the first inlined row of a table without a stats row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev2.u VALUES (7)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the batch begins with the snapshot row of branch 2, the move is its second statement
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (snapshot_id, %'
+                             AND regexp_matches(statement, 'branch_id\) VALUES \(5, [^;]*, 3, 3, 6, 2\)$')),
+       min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE %'
+                             AND statement LIKE '%next_file_id = 5 THEN ''3'' ELSE %, next_file_id = 6')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev2', 4) WHERE statement LIKE '%ducklake_%')
+----
+1	2
+
+# its third statement is the guarded first stats row of u with no count and no size, the registration follows
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_table_stats VALUES (2, 0, CAST(CASE WHEN %'
+                             AND statement LIKE '%WHEN NOT EXISTS (SELECT 1 FROM %ducklake_table_stats WHERE %'
+                             AND statement LIKE '%_table_stats WHERE table_id = 2) THEN ''1'' ELSE ''Transaction %'
+                             AND statement LIKE '%the row id counter of table 2'' END AS BIGINT), 0)'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables VALUES (2, %'
+                             AND statement LIKE '%VALUES (2, ''ducklake_inlined_data_2_3_2'', 3, 5, 2)')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev2', 4) WHERE statement LIKE '%ducklake_%')
+----
+3	4
+
+# the changes are a row of branch 2 that holds the inlined insert, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (5, %inlined_insert:2%, NULL, NULL, NULL, 2)%'
+FROM batch_statements('dev2', 4) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one registration and one changes row, it creates one table and deletes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE 'CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE 'UPDATE %'), count(*) FILTER (WHERE statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev2', 4)
+----
+1	1	1	1	1	0
+
+# no statement names a stats column or the table of main for u, the lookup names branch 2 twice, the registration once
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
+                        OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2%'),
+       count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables WHERE table_id = 2 AND branch_id = 2 %'
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables VALUES (2, %, 3, 5, 2);%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables WHERE %'
+                        AND query LIKE '%WHERE table_id = 2 AND branch_id = 2 AND schema_version = ( SELECT MAX(%'
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 2 AND branch_id = 2);%')
+FROM attach_statements('dev2', 4)
+----
+0	0	0	1
+
+# the commit left the first stats row of u, no column statistics of it and the row of dev2 in its table
+query IIII
+SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+2	0	1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2
+----
+0
+
+query IIII
+SELECT * FROM meta."{dev2_table}"
+----
+0	5	7	2
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev2_table}" WHERE _ducklake_branch_id <> {dev2}),
+       (SELECT count(*) FROM meta."{dev2_table}" WHERE _ducklake_begin_snapshot <= {fork2})
+----
+0	0
+
+# the registrations of main hold the tables of main for t and for u alone
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+ORDER BY table_id
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# main flushes its three rows of t into a data file, dev reads them from that file up to its fork
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+t	3
+
+query IIIII
+SELECT data_file_id, record_count, row_id_start, c.next_catalog_id, c.next_file_id
+FROM meta.ducklake_data_file JOIN meta.ducklake_file_visibility USING (data_file_id), meta.ducklake_id_counter c
+WHERE branch_id = 0
+----
+6	3	0	3	7
+
+# the commit of a deletion row, dev deletes a row of the file main flushed
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 2
+----
+1
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the branch rows and sends its batch, it takes no id and reads no counter
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM attach_statements('dev', 2)
+----
+1	1
+
+# the batch may have created the deletion table, a cache clear follows it on Quack and no statement elsewhere
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0 AND postgres_clears = 0
+           WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0 AND postgres_clears = 0
+           WHEN 'postgres' THEN statements = 2 AND cache_clears = 0 AND postgres_clears = 0
+           WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND postgres_clears = 0 AND one_call
+                             AND clear_follows END
+FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+             count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'
+                              AND query LIKE '%ducklake_inlined_delete_1 VALUES (6, 1, 8, 1);%COMMIT;%') = 1
+                 AS one_call,
+             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+                 > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
+      FROM attach_statements('dev', 2)),
+     (SELECT count(*) AS postgres_clears FROM duckdb_logs
+      WHERE type = 'QueryLog' AND message LIKE '%clear_catalog_cache = true%')
+----
+true
+
+# the batch begins with the snapshot row of branch 1, which stores the counters of the snapshot it continues
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(8, [^;]*, 2, 2, 5, 1\)$')
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# the id counter row holds the pair the flush of main left, the commit read and moved neither
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	7
+
+# the batch renders the creation of the deletion table of t and the tuple behind it, which ends with branch 1
+query III
+SELECT count(*) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_1%(file_id BIGINT, %'
+                        AND statement LIKE '%(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT, branch_id BIGINT %'
+                        AND statement LIKE '%, branch_id BIGINT DEFAULT 0)'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 VALUES (6, 1, 8, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_1%')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 %')
+FROM batch_statements('dev', 2)
+----
+1	1	true
+
+# the changes are a row of branch 1 that holds the inlined delete, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (8, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one deletion row and one changes row, it creates one table and changes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %'),
+       count(*) FILTER (WHERE statement LIKE '%CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' OR statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev', 2)
+----
+1	1	1	3	1	0
+
+# no statement names the id counter, a stats table or its columns, a file table or an inlined data table
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+                        OR query LIKE '%record_count%' OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_data_file%' OR query LIKE '%ducklake_delete_file%'
+                        OR query LIKE '%ducklake_file_visibility%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_%' OR query LIKE '%inlined_data_tables%')
+FROM attach_statements('dev', 2)
+----
+0	0	0	0
+
+# no statement names branch 0 outside a capped segment and no tuple ends with it
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%') FROM attach_statements('dev', 2)
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit left the one row of branch 1 in the deletion table of t, dated above the fork of dev
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+6	1	8	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# dev reads the other two rows of the file, main reads the three
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 4) FROM dev.t
+----
+true	[1, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template

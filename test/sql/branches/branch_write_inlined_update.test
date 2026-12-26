@@ -1,0 +1,566 @@
+# name: test/sql/branches/branch_write_inlined_update.test
+# description: an update of a branch inlines new versions with the row ids of the rows it replaces, a flush keeps them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, main writes twenty rows of it to a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 21)
+
+# dev continues from snapshot 2, where the schema version is 1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_t <variable:dev_t>
+
+# dev is branch 1, the names and the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+statement ok
+CREATE MACRO attach_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+    '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
+    'CAPPED', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commit batches an attach logged, in their order
+statement ok
+CREATE MACRO batch_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY position, place) AS position, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM attach_statements(attach, fork) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	1	20
+
+# in one transaction dev inserts a row and updates it, the commit inlines the one version that is left
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+query I
+UPDATE dev.t SET i = 400 WHERE i = 40
+----
+1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT * FROM meta."{dev_t}"
+----
+20	3	400	1
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	2	21
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+3	delete_attempted_on_table:1,inlined_insert:1
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i > 20) FROM dev.t
+----
+true	[400]
+
+# the inlined data table main registered for t and the registrations of main, read whole around the update of dev
+statement ok
+CREATE TEMP TABLE main_rows (content VARCHAR)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+# dev updates its own inlined row, the commit of the update is logged alone
+statement ok
+BEGIN
+
+query I
+UPDATE dev.t SET i = 401 WHERE i = 400
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+# the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1
+query IIIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'
+                        AND query LIKE '%WHERE table_id IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'
+                        AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
+FROM attach_statements('dev', 2)
+----
+1	1	1	1	true
+
+# the batch begins with the snapshot row of branch 1, the move of the id counter row is its second statement
+query II
+SELECT min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot (snapshot_id, %'
+                             AND regexp_matches(statement, 'branch_id\) VALUES \(4, [^;]*, 2, 2, 3, 1\)$')),
+       min(position) FILTER (WHERE statement LIKE 'UPDATE %ducklake_id_counter SET next_catalog_id = CAST(CASE %'
+                             AND statement LIKE '%next_file_id = 2 THEN ''2'' ELSE %, next_file_id = 3')
+FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
+      FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%')
+----
+1	2
+
+# the commit numbered no row, so its batch names no stats table and no stats column
+query II
+SELECT count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
+                        OR statement LIKE '%record_count%' OR statement LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE statement LIKE '%ducklake_id_counter%')
+FROM batch_statements('dev', 2)
+----
+0	1
+
+# the new version stands in front of the end in the batch on Postgres and on Quack, elsewhere it follows the batch
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
+           WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND before_end
+           WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND before_end END
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, 4, 401, 1)')
+                 AS in_batch,
+             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, %')
+                 < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
+      FROM batch_statements('dev', 2)),
+     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
+                              AND query LIKE '%, 4, col1, 1 FROM inlined_data /* 1 rows */') AS behind_batch
+      FROM attach_statements('dev', 2))
+----
+true
+
+# the end names the version the update replaced and the branch in its three places
+query I
+SELECT count(*) FROM batch_statements('dev', 2)
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (20) ) INSERT INTO %'
+  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
+  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
+  AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# around the commit the id counter row moved, no row and no table of main, no stats row and no row counter changed
+query IIIIIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT row_counters), count(DISTINCT id_counter),
+       count(DISTINCT branch_1), count(DISTINCT files),
+       (SELECT count(DISTINCT content) FROM (FROM main_rows ORDER BY rowid DESC LIMIT 2))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	1	2	2	1	1
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	3	21
+
+# both versions stand in the table of dev with one row id, the end names the first
+query IIII
+SELECT * FROM meta."{dev_t}" ORDER BY ALL
+----
+20	3	400	1
+20	4	401	1
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	20	1	3	1	4
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 4
+----
+4	inlined_insert:1,inlined_delete:1
+
+query II
+SELECT rowid, i FROM dev.t WHERE i > 20
+----
+20	401
+
+# dev updates a row of the data file it inherits, the new version is inlined with the row id of the row of main
+query I
+UPDATE dev.t SET i = 1005 WHERE i = 5
+----
+1
+
+query IIII
+SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot = 5
+----
+4	5	1005	1
+
+# the delete half is a deletion row of dev on the data file of main, the lake holds no delete file
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	4	5	1
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 5
+----
+5	inlined_insert:1,inlined_delete:1
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	4	21
+
+query II
+SELECT rowid, i FROM dev.t WHERE i > 20 ORDER BY rowid
+----
+4	1005
+20	401
+
+# a merge updates an own row and inserts a row, the row counter moves by the inserted row alone
+query I
+MERGE INTO dev.t USING (SELECT unnest([401, 60]) AS i) src ON t.i = src.i
+WHEN MATCHED THEN UPDATE SET i = t.i + 1 WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+2
+
+query IIII
+SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot = 6 ORDER BY ALL
+----
+20	6	402	1
+21	6	60	1
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	5	22
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 6
+----
+6	inlined_insert:1,inlined_delete:1
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i > 20) FROM dev.t
+----
+true	[60, 402, 1005]
+
+# main reads none of it, its next insert takes the row id the commits of dev left in the row counter
+statement ok
+INSERT INTO dl.t VALUES (21)
+
+query II
+SELECT rowid, i FROM dl.t WHERE i > 20
+----
+22	21
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i > 20 OR i = 5) FROM dl.t
+----
+[5, 21]
+
+# an attach of dev at limit 0 writes the new version of an own inlined row to a data file with its row id
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+UPDATE dev0.t SET i = 600 WHERE i = 60
+----
+1
+
+statement ok
+DETACH dev0
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility WHERE end_snapshot = 7
+----
+1	21	1	6	1	7
+
+# the file of dev holds one row and begins at the row counter the commit read, which it moves as the update on main does
+query IIIII
+SELECT f.record_count, f.row_id_start, v.branch_id, v.snapshot_id, s.next_row_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id),
+     meta.ducklake_table_stats s
+WHERE v.branch_id = 1 AND NOT v.is_delete AND s.table_id = 1
+----
+1	23	1	7	24
+
+query II
+SELECT rowid, i FROM dev.t WHERE i > 20 ORDER BY rowid
+----
+4	1005
+20	402
+21	600
+
+# dev inlines twelve rows in two commits and updates them at once, more new versions than the limit go to one data file
+statement ok
+INSERT INTO dev.t SELECT range FROM range(70, 76)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(76, 82)
+
+query I
+UPDATE dev.t SET i = i + 7000 WHERE i BETWEEN 70 AND 81
+----
+12
+
+# each of the twelve ends names the branch and the snapshot of the update
+query III
+SELECT count(*), min(row_id), max(row_id) FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = 1 AND row_branch_id = 1 AND end_snapshot = 10
+----
+12	24	35
+
+query IIII
+SELECT f.record_count, v.branch_id, v.snapshot_id, s.next_row_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id),
+     meta.ducklake_table_stats s
+WHERE v.branch_id = 1 AND v.snapshot_id = 10 AND NOT v.is_delete AND s.table_id = 1
+----
+12	1	10	48
+
+# the rows of the file keep the row ids of the versions they replace
+query III
+SELECT min(rowid), max(rowid), count(DISTINCT rowid) FROM dev.t WHERE i BETWEEN 7070 AND 7081
+----
+24	35	12
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i > 20 AND i < 7000) FROM dev.t
+----
+true	[402, 600, 1005]
+
+# no row of the table of dev names another branch or a snapshot at or below the fork
+query II
+SELECT (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+# dev at its fork and at each of its snapshots
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, value VARCHAR)
+
+loop v 2 11
+
+statement ok
+INSERT INTO reads SELECT {v}, list(i ORDER BY i) FILTER (WHERE i > 20 OR i = 5)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+query IT
+SELECT version, value FROM reads ORDER BY version
+----
+2	[5]
+3	[5, 400]
+4	[5, 401]
+5	[401, 1005]
+6	[60, 402, 1005]
+7	[402, 600, 1005]
+8	[70, 71, 72, 73, 74, 75, 402, 600, 1005]
+9	[70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 402, 600, 1005]
+10	[402, 600, 1005, 7070, 7071, 7072, 7073, 7074, 7075, 7076, 7077, 7078, 7079, 7080, 7081]
+
+# the feed of dev holds each update as the image before it and the image behind it
+query ITI
+SELECT snapshot_id, change_type, i FROM dev.table_changes('t', 3, 7) ORDER BY ALL
+----
+3	insert	400
+4	update_postimage	401
+4	update_preimage	400
+5	update_postimage	1005
+5	update_preimage	5
+6	insert	60
+6	update_postimage	402
+6	update_preimage	401
+7	update_postimage	600
+7	update_preimage	60
+
+query ITII
+SELECT snapshot_id, change_type, count(*), min(i) FROM dev.table_changes('t', 10, 10) GROUP BY ALL ORDER BY ALL
+----
+10	update_postimage	12	7070
+10	update_preimage	12	70
+
+# main numbers behind the commits of dev once more
+statement ok
+INSERT INTO dl.t VALUES (22)
+
+query II
+SELECT rowid, i FROM dl.t WHERE i > 21
+----
+48	22
+
+foreach lake dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# a flush on dev behind the update that wrote a file moves the versions of its table into a file of dev
+statement ok
+CREATE TEMP TABLE flush_reads (step VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before after
+
+onlyif step=after
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	17
+
+foreach lake dl dev
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', '{lake} head', NULL, {'rows': list(i ORDER BY i), 'ids': count(DISTINCT rowid)}::VARCHAR FROM {lake}.t
+
+endloop
+
+loop v 2 11
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev at', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 3, 10)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev insertions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_insertions('dev', 'main', 't', 3, 10)
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'dev deletions', NULL, list({'s': snapshot_id, 'i': i} ORDER BY snapshot_id, i)::VARCHAR
+FROM ducklake_table_deletions('dev', 'main', 't', 3, 10)
+
+endloop
+
+# the flush changed none of the reads of dev and of main
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM flush_reads b JOIN flush_reads a ON a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+14	0
+
+foreach lake dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+# the table of dev is empty and registered, its versions stand in a file of dev that begins at the first of them
+query II
+SELECT (SELECT count(*) FROM meta."{dev_t}"),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} AND table_id = 1)
+----
+0	1
+
+query IIIII
+SELECT f.record_count, f.row_id_start, f.partial_max, v.snapshot_id, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE v.branch_id = {dev} AND f.partial_max IS NOT NULL
+----
+17	4	9	3	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = {dev} AND snapshot_id = 11
+----
+11	deleted_from_table:1,inline_flush:1
+
+include test/template/branch_write_invariants.test_template

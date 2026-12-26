@@ -69,3 +69,55 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [2]
+
+statement ok
+DETACH dl
+
+# a registration of main whose name carries a branch part is refused by a migrating attach
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1_7' WHERE table_id=1
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_visibility RENAME TO ducklake_inlined_data_visibility_pending
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE,
+    DATA_INLINING_ROW_LIMIT 100)
+----
+Cannot migrate this DuckLake catalog: inlined data table ducklake_inlined_data_1_1_7 is registered for table 1
+
+# the catalog put right reads the live row again, a Quack catalog keeps the metadata database of a refused attach
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_visibility_pending RENAME TO ducklake_inlined_data_visibility
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1_7 RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE table_id=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', READ_ONLY, DATA_INLINING_ROW_LIMIT 100)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2]

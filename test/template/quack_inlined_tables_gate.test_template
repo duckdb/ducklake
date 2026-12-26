@@ -1,0 +1,17 @@
+# Gates the reads of the inlined data tables on Quack, sets arm and began, needs quack_read_gate
+
+# a view stands in the place of the table from an arming until a read of it waits, a move of a branch writes the table
+statement ok
+SET VARIABLE arm = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''BEGIN;
+    ALTER TABLE main.ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows;
+    CREATE VIEW main.ducklake_inlined_data_tables AS SELECT * FROM main.ducklake_inlined_data_tables_rows
+    WHERE '' || gated() || ''; COMMIT; '' || arm_read({read}))'
+
+set variable arm <variable:arm>
+
+statement ok
+SET VARIABLE began = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', read_waits() || ''; BEGIN;
+    DROP VIEW main.ducklake_inlined_data_tables;
+    ALTER TABLE main.ducklake_inlined_data_tables_rows RENAME TO ducklake_inlined_data_tables; COMMIT'')'
+
+set variable began <variable:began>

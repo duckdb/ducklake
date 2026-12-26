@@ -1,0 +1,60 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_reset_open.test
+# description: on a SQLite catalog in WAL mode transactions that staged inlined changes ahead of a reset commit nothing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', META_JOURNAL_MODE 'wal')
+
+statement ok
+DETACH dl
+
+include test/template/branch_write_inlined_open_writers_1.test_template
+
+# the reset returns dev to its fork under a new id
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_open_writers_2.test_template
+
+# the two transactions that are left open give up what they staged
+statement ok late_inserter
+ROLLBACK
+
+statement ok late_flusher
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+include test/template/table_count_by_name.test_template
+
+include test/template/branch_write_inlined_reset_open_3.test_template
+
+include test/template/branch_write_inlined_reset_open_4.test_template
+
+# a second reset returns dev to the snapshot in front of that row
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept_version'))
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_reset_open_5.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_reset_open_6.test_template

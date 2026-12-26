@@ -1,0 +1,179 @@
+# A flush of main in flight beside a delete of an own row of dev, in both orders, needs the parts in front of it
+
+# the two writers of dev took no id and changed no row outside their branch, the commits that failed left nothing
+query IIIIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters),
+       count(DISTINCT files), count(DISTINCT branch_1)
+FROM lake_state
+----
+1	1	1	1	1	2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the transaction of main flushes the three rows it inlined below the fork and stays open
+statement ok con_main
+BEGIN
+
+query I con_main
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 't')
+----
+3
+
+# dev deletes an own row and commits, then the flush commits
+query I
+DELETE FROM dev.t WHERE i = 43
+----
+1
+
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# the delete of dev takes no id, both commits land in their first attempts
+skipif catalog=sqlite
+query IIII
+SELECT d.conflict_reads, d.batches, m.conflict_reads, m.batches FROM commit_attempts('dev') d, commit_attempts('dl') m
+----
+0	1	0	1
+
+# on a SQLite catalog the flush commits behind a write its read did not see, its first attempt fails on the lock
+onlyif catalog=sqlite
+query IIII
+SELECT d.conflict_reads, d.batches, m.conflict_reads, m.batches FROM commit_attempts('dev') d, commit_attempts('dl') m
+----
+0	1	1	1
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
+----
+[5, 6, 7, 8, 9]	[(3, 7), (4, 8), (5, 9)]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 44, 45, 46, 47, 48]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the transaction of dev deletes an own row of u and stays open, main flushes the rows dev inherits, then it commits
+statement ok con_dev
+BEGIN
+
+query I con_dev
+DELETE FROM dev.u WHERE i = 51
+----
+1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'u')
+----
+2
+
+statement ok con_dev
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=sqlite
+query IIII
+SELECT d.conflict_reads, d.batches, m.conflict_reads, m.batches FROM commit_attempts('dev') d, commit_attempts('dl') m
+----
+0	1	0	1
+
+# on a SQLite catalog the delete commits behind the flush, its first attempt fails on the lock
+onlyif catalog=sqlite
+query IIII
+SELECT d.conflict_reads, d.batches, m.conflict_reads, m.batches FROM commit_attempts('dev') d, commit_attempts('dl') m
+----
+1	2	0	1
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rows and the ends of dev stand as its commits left them, every lineage reads its rows
+query TT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
+----
+[5, 6, 7, 8, 9, 10]	[(3, 7), (4, 8), (5, 9)]
+
+# the end of the row of u names the version of dev in its table for u
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility WHERE table_id = 2
+----
+2	2	1	6	1	10
+
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 5)
+FROM meta."{dev_table}"
+----
+8	8
+
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id = 1 AND _ducklake_begin_snapshot = 6)
+FROM meta."{dev_u}"
+----
+2	2
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 44, 45, 46, 47, 48]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[1, 2, 52]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[1, 2]
+
+# a plain delete of dev ends the own row 44, the round with no retry ends the four own rows of t that are left
+query I
+DELETE FROM dev.t WHERE i = 44
+----
+1
+
+query TT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list((row_id, end_snapshot) ORDER BY row_id) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = 1 AND row_branch_id = 1 AND table_id = 1)
+----
+[5, 6, 7, 8, 9, 10, 11]	[(3, 7), (4, 8), (5, 9), (6, 11)]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 45, 46, 47, 48]

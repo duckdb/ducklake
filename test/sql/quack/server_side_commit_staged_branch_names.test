@@ -1,0 +1,200 @@
+# name: test/sql/quack/server_side_commit_staged_branch_names.test
+# description: The server-side commit refuses a hand-staged inlined data table name that carries a branch part
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/server_side_commit_staged_branch_names',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# a table by hand under the name of a table of branch 7, with the two rows of the table of main
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake',
+    'CREATE TABLE main."ducklake_inlined_data_1_1_7" AS FROM main.ducklake_inlined_data_1_1')
+
+# stage the commits by hand in the staging tables of the session, like the client does before it calls ducklake_commit
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file(data_file_id BIGINT, table_id BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, compaction_id BIGINT, row_group_count BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_column_stats(data_file_id BIGINT, table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_partition(local_file_id BIGINT, partition_column_idx BIGINT, partition_value VARCHAR);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_delete_file(table_id BIGINT, data_file_path VARCHAR, data_file_id BIGINT, file_name VARCHAR, format VARCHAR, delete_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, encryption_key VARCHAR, begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, overwrites_existing_delete BOOLEAN, overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT, row_group_count BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_data(table_id BIGINT, has_preserved_row_ids BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_row(table_id BIGINT, row_order BIGINT, preserved_row_id BIGINT, value_literals VARCHAR);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_column_stats(table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_delete(table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_file_delete(table_id BIGINT, file_id BIGINT, deleted_row_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_dropped_file(path VARCHAR, data_file_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_tables_deleted_from(table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_tables_delete_attempted(table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_flushed_inlined(inlined_table_name VARCHAR, schema_version BIGINT, flush_snapshot_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_compaction(compaction_id BIGINT, table_id BIGINT, compaction_type VARCHAR, row_id_start BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_compaction_source(compaction_id BIGINT, source_order BIGINT, source_data_file_id BIGINT, source_path VARCHAR, source_row_count BIGINT, source_begin_snapshot BIGINT, source_max_partial_file_snapshot BIGINT, source_inlined_delete_count BIGINT, last_delete_file_id BIGINT, last_delete_path VARCHAR, last_delete_row_count BIGINT, last_delete_end_snapshot BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_name_map(map_id UBIGINT, table_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_name_map_entry(map_id UBIGINT, entry_id BIGINT, parent_entry_id BIGINT, source_name VARCHAR, target_field_id BIGINT, hive_partition BOOLEAN);
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_data_file;
+TRUNCATE ducklake_staged_data_file_column_stats;
+TRUNCATE ducklake_staged_data_file_partition;
+TRUNCATE ducklake_staged_delete_file;
+TRUNCATE ducklake_staged_inlined_data;
+TRUNCATE ducklake_staged_inlined_row;
+TRUNCATE ducklake_staged_inlined_column_stats;
+TRUNCATE ducklake_staged_inlined_delete;
+TRUNCATE ducklake_staged_inlined_file_delete;
+TRUNCATE ducklake_staged_dropped_file;
+TRUNCATE ducklake_staged_tables_deleted_from;
+TRUNCATE ducklake_staged_tables_delete_attempted;
+TRUNCATE ducklake_staged_flushed_inlined;
+TRUNCATE ducklake_staged_compaction;
+TRUNCATE ducklake_staged_compaction_source;
+TRUNCATE ducklake_staged_name_map;
+TRUNCATE ducklake_staged_name_map_entry;
+')
+
+# a staged inlined delete that names the table of a branch fails the commit, the pattern holds the whole message
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1_7'', 0);
+INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+# so does a staged flush of that table
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_inlined_delete;
+TRUNCATE ducklake_staged_tables_deleted_from;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+# two staged flushes fail the commit with the first of their names, a third part 0 ahead of a branch part
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_flushed_inlined;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_0'', 1, 2);
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_0 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+# the table of a branch staged behind the table of main fails the commit as well
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_flushed_inlined;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1'', 1, 2);
+INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+# no commit left a snapshot or an end, the two tables hold their rows
+query IIII
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+SELECT (SELECT max(snapshot_id) FROM main.ducklake_snapshot),
+       (SELECT count(*) FROM main.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM main."ducklake_inlined_data_1_1_7"),
+       (SELECT count(*) FROM main.ducklake_inlined_data_1_1)')
+----
+2	0	2	2
+
+# the same staged delete under the name main registered lands
+query III
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_flushed_inlined;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0);
+INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
+SELECT committed_snapshot_id, committed_schema_version, had_flushes FROM ducklake_commit(''main'', 1)')
+----
+3	1	false
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[2]
+
+# a delete from the table of a branch fails the commit behind one from the table of main as well
+statement ok
+CREATE TABLE lake.u(i INTEGER)
+
+statement error
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_inlined_delete;
+TRUNCATE ducklake_staged_tables_deleted_from;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 1);
+INSERT INTO ducklake_staged_inlined_delete VALUES (2, ''ducklake_inlined_data_1_1_7'', 0);
+INSERT INTO ducklake_staged_tables_deleted_from VALUES (1), (2);
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+<REGEX>:Invalid Input Error: Failed to commit DuckLake transaction\.\ninlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only\n
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[2]
+
+# a catalog before 2.0 holds the inlined rows under any name, the commit on the server deletes from it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/server_side_commit_staged_branch_names_old',
+    METADATA_SCHEMA 'old', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE old.t(i INTEGER)
+
+statement ok
+INSERT INTO old.t VALUES (1), (2)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_old', 'ALTER TABLE old.ducklake_inlined_data_1_1 RENAME TO rows_of_t')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_old',
+    'UPDATE old.ducklake_inlined_data_tables SET table_name = ''rows_of_t''')
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (METADATA_SCHEMA 'old')
+
+statement ok
+DELETE FROM old.t WHERE i = 1
+
+query I
+SELECT list(i ORDER BY i) FROM old.t
+----
+[2]

@@ -1,0 +1,269 @@
+# name: test/sql/branches/branch_write_inlined_delete_rest.test
+# description: a large delete of every row left in a file that holds deletion rows of the branch ends no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main writes one file for each of a, b and c, the data files 0 to 2 of the tables 1 to 3
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(30)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(40)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(30)
+
+# dev continues from snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 7 of dev inlines three deletions on the file of a, 8 deletes the 27 rows left in it
+statement ok
+DELETE FROM dev.a WHERE i < 3
+
+statement ok
+DELETE FROM dev.a
+
+# the count that ends a file leaves out the deletion rows of the branch, the file stays live under a delete file
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+query III
+SELECT count(*), min(begin_snapshot), max(begin_snapshot) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+----
+3	7	7
+
+query II
+SELECT delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND NOT is_delete
+ORDER BY ALL
+----
+3	8
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE delete_file_id = 3
+----
+0	27
+
+query I
+SELECT count(*) FROM dev.a
+----
+0
+
+query I
+SELECT count(*) FROM dev.a AT (VERSION => 7)
+----
+27
+
+query I
+SELECT count(*) FROM dl.a
+----
+30
+
+# on the file of b a delete file of 15 positions at 9, three deletion rows at 10 and the 22 rows left at 11
+statement ok
+DELETE FROM dev.b WHERE i < 15
+
+statement ok
+DELETE FROM dev.b WHERE i < 18
+
+statement ok
+DELETE FROM dev.b
+
+# the delete file that replaces the first holds 37 positions, the three deletion rows stand beside it
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+query III
+SELECT count(*), min(begin_snapshot), max(begin_snapshot) FROM meta.ducklake_inlined_delete_2 WHERE branch_id = 1
+----
+3	10	10
+
+query II
+SELECT delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND NOT is_delete
+ORDER BY ALL
+----
+3	8
+5	9
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE delete_file_id = 5
+----
+1	37
+
+query I
+SELECT count(*) FROM dev.b
+----
+0
+
+query I
+SELECT count(*) FROM dev.b AT (VERSION => 10)
+----
+22
+
+# one transaction on c writes a delete file and three deletion rows then deletes the twelve left
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.c WHERE i < 15
+
+statement ok
+DELETE FROM dev.c WHERE i < 18
+
+statement ok
+DELETE FROM dev.c
+
+statement ok
+COMMIT
+
+query I
+SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 12
+----
+{tables_deleted_from=[3], inlined_delete=[3]}
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+query III
+SELECT count(*), min(begin_snapshot), max(begin_snapshot) FROM meta.ducklake_inlined_delete_3 WHERE branch_id = 1
+----
+3	12	12
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE delete_file_id = 6
+----
+2	27
+
+query I
+SELECT count(*) FROM dev.c
+----
+0
+
+query I
+SELECT count(*) FROM dl.c
+----
+30
+
+# a flush of dev folds the nine deletion rows, each delete file then holds every row of its file and no file ends
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_2
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_3
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+# each written file begins at the first deletion of the branch on its data file
+query I
+SELECT snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+7
+9
+12
+
+query II
+SELECT data_file_id, delete_count FROM meta.ducklake_delete_file WHERE delete_file_id > 6 ORDER BY ALL
+----
+0	30
+1	40
+2	30
+
+# the versions of dev read what they read in front of the flush
+query I
+SELECT count(*) FROM dev.a AT (VERSION => 7)
+----
+27
+
+query I
+SELECT count(*) FROM dev.b AT (VERSION => 9)
+----
+25
+
+query I
+SELECT count(*) FROM dev.b AT (VERSION => 10)
+----
+22
+
+query I
+SELECT count(*) FROM dev.c AT (VERSION => 11)
+----
+30
+
+query I
+SELECT count(*) FROM dev.c
+----
+0
+
+# the merge takes the deletes of dev, main ends no file either
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE is_delete
+----
+0
+
+query I
+SELECT count(*) FROM dl.a
+----
+0
+
+query I
+SELECT count(*) FROM dl.b
+----
+0
+
+query I
+SELECT count(*) FROM dl.c
+----
+0
+
+query I
+SELECT count(*) FROM dl.c AT (VERSION => 7)
+----
+30

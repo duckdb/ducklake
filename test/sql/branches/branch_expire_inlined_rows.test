@@ -27,7 +27,7 @@ DELETE FROM dl.t WHERE i = 3
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# three snapshots of dev behind its fork at 3, by hand, as a branch attach writes no inlined rows
+# three snapshots of dev behind its fork at 3, by hand, as the attach of dev below inlines nothing
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)

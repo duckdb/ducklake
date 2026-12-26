@@ -1,6 +1,6 @@
-# Gates the reads of a metadata table of a Quack catalog in the server, sets arm and release, needs {gated}
+# Gates reads on a Quack server, sets the macro gated and arm, arm_again, began and release, needs {read}
 
-# the server counts the reads of the table and the releases, an arming names the read that waits and its release
+# the server counts the gated reads and the releases, an arming names the read that waits
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
 
@@ -8,36 +8,50 @@ statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k, 0::BIGINT AS r')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k')
 
-# a view in the place of the table, the armed read of it waits in the server for its release, a minute at most
+# the condition of a gated read notes the releases, counts a statement like reader and, armed, holds it up to a minute
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.{gated} RENAME TO {gated}_rows;
-    CREATE VIEW main.{gated} AS SELECT * FROM main.{gated}_rows
-    WHERE (WITH RECURSIVE w(i, released) AS (
-        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm)
+CREATE MACRO gated(reader := '%') AS '(WITH RECURSIVE
+    seen AS MATERIALIZED (SELECT COALESCE(max(last_value), 0) AS releases FROM duckdb_sequences()
+        WHERE sequence_name = ''read_released''),
+    w(i, released, releases) AS (
+        SELECT 0, CASE WHEN current_query() LIKE ''' || reader || '''
+            THEN nextval(''main.read_began'') <> (SELECT k FROM main.read_arm) ELSE true END, releases FROM seen
         UNION ALL
-        SELECT w.i + 1, a.r <= COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
-            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0)
-        FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
-    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT')
+        SELECT w.i + 1, w.releases < COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0), w.releases
+        FROM w WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w)'
 
-# one statement that waits in the server until the armed read pauses, it fails when none paused within a minute
 statement ok
-CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}',
-    'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+CREATE MACRO arm_read(n) AS 'UPDATE main.read_arm SET k = ' || n || ' + (
+    SELECT COALESCE(last_value, 0) FROM duckdb_sequences() WHERE sequence_name = ''read_began'')'
+
+# the read that waits is the one the loop variable read counts to from the arming
+statement ok
+SET VARIABLE arm = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', arm_read({read}))'
+
+set variable arm <variable:arm>
+
+# an attempt sends a gated read twice, so the second one behind a waiting one is the same read of the next attempt
+statement ok
+SET VARIABLE arm_again = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', arm_read(2))'
+
+set variable arm_again <variable:arm_again>
+
+# one statement that waits in the server until the armed read waits, it fails when none waited within a minute
+statement ok
+CREATE MACRO read_waits() AS 'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
     SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
         WHERE sequence_name = ''read_began''), 0) FROM main.read_arm)
     FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
-    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read waited'') END AS waited FROM w'
 
-# the next read of the table is the one that waits
 statement ok
-SET VARIABLE arm = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''UPDATE main.read_arm SET
-    k = 1 + (SELECT COALESCE(last_value, 0) FROM duckdb_sequences() WHERE sequence_name = ''''read_began''''),
-    r = 1 + (SELECT COALESCE(last_value, 0) FROM duckdb_sequences() WHERE sequence_name = ''''read_released'''')'')'
+SET VARIABLE began = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', read_waits())'
 
-set variable arm <variable:arm>
+set variable began <variable:began>
 
 statement ok
 SET VARIABLE release = 'CALL quack_query(''{DUCKLAKE_CONNECTION}'', ''SELECT nextval(''''main.read_released'''')'')'

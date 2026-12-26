@@ -245,6 +245,36 @@ row_snapshot	BIGINT
 branch_id	BIGINT
 end_snapshot	BIGINT
 
+# a registration of an inlined data table ends with the snapshot and the branch that wrote it, a new catalog holds none
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name = 'ducklake_inlined_data_tables')
+ORDER BY column_index
+----
+table_id	BIGINT
+table_name	VARCHAR
+schema_version	BIGINT
+begin_snapshot	BIGINT
+branch_id	BIGINT
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables
+----
+0
+
+# a registration that names no branch belongs to main, like in a migrated catalog
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables (table_id, table_name, schema_version) VALUES (0, 'none', 0)
+
+query I
+SELECT branch_id FROM meta.ducklake_inlined_data_tables
+----
+0
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 

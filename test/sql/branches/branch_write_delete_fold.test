@@ -41,7 +41,7 @@ INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 5)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # a delete of dev on file 0 writes a dated delete file that holds the inlined deletion of main with its snapshot
 include test/template/branch_lake_state.test_template

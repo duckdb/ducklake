@@ -1,0 +1,441 @@
+# Flushes of a branch attach held at a read of the inlined data tables, needs dl.n, gate_wait, a read gate, held_reads
+
+# a flush that no event meets, of a branch that inlined 50 and 51 around a file of twelve rows
+statement ok
+CALL ducklake_create_branch('dl', 'b_plain', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS w (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'b_plain')
+
+statement ok
+INSERT INTO w.n VALUES (50)
+
+statement ok
+INSERT INTO w.n SELECT * FROM range(100, 112)
+
+statement ok
+INSERT INTO w.n VALUES (51)
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# it answers the two rows and writes one file
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('w')
+----
+main	n	2
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement ok
+DETACH w
+
+# a flush that no event meets, of a branch that wrote eleven rows as a file and holds two deletion rows
+statement ok
+CALL ducklake_create_branch('dl', 'b_plain_deletes', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS w (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'b_plain_deletes')
+
+statement ok
+INSERT INTO w.n SELECT * FROM range(50, 61)
+
+statement ok
+DELETE FROM w.n WHERE i = 50
+
+statement ok
+DELETE FROM w.n WHERE i = 51
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# it answers no row and writes one delete file
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('w')
+----
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement ok
+DETACH w
+
+foreach catalog <variable:held_reads>
+
+# the same flush waits while its branch is reset to its fork, dropped, reset to a snapshot of its own, rebased or merged
+foreach event fork drop own rebase merge out
+
+statement ok
+CALL ducklake_create_branch('dl', 'b_{event}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS w (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'b_{event}')
+
+# the branch of a reset or a drop inlines 50, writes a file of twelve rows and inlines 51
+skipif event=rebase
+skipif event=merge
+statement ok
+INSERT INTO w.n VALUES (50)
+
+skipif event=rebase
+skipif event=merge
+statement ok
+INSERT INTO w.n SELECT * FROM range(100, 112)
+
+skipif event=rebase
+skipif event=merge
+statement ok
+INSERT INTO w.n VALUES (51)
+
+# the branch of a rebase or a merge writes eleven rows as a file and holds two deletion rows, no inlined row
+skipif event=fork
+skipif event=drop
+skipif event=own
+skipif event=out
+statement ok
+INSERT INTO w.n SELECT * FROM range(50, 61)
+
+skipif event=fork
+skipif event=drop
+skipif event=own
+skipif event=out
+statement ok
+DELETE FROM w.n WHERE i = 50
+
+skipif event=fork
+skipif event=drop
+skipif event=own
+skipif event=out
+statement ok
+DELETE FROM w.n WHERE i = 51
+
+statement ok
+DETACH w
+
+# main leaves n out of flushes for the last branch, its flush reads no file list
+onlyif event=out
+statement ok
+CALL dl.set_option('auto_compact', false, table_name => 'n')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_held', BRANCH 'b_{event}')
+
+# on PostgreSQL the catalog of the attach is attached again under READ COMMITTED, which leaves the attach writable
+onlyif catalog=postgres
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=committed' AS meta_held (ISOLATION_LEVEL 'READ COMMITTED')
+
+onlyif catalog=postgres
+query TT
+SELECT (SELECT * FROM postgres_query('meta_held', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'held')
+----
+read committed	false
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv', 1, {wait})
+
+endloop
+
+# the flush in autocommit waits at its read of the inlined data tables, a reset to the fork and a rebase leave the name
+onlyif threadid=0
+onlyif event=fork
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_fork" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_rebase" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=out
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_out" that DuckLake "held" is attached at was reset: detach and attach it again
+
+# a drop and a merge leave no row of the name
+onlyif threadid=0
+onlyif event=drop
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_drop" that DuckLake "held" is attached at was dropped
+
+onlyif threadid=0
+onlyif event=merge
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_merge" that DuckLake "held" is attached at was dropped
+
+# a reset to a snapshot of the branch leaves the row of its id, the flush reads the rows of that row, its commit fails
+onlyif threadid=0
+onlyif event=own
+onlyif catalog=quack
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+<REGEX>:.*transaction\.\nThe branch "b_own" that DuckLake "held" is attached at was reset: detach and attach it again.*
+
+# on PostgreSQL the commit of a branch whose catalog reads at READ COMMITTED is refused before that
+onlyif threadid=0
+onlyif event=own
+onlyif catalog=postgres
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+<REGEX>:.*transaction\.\nA DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv'
+
+# the event commits once the read of the flush waits
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+onlyif event=fork
+statement ok
+CALL ducklake_reset_branch('dl', 'b_fork', version => 2)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'b_drop')
+
+# the reset to snapshot 3 of the branch puts the name on a new row, the row of the attached id stays without it
+onlyif threadid=1
+onlyif event=own
+statement ok
+CALL ducklake_reset_branch('dl', 'b_own', version => 3)
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'b_rebase')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'b_merge')
+
+onlyif threadid=1
+onlyif event=out
+statement ok
+CALL ducklake_reset_branch('dl', 'b_out', version => 2)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# behind the event the refused flush listed the branches behind its last read, the last statement it sent
+skipif event=own
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
+    ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held'
+----
+[read, branches]
+
+# the flush that went on listed the branches behind its files and once more at the end of its plan, its row stands
+onlyif event=own
+query II
+SELECT count(*) FILTER (WHERE previous LIKE '%data_path_is_relative%'),
+       count(*) FILTER (WHERE previous LIKE '%parent_branch_snapshot%ducklake_branch;%')
+FROM (SELECT query, lag(query) OVER (ORDER BY timestamp) AS previous
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held')
+WHERE query LIKE '%parent_branch_snapshot%ducklake_branch;%'
+----
+1	1
+
+# the flush of the table that is left out read no file list, the listing in its plan refused it
+onlyif event=out
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'held' AND query LIKE '%data_path_is_relative%'
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# no flush left a file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the next statement of the attach is refused
+onlyif event=fork
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_fork" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif event=drop
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_drop" that DuckLake "held" is attached at was dropped
+
+onlyif event=own
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_own" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif event=rebase
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_rebase" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif event=merge
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_merge" that DuckLake "held" is attached at was dropped
+
+onlyif event=out
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_out" that DuckLake "held" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH held
+
+# no snapshot stands under the name of a branch that was reset or dropped, no flush landed
+skipif event=rebase
+skipif event=merge
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s JOIN meta.ducklake_branch b USING (branch_id)
+WHERE b.branch_name = 'b_{event}'
+----
+0
+
+# the rebased branch holds its three commits and no fourth, the merged one has no row of its name
+onlyif event=rebase
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s JOIN meta.ducklake_branch b USING (branch_id)
+WHERE b.branch_name = 'b_rebase'
+----
+3
+
+onlyif event=merge
+query I
+SELECT count(*) FROM meta.ducklake_branch WHERE branch_name = 'b_merge'
+----
+0
+
+# attached again a branch reads what its event left, the fork, its first commit or its rows without the two it deleted
+skipif event=drop
+skipif event=merge
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_again', BRANCH 'b_{event}')
+
+onlyif event=fork
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41]
+
+onlyif event=out
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41]
+
+onlyif event=own
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41, 50]
+
+onlyif event=rebase
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+# the two deletion rows of the rebased branch still stand, a flush of the new attach writes their delete file
+onlyif event=rebase
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+onlyif event=rebase
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('again')
+----
+
+onlyif event=rebase
+query IT
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files'),
+       (SELECT list(i ORDER BY i) FROM again.n)
+----
+1	[40, 41, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+skipif event=drop
+skipif event=merge
+statement ok
+DETACH again
+
+# main reads the rows of the merged branch
+onlyif event=merge
+query T
+SELECT list(i ORDER BY i) FROM dl.n
+----
+[40, 41, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+endloop
+
+endloop

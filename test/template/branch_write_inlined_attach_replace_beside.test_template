@@ -1,0 +1,261 @@
+# A name moved by another connection beside an open transaction of a branch that inlined
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a data file of twenty rows and one inlined row of main
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+foreach branch b1 b2 b3 b4 b5
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+endloop
+
+# each branch continues from the head main had when it was created
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	b1	0	3
+2	b2	0	4
+3	b3	0	5
+4	b4	0	6
+5	b5	0	7
+
+# b1 holds two inlined rows, b3 two inlined rows and a deletion row on the data file of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a table is counted by its name on the server, the listing of a client can differ from it
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+statement ok
+INSERT INTO dev.t VALUES (11), (12)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (31), (32)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	4	1	ducklake_inlined_data_1_2_1	2
+3	6	1	ducklake_inlined_data_1_2_3	2
+
+# a transaction of main holds a pending row while this connection moves the name of main to b1
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the change rows of the lake, those of b1 and the flushes among them
+query III
+SELECT count(*), count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
+FROM meta.ducklake_snapshot_changes
+----
+12	1	0
+
+# the CHECKPOINT of that transaction runs its steps by the name, the first is refused and nothing of b1 lands
+statement error con_writer
+CHECKPOINT dl
+----
+Failed to perform CHECKPOINT; in DuckLake:  "dl" no longer stands for the attach that this CHECKPOINT was called on
+
+statement ok con_writer
+COMMIT
+
+query III
+SELECT count(*), count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
+FROM meta.ducklake_snapshot_changes
+----
+12	1	0
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the pending row of main is gone with its transaction
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
+----
+[1]
+
+# a fresh attach of b1 reads its inlined rows, each row id once
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) FROM fr.t
+----
+[1, 11, 12]	23	23
+
+statement ok
+DETACH fr
+
+# a flush of b3 is held open on one connection, its statement has ended and wrote two files
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+2
+
+# this connection moves the name to b4, the orphan removal of main then takes no file of the open flush
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b4',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok con_writer
+COMMIT
+
+# the commit of the flush landed on b3, a fresh attach of b3 reads its rows and the two files stand
+query III
+SELECT count(*), count(*) FILTER (WHERE branch_id = 3), count(*) FILTER (WHERE changes_made LIKE '%inline_flush%')
+FROM meta.ducklake_snapshot_changes
+----
+13	3	1
+
+# the flush left no inlined row of b3 and no deletion row at all, beside main b3 alone added files
+query IITT
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
+       (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_file_visibility
+        WHERE branch_id <> 0 AND NOT is_delete),
+       (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_delete_file_visibility
+        WHERE branch_id <> 0 AND NOT is_delete)
+----
+0	0	[3]	[3]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) FROM fr.t
+----
+[1, 31, 32]	22	22
+
+# the rows and the counts of b3 at its two snapshots in front of the flush, behind its insert and behind its delete
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(*) FILTER (WHERE i = 100)
+FROM fr.t AT (VERSION => 6)
+----
+[1, 31, 32]	23	1
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(*) FILTER (WHERE i = 100)
+FROM fr.t AT (VERSION => 7)
+----
+[1, 31, 32]	22	0
+
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files')
+----
+2
+
+statement ok
+DETACH fr
+
+# the first inlined insert of b5 is held open on one connection
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dev.t VALUES (51)
+
+# this connection attaches the name anew at b5, the new attach reads no pending row and no registration stands
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b5',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5
+----
+0
+
+# the commit lands through the attach its transaction began on, the new attach then reads the row
+statement ok con_writer
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 51]
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	4	1	ducklake_inlined_data_1_2_1	2
+3	6	1	ducklake_inlined_data_1_2_3	2
+5	8	1	ducklake_inlined_data_1_2_5	2
+
+# the tables of b1, b3 and b5 stand behind their last write
+foreach table 1_2_1 1_2_3 1_2_5
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+1
+
+endloop

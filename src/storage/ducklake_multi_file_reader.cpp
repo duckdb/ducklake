@@ -418,11 +418,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				DuckLakeScannedDeletes scanned_deletes;
 				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
-					auto &committed_delete_file = scanned_deletes.delete_file;
-					committed_delete_file.delete_file_id = file_entry.delete_file_id;
-					committed_delete_file.path = file_entry.delete_file.path;
-					committed_delete_file.branch_id = file_entry.delete_file_branch_id;
-					committed_delete_file.begin_snapshot = file_entry.delete_file_begin_snapshot;
+					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
 				}
 				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
 				                              std::move(delete_data_copy));
@@ -521,14 +517,14 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 }
 
 bool DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info, optional_idx schema_version,
-                                                     vector<MultiFileColumnDefinition> &columns) {
+                                                     idx_t registrar, vector<MultiFileColumnDefinition> &columns) {
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
 	if (schema_version.IsValid()) {
 		// read the table at the specified version
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
-		auto entry =
-		    catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(), schema_version.GetIndex());
+		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
+		                                             schema_version.GetIndex(), registrar);
 		if (!entry) {
 			// LCOV_EXCL_START
 			return false;
@@ -574,9 +570,12 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	if (file.extended_info->TryGetOption("schema_version", schema_version)) {
 		table_schema_version = schema_version;
 	}
+	// a table of main carries no registrar
+	idx_t registrar = 0;
+	file.extended_info->TryGetOption("registrar_branch", registrar);
 	// we are reading from a table - set up the inlined data reader that will read this data when requested
 	vector<MultiFileColumnDefinition> columns;
-	if (!GetInlinedTableColumns(read_info, table_schema_version, columns)) {
+	if (!GetInlinedTableColumns(read_info, table_schema_version, registrar, columns)) {
 		// LCOV_EXCL_START
 		return nullptr;
 		// LCOV_EXCL_STOP

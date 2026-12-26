@@ -1,0 +1,266 @@
+# name: test/sql/quack/branch_flush_held_statement.test
+# description: on Quack a flush of a branch is refused in its plan across a reset to the fork, drop, rebase or merge
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# n inlines a change of up to ten rows and holds two inlined rows of main
+statement ok
+CREATE TABLE dl.n (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.n VALUES (40), (41)
+
+# every branch of this test continues from snapshot 2
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+2
+
+include test/template/gate_wait.test_template
+
+# the read that waits is the first one behind an arming
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+# the attach of the next cells reads the lake through a schema of views, its view of the data files is gated as above
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA gate')
+
+# a view of each table of the lake but the data files, the deletion rows of n stay a table
+statement ok
+SET VARIABLE views = (SELECT string_agg('CREATE VIEW gate.' || table_name || ' AS SELECT * FROM main.' || table_name,
+    '; ') FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT table_name FROM duckdb_tables()
+    WHERE schema_name = ''main'' AND database_name = current_database()
+    AND table_name NOT IN (''ducklake_data_file'', ''ducklake_inlined_delete_1'', ''read_arm'')'))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', getvariable('views'))
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW gate.ducklake_data_file AS SELECT * FROM main.ducklake_data_file
+    WHERE ' || gated())
+
+# a flush that waits at its file list while its branch is rebased, dropped or reset to a snapshot of its own
+foreach event rebase drop own
+
+statement ok
+CALL ducklake_create_branch('dl', 'b_files_{event}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS w (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'b_files_{event}')
+
+# the branch writes eleven rows as a file and holds two deletion rows, no inlined row
+statement ok
+INSERT INTO w.n SELECT * FROM range(50, 61)
+
+statement ok
+DELETE FROM w.n WHERE i = 50
+
+statement ok
+DELETE FROM w.n WHERE i = 51
+
+statement ok
+DETACH w
+
+# the listing of the deletion tables names tables alone, the schema of views gets the deletion rows as they stand
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE OR REPLACE TABLE gate.ducklake_inlined_delete_1 AS
+    SELECT * FROM main.ducklake_inlined_delete_1')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_held', METADATA_SCHEMA 'gate', BRANCH 'b_files_{event}')
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'FileSystem'], storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_files_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_files_{event}.csv', 1, {wait})
+
+endloop
+
+# the flush in autocommit waits at its file list, which names the two deletion rows, a rebase leaves the name
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_files_rebase" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=drop
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+The branch "b_files_drop" that DuckLake "held" is attached at was dropped
+
+# a reset to a snapshot of the branch leaves the row of its id, the flush goes on and its commit fails
+onlyif threadid=0
+onlyif event=own
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+<REGEX>:.*transaction\.\nThe branch "b_files_own" that DuckLake "held" is attached at was reset: detach and attach.*
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_files_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_files_{event}.csv'
+
+# the event commits once the file list of the flush waits
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'b_files_rebase')
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'b_files_drop')
+
+onlyif threadid=1
+onlyif event=own
+statement ok
+CALL ducklake_reset_branch('dl', 'b_files_own', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the refused flush listed the branches behind its file list, the last statement it sent, and wrote no delete file
+skipif event=own
+query TI
+SELECT (SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+            WHEN query LIKE '%data_path_is_relative%' THEN 'files' ELSE 'read' END ORDER BY timestamp)[-2:]
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held'),
+       (SELECT count(*) FROM duckdb_logs_parsed('FileSystem')
+        WHERE op = 'WRITE' AND contains(path, '{BASE_TEST_NAME}_files'))
+----
+[files, branches]	0
+
+# the flush that went on wrote the delete file of its two deletion rows, which left with its commit
+onlyif event=own
+query T
+SELECT count(*) > 0 FROM duckdb_logs_parsed('FileSystem')
+WHERE op = 'WRITE' AND contains(path, '{BASE_TEST_NAME}_files')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# no flush left a file
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the next statement of the attach is refused
+onlyif event=rebase
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_files_rebase" that DuckLake "held" is attached at was reset: detach and attach it again
+
+onlyif event=drop
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_files_drop" that DuckLake "held" is attached at was dropped
+
+onlyif event=own
+statement error
+SELECT count(*) FROM held.n
+----
+The branch "b_files_own" that DuckLake "held" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH held
+
+# attached again a branch reads what its event left, its rows without the two it deleted or its first commit
+skipif event=drop
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_again', BRANCH 'b_files_{event}')
+
+onlyif event=rebase
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+onlyif event=own
+query T
+SELECT list(i ORDER BY i) FROM again.n
+----
+[40, 41, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+
+skipif event=drop
+statement ok
+DETACH again
+
+endloop
+
+include test/template/quack_inlined_tables_gate.test_template
+
+# a statement of a Quack client reads what is committed when it runs
+statement ok
+SET VARIABLE held_reads = ['quack']
+
+include test/template/branch_flush_held_statement.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

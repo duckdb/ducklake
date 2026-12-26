@@ -1,0 +1,17 @@
+# What the refused end and the refused flush of a stored inlined row leave, needs two more rows of lake_state
+
+# no fixed row of meta changed, the stored rows are those of before, the data file of the flush is gone
+query II
+SELECT count(*), count(DISTINCT meta) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+query I
+SELECT list(r::VARCHAR ORDER BY r::VARCHAR) = getvariable('kept_payload') FROM meta."{fresh_table}" r
+----
+true
+
+query I
+SELECT list(file ORDER BY file) = getvariable('kept_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branchless_registration_texts.test
-# description: a main attach reads the inlined table registrations with the texts of a catalog without branches
+# description: a main attach reads the inlined table registrations of branch 0 at any begin
 # group: [branches]
 
 require ducklake
@@ -48,16 +48,17 @@ SELECT count(*), sum(i) FROM dl.t
 statement ok
 CALL disable_logging()
 
-# main reads the registrations with the text of a catalog without branches, the lineage form stays with a branch
+# main reads the registrations of branch 0 at any begin, a branch caps them at its fork
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%SELECT DISTINCT table_name%FROM%ducklake_inlined_data_tables%WHERE table_id = 1%'
+WHERE query LIKE '%SELECT DISTINCT table_name%FROM%ducklake_inlined_data_tables%WHERE table_id = 1 AND branch_id = 0%'
 ----
 true
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%DISTINCT idt.table_name%' OR query LIKE '%idt.schema_version < (%'
+WHERE query LIKE '%FROM %ducklake_inlined_data_tables%' AND (query NOT LIKE '%branch_id = 0%'
+    OR regexp_matches(query, 'branch_id = 0 AND begin_snapshot <= \d+\) OR branch_id = '))
 ----
 0
 

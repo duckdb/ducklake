@@ -1,0 +1,669 @@
+# name: test/sql/branches/branch_write_inlined_insert.test
+# description: a branch inlines its small inserts into tables of its own, its first row of a data table creates one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, main never writes u, g holds a column that no catalog inlines
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER, p GEOMETRY)
+
+# gone is table 4, main drops it behind the fork
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.gone VALUES (1)
+
+# dev continues from snapshot 6, where the schema version is 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_5_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_u = 'ducklake_inlined_data_2_6_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_gone = 'ducklake_inlined_data_4_7_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_t <variable:dev_t>
+
+set variable dev_u <variable:dev_u>
+
+set variable dev_gone <variable:dev_gone>
+
+# dev is branch 1, the names and the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	6
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of dev loads its catalog before dev registers a table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev_open.t
+----
+[1, 2, 3]
+
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+statement ok
+CREATE MACRO attach_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+    '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
+    'CAPPED', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of dev that create a table of another lineage, drop a table or write the registrations of main
+statement ok
+CREATE TEMP TABLE misplaced (statements BIGINT, logged BIGINT)
+
+statement ok
+CREATE MACRO misplaced_statements() AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'CREATE TABLE [^(]*inlined_data_[0-9]+_[0-9]+("|\()')
+                        OR regexp_matches(query, 'CREATE TABLE [^(]*inlined_data_[0-9]+_[0-9]+_([02-9]|1[0-9])')
+                        OR query LIKE '%DROP TABLE%'
+                        OR regexp_matches(query, '(UPDATE|DELETE FROM) \S*\.ducklake_inlined_data_tables')
+                        OR regexp_matches(query, 'inlined_data_tables VALUES [^;]*, ([02-9]|1[0-9]+)\)[,;]')),
+       count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog <> 'dl'
+
+# the rows of the inlined data tables main registered, read whole around the commits of dev
+statement ok
+CREATE TEMP TABLE main_rows (content VARCHAR)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+5	2	3
+
+# the statements of dev are logged from here on
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first inlined insert of dev into t, the log is cut in front of its commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+# the commit wrote no data file, it registered a table of dev for t under the schema version it raised to
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+0
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_t}', schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1	7	1	true	5
+
+query I
+{table_count_begin}{dev_t}{table_count_end}
+----
+1
+
+# the row took the row counter the commit read, it carries the snapshot and the branch of the commit
+query IIII
+SELECT * FROM meta."{dev_t}"
+----
+3	7	40	1
+
+query II
+SELECT rowid, i FROM dev.t WHERE i = 40
+----
+3	40
+
+# the first snapshot of dev stores the schema version above the one of its fork and the file counter above the row read
+query IIII
+SELECT d.snapshot_id, d.schema_version = f.schema_version + 1, d.next_catalog_id, d.next_file_id
+FROM meta.ducklake_snapshot d, meta.ducklake_snapshot f
+WHERE d.branch_id = 1 AND f.branch_id = 0 AND f.snapshot_id = {fork}
+----
+7	true	5	3
+
+# the id counter row moved by the forced file id and the row counter by the row, no statistics of t changed
+query IIIII
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id, s.record_count, s.file_size_bytes
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+5	3	4	3	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+7	inlined_insert:1
+
+# around the commit no row of main, no stats row and no table of main changed, the two counters moved
+query IIIIIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter), count(DISTINCT row_counters),
+       count(DISTINCT branch_1), count(DISTINCT files),
+       (SELECT count(DISTINCT content) FROM (FROM main_rows ORDER BY rowid DESC LIMIT 2))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	2	2	2	1	1
+
+# no row of the table of dev names another branch or a snapshot at or below the fork
+query I
+SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork}
+----
+0
+
+# the attempt reads the id counter row, then the row counter of t, then the registrations of branch 1 for t
+query IIIII
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'
+                        AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
+                        AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1)%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %'),
+       min(position) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %')
+FROM attach_statements('dev', 6)
+----
+1	1	1	true	true
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the attach that was open reads the row behind the raise, and so does a fresh attach
+query I
+SELECT list(i ORDER BY i) FROM dev_open.t
+----
+[1, 2, 3, 40]
+
+statement ok
+DETACH dev_open
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev_open.t
+----
+[1, 2, 3, 40]
+
+# main does not read the row, its next insert takes the row id the commit of dev left in the row counter
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+4	4
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a second insert of dev, logged whole
+statement ok
+INSERT INTO dev.t VALUES (41), (42)
+
+# the statement reads the version rows of t in the lineage of dev once, in front of the reads of its commit
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %'
+                        AND query LIKE '%ducklake_schema_versions WHERE table_id = 1 AND begin_snapshot <= %'
+                        AND query LIKE '%AND (CAPPED OR branch_id = 1)%'),
+       min(position) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %')
+           < min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
+FROM attach_statements('dev', 6)
+----
+1	true
+
+# the commit looks the table up once more and neither registers nor creates a table
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_name, schema_version FROM %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_tables %'),
+       count(*) FILTER (WHERE query LIKE '%CREATE TABLE%')
+FROM attach_statements('dev', 6)
+----
+1	0	0
+
+# it raised no schema version, the two rows follow the row of main in the row counter
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+ORDER BY snapshot_id
+----
+7	5	5	3
+8	5	5	5
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1
+
+query IIII
+SELECT * FROM meta."{dev_t}" ORDER BY ALL
+----
+3	7	40	1
+5	8	41	1
+6	8	42	1
+
+# main never wrote u, the first inlined row of dev leaves the first stats row of u with no count and no column stats
+statement ok
+INSERT INTO dev.u VALUES (7)
+
+query IIII
+SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+2	0	1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2
+----
+0
+
+# the commit registered a second table of dev and raised the schema version once more
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_u}', schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 2
+----
+1	9	2	true	6
+
+query IIII
+SELECT * FROM meta."{dev_u}"
+----
+0	9	7	1
+
+query II
+SELECT schema_version, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 9
+----
+6	6
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_u}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_u}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+# a file and inlined rows of t in one commit, the rows of the file take their row ids first
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dev.t VALUES (43)
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT f.record_count, f.row_id_start, v.branch_id, v.snapshot_id, (SELECT next_row_id FROM meta.ducklake_table_stats
+                                                                     WHERE table_id = 1)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+----
+20	7	1	10	28
+
+query IIII
+SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot = 10
+----
+27	10	43	1
+
+# the commit took the id of its file and no forced file id
+query IIT
+SELECT s.next_file_id, c.next_file_id, g.changes_made
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c, meta.ducklake_snapshot_changes g
+WHERE s.branch_id = 1 AND s.snapshot_id = 10 AND g.branch_id = 1 AND g.snapshot_id = 10
+----
+7	7	inserted_into_table:1,inlined_insert:1
+
+# the insert action of a merge and a copy into dev inline their rows as an insert does
+statement ok
+MERGE INTO dev.t USING (SELECT 44 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+statement ok
+COPY (SELECT 45 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_copy.csv'
+
+statement ok
+COPY dev.t FROM '{DATA_PATH}/{BASE_TEST_NAME}_copy.csv'
+
+query IIII
+SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot > 10 ORDER BY ALL
+----
+28	11	44	1
+29	12	45	1
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+# dev reads the rows it inherits, the rows of its file and of its table, each row id once
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+29	true	[1, 2, 3, 40, 41, 42, 43, 44, 45]
+
+# a filter outside the bounds main stored for t returns the new rows, as the read behind an expression does
+query II
+SELECT list(i ORDER BY i), count(*) FROM dev.t WHERE i > 40 AND i < 100
+----
+[41, 42, 43, 44, 45]	5
+
+query II
+SELECT list(i ORDER BY i), count(*) FROM dev.t WHERE i + random() * 0 > 40 AND i + random() * 0 < 100
+----
+[41, 42, 43, 44, 45]	5
+
+# no row id of the table of dev stands at or above the row counter or equals a row id of the file of dev
+query II
+SELECT count(*) FILTER (WHERE r._ducklake_row_id >= s.next_row_id),
+       count(*) FILTER (WHERE r._ducklake_row_id BETWEEN 7 AND 26)
+FROM meta."{dev_t}" r, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+0	0
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+INSERT INTO main_rows
+SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
+FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
+      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+
+# the commits of dev since the insert of main changed no row of main, no stats row with a count and no table of main
+query III
+SELECT count(DISTINCT main), count(DISTINCT table_stats),
+       (SELECT count(DISTINCT content) FROM (FROM main_rows ORDER BY rowid DESC LIMIT 2))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	1
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# with warnings logged, no insert of dev below or above the limit and no merge logs a line because of the branch
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+INSERT INTO dev.t VALUES (46)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(200, 211)
+
+statement ok
+MERGE INTO dev.t USING (SELECT 47 AS i) src ON t.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+0
+
+# a table with a column that cannot be inlined logs the line of the base for that column where its insert is planned
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.g VALUES (1, NULL)
+
+query I
+SELECT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "g" to files instead of inlining them, because column "p" has type GEOMETRY, which cannot be inlined
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+# its commit issues no lookup, the row is a row of a data file of dev
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%')
+FROM attach_statements('dev', 6)
+----
+1	0
+
+query III
+SELECT f.table_id, f.record_count, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE f.table_id = 3
+----
+3	1	1
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an attach of dev at limit 0 writes a file and logs no line
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+INSERT INTO dev0.u VALUES (8)
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+0
+
+statement ok
+DETACH dev0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 2), (SELECT count(*) FROM meta."{dev_u}")
+----
+1	1
+
+# main keeps inlining into its own table
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file
+                                                                 WHERE table_id = 1)
+----
+5	2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5]
+
+# main drops gone behind the fork, dev inlines into it and registers a table of its own for it
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+INSERT INTO dev.gone VALUES (50), (51)
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_gone}', schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 4
+----
+1	18	4	true	7
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50, 51]
+
+# an expiry and a cleanup of main keep the fork, the table of dev for gone, its registration and its rows
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query I
+{table_count_begin}{dev_gone}{table_count_end}
+----
+1
+
+query IIII
+SELECT * FROM meta."{dev_gone}" ORDER BY ALL
+----
+1	18	50	1
+2	18	51	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 4
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50, 51]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 3, 40, 41, 42, 43, 44, 45, 46, 47]
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO misplaced FROM misplaced_statements()
+
+# no logged statement of dev created a table but its own, dropped a table or wrote the registrations of main
+query II
+SELECT sum(statements), sum(logged) > 0 FROM misplaced
+----
+0	true
+
+# the three registrations of dev stand, each row of each attach has a row id of its own
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_name IN ('{dev_t}', '{dev_u}', '{dev_gone}')
+----
+3
+
+foreach lake dl dev dev_open
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template

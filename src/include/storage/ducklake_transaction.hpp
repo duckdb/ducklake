@@ -75,6 +75,13 @@ struct FlushedInlinedTableInfo {
 	vector<DuckLakeRehomedEnd> rehomed_ends;
 };
 
+//! The inlined file deletions of a table that a flush moved to delete files
+struct FlushedInlinedFileDeletions {
+	idx_t flush_snapshot_id;
+	//! The data files a flush on a branch wrote a delete file for, a flush of main names none
+	set<DataFileIndex> data_files;
+};
+
 struct DroppedDataFileStats {
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
@@ -184,11 +191,16 @@ public:
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool HasDatedNewDeletes() const;
+	//! Whether a delete file of the changes was written by a delete
+	bool HasRegularDeleteFiles() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	static void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
 	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
+	//! Whether the predicate holds for a delete file of the changes
+	bool HasDeleteFile(const std::function<bool(const DuckLakeDeleteFile &)> &predicate) const;
+
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
 
@@ -362,9 +374,17 @@ public:
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
-	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
-	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
+	//! Marks the inlined file deletions of the table flushed up to the snapshot, on a branch those of the data files
+	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
+	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
+	void MarkBranchFlush(ClientContext &context);
+	bool HoldsBranchFlush();
+	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
+	void MarkBranchListing();
+	//! Refuses what a transaction that flushes on a branch holds beside its flush
+	[[noreturn]] void ThrowBranchFlushNotAlone() const;
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -484,7 +504,7 @@ public:
 	const set<TableIndex> &GetTablesDeletedFrom() const;
 	const set<TableIndex> &GetTablesDeleteAttempted() const;
 	const vector<FlushedInlinedTableInfo> &GetFlushedInlinedTables() const;
-	const map<TableIndex, idx_t> &GetFlushedInlinedFileDeletions() const;
+	const map<TableIndex, FlushedInlinedFileDeletions> &GetFlushedInlinedFileDeletions() const;
 	const DuckLakeNameMapSet &GetNewNameMaps() const {
 		return new_name_maps;
 	}

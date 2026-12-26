@@ -133,7 +133,7 @@ CREATE TEMP TABLE rebase_batch AS SELECT * FROM commit_batch('dropped_branch')
 query II
 SELECT (SELECT count(*) FROM merge_batch), (SELECT count(*) FROM rebase_batch)
 ----
-87	82
+88	83
 
 # a statement of the rebase as a merge issues it, main for the new branch and its snapshot for the one of the rebase
 statement ok
@@ -160,7 +160,7 @@ query TI
 SELECT class, count(*) FROM rebase_classes GROUP BY ALL ORDER BY ALL
 ----
 added	1
-as the merge issues it	36
+as the merge issues it	37
 the new branch for main	42
 written otherwise	3
 
@@ -169,8 +169,8 @@ SELECT position, class, statement FROM rebase_classes WHERE class IN ('added', '
 ----
 1	written otherwise	INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (11, <time>, 3, 3, 12, 0)
 9	written otherwise	INSERT INTO ducklake_delete_file_visibility VALUES (1, 1, 11, 7, FALSE)
-80	added	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (2, 'dev', 0, 10)
-82	written otherwise	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (11, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL, NULL, 0)
+81	added	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (2, 'dev', 0, 10)
+83	written otherwise	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (11, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL, NULL, 0)
 
 # what the merge alone issues, the three statements a rebase writes otherwise as the merge writes them
 statement ok
@@ -185,7 +185,7 @@ SELECT position, statement FROM merge_alone WHERE written_otherwise ORDER BY pos
 ----
 1	INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (15, <time>, 3, 3, 12, 0)
 9	INSERT INTO ducklake_delete_file_visibility VALUES (0, 1, 11, 5, FALSE)
-87	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (15, 'merged_branch:"dev"', NULL, NULL, NULL, 0)
+88	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (15, 'merged_branch:"dev"', NULL, NULL, NULL, 0)
 
 # the six a rebase leaves out, the end of the delete file of main, the statistics of main and its table sizes
 query IT
@@ -197,7 +197,7 @@ WHERE NOT written_otherwise ORDER BY position
 12	DELETE FROM ducklake_delete_file_visibility
 13	UPDATE ducklake_table_stats
 14	WITH new_values
-85	UPDATE ducklake_table_stats
+86	UPDATE ducklake_table_stats
 
 # the move of the snapshot rows reads the time of the commit from the snapshot of the rebase, a row of main
 query T
@@ -328,14 +328,14 @@ query II
 SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
     OR statement LIKE '%ducklake_files_scheduled_for_deletion%') FROM idle_batch
 ----
-77	0
+78	0
 
 query IT
-SELECT position, statement FROM idle_batch WHERE position IN (2, 75, 76) ORDER BY position
+SELECT position, statement FROM idle_batch WHERE position IN (2, 76, 77) ORDER BY position
 ----
 2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 4, 19, branch_id, snapshot_id, snapshot_id + 2 FROM ducklake_snapshot WHERE branch_id = 3
-75	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (4, 'idle', 0, 18)
-76	INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (17, 3)
+76	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (4, 'idle', 0, 18)
+77	INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (17, 3)
 
 # a branch whose fork is the head of main, which a row by hand alone reaches
 statement ok
@@ -386,7 +386,7 @@ SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
     OR statement LIKE '%ducklake_files_scheduled_for_deletion%'), count(*) FILTER (WHERE statement LIKE '%CASE WHEN%'
     AND statement NOT LIKE '%ducklake_id_counter%') FROM still_batch
 ----
-77	0	0
+78	0	0
 
 # neither the call nor its commit reads the delete files of the branch with what main holds on their data files
 query I

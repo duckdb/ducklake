@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_concurrent_branches.test
-# description: threads of four branches commit at once, every commit lands and main keeps every row of its own
+# description: threads of four branches commit and flush at once, every commit lands and main keeps every row of its own
 # group: [branches]
 
 require notwindows
@@ -19,6 +19,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 # a commit can lose against the three other writers of its round, the count bounds its retries at a short constant wait
 statement ok
 SET ducklake_max_retry_count = 200
+
+include test/template/table_count_by_name.test_template
 
 include test/template/branch_write_concurrent_branches_1.test_template
 

@@ -44,7 +44,7 @@ FROM meta.ducklake_inlined_data_1_1 WHERE i = 2
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

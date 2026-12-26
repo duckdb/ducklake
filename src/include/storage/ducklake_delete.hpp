@@ -33,6 +33,23 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, DuckLa
 	}
 }
 
+//! Adds deletes that each name their snapshot
+inline void MergeDatedDeletes(const unordered_map<idx_t, idx_t> &deletes, DuckLakeDeletesWithSnapshots &result) {
+	for (auto &entry : deletes) {
+		result.Add(entry.first, entry.second);
+	}
+}
+
+//! The committed delete file the listing of a branch chose for the data file of the entry
+inline DuckLakeOverwrittenDeleteFile CommittedDeleteFile(const DuckLakeFileListEntry &file_entry) {
+	DuckLakeOverwrittenDeleteFile result;
+	result.delete_file_id = file_entry.delete_file_id;
+	result.path = file_entry.delete_file.path;
+	result.branch_id = file_entry.delete_file_branch_id;
+	result.begin_snapshot = file_entry.delete_file_begin_snapshot;
+	return result;
+}
+
 //! Input parameters for writing a delete file
 template <class POSITIONS>
 struct WriteDeleteFileInputBase {

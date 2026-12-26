@@ -1,0 +1,73 @@
+# name: test/sql/branches/branch_write_flush_recursive_member.test
+# description: a flush of a branch in the recursive member of a recursive CTE is refused before it runs a second time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main writes one data file of twenty rows
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1), (2), (3)
+
+# the recursive member runs once per iteration, its flush is refused where it would move the rows again
+statement error
+WITH RECURSIVE r(n, moved) AS (
+    SELECT 0, 0::HUGEINT
+    UNION ALL
+    SELECT r.n + 1, f.rows_flushed FROM r, ducklake_flush_inlined_data('dev') f WHERE r.n < 3
+)
+SELECT * FROM r
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# no row moved and no file stayed
+query III
+SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
+----
+23	23	2196
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dev', 't')),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1	1
+
+# a flush alone moves the three rows once
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	3
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(i) FROM dev.t
+----
+23	23	2196
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't')
+----
+2
+
+include test/template/branch_write_invariants.test_template

@@ -26,7 +26,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # snapshot 3 of dev
 statement ok
@@ -135,7 +135,7 @@ t
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch holds main up to its head 4 and its own commit behind it as snapshot 5
 query II
@@ -333,7 +333,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_dev.t VALUES (20), (21), (22)
@@ -354,7 +354,7 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the rebased branch goes on with two deletes on the file of its insert
 statement ok
@@ -481,7 +481,7 @@ WHERE branch_id <> 0 ORDER BY ALL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # every commit reads at its new number what it read before the two rebases, under the same row ids
 loop v 12 16
@@ -630,7 +630,7 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS idle (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'idle')
+    METADATA_CATALOG 'meta', BRANCH 'idle', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM idle.current_snapshot()), (SELECT list(i ORDER BY i) FROM idle.o)

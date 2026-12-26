@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_statements.test
-# description: a merge moves every branch column but four, a table that gains a branch column fails here
+# description: a merge moves every branch column but five, a table that gains a branch column fails here
 # group: [branches]
 
 require ducklake
@@ -57,9 +57,9 @@ SELECT count(*), count(DISTINCT table_name) FROM moved_by
 query II
 SELECT count(*), count(DISTINCT table_name) FROM branch_columns
 ----
-44	30
+45	31
 
-# the changes rows are copied, the row of the branch is deleted, the record of the merge is written
+# the changes rows are copied, the registrations and the branch row are deleted, the record of the merge is written
 query II
 (SELECT * FROM branch_columns EXCEPT SELECT * FROM moved_by)
 UNION ALL
@@ -67,6 +67,7 @@ UNION ALL
 ORDER BY ALL
 ----
 ducklake_branch	branch_id
+ducklake_inlined_data_tables	branch_id
 ducklake_snapshot_changes	branch_id
 ducklake_snapshot_remap	branch_id
 ducklake_snapshot_remap	old_branch_id
@@ -115,6 +116,12 @@ SELECT regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') FROM batch
 WHERE statement LIKE 'DELETE FROM %ducklake_branch WHERE%'
 ----
 DELETE FROM ducklake_branch WHERE branch_id = 7
+
+query T
+SELECT regexp_replace(statement, '\S+\.ducklake', 'ducklake', 'g') FROM batch
+WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_tables WHERE%'
+----
+DELETE FROM ducklake_inlined_data_tables WHERE branch_id = 7
 
 # a branch with a delete file that stands in for one of main and a data file of its own
 statement ok

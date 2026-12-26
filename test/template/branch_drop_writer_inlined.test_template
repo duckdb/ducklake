@@ -1,0 +1,1043 @@
+# A drop of a branch against writers that inline rows, end them, inline file deletions or flush, no order leaves a row
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_drop
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 1 at schema version 1, main inlines three rows into it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# a table is counted by its name on the server, the listing of a client keeps a table that a batch dropped
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+# the tables of the server whose name has three parts, the form of a table of a branch
+statement ok
+SET VARIABLE branch_tables = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename ~ ''^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$''')$t$
+    WHEN 'quack' THEN $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables()
+        WHERE regexp_matches(table_name, ''^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$'')')$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta'
+        AND regexp_matches(table_name, '^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$')$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+set variable branch_tables <variable:branch_tables>
+
+foreach catalog <variable:catalog_type>
+
+# order A, the drop lands while a commit of the branch that inlines a row is open, the branch has the id 1
+statement ok
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'a', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO a.t VALUES (10)
+
+# the branch holds a registration and a table with its row
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# no row of its table names another branch or a snapshot at or below its fork, the branch with the id n forks at 2n
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_branch_id <> 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_begin_snapshot <= 2)
+----
+0	0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO a.t VALUES (11)
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'a')
+
+# the changes row of the writer meets the key of the drop, its retry learns that the branch was dropped
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "a" that DuckLake "a" is attached at was dropped.*
+
+# on Postgres the row stands in the batch in front of the changes row and meets the table the drop took
+onlyif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*relation ".*ducklake_inlined_data_1_2_1" does not exist.*
+
+# no snapshot, no registration and no end of the branch is left, its changes rows are its commit and the key of the drop
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+0	0	0	2
+
+# the next statement on the attach ends at its head read
+statement error
+INSERT INTO a.t VALUES (12)
+----
+The branch "a" that DuckLake "a" is attached at was dropped
+
+statement ok
+DETACH a
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+0
+
+# order A for an end of an own row, the branch has the id 2, on Postgres the drop would wait for the scan of the writer
+statement ok
+CALL ducklake_create_branch('dl', 'a2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'a2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO a2.t VALUES (20), (21)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2 WHERE _ducklake_branch_id <> 2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2 WHERE _ducklake_begin_snapshot <= 4)
+----
+0	0
+
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+DELETE FROM a2.t WHERE i = 20
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'a2')
+
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "a2" that DuckLake "a2" is attached at was dropped.*
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+0	0	0	2
+
+statement ok
+DETACH a2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_2{table_count_end}
+----
+0
+
+# order B, a commit of the branch that inlines a row lands while the drop is open, the branch has the id 3
+statement ok
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO b.t VALUES (30)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'b')
+
+statement ok
+INSERT INTO b.t VALUES (31)
+
+query II
+SELECT count(*), list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_3
+----
+2	[30, 31]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3 WHERE _ducklake_branch_id <> 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3 WHERE _ducklake_begin_snapshot <= 6)
+----
+0	0
+
+statement ok con_drop
+COMMIT
+
+# the drop took the table with the rows of both commits, the changes rows are the two commits and the key
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+0	0	0	3
+
+statement error
+INSERT INTO b.t VALUES (32)
+----
+The branch "b" that DuckLake "b" is attached at was dropped
+
+statement ok
+DETACH b
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_3{table_count_end}
+----
+0
+
+# order B for an end of an own row that lands while the drop is open, the branch has the id 4
+statement ok
+CALL ducklake_create_branch('dl', 'b2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO b2.t VALUES (40), (41)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'b2')
+
+statement ok
+DELETE FROM b2.t WHERE i = 40
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 4
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_4 WHERE _ducklake_branch_id <> 4),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_4 WHERE _ducklake_begin_snapshot <= 8)
+----
+0	0
+
+statement ok con_drop
+COMMIT
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 4)
+----
+0	0	0	3
+
+statement ok
+DETACH b2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_4{table_count_end}
+----
+0
+
+# order B for a branch without a table, its first inlined row creates one while the drop is open, the id is 5
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'first')
+
+statement ok
+INSERT INTO first.t VALUES (50)
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_5{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_5 WHERE _ducklake_branch_id <> 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_5 WHERE _ducklake_begin_snapshot <= 10)
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_drop
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# with one snapshot per transaction the first attempt read no registration and failed on the key, the next reads it
+skipif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 5);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# where reads show concurrent commits the one attempt reads the registration of that commit
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 5);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the drop took the table that commit created
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5)
+----
+0	0	0	2
+
+statement ok
+DETACH first
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_5{table_count_end}
+----
+0
+
+# order C, a writer read its head, a commit of the branch lands, the drop lands, the writer commits, the id is 6
+statement ok
+CALL ducklake_create_branch('dl', 'c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'c', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO c.t VALUES (60)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO c.t VALUES (61)
+
+statement ok
+INSERT INTO c.t VALUES (62)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_6 WHERE _ducklake_branch_id <> 6),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_6 WHERE _ducklake_begin_snapshot <= 12)
+----
+0	0
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'c')
+
+# two inlined inserts do not conflict, the writer with the older head learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "c" that DuckLake "c" is attached at was dropped.*
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 6),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 6),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 6),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 6)
+----
+0	0	0	3
+
+statement ok
+DETACH c
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_6{table_count_end}
+----
+0
+
+# order C for an end of an own row behind an insert of the branch that landed, the id is 7
+statement ok
+CALL ducklake_create_branch('dl', 'c2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'c2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO c2.t VALUES (80), (81)
+
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+DELETE FROM c2.t WHERE i = 80
+
+statement ok
+INSERT INTO c2.t VALUES (82)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_7 WHERE _ducklake_branch_id <> 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_7 WHERE _ducklake_begin_snapshot <= 14)
+----
+0	0
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'c2')
+
+# where a transaction keeps one snapshot its retry reads the kept changes row of the insert, a conflict of its lineage
+skipif catalog=postgres
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "\d+" - but another transaction has inserted into it.*
+
+# on Quack its first attempt lists the branches and finds the row gone
+onlyif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "c2" that DuckLake "c2" is attached at was dropped.*
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 7)
+----
+0	0	0	3
+
+statement ok
+DETACH c2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_7{table_count_end}
+----
+0
+
+# a drop with no retry left behind a commit of the branch that read the same head, the id is 8
+statement ok
+CALL ducklake_create_branch('dl', 'once')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO once.t VALUES (70)
+
+statement ok con_drop
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'once')
+
+statement ok
+INSERT INTO once.t VALUES (71)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_8 WHERE _ducklake_branch_id <> 8),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_8 WHERE _ducklake_begin_snapshot <= 16)
+----
+0	0
+
+# with one snapshot per transaction the drop fails on the key of that commit and leaves everything of the branch
+onlyif catalog=duckdb
+statement error con_drop
+COMMIT
+----
+Duplicate key "branch_id: 8, snapshot_id:
+
+onlyif catalog=postgres
+statement error con_drop
+COMMIT
+----
+duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"
+
+# on a SQLite catalog its first write meets the lock of the catalog file
+onlyif catalog=sqlite
+statement error con_drop
+COMMIT
+----
+database is locked
+
+skipif catalog=quack
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8),
+       (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_8)
+----
+1	2	1	2	[70, 71]
+
+skipif catalog=quack
+query I
+SELECT list(i ORDER BY i) FROM once.t
+----
+[1, 2, 3, 70, 71]
+
+skipif catalog=quack
+statement ok
+CALL ducklake_drop_branch('dl', 'once')
+
+# where reads show concurrent commits its one attempt reads the head behind that commit and lands
+onlyif catalog=quack
+statement ok con_drop
+COMMIT
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 8),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8)
+----
+0	0	0	3
+
+statement ok
+DETACH once
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_8{table_count_end}
+----
+0
+
+statement ok con_drop
+RESET SESSION ducklake_max_retry_count
+
+# f is table 2 with two data files, an attach of main at limit 0 registers no inlined data table for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl0.f (i INTEGER)
+
+statement ok
+INSERT INTO dl0.f SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl0.f SELECT range FROM range(200, 220)
+
+statement ok
+DETACH dl0
+
+# order A for a deletion row, the drop lands while a commit that inlines a file deletion is open, the id is 9
+statement ok
+CALL ducklake_create_branch('dl', 'da')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS da (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'da', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch holds a deletion row in the deletion table of f, which its commit created, and no table of its own
+statement ok
+DELETE FROM da.f WHERE i = 100
+
+query III
+SELECT row_id, branch_id, begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 9)
+FROM meta."ducklake_inlined_delete_2"
+----
+0	9	true
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM da.f WHERE i = 101
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'da')
+
+# the changes row of the writer meets the key of the drop, its retry learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "da" that DuckLake "da" is attached at was dropped.*
+
+# no snapshot and no deletion row of the branch is left, its changes rows are its commit and the key of the drop
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+0	0	0	2
+
+statement error
+DELETE FROM da.f WHERE i = 102
+----
+The branch "da" that DuckLake "da" is attached at was dropped
+
+statement ok
+DETACH da
+
+# the deletion table stays
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# order B for a deletion row that lands while the drop is open, the id is 10
+statement ok
+CALL ducklake_create_branch('dl', 'db')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS db (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'db', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM db.f WHERE i = 100
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'db')
+
+statement ok
+DELETE FROM db.f WHERE i = 101
+
+query II
+SELECT count(*), count(DISTINCT begin_snapshot) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 10
+----
+2	2
+
+# the rows of both commits are dated above the fork of the branch
+query III
+SELECT row_id, branch_id,
+       begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 10)
+FROM meta."ducklake_inlined_delete_2" ORDER BY row_id
+----
+0	10	true
+1	10	true
+
+statement ok con_drop
+COMMIT
+
+# the drop deleted the rows of both commits, the changes rows are the two commits and the key
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 10),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 10),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 10)
+----
+0	0	0	3
+
+statement ok
+DETACH db
+
+# order C for a deletion row, the writer read its head, a commit of the branch on the other file lands, the id is 11
+statement ok
+CALL ducklake_create_branch('dl', 'dc')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dc', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dc.f WHERE i = 100
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM dc.f WHERE i = 101
+
+statement ok
+DELETE FROM dc.f WHERE i = 200
+
+# the rows of both commits, one a data file, are dated above the fork of the branch
+query IIII
+SELECT dense_rank() OVER (ORDER BY file_id), row_id, branch_id,
+       begin_snapshot > (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 11)
+FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+1	0	11	true
+2	0	11	true
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'dc')
+
+# two deletion rows on two data files do not conflict, the writer with the older head learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dc" that DuckLake "dc" is attached at was dropped.*
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 11),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 11)
+----
+0	0	0	3
+
+statement ok
+DETACH dc
+
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# order A for a flush, the drop lands while a flush of the branch that wrote its files is open, the id is 12
+statement ok
+CALL ducklake_create_branch('dl', 'fa')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fa (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fa', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch holds two inlined rows of its own, an end on one of them and a deletion row on a file of f
+statement ok
+INSERT INTO fa.t VALUES (120), (121)
+
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 12),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 12))
+FROM meta.ducklake_inlined_data_1_3_12
+----
+0	0
+
+statement ok
+DELETE FROM fa.t WHERE i = 120
+
+statement ok
+DELETE FROM fa.f WHERE i = 100
+
+# its deletion row is dated above its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 12
+    AND begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 12)
+----
+0
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# on Postgres the drop would wait for the transaction of the flush, which read the table of the branch
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+CALL ducklake_flush_inlined_data('fa')
+
+# the flush wrote a data file, the delete file of its ended row and a delete file on the file of f
+skipif catalog=postgres
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fa')
+
+# the deletes of the flush stand in front of its changes row, which meets the key of the drop, its retry learns of it
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "fa" that DuckLake "fa" is attached at was dropped.*
+
+# no row keyed by the branch stays but its changes rows, its three commits and the key of the drop
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 12)
+----
+0	0	0	0	4
+
+# no event names the branch, no file row stands without an event and the files of the flush that failed are gone
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 12),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility)
+----
+0	0	0
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH fa
+
+query I
+{branch_tables}
+----
+0
+
+# order B for a flush that lands while the drop is open, the id is 13
+statement ok
+CALL ducklake_create_branch('dl', 'fb')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fb (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fb', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO fb.t VALUES (130), (131)
+
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 13),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 13))
+FROM meta.ducklake_inlined_data_1_3_13
+----
+0	0
+
+statement ok
+DELETE FROM fb.t WHERE i = 130
+
+statement ok
+DELETE FROM fb.f WHERE i = 100
+
+# its deletion row is dated above its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 13
+    AND begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 13)
+----
+0
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fb')
+
+statement ok
+CALL ducklake_flush_inlined_data('fb')
+
+# the flush moved the rows and the deletion row of the branch into a data file and two delete files of the branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 13)
+----
+1	2	0
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+statement ok con_drop
+COMMIT
+
+# the drop took the emptied table and its registration, the changes rows are the four commits and the key
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 13)
+----
+0	0	0	0	5
+
+# no event names the branch, no file row stands without an event, the three files of the flush are scheduled
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before')
+----
+0	0	0	3
+
+statement error
+CALL ducklake_flush_inlined_data('fb')
+----
+The branch "fb" that DuckLake "fb" is attached at was dropped
+
+statement ok
+DETACH fb
+
+query I
+{branch_tables}
+----
+0
+
+# order C for a flush of t that read its head, a deletion row of the branch on f lands, then the drop, the id is 14
+statement ok
+CALL ducklake_create_branch('dl', 'fc')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'fc', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO fc.t VALUES (140), (141)
+
+# no row of its table names another branch or a snapshot at or below its fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 14),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= (SELECT parent_branch_snapshot FROM meta.ducklake_branch
+                                                         WHERE branch_id = 14))
+FROM meta.ducklake_inlined_data_1_3_14
+----
+0	0
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# on Postgres the drop would wait for the transaction of the flush, which read the table of the branch
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+CALL ducklake_flush_inlined_data('fc', table_name => 't')
+
+statement ok
+DELETE FROM fc.f WHERE i = 200
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'fc')
+
+# the flush of t and the deletion row on f do not conflict, the flush with the older head learns of the drop
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "fc" that DuckLake "fc" is attached at was dropped.*
+
+# the changes rows of the branch are its two commits and the key of the drop
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2"),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 14)
+----
+0	0	0	0	3
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 14),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+       - (SELECT count(DISTINCT data_file_id) FROM meta.ducklake_file_visibility)
+----
+0	0	0
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH fc
+
+query I
+{branch_tables}
+----
+0
+
+# main reads every row of f
+query II
+SELECT count(*), count(DISTINCT rowid) = count(*) FROM dl.f
+----
+40	true
+
+endloop
+
+# main reads its rows, no branch, no registration and no table of a branch is left
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+0	0	0
+
+query I
+{branch_tables}
+----
+0
+
+# the table of main for t and its registration are as its inserts left them
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_tables)
+----
+3	1

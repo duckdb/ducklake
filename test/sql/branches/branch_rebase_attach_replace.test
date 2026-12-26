@@ -25,7 +25,7 @@ statement ok
 CALL ducklake_create_branch('lake', 'dev')
 
 statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # 3 of dev
 statement ok
@@ -71,7 +71,7 @@ SELECT source_snapshot, snapshot, conflict IS NULL, rewritten_files FROM ducklak
 5	6	true	0
 
 statement error
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 ----
 Database name "lake" was already used by a different database in this transaction
 
@@ -110,7 +110,7 @@ statement ok
 ALTER DATABASE lake SET ALIAS TO old
 
 statement error
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS old (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS old (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 ----
 Database name "old" was already used by a different database in this transaction
 
@@ -139,7 +139,7 @@ FROM ducklake_branches('lake') ORDER BY branch_id
 
 # moved to the branch behind the rebase the alias reads the new row
 statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TI
 SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT id FROM lake.current_snapshot())
@@ -154,7 +154,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # 6 of main, dev takes the id 3 and continues from 5
 query IIII
@@ -168,7 +168,8 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
 
 statement ok
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
 
 query TI
 SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
@@ -195,7 +196,8 @@ DETACH at_dev
 Cannot detach database "at_dev" because it is the default database
 
 statement ok home
-ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
 
 query TTI home
 SELECT current_database(), (SELECT list(i ORDER BY i) FROM t), (SELECT id FROM at_dev.current_snapshot())

@@ -1,0 +1,64 @@
+# name: test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test
+# description: concurrent attaches that add the branch of the inlined data tables on a Postgres catalog all succeed
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_inlined_tables_concurrent_migration CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_inlined_tables_concurrent_migration',
+    METADATA_SCHEMA 'branch_inlined_tables_concurrent_migration', DUCKLAKE_VERSION '2.0-dev1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+DETACH dl
+
+# the catalog as a 2.0-dev1 build without the two columns leaves it
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE branch_inlined_tables_concurrent_migration.ducklake_inlined_data_tables
+    DROP COLUMN branch_id, DROP COLUMN begin_snapshot')
+
+# the attach that loses the step loads the catalog the other one migrated
+concurrentloop i 0 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_{i} (DATA_PATH '{DATA_PATH}/branch_inlined_tables_concurrent_migration',
+    METADATA_SCHEMA 'branch_inlined_tables_concurrent_migration', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT count(*) FROM dl_{i}.t
+----
+2
+
+endloop
+
+# the registration of main carries its snapshot and its branch
+query ITIII
+SELECT * FROM postgres_query('pg', 'SELECT *
+    FROM branch_inlined_tables_concurrent_migration.ducklake_inlined_data_tables')
+----
+1	ducklake_inlined_data_1_1	1	1	0
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_inlined_tables_concurrent_migration CASCADE')

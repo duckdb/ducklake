@@ -28,7 +28,7 @@ CALL ducklake_create_branch('dl', '{name}')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH '{name}')
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO {name}.t VALUES (20)

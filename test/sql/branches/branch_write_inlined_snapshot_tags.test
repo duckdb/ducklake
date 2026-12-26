@@ -1,0 +1,166 @@
+# name: test/sql/branches/branch_write_inlined_snapshot_tags.test
+# description: a branch tags beside its inlined writes, a read at a tag is the same before and behind its flush
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# one data file of main
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first commit of dev inlines a row into a table of its own
+statement ok
+INSERT INTO dev.t VALUES (1000)
+
+# a tag beside an inlined insert names the snapshot the transaction read
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (1001)
+
+statement ok
+CALL ducklake_create_tag('dev', 'beside')
+
+statement ok
+COMMIT
+
+# a tag beside the end of an inlined row of dev
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 1000
+
+statement ok
+CALL ducklake_create_tag('dev', 'beside_end')
+
+statement ok
+COMMIT
+
+# a tag beside a deletion row of dev on the file of main
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+CALL ducklake_create_tag('dev', 'beside_file_delete')
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_tag('dev', 'head')
+
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY snapshot_id
+----
+beside	3	4
+beside_end	4	5
+beside_file_delete	5	6
+head	6	7
+
+# dev registered one table and wrote one deletion row
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+1
+
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, tag VARCHAR, n BIGINT, s BIGINT, ids BIGINT)
+
+foreach tag beside beside_end beside_file_delete head
+
+statement ok
+INSERT INTO reads SELECT 'before', '{tag}', count(*), sum(i), count(DISTINCT rowid) FROM dev.t AT (VERSION => '{tag}')
+
+endloop
+
+query TII
+SELECT tag, n, s FROM reads ORDER BY rowid
+----
+beside	101	5950
+beside_end	102	6951
+beside_file_delete	101	5951
+head	100	5946
+
+# a tag call and the flush in one statement pass the plan of the flush, the commit refuses them in either order
+statement error
+SELECT * FROM ducklake_create_tag('dev', 'in_statement') t, ducklake_flush_inlined_data('dev') f
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('dev') f, ducklake_create_tag('dev', 'in_statement') t
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_tags('dev') WHERE tag_name = 'in_statement'
+----
+0
+
+# the flush of dev moves its two row versions and its deletion row into files
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+foreach tag beside beside_end beside_file_delete head
+
+statement ok
+INSERT INTO reads SELECT 'behind', '{tag}', count(*), sum(i), count(DISTINCT rowid) FROM dev.t AT (VERSION => '{tag}')
+
+endloop
+
+# a read at a tag answers the same before and behind the flush, each row id once
+query IIII
+SELECT count(*), count(DISTINCT (tag, n, s, ids)), count(*) FILTER (WHERE n <> ids), count(DISTINCT step) FROM reads
+----
+8	4	0	2
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dev.t
+----
+100	5946	100
+
+# main reads its rows and none of the tags of dev
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+100	4950
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+include test/template/branch_write_invariants.test_template

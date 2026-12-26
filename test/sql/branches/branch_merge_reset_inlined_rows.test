@@ -40,7 +40,7 @@ DETACH dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
-# no branch attach inlines yet, by hand the kept commit holds an inlined row, then the new row holds it
+# by hand the kept commit holds an inlined row in the table of main, then the new row holds it
 foreach row 1 2
 
 statement ok

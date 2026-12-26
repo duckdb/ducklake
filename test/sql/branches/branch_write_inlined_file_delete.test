@@ -1,0 +1,1303 @@
+# name: test/sql/branches/branch_write_inlined_file_delete.test
+# description: a branch inlines its small deletes of rows of data files as rows of the shared deletion table of its id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# its batch of tests exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete files are read as parquet files
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of main writes small files and delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables 1 to 5, each with one data file whose row i stands at the position of its last two digits
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+INSERT INTO dl.a SELECT range FROM range(0, 20)
+
+statement ok
+INSERT INTO dl.b SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.c SELECT range FROM range(200, 220)
+
+statement ok
+INSERT INTO dl0.s VALUES (300), (301), (302)
+
+statement ok
+INSERT INTO dl0.r VALUES (400), (401), (402), (403), (404)
+
+# main inlines a deletion on the file of a at 11, writes a delete file on the file of c at 12 and inlines there at 13
+statement ok
+DELETE FROM dl.a WHERE i = 0
+
+statement ok
+DELETE FROM dl0.c WHERE i = 200
+
+statement ok
+DELETE FROM dl.c WHERE i = 201
+
+# dev continues from snapshot 13
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# kid is a child of dev, its id follows the id the function gave out
+statement ok
+SET VARIABLE kid = getvariable('dev') + 1
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable kid <variable:kid>
+
+# dev is branch 1, the tuples and the pins below carry its id and count its snapshots from this fork
+query III
+SELECT {dev}, {fork}, {kid}
+----
+1	13	2
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+6	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of dev writes its deletes to delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements an attach logged in their order, quotes undoubled and each run of spaces as one
+statement ok
+CREATE MACRO attach_statements(attach) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commit batches an attach logged, in their order
+statement ok
+CREATE MACRO batch_statements(attach) AS TABLE
+SELECT row_number() OVER (ORDER BY position, place) AS position, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM attach_statements(attach) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+
+# the delete files a branch added
+statement ok
+CREATE MACRO branch_delete_files(branch) AS (
+    SELECT list(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = branch AND NOT is_delete)
+
+# the path of the delete file of a list on a data file of a table
+statement ok
+CREATE MACRO delete_file_path(delete_files, data_file, table_name) AS (
+    SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/' || table_name || '/' || max(path)
+    FROM meta.ducklake_delete_file WHERE list_contains(delete_files, delete_file_id) AND data_file_id = data_file)
+
+include test/template/table_count_by_name.test_template
+
+# what a scan and a merge call of main log for b, the statements that name its deletion table and the listings
+statement ok
+CREATE TEMP TABLE main_log (step VARCHAR, statements BIGINT, named BIGINT, file_ids BIGINT, guard BIGINT,
+    listings BIGINT)
+
+statement ok
+CREATE MACRO main_logged(attach) AS TABLE
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_inlined_delete_2%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT file_id, row_id FROM %ducklake_inlined_delete_2% WHERE branch_id = 0%'
+                        OR query LIKE '%SELECT DISTINCT file_id FROM %ducklake_inlined_delete_2% WHERE branch_id = 0%'),
+       count(*) FILTER (WHERE query LIKE '%b.branch_id <> 0 AND EXISTS (SELECT 1 FROM %ducklake_inlined_delete_2% v %'
+                        AND query LIKE '% v WHERE v.branch_id = b.branch_id AND v.file_id = data.data_file_id%'),
+       count(*) FILTER (WHERE query LIKE '%FROM pg_catalog.pg_tables WHERE %inlined%'
+                        OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(table_name, %inlined%')
+FROM attach_statements(attach)
+
+# before a deletion row of dev two scans and a merge call through the attach of main name no deletion table of b
+loop scan 0 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT sum(i) FROM dl.b
+----
+2190
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'before, scan {scan}', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# a first merge call reads what the catalog keeps for a schema version, the logged calls follow it
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'before, merge', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TIII
+SELECT step, named, file_ids, guard FROM main_log ORDER BY step
+----
+before, merge	0	0	0
+before, scan 0	0	0	0
+before, scan 1	0	0	0
+
+include test/template/branch_lake_state.test_template
+
+# the first commit of dev deletes one row of the file of b, the commit is logged alone
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.b WHERE i = 100
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# the attempt reads the branch rows and sends its batch, it takes no id and reads no counter
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM attach_statements('dev')
+----
+1	1
+
+# the window holds the read of the branch rows and the batch, through Quack as one call with the cache clear behind it
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0
+           WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0
+           WHEN 'postgres' THEN statements = 2 AND cache_clears = 0
+           WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND one_call AND clear_follows END
+FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+             count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'
+                              AND query LIKE '%ducklake_inlined_delete_2 VALUES %COMMIT;%') = 1 AS one_call,
+             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+                 > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
+      FROM attach_statements('dev'))
+----
+true
+
+# the batch begins with the snapshot row of branch 1, which stores the counters of the snapshot it continues
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(14, [^;]*, 5, 6, 6, 1\)$')
+FROM batch_statements('dev') WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+# it creates the deletion table of b and writes the row behind it, the tuple ends with the branch
+query III
+SELECT count(*) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_2%(file_id BIGINT, %'
+                        AND statement LIKE '%(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT, branch_id BIGINT %'
+                        AND statement LIKE '%, branch_id BIGINT DEFAULT 0)'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_2 VALUES (1, 0, 14, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_2%')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_2 %')
+FROM batch_statements('dev')
+----
+1	1	true
+
+# the changes are a row of branch 1 that holds the inlined delete, it is the last statement of the batch
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (14, %inlined_delete:2%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev') WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+# the batch writes one snapshot row, one deletion row and one changes row, it creates one table and changes no row
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_2 %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %'),
+       count(*) FILTER (WHERE statement LIKE '%CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' OR statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev')
+----
+1	1	1	3	1	0
+
+# no statement names the id counter, a stats table or its columns, a data file, a delete file or a file event
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+                        OR query LIKE '%record_count%' OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_data_file%' OR query LIKE '%ducklake_delete_file%'
+                        OR query LIKE '%ducklake_file_visibility%')
+FROM attach_statements('dev')
+----
+0	0	0
+
+# no statement names branch 0 and no tuple ends with it
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%') FROM attach_statements('dev')
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit created the table once, it holds the row of dev
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+1	0	14	1
+
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# no deletion row of dev is dated at or below its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# dev added no delete file and no file event, its snapshot row stores the pair of the fork, the id counter row stands
+query IIIIII
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1), s.next_catalog_id, s.next_file_id,
+       c.next_catalog_id, c.next_file_id
+FROM meta.ducklake_snapshot s, meta.ducklake_id_counter c WHERE s.branch_id = 1 AND s.snapshot_id = 14
+----
+0	0	6	6	6	6
+
+# main, the statistics, the counters and the files under the data path are those in front of the commit
+query II
+SELECT count(*), count(DISTINCT (main, table_stats, id_counter, row_counters, files))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 103) FROM dev.b
+----
+19	[101, 102]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 103) FROM dl.b
+----
+20	[100, 101, 102]
+
+# through the attach of main that was open two scans name no deletion table while the head of main has not moved
+loop scan 0 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT sum(i) FROM dl.b
+----
+2190
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'held, scan {scan}', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# a merge call through that attach names the table in the guard of its candidate listing alone
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'held, merge', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a fresh attach of main holds no verdict, each of its scans reads the deletion rows of main in the table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dlf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+loop scan 0 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT sum(i) FROM dlf.b
+----
+2190
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'fresh, scan {scan}', * FROM main_logged('dlf')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+statement ok
+DETACH dlf
+
+query TIII
+SELECT step, named, file_ids, guard FROM main_log WHERE step NOT LIKE 'before%' ORDER BY step
+----
+fresh, scan 0	1	1	0
+fresh, scan 1	1	1	0
+held, merge	1	0	1
+held, scan 0	0	0	0
+held, scan 1	0	0	0
+
+# behind the fork main adds a small file to b at 15, a candidate of its merge calls
+statement ok
+INSERT INTO dl0.b VALUES (150), (151)
+
+# it inlines a deletion on the file of a at 16 and deletes from the file of c at 17 and at 18
+statement ok
+DELETE FROM dl.a WHERE i = 1
+
+statement ok
+DELETE FROM dl0.c WHERE i = 202
+
+statement ok
+DELETE FROM dl.c WHERE i = 203
+
+# its delete file on the file of c dates the position it added, the deletion rows of main are four
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 0 AND NOT is_delete
+----
+2	2	17	12
+
+query IIII
+SELECT 1, * EXCLUDE (branch_id) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0
+UNION ALL SELECT 3, * EXCLUDE (branch_id) FROM meta."ducklake_inlined_delete_3" WHERE branch_id = 0 ORDER BY ALL
+----
+1	0	0	11
+1	0	1	16
+3	2	1	13
+3	2	3	18
+
+# behind a commit of main each scan through its attach reads the deletion rows of main in the table dev created
+loop scan 0 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT sum(i) FROM dl.b
+----
+2491
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'moved, scan {scan}', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# and a merge call reads the file ids with deletion rows of main and names the table in its guard
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'moved, merge', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TIII
+SELECT step, named, file_ids, guard FROM main_log WHERE step LIKE 'moved%' ORDER BY step
+----
+moved, merge	2	1	1
+moved, scan 0	1	1	0
+moved, scan 1	1	1	0
+
+# a second scan and a merge call log one statement more than before, no more while the attach holds its verdict
+query TI
+SELECT l.step, l.statements - b.statements
+FROM main_log l JOIN main_log b ON b.step = 'before, ' || split_part(l.step, ', ', 2)
+WHERE l.step LIKE '%merge' OR l.step LIKE '%scan 1' ORDER BY l.step
+----
+before, merge	0
+before, scan 1	0
+fresh, scan 1	1
+held, merge	0
+held, scan 1	0
+moved, merge	1
+moved, scan 1	1
+
+# the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
+           WHEN 'sqlite' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
+           WHEN 'postgres' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
+                                AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0]
+           WHEN 'quack' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
+                             AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0] END
+FROM (SELECT list(statements ORDER BY step) AS totals, list(listings ORDER BY step) AS listings FROM main_log)
+----
+true
+
+# main inlines its next deletion on the file of b into the table dev created, through the attach that was open before
+query I
+DELETE FROM dl.b WHERE i = 101
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+1	0	14	1
+1	1	19	0
+
+query I
+{table_count_begin}ducklake_inlined_delete_2{table_count_end}
+----
+1
+
+# each lineage reads its own deletion and not the other
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 103) FROM dev.b
+----
+19	[101, 102]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 103) FROM dl.b
+----
+21	[100, 102]
+
+# a small delete of every row of the clean file of s ends the file for dev at 15 and writes no deletion row
+query I
+DELETE FROM dev.s WHERE i >= 300
+----
+3
+
+query IIIT
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN,
+       (SELECT changes_made FROM meta.ducklake_snapshot_changes c WHERE c.branch_id = 1 AND c.snapshot_id = 15)
+FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+3	15	true	deleted_from_table:4
+
+query I
+{table_count_begin}ducklake_inlined_delete_4{table_count_end}
+----
+0
+
+query I
+SELECT count(*) FROM dev.s
+----
+0
+
+query I
+SELECT count(*) FROM dl.s
+----
+3
+
+# a small delete of one row of the file of r is a deletion row at 16, the commit creates the deletion table of r
+query I
+DELETE FROM dev.r WHERE i = 400
+----
+1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# a TRUNCATE of the four rows left writes a deletion row for each of them at 17 and no end of the file
+statement ok
+TRUNCATE dev.r
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_5" ORDER BY ALL
+----
+4	0	16	1
+4	1	17	1
+4	2	17	1
+4	3	17	1
+4	4	17	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# the file of r stays live for dev with every row deleted, dev holds no delete file
+query IIT
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND data_file_id = 4),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND snapshot_id IN (16, 17))
+----
+0	0	['inlined_delete:5', 'inlined_delete:5']
+
+query II
+SELECT count(*), count(i) FILTER (WHERE i + random() * 0 < 1000) FROM dev.r
+----
+0	0
+
+query I
+SELECT count(*) FROM dl.r
+----
+5
+
+# the deletion rows of main in the table of a, read whole around the next commit of dev
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0 ORDER BY ALL
+----
+0	0	11
+0	1	16
+
+include test/template/branch_lake_state.test_template
+
+# dev deletes one row of the file of a, whose deletion table main created, the commit is logged alone
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.a WHERE i = 4
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM attach_statements('dev')
+----
+1	1
+
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0
+           WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0
+           WHEN 'postgres' THEN statements = 2 AND cache_clears = 0
+           WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND one_call AND clear_follows END
+FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+             count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'
+                              AND query LIKE '%ducklake_inlined_delete_1 VALUES %COMMIT;%') = 1 AS one_call,
+             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+                 > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
+      FROM attach_statements('dev'))
+----
+true
+
+# the snapshot row stores the pair of the snapshot it continues, the id counter row holds a later pair by then
+query I
+SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(18, [^;]*, 5, 6, 6, 1\)$')
+FROM batch_statements('dev') WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
+----
+true
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+6	8
+
+# the batch renders the creation of the table that exists and the row with the branch behind it
+query III
+SELECT count(*) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_1%(file_id BIGINT, %'
+                        AND statement LIKE '%(file_id BIGINT, row_id BIGINT, begin_snapshot BIGINT, branch_id BIGINT %'
+                        AND statement LIKE '%, branch_id BIGINT DEFAULT 0)'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 VALUES (0, 4, 18, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_delete_1%')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 %')
+FROM batch_statements('dev')
+----
+1	1	true
+
+query I
+SELECT statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, %'
+       AND statement LIKE '%commit_extra_info, branch_id) VALUES (18, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
+FROM batch_statements('dev') WHERE statement LIKE '%ducklake_%' ORDER BY position DESC LIMIT 1
+----
+true
+
+query IIIIII
+SELECT count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_snapshot (%'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_delete_1 %'),
+       count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE statement LIKE '%INSERT INTO %'),
+       count(*) FILTER (WHERE statement LIKE '%CREATE TABLE %'),
+       count(*) FILTER (WHERE statement LIKE '%UPDATE %' OR statement LIKE '%DELETE FROM %')
+FROM batch_statements('dev')
+----
+1	1	1	3	1	0
+
+query IIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%'
+                        OR query LIKE '%record_count%' OR query LIKE '%file_size_bytes%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_data_file%' OR query LIKE '%ducklake_delete_file%'
+                        OR query LIKE '%ducklake_file_visibility%'),
+       count(*) FILTER (WHERE query LIKE '%branch_id = 0%' OR query LIKE '%, 0)%')
+FROM attach_statements('dev')
+----
+0	0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the table holds the row of dev beside the rows of main, which are those in front of the commit
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	0	11	0
+0	1	16	0
+0	4	18	1
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0 ORDER BY ALL
+----
+0	0	11
+0	1	16
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query II
+SELECT count(*), count(DISTINCT (main, table_stats, id_counter, row_counters, files))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+# dev reads the row main deleted behind the fork and neither the row main deleted below it nor its own
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dev.a
+----
+18	[1, 2, 3, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.a
+----
+18	[2, 3, 4, 5]
+
+# a small delete of dev on the file of c, which carries a delete file of main, is a deletion row at 19 and no copy
+query I
+DELETE FROM dev.c WHERE i = 204
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3" ORDER BY ALL
+----
+2	1	13	0
+2	3	18	0
+2	4	19	1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_3" WHERE branch_id = {dev} AND begin_snapshot <= {fork})
+----
+0	0
+
+# dev reads the rows main deleted behind the fork through its delete file and inlined
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 208) FROM dev.c
+----
+17	[202, 203, 205, 206, 207]
+
+# a delete through the attach of dev at limit 0 writes a delete file at 20
+query I
+DELETE FROM dev0.c WHERE i = 205
+----
+1
+
+statement ok
+SET VARIABLE delete_files = branch_delete_files(1)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 2, 'c')
+
+# it holds the copy of the delete file of main and its deletion row up to the fork and the new position, no own row
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	12
+1	13
+5	20
+
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
+----
+2	3	20	20
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 208) FROM dev.c
+----
+16	[202, 203, 206, 207]
+
+# a small delete on the file that carries a delete file of dev is a deletion row at 21 beside it
+query I
+DELETE FROM dev.c WHERE i = 206
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3" WHERE branch_id = 1 ORDER BY ALL
+----
+2	4	19	1
+2	6	21	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_3" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete
+----
+2	3	20	20
+
+# dev reads each deleted row as deleted once
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 208) FROM dev.c
+----
+15	true	[202, 203, 207]
+
+# a small and a large delete on the file of a in one transaction commit deletion rows and a delete file at 22
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.a WHERE i = 5
+----
+1
+
+query I
+DELETE FROM dev.a WHERE i BETWEEN 6 AND 16
+----
+11
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[1, 2, 3, 17, 18, 19]
+
+statement ok
+COMMIT
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 ORDER BY ALL
+----
+0	4	18	1
+0	5	22	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query IIIIT
+SELECT data_file_id, delete_count, partial_max, snapshot_id,
+       (SELECT changes_made FROM meta.ducklake_snapshot_changes c WHERE c.branch_id = 1 AND c.snapshot_id = 22)
+FROM meta.ducklake_delete_file JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+WHERE branch_id = 1 AND NOT is_delete AND data_file_id = 0
+----
+0	12	22	22	deleted_from_table:1,inlined_delete:1
+
+statement ok
+SET VARIABLE delete_files = branch_delete_files(1)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 0, 'a')
+
+# the delete file folds the deletion row of main up to the fork and holds the eleven positions, no own row
+query IT
+SELECT _ducklake_internal_snapshot_id, list(pos ORDER BY pos) FROM read_parquet(getvariable('delete_file'))
+GROUP BY ALL ORDER BY ALL
+----
+11	[0]
+22	[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.a
+----
+true	[1, 2, 3, 17, 18, 19]
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+6	10
+
+# a small update of a row of the file of a is a deletion row and an inlined row of dev at 23
+query I
+UPDATE dev.a SET i = i + 1000 WHERE i = 17
+----
+1
+
+statement ok
+SET VARIABLE dev_a = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+
+set variable dev_a <variable:dev_a>
+
+# the new version stands in the table of dev with the row id of the file row
+query IIII
+SELECT * FROM meta."{dev_a}" ORDER BY ALL
+----
+17	23	1017	1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 ORDER BY ALL
+----
+0	4	18	1
+0	5	22	1
+0	17	23	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# the commit took the forced file id alone and numbered no row
+query IIIT
+SELECT c.next_catalog_id, c.next_file_id, (SELECT next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1),
+       (SELECT changes_made FROM meta.ducklake_snapshot_changes c WHERE c.branch_id = 1 AND c.snapshot_id = 23)
+FROM meta.ducklake_id_counter c
+----
+6	11	20	inlined_insert:1,inlined_delete:1
+
+# the feed reports one update
+query ITI
+SELECT snapshot_id, change_type, i FROM dev.table_changes('a', 23, 23) ORDER BY ALL
+----
+23	update_postimage	1017
+23	update_preimage	17
+
+# the update action of a merge on a row of the file writes the same pair at 24
+statement ok
+MERGE INTO dev.a USING (SELECT 18 AS i) src ON a.i = src.i WHEN MATCHED THEN UPDATE SET i = a.i + 1000
+
+query IIII
+SELECT * FROM meta."{dev_a}" ORDER BY ALL
+----
+17	23	1017	1
+18	24	1018	1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 ORDER BY ALL
+----
+0	4	18	1
+0	5	22	1
+0	17	23	1
+0	18	24	1
+
+query IIT
+SELECT c.next_catalog_id, c.next_file_id,
+       (SELECT changes_made FROM meta.ducklake_snapshot_changes c WHERE c.branch_id = 1 AND c.snapshot_id = 24)
+FROM meta.ducklake_id_counter c
+----
+6	12	inlined_insert:1,inlined_delete:1
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.a
+----
+true	[1, 2, 3, 19, 1017, 1018]
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+# kid continues from snapshot 24 of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES ({kid}, 'kid', {dev}, 24)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# a second attach of kid writes its deletes to delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the fork of kid dev inlines a deletion on the file of b at 25 and replaces its delete file on that of c at 26
+query I
+DELETE FROM dev.b WHERE i = 102
+----
+1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+query I
+DELETE FROM dev0.c WHERE i = 207
+----
+1
+
+query IIII
+SELECT data_file_id, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+WHERE branch_id = 1 AND NOT is_delete AND data_file_id = 2
+----
+2	4	26	20
+
+# kid commits twice on the file of b, a deletion row at 25 and a delete file through its attach at limit 0 at 26
+query I
+DELETE FROM kid.b WHERE i = 103
+----
+1
+
+# no deletion row of kid is dated at or below its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {kid} AND begin_snapshot <= 24
+----
+0
+
+query I
+DELETE FROM kid0.b WHERE i = 104
+----
+1
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+1	0	14	1
+1	1	19	0
+1	2	25	1
+1	3	25	2
+
+query II
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {dev} AND begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = {kid} AND begin_snapshot <= 24)
+----
+0	0
+
+statement ok
+SET VARIABLE delete_files = branch_delete_files(2)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 1, 'b')
+
+# the delete file of kid folds the deletion row dev wrote below the fork of kid, not the one above and no own row
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	14
+4	26
+
+# kid reads the row dev deleted behind its fork and the row main deleted behind the fork of dev
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 106) FROM kid.b
+----
+17	true	[101, 102, 105]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 106) FROM dev.b
+----
+18	[101, 103, 104, 105]
+
+# on the file of c kid reads the row dev deleted behind its fork through the delete file dev replaced
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM kid.c
+----
+15	true	[202, 203, 207, 208, 209]
+
+# a delete of kid on the file of c through its attach at limit 0 at 27
+query I
+DELETE FROM kid0.c WHERE i = 208
+----
+1
+
+statement ok
+SET VARIABLE delete_files = branch_delete_files(2)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 2, 'c')
+
+# its delete file copies the delete file of dev and folds the deletion rows of dev, both up to the fork of kid
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	12
+1	13
+4	19
+5	20
+6	21
+8	27
+
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM kid.c
+----
+14	true	[202, 203, 207, 209]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM dev.c
+----
+14	[202, 203, 208, 209]
+
+# main adds two small files to c, which its merge takes
+statement ok
+INSERT INTO dl0.c VALUES (230), (231)
+
+statement ok
+INSERT INTO dl0.c VALUES (232), (233)
+
+# the rows dev reads at its head, at versions around its deletes and at its fork, and the deletes of its feed
+statement ok
+CREATE MACRO dev_reads() AS TABLE
+SELECT (SELECT (count(*), sum(i)) FROM dev.a) AS a, (SELECT (count(*), sum(i)) FROM dev.b) AS b,
+       (SELECT (count(*), sum(i)) FROM dev.c) AS c, (SELECT count(*) FROM dev.s) AS s,
+       (SELECT count(*) FROM dev.r) AS r, (SELECT (count(*), sum(i)) FROM dev.c AT (VERSION => 20)) AS c_at_20,
+       (SELECT (count(*), sum(i)) FROM dev.c AT (VERSION => 19)) AS c_at_19,
+       (SELECT (count(*), sum(i)) FROM dev.c AT (VERSION => 18)) AS c_at_18,
+       (SELECT (count(*), sum(i)) FROM dev.c AT (VERSION => 13)) AS c_at_fork,
+       (SELECT list(i ORDER BY i) FROM dev.table_changes('c', 14, 26) WHERE change_type = 'delete') AS deleted
+
+# the rows kid reads at its head, at its fork and below it
+statement ok
+CREATE MACRO kid_reads() AS TABLE
+SELECT (SELECT (count(*), sum(i)) FROM kid.a) AS a, (SELECT (count(*), sum(i)) FROM kid.b) AS b,
+       (SELECT (count(*), sum(i)) FROM kid.c) AS c,
+       (SELECT (count(*), sum(i)) FROM kid.c AT (VERSION => 26)) AS c_at_26,
+       (SELECT (count(*), sum(i)) FROM kid.c AT (VERSION => 24)) AS c_at_fork,
+       (SELECT (count(*), sum(i)) FROM kid.c AT (VERSION => 13)) AS c_at_13,
+       (SELECT list(i ORDER BY i) FROM kid.table_changes('c', 14, 27) WHERE change_type = 'delete') AS deleted
+
+query IIIIIIIIIT
+FROM dev_reads()
+----
+(6, 2060)	(18, 1988)	(14, 2967)	0	0	(16, 3380)	(17, 3585)	(18, 3789)	(18, 3789)	[204, 205, 206, 207]
+
+query IIIIIIT
+FROM kid_reads()
+----
+(6, 2060)	(17, 1883)	(14, 2966)	(15, 3174)	(15, 3174)	(18, 3789)	[204, 205, 206, 208]
+
+# main keeps the rows dev and kid deleted from the file of c
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM dl.c
+----
+20	true	[204, 205, 206, 207, 208, 209]
+
+# the rows of the branches in the four deletion tables
+statement ok
+CREATE TEMP TABLE branch_rows AS
+SELECT 'before' AS step, 1 AS table_id, * FROM meta."ducklake_inlined_delete_1" WHERE branch_id <> 0
+UNION ALL SELECT 'before', 2, * FROM meta."ducklake_inlined_delete_2" WHERE branch_id <> 0
+UNION ALL SELECT 'before', 3, * FROM meta."ducklake_inlined_delete_3" WHERE branch_id <> 0
+UNION ALL SELECT 'before', 5, * FROM meta."ducklake_inlined_delete_5" WHERE branch_id <> 0
+
+query I
+SELECT count(*) FROM branch_rows
+----
+14
+
+# a flush, a merge, a rewrite, a checkpoint, an expiry and a cleanup of main behind the deletion rows of the branches
+loop call 0 6
+
+onlyif call=0
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif call=1
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+onlyif call=2
+query I
+SELECT sum(files_processed) FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+3
+
+onlyif call=3
+statement ok
+CHECKPOINT dl
+
+onlyif call=4
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif call=5
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# dev and kid read what they read in front of the call
+query IIIIIIIIIT
+FROM dev_reads()
+----
+(6, 2060)	(18, 1988)	(14, 2967)	0	0	(16, 3380)	(17, 3585)	(18, 3789)	(18, 3789)	[204, 205, 206, 207]
+
+query IIIIIIT
+FROM kid_reads()
+----
+(6, 2060)	(17, 1883)	(14, 2966)	(15, 3174)	(15, 3174)	(18, 3789)	[204, 205, 206, 208]
+
+# main reads the rows the branches deleted, also behind a filter its statistics cannot fold
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM dl.c
+----
+20	true	[204, 205, 206, 207, 208, 209]
+
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 210) FROM dl.c
+WHERE i + random() * 0 < 1000
+----
+20	true	[204, 205, 206, 207, 208, 209]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.a
+----
+18	[2, 3, 4, 5]
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 106) FROM dl.b
+----
+21	[100, 102, 103, 104, 105]
+
+# the deletion rows of the branches are those in front of the calls
+statement ok
+INSERT INTO branch_rows
+SELECT 'call {call}', 1, * FROM meta."ducklake_inlined_delete_1" WHERE branch_id <> 0
+UNION ALL SELECT 'call {call}', 2, * FROM meta."ducklake_inlined_delete_2" WHERE branch_id <> 0
+UNION ALL SELECT 'call {call}', 3, * FROM meta."ducklake_inlined_delete_3" WHERE branch_id <> 0
+UNION ALL SELECT 'call {call}', 5, * FROM meta."ducklake_inlined_delete_5" WHERE branch_id <> 0
+
+query I
+SELECT count(*) FROM (SELECT * EXCLUDE (step) FROM branch_rows WHERE step = 'call {call}'
+                      EXCEPT SELECT * EXCLUDE (step) FROM branch_rows WHERE step = 'before')
+----
+0
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT step) FROM branch_rows
+----
+98	7
+
+# the flush of main moved its own deletion rows alone
+query IIII
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_2" WHERE branch_id = 0),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_3" WHERE branch_id = 0),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id = 0)
+----
+0	0	0	0
+
+# each attach reads each row id once
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dl.a
+----
+true
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.a
+----
+true
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM kid.a
+----
+true
+
+include test/template/branch_write_invariants.test_template

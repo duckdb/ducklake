@@ -25,7 +25,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -64,7 +64,7 @@ CALL ducklake_create_branch('dl', 'far')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'far')
+    METADATA_CATALOG 'meta', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO far.t VALUES (20)
@@ -103,7 +103,7 @@ CALL ducklake_create_branch('dl', 'near')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'near')
+    METADATA_CATALOG 'meta', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO near.t VALUES (25)
@@ -136,7 +136,7 @@ CALL ducklake_create_branch('dl', 'wip')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'wip')
+    METADATA_CATALOG 'meta', BRANCH 'wip', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO wip.t VALUES (30)

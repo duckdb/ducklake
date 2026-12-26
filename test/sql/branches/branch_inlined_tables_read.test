@@ -1,0 +1,512 @@
+# name: test/sql/branches/branch_inlined_tables_read.test
+# description: a branch attach lists, binds and reads the inlined data tables of main and of its chain and no other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# plain is created at limit 0, so its entry holds no inlined data table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.plain (i INTEGER)
+
+statement ok
+INSERT INTO dl.plain VALUES (7), (8)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 2, main registers ducklake_inlined_data_2_2 for it and inlines two rows at its snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev continues from snapshot 4 and writes a file of plain at its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.plain VALUES (9)
+
+statement ok
+DETACH dev
+
+# main inlines a third row at its snapshot 6, sib continues from that snapshot
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE sib = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'sib')
+
+statement ok
+SET VARIABLE sib_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'sib')
+
+# early and late are children of dev, their ids follow the ids the function gave out
+statement ok
+SET VARIABLE early = getvariable('sib') + 1
+
+statement ok
+SET VARIABLE late = getvariable('sib') + 2
+
+statement ok
+SET VARIABLE dev_table = 'ducklake_inlined_data_2_3_' || getvariable('dev')
+
+statement ok
+SET VARIABLE late_table = 'ducklake_inlined_data_2_4_' || getvariable('late')
+
+set variable dev <variable:dev>
+
+set variable dev_fork <variable:dev_fork>
+
+set variable sib <variable:sib>
+
+set variable sib_fork <variable:sib_fork>
+
+set variable early <variable:early>
+
+set variable late <variable:late>
+
+set variable dev_table <variable:dev_table>
+
+set variable late_table <variable:late_table>
+
+# the snapshots by hand below continue from these forks
+query II
+SELECT {dev_fork}, {sib_fork}
+----
+4	6
+
+# the second commit of dev by hand registers a table for t at its snapshot 6, with the schema version it raises to
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 6, NOW(), schema_version + 1, next_catalog_id, next_file_id, branch_id
+FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:2', NULL, NULL, NULL, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_table}', 3, 6, {dev})
+
+statement ok
+CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
+    "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."{dev_table}" VALUES (3, 6, 40, {dev})
+
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {dev_fork}
+----
+0
+
+# early continues from snapshot 5 of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES ({early}, 'early', {dev}, 5)
+
+# its snapshot 6 stands above its fork and registers nothing
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, {early}
+FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, NULL, NULL, NULL, NULL, {early})
+
+# late continues from snapshot 6 of dev, a child by hand as early is
+statement ok
+INSERT INTO meta.ducklake_branch VALUES ({late}, 'late', {dev}, 6)
+
+# its snapshot 7 registers a table of its own for t, made from the table main holds for t
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 7, NOW(), schema_version + 1, next_catalog_id, next_file_id, {late}
+FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {late})
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{late_table}', 4, 7, {late})
+
+statement ok
+CREATE TABLE meta."{late_table}" AS FROM meta.ducklake_inlined_data_2_2 LIMIT 0
+
+statement ok
+INSERT INTO meta."{late_table}" (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (4, 7, 50, {late})
+
+query I
+SELECT count(*) FROM meta."{late_table}" WHERE _ducklake_branch_id <> {late}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{late_table}" WHERE _ducklake_begin_snapshot <= 6
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl
+
+# the statements an attach logged, a quote written once and each run of spaces as one
+statement ok
+CREATE MACRO statements(attach) AS TABLE
+SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# early forks below the registration of dev, its first scan loads its catalog
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT i FROM early.t
+
+statement ok
+CALL disable_logging()
+
+# the load caps the tables its parent registered at the fork of early
+query II
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND ((inlined_data_tables.branch_id = 0 AND ' ||
+    'inlined_data_tables.begin_snapshot <= {dev_fork}) OR (inlined_data_tables.branch_id = {dev} AND ' ||
+    'inlined_data_tables.begin_snapshot <= 5) OR inlined_data_tables.branch_id = {early}) ) AS inlined_data_tables,%')
+FROM statements('early') WHERE query LIKE '%AS inlined_data_tables%'
+----
+true	true
+
+# so does the listing of its scan
+query II
+SELECT count(*), bool_and(query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 2 AND ' ||
+    '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR (branch_id = {dev} AND begin_snapshot <= 5) OR ' ||
+    'branch_id = {early})%')
+FROM statements('early') WHERE query LIKE '%SELECT DISTINCT table_name, schema_version, branch_id FROM %'
+----
+1	true
+
+# the bindings and the row reads of the scan, of the table of main and of the table dev registered above the fork
+statement ok
+CREATE MACRO early_scan() AS TABLE
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 %'),
+       count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 %'),
+       count(*) FILTER (WHERE query LIKE '%{dev_table}%')
+FROM statements('early')
+
+foreach catalog <variable:catalog_type>
+
+# the scan binds and reads the table of main, it issues no binding and no row read of the table of dev
+skipif catalog=quack
+query IIII
+FROM early_scan()
+----
+1	1	0	0
+
+# where a scan reads the inlined rows before it lists its files it binds a listed table twice
+onlyif catalog=quack
+query IIII
+FROM early_scan()
+----
+2	1	0	0
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM early.t
+----
+[1, 2]
+
+statement ok
+DETACH early
+
+# dev reads the rows it inherits and its own row
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 40]
+
+statement ok
+CALL disable_logging()
+
+# its load reads the registrations of main and those of its chain
+query II
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND ((inlined_data_tables.branch_id = 0 AND ' ||
+    'inlined_data_tables.begin_snapshot <= {dev_fork}) OR inlined_data_tables.branch_id = {dev}) ) ' ||
+    'AS inlined_data_tables,%')
+FROM statements('dev') WHERE query LIKE '%AS inlined_data_tables%'
+----
+true	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM dev.t
+----
+3
+
+statement ok
+CALL disable_logging()
+
+# the listing of the scan over the chain, its bindings of the numbers 2 and 3 and its row reads of both tables
+statement ok
+CREATE MACRO dev_scan() AS TABLE
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name, % FROM %ducklake_inlined_data_tables WHERE ' ||
+           'table_id = 2 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
+       count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
+       count(*) FILTER (WHERE query LIKE '%FROM %"{dev_table}" inlined_data WHERE %')
+FROM statements('dev')
+
+foreach catalog <variable:catalog_type>
+
+# a scan lists the tables of the chain once, it binds and reads each listed table once
+skipif catalog=quack
+query IIIII
+FROM dev_scan()
+----
+1	1	1	1	1
+
+# where a scan reads the inlined rows before it lists its files it binds each listed table twice
+onlyif catalog=quack
+query IIIII
+FROM dev_scan()
+----
+1	2	2	1	1
+
+endloop
+
+# a scan of a table without an inlined data table asks for the registered ones once
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.plain
+----
+[7, 8, 9]
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%inlined_data_tables%') FROM statements('dev')
+----
+true	1
+
+# the feed lists the rows dev inherits at their snapshot of main and its own row at its snapshot 6
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 4, 6) ORDER BY snapshot_id, rowid
+----
+4	0	insert	1
+4	1	insert	2
+6	3	insert	40
+
+# t is empty at the snapshot that creates it, at every later version dev reads the rows born at or below it
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)
+----
+NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)
+----
+[1, 2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)
+----
+[1, 2, 40]
+
+statement ok
+DETACH dev
+
+# late forks at the registration of dev, it reads the row of dev and the row of its own table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 40, 50]
+
+statement ok
+DETACH late
+
+# sib reads at snapshot 6 of main, the snapshot id of the registration of dev, and lists the table of main alone
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3]
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
+       count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+'))
+FROM statements('sib')
+----
+1	0
+
+statement ok
+DETACH sib
+
+# main reads at its snapshot 7, its load lists the registrations of main alone
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, bool_and(query LIKE '%FROM %ducklake_inlined_data_tables inlined_data_tables WHERE ' ||
+    'inlined_data_tables.table_id = tbl.table_id AND inlined_data_tables.branch_id = 0 ) AS inlined_data_tables,%')
+FROM statements('dl') WHERE query LIKE '%AS inlined_data_tables%'
+----
+true	true
+
+# its scan reads its own table and names no table and no registration of a branch
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2 inlined_data %'),
+       count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+')),
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%' AND query NOT LIKE '% branch_id = 0%')
+FROM statements('dl')
+----
+1	0	0
+
+# dev holds a snapshot with the id of the fork of sib, behind a read sib still finds its own first inlined row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'sib', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3]
+
+statement ok
+INSERT INTO sib.t VALUES (60)
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 2, 3, 60]
+
+# the snapshot row dev continues from is gone, dev still reads the table main registered below it
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = {dev_fork}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 40]

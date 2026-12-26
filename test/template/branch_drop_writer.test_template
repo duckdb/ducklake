@@ -134,23 +134,27 @@ CALL disable_logging()
 
 foreach catalog <variable:catalog_type>
 
-# where a transaction keeps one snapshot the first attempt fails on the key the commit took, both attempts list
+# with one snapshot per transaction the first attempt fails on the key of the commit, both list and read registrations
 skipif catalog=quack
-query II
+query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 2);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	4
+2	4	2
 
-# where reads show concurrent commits the one attempt of the drop reads the head behind that commit and lists once
+# where reads show concurrent commits one attempt reads the head behind that commit, lists and reads registrations once
 onlyif catalog=quack
-query II
+query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%')
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                         'ducklake_inlined_data_tables WHERE branch_id IN (0, 2);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	2
+1	2	1
 
 endloop
 

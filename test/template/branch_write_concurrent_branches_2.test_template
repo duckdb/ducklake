@@ -1,4 +1,4 @@
-# Threads of four branches commit at once, inserts, delete files and file ends, needs the setup and the retry count
+# Threads of four branches insert, delete, end files and flush at once, needs the setup and the retry count
 
 # every branch inserts, the four threads of a round end before the next round starts
 loop round 0 10
@@ -19,7 +19,7 @@ SELECT next_catalog_id, next_file_id,
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 FROM meta.ducklake_id_counter
 ----
-5	53	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	0
+6	54	[(1, 1, 41), (2, 100, 100), (3, 10, 10), (5, 100, 100)]	0
 
 # every branch deletes a row of the file of d, its first delete file holds the row main deleted as well
 loop round 0 10
@@ -40,7 +40,52 @@ SELECT next_catalog_id, next_file_id,
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 FROM meta.ducklake_id_counter
 ----
-5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+6	94	[(1, 1, 41), (2, 100, 100), (3, 10, 10), (5, 100, 100)]	36
+
+# every branch inlines the deletion of a row of the file of x, the four commits of the first round create its table
+loop round 0 10
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.x WHERE i = {round}
+
+endloop
+
+endloop
+
+# the forty deletion rows took no id and scheduled no file
+query IITI
+SELECT next_catalog_id, next_file_id,
+       (SELECT list((table_id, record_count, next_row_id) ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_id_counter
+----
+6	94	[(1, 1, 41), (2, 100, 100), (3, 10, 10), (5, 100, 100)]	36
+
+# the deletion table of x exists once
+query I
+{table_count_begin}ducklake_inlined_delete_5{table_count_end}
+----
+1
+
+# it holds ten rows of each branch on the ten positions, none of main and none dated at or below a fork
+query IIII
+SELECT d.branch_id, count(*), count(DISTINCT d.row_id) FILTER (WHERE d.row_id < 10),
+       count(*) FILTER (WHERE d.begin_snapshot <= b.parent_branch_snapshot)
+FROM meta."ducklake_inlined_delete_5" d LEFT JOIN meta.ducklake_branch b USING (branch_id) GROUP BY ALL ORDER BY ALL
+----
+1	10	10	0
+2	10	10	0
+3	10	10	0
+4	10	10	0
+
+# no delete file names the file of x
+query I
+SELECT count(*) FROM meta.ducklake_delete_file d JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE f.table_id = 5
+----
+0
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -67,7 +112,7 @@ SELECT next_catalog_id, next_file_id,
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 FROM meta.ducklake_id_counter
 ----
-5	93	[(1, 1, 41), (2, 100, 100), (3, 10, 10)]	36
+6	94	[(1, 1, 41), (2, 100, 100), (3, 10, 10), (5, 100, 100)]	36
 
 foreach catalog <variable:catalog_type>
 
@@ -85,3 +130,40 @@ b3	0	0	10
 b4	0	0	10
 
 endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SET VARIABLE files_before = (SELECT next_file_id FROM meta.ducklake_id_counter)
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+# every branch inlines the deletion of one more row of x and flushes x, the flush of each round replaces its file
+loop round 10 20
+
+concurrentloop b 1 5
+
+statement ok
+DELETE FROM b{b}.x WHERE i = {round}
+
+statement ok
+CALL ducklake_flush_inlined_data('b{b}', table_name => 'x')
+
+endloop
+
+endloop
+
+# no deletion row of a branch is left on the file of x
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_5" WHERE branch_id <> 0
+----
+0
+
+# the forty flushes took a file id each for the delete file they wrote, thirty six replaced the file of the round before
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) - getvariable('files_before'),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before')
+----
+40	36

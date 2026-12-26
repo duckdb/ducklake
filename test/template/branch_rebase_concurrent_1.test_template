@@ -24,7 +24,7 @@ CALL ducklake_create_branch('dl', 'retried')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO retried.t VALUES (10)
@@ -89,7 +89,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads the insert of main under its two commits
 query ITT
@@ -136,7 +136,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 # a delete of the branch that removes a whole file lands behind the call, it takes no id
 statement ok rebase
@@ -181,7 +181,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM retried.current_snapshot()), (SELECT list(i ORDER BY i) FROM retried.t),
@@ -270,7 +270,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch inserts behind the call of a rebase that makes one attempt
 statement ok once
@@ -324,7 +324,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch removes that file behind the call of a rebase that makes one attempt
 statement ok once
@@ -386,7 +386,7 @@ DETACH retried
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads the three inserts of main under its commits
 query ITT

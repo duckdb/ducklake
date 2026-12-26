@@ -1,0 +1,328 @@
+# name: test/sql/branches/branch_write_inlined_statements_postgres.test
+# description: on a Postgres catalog a branch sends up to 100 inlined rows as values in its batch and more behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+# t is table 1 and u table 2, main inlines three rows into t
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3, where the schema version is 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_table <variable:dev_table>
+
+# dev is branch 1, the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 1000)
+
+# a second attach of dev with a metadata catalog of its own loads the tables of its scanner before dev registers one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_other', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 1000)
+
+query I
+SELECT list(i ORDER BY i) FROM dev_other.t
+----
+[1, 2, 3]
+
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+statement ok
+CREATE MACRO attach_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+       regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+    '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
+    'CAPPED', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+# the statements of the commit batches an attach logged, in their order
+statement ok
+CREATE MACRO batch_statements(attach, fork) AS TABLE
+SELECT row_number() OVER (ORDER BY position, place) AS position, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM attach_statements(attach, fork) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+
+# the statements that clear the cache of a metadata catalog
+statement ok
+CREATE MACRO cache_clears() AS (
+    SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%clear_catalog_cache = true%')
+
+# the commit of the first inlined row of dev in t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the batch is one call that opens with the float setting and holds the changes row of branch 1
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE 'CALL postgres_execute(%, ''SET LOCAL extra_float_digits = 3;%'
+                                  AND query LIKE '%commit_extra_info, branch_id) VALUES (4, %inlined_insert:1%, 1)%')
+FROM attach_statements('dev', 3) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
+----
+1	1
+
+# the row stands in the batch as a tuple that ends with branch 1, behind the table it creates and before the changes row
+query IIII
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 4, 40, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_3_1%')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables VALUES (1, %, 3, 4, 1)%')
+           < min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_3_1%')
+FROM batch_statements('dev', 3)
+----
+1	true	true	true
+
+# no statement follows the batch and none clears the cache of the metadata catalog
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%inlined_data /* %'),
+       max(position) = max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       cache_clears()
+FROM attach_statements('dev', 3)
+----
+0	true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the attach that loaded its scanner before the table existed reads the row
+query I
+SELECT list(i ORDER BY i) FROM dev_other.t
+----
+[1, 2, 3, 40]
+
+query IIII
+SELECT * FROM meta."{dev_table}"
+----
+3	4	40	1
+
+# the commit of 100 rows, the most a batch holds as values
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1000, 1100)
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# one statement of the batch holds the hundred tuples, each ends with branch 1
+query III
+SELECT count(*), min(len(regexp_extract_all(statement, ', 1\)'))),
+       min(statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (4, 5, 1000, 1), (5, 5, 1001, 1), %')
+FROM batch_statements('dev', 3) WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 %'
+----
+1	100	true
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%inlined_data /* %'), cache_clears() FROM attach_statements('dev', 3)
+----
+0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit of 101 rows
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(2000, 2101)
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the batch holds the changes row and no row, the prepared insert follows it with branch 1 in its projection
+query III
+SELECT count(*) FILTER (WHERE query LIKE 'CALL postgres_execute(%ducklake_inlined_data_1_3_1%'),
+       count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 SELECT %'
+                        AND query LIKE '%, 6, col1, 1 FROM inlined_data /* 101 rows */'),
+       max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+           < min(position) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 SELECT %')
+FROM attach_statements('dev', 3)
+----
+0	1	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT count(*), min(_ducklake_row_id), max(_ducklake_row_id), count(DISTINCT _ducklake_row_id) FROM meta."{dev_table}"
+----
+202	3	204	202
+
+# the commit of an update of an own inlined row
+statement ok
+BEGIN
+
+query I
+UPDATE dev.t SET i = 41 WHERE i = 40
+----
+1
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the new version stands in the batch in front of the end of the version it replaces
+query II
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)')
+           < min(position) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) %'
+                                   AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, %')
+FROM batch_statements('dev', 3)
+----
+1	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# no row of the table of dev for t names another branch or a snapshot at or below the fork
+query II
+SELECT (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+include test/template/branch_write_invariants.test_template
+
+# a registration of dev for u by hand, its name carries another branch than its row, a state no writer makes
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, 'ducklake_inlined_data_2_3_9', 3, 7, {dev})
+
+include test/template/branch_lake_state.test_template
+
+# a small insert of dev into u ends at the lookup of its commit, the failed attempt clears the cache once
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (1)
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', 'QueryLog'], storage => 'memory')
+
+statement error
+COMMIT
+----
+ducklake_inlined_data_2_3_9 is registered by branch 1 for table 2 and schema version 3, which its name does not carry
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'), cache_clears()
+FROM attach_statements('dev', 3)
+----
+0	1
+
+include test/template/branch_lake_state.test_template
+
+# the commit that failed left no row and no file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# without the row by hand the insert lands, dev registers and creates its own table for u
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_2_3_9'
+
+statement ok
+INSERT INTO dev.u VALUES (1)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
+----
+1	4	1	ducklake_inlined_data_1_3_1	3
+1	8	2	ducklake_inlined_data_2_4_1	4
+
+# the row of the table of dev for u names its branch and a snapshot above the fork
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_1 WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_1 WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev_other.u
+----
+[1]
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 1000) FROM dev.t
+----
+true	[1, 2, 3, 41]
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,65 @@
+# name: test/sql/branches/branch_write_flush_orphan_cleanup.test
+# description: an orphan cleanup keeps the delete files that a flush of a branch of the same DuckDB instance is writing
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10000)
+
+# each of the 100 partitions is one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT range, range % 100 FROM range(20000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10000)
+
+# the flush of a branch writes its delete files one after the other
+statement ok
+DELETE FROM dev.t WHERE i < 10000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+loop cleanup 0 10
+
+onlyif threadid=1
+statement ok
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+
+endloop
+
+endloop
+
+# every delete file of dev is there
+query III
+SELECT count(*), min(i), (SELECT count(delete_file) FROM ducklake_list_files('dev', 't')) FROM dev.t
+----
+10000	10000	100
+
+query I
+SELECT count(*) FROM dl.t
+----
+20000

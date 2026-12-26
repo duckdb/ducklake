@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_write_flush_beside_delete_file.test
+# description: a delete that writes a delete file and flushes on a branch is refused at each of two flushed tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the pipelines of a statement run in turn, the delete lists its rows ahead of the flush
+statement ok
+SET threads = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 and u table 2, main writes a data file of twenty rows into each
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100, 120)
+
+statement ok
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines three rows of t and a deletion on each file, its flush writes a delete file for each of the two tables
+statement ok
+INSERT INTO dev.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+DELETE FROM dev.u WHERE i = 100
+
+# a second attach of dev writes delete files, its delete runs the flush in the filter query of a file it reads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT i AS a FROM range(10000) t(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet'
+
+foreach name t u
+
+statement ok
+BEGIN
+
+statement error
+DELETE FROM dev0.{name} WHERE i IN (SELECT a + 101
+    FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_large.parquet', 'filter_query':
+    'SELECT 0::BIGINT, rows_flushed::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dev0'')'}]))
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+endloop
+
+# neither landed, the deletions of dev stand
+query II
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.u)
+----
+22	19
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_2)
+----
+1	1

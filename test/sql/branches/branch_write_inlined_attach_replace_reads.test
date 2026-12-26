@@ -1,0 +1,1051 @@
+# name: test/sql/branches/branch_write_inlined_attach_replace_reads.test
+# description: a name moved between main and branches that inlined reads as a fresh attach of where it stands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# its batch of tests exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a data file of twenty rows and two inlined rows of main
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# b1 and b2 fork in front of the column j of main, b3 behind it
+statement ok
+CALL ducklake_create_branch('dl', 'b1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b2')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b3')
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	b1	0	3
+2	b2	0	4
+3	b3	0	7
+
+# what an attach reads, a row a read
+statement ok
+CREATE TEMP TABLE reads (attach VARCHAR, read VARCHAR, content VARCHAR)
+
+# dev at b1 inlines two rows, ends one by an update and writes a deletion row on the data file of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (11), (12)
+
+statement ok
+UPDATE dev.t SET i = 13 WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+# the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 12, 13]	23
+
+statement ok
+DETACH fr
+
+# the name moves to main
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the reads through the moved name against those of a fresh attach of main, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+2	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 3, 4]	24
+
+statement ok
+DETACH fr
+
+# and back to b1
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 12, 13]	23
+
+statement ok
+DETACH fr
+
+# to b2, which inlines into the same data table under the same version number of its own lineage
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (21), (22)
+
+statement ok
+DELETE FROM dev.t WHERE i = 21
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+# the reads through the moved name against those of a fresh attach of b2, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 22]	22
+
+statement ok
+DETACH fr
+
+# to b3, whose table gained the column j on main below its fork
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (31, 310)
+
+statement ok
+UPDATE dev.t SET j = 311 WHERE i = 31
+
+# the reads through the moved name against those of a fresh attach of b3, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 3, 31]	24
+
+statement ok
+DETACH fr
+
+query T
+SELECT list((i, j) ORDER BY i) FILTER (WHERE i < 100 AND j IS NOT NULL) FROM dev.t
+----
+[(3, 30), (31, 311)]
+
+# each branch registered one table under the version number 2, which on main names the added column
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	4	1	ducklake_inlined_data_1_2_1	2
+2	5	1	ducklake_inlined_data_1_2_2	2
+3	8	1	ducklake_inlined_data_1_2_3	2
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+3	2	2
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+0	0	0
+
+# one transaction moves the name over the three branches and main and reads each in turn
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 12, 13]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 22]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 3, 31]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'main',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 3, 4]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t
+----
+[1, 2, 12, 13]
+
+statement ok
+COMMIT
+
+# the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 12, 13]	23
+
+statement ok
+DETACH fr
+
+# the name stands at b1 again, a flush through it flushes b1 alone and an insert lands in the table of b1
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+0	2	2
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	0	0
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	2	2
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	0	0
+
+# the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+[1, 2, 12, 13, 14]	24	true
+
+statement ok
+DETACH fr
+
+# the same at b2
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	0	2
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	1	0
+
+statement ok
+INSERT INTO dev.t VALUES (23)
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	1	2
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	1	0
+
+# the reads through the moved name against those of a fresh attach of b2, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+[1, 2, 22, 23]	23	true
+
+statement ok
+DETACH fr
+
+# and at b3
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	1	0
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	1	1
+
+statement ok
+INSERT INTO dev.t VALUES (32, 320)
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	1	1
+
+query III
+SELECT count(*) FILTER (WHERE branch_id = 1), count(*) FILTER (WHERE branch_id = 2),
+       count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	1	1
+
+# the reads through the moved name against those of a fresh attach of b3, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+[1, 2, 3, 31, 32]	25	true
+
+statement ok
+DETACH fr
+
+# a flush through the name at main flushes main alone, the tables of the branches keep their rows
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# the row versions in the tables of b1, b2 and b3, and the flushes of main and of each branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3)
+----
+1	1	1
+
+query IIII
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = 1),
+       count(*) FILTER (WHERE branch_id = 2), count(*) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_snapshot_changes WHERE changes_made LIKE '%inline_flush%'
+----
+1	1	1	1
+
+# the reads through the moved name against those of a fresh attach of main, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+2	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 3, 4]	24
+
+statement ok
+DETACH fr
+
+# each branch reads through the moved name what it read in front of the flush of main
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b1',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the reads through the moved name against those of a fresh attach of b1, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 12, 13, 14]	24
+
+statement ok
+DETACH fr
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b2',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the reads through the moved name against those of a fresh attach of b2, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b2', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 22, 23]	23
+
+statement ok
+DETACH fr
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'b3',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the reads through the moved name against those of a fresh attach of b3, a statement reads one attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fr (METADATA_CATALOG 'meta', BRANCH 'b3', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM reads
+
+foreach attach dev fr
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'rows', list(r::VARCHAR ORDER BY r::VARCHAR)::VARCHAR FROM (SELECT rowid, * FROM {attach}.t) r
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'files', list(f::VARCHAR ORDER BY f::VARCHAR)::VARCHAR FROM ducklake_list_files('{attach}', 't') f
+
+foreach fn ducklake_table_changes_since ducklake_table_insertions_since ducklake_table_deletions_since
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', '{fn}', list(c::VARCHAR ORDER BY c::VARCHAR)::VARCHAR
+FROM {fn}('{attach}', 'main', 't', 'main') c
+
+endloop
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'shared', list(s::VARCHAR)::VARCHAR FROM ducklake_shared_snapshot('{attach}', 'main') s
+
+statement ok
+INSERT INTO reads
+SELECT '{attach}', 'steps', list(s::VARCHAR ORDER BY s::VARCHAR)::VARCHAR
+FROM ducklake_snapshots_since('{attach}', 'main') s
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE attach = 'dev'),
+       (SELECT count(*) FROM ((SELECT read, content FROM reads WHERE attach = 'dev'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'fr')
+                              UNION ALL
+                              (SELECT read, content FROM reads WHERE attach = 'fr'
+                               EXCEPT ALL SELECT read, content FROM reads WHERE attach = 'dev')))
+FROM reads
+----
+7	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100), count(*) FROM dev.t
+----
+[1, 2, 3, 31, 32]	25
+
+statement ok
+DETACH fr
+
+# behind the flushes every attach reads each row id once
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+# the tables of the three branches stand behind their last write
+foreach table 1_2_1 1_2_2 1_2_3
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+1
+
+endloop
+
+include test/template/branch_write_invariants.test_template
