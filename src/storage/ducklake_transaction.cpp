@@ -1953,7 +1953,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
-		// a reader holds an inlined table for as long as it stays open, so a commit that drops one gives up at once
+		// a reader holds an inlined table for as long as it stays open, so a commit that drops one is not tried again
 		return !branch_check_failed && !drops_inlined_tables && metadata_manager->IsLockTimeout(error);
 	};
 	context.is_catalog_rejection = [&](const string &message) {
