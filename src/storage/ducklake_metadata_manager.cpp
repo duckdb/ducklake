@@ -3941,6 +3941,7 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 	if (inlined_data_tables.size() == 1) {
 		// the only inlined table can be superseded after an older or pinned snapshot
 		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() || transaction.GetCatalog().OnBranch() ||
+		                 ShowsConcurrentCommits() ||
 		                 snapshot.schema_version < transaction.GetSnapshot().schema_version ||
 		                 snapshot.schema_version < inlined_data_tables[0].schema_version;
 	}

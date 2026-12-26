@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test
-# description: a transaction reads its inlined rows after others added a column and flushed the rows, later reads keep the values of the column
+# description: a transaction reads its inlined rows beside an added column and a flush, later reads keep the values
 # group: [data_inlining]
 
 require ducklake

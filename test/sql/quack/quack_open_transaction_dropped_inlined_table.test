@@ -1,0 +1,47 @@
+# name: test/sql/quack/quack_open_transaction_dropped_inlined_table.test
+# description: An open transaction reads the rows of an inlined data table that another client of the server replaced and flushed
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require quack
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'writer_metadata')
+
+statement ok
+CREATE TABLE writer.t (i INTEGER)
+
+statement ok
+INSERT INTO writer.t VALUES (1)
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_CATALOG 'reader_metadata')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM reader.t
+----
+1
+
+statement ok
+ALTER TABLE writer.t ADD COLUMN n INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('writer')
+
+query I con1
+SELECT i FROM reader.t
+----
+1
+
+statement ok con1
+COMMIT
