@@ -21,6 +21,6 @@ CREATE MACRO server_commits(caller) AS (SELECT count(*) FROM logged() WHERE cata
 
 # the listings of the files of a table that a call makes for its scans, of insertions and of deletions
 statement ok
-SET VARIABLE listings = 'SELECT data\.path AS data_path|WITH main_results AS'
+SET VARIABLE listings = 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS'
 
 set variable listings <variable:listings>

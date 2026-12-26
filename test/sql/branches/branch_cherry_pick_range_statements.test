@@ -39,7 +39,7 @@ CREATE MACRO statement_kind(statement) AS CASE
     WHEN statement LIKE '%rewrite_delete:%' THEN 'rewrites'
     WHEN statement LIKE 'WITH main_results AS (%' THEN 'deletions'
     WHEN statement LIKE 'SELECT earlier.data_file_id, %' THEN 'earlier delete files'
-    WHEN statement LIKE '%SELECT data.path AS data_path,%' THEN 'insertions'
+    WHEN statement LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
     WHEN statement LIKE '%SELECT data.data_file_id, del.delete_file_id,%' THEN 'files of the delete'
     WHEN statement LIKE '%SELECT data.data_file_id, data.path AS data_path,%' THEN 'files of a scan'
     WHEN statement LIKE 'SELECT next_catalog_id, next_file_id FROM %' THEN 'id counter'

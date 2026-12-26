@@ -423,7 +423,7 @@ DETACH src
 
 # a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
 query T
-SELECT string_agg(CASE WHEN query LIKE '%SELECT data.path AS data_path%' THEN 'I' WHEN query LIKE
+SELECT string_agg(CASE WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'I' WHEN query LIKE
     '%WITH main_results AS%' THEN 'D' WHEN query LIKE '%SELECT earlier.data_file_id%' THEN 'e' END, '' ORDER BY ended)
 FROM logged() WHERE catalog = 'lake'
 ----

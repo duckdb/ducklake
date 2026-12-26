@@ -14,12 +14,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the statements of a logged call by kind, a kind by the first words of its statements
+# the statements of a logged call by kind, a kind by words that its statements alone hold
 statement ok
 CREATE MACRO logged_kinds() AS TABLE SELECT count(*) AS statements,
     count(*) FILTER (contains(query, 'WITH main_results AS (')) AS deletion_listings,
     count(*) FILTER (contains(query, 'SELECT earlier.data_file_id, ')) AS earlier_delete_files,
-    count(*) FILTER (contains(query, 'SELECT data.path AS data_path,')) AS insertion_listings,
+    count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertion_listings,
     count(*) FILTER (contains(query, 'SELECT mapping_id, table_id, type, column_id, source_name,')) AS name_maps,
     count(*) FILTER (contains(query, 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot'))
         AS branch_rows,
