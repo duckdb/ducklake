@@ -1070,7 +1070,8 @@
         "test/sql/quack/quack_main_beside_branch_tables.test",
         "test/sql/quack/server_side_commit_staged_branch_names.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
-        "test/sql/branches/postgres_branch_merge_held_read.test"
+        "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     },
     {
@@ -1413,7 +1414,8 @@
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test"
       ]
     },
     {

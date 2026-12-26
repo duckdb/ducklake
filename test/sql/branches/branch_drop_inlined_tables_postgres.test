@@ -251,9 +251,10 @@ SELECT statements FROM attempts
 ----
 [head, registrations, files, files, batch, head, registrations, files, files, batch]
 
-# both batches drop the table behind the snapshot of main, the second writes the key above the commit that landed
+# both batches drop the table behind the snapshots of held, the second writes the key above the commit that landed
 query TT
-SELECT list(regexp_matches(query, 'ducklake_snapshot \(.*, 0\);\s*SET LOCAL lock_timeout = 1;\s*' ||
+SELECT list(regexp_matches(query, 'ducklake_snapshot \(.*, 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
+                                  'SET LOCAL lock_timeout = 1;\s*' ||
                                   'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_2_1";\s*' ||
                                   'SET LOCAL lock_timeout TO DEFAULT;\s*DELETE FROM ') ORDER BY timestamp),
        list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), 1\);', 1)

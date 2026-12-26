@@ -1155,7 +1155,9 @@
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
         "test/sql/branches/branch_superseded_inlined_tables.test",
-        "test/sql/branches/branch_merge_branch_flush.test"
+        "test/sql/branches/branch_merge_branch_flush.test",
+        "test/sql/branches/branch_attach_after_lost_snapshot.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
       ]
     }
   ]

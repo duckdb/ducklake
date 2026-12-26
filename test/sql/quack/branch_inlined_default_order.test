@@ -148,5 +148,39 @@ SELECT count(*) FROM lake.t
 statement ok
 DETACH b
 
+# s is table 2 and both its version rows begin with its creation, as in a catalog that DuckDB 1.5.0 migrated
+statement ok
+CREATE TABLE lake.s (a INTEGER)
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN b INTEGER
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'UPDATE ducklake_schema_versions
+    SET begin_snapshot = (SELECT min(begin_snapshot) FROM ducklake_table WHERE table_id = 2) WHERE table_id = 2')
+
+# behind another table the schema version of s is not that of the head
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (DATA_PATH '{DATA_PATH}/branch_inlined_default_order', BRANCH 'c',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO c.s VALUES (1, 10)
+
+# the inlined row of the branch binds at its snapshot and not at a version row
+query II
+SELECT a, b FROM c.s
+----
+1	10
+
+statement ok
+DETACH c
+
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')
