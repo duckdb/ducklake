@@ -509,8 +509,8 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
-	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
+	// a DROP TABLE behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
