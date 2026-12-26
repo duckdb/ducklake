@@ -980,6 +980,7 @@
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test",
         "test/sql/branches/branch_held_inlined_tables_postgres.test",
         "test/sql/branches/branch_merge_drop_beside_call_postgres.test",
         "test/sql/branches/branch_drop_inlined_tables_reader.test",

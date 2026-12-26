@@ -367,12 +367,12 @@ SELECT CASE WHEN counted() THEN branch_statements()
 ----
 [head 3, registrations 0 3, data files, delete files, batch]
 
-# its batch drops the two tables of the id 3 at the head of its block, takes its key behind and names no id 1
+# its batch drops the two tables of the id 3 behind its snapshots, takes its key behind its block and names no id 1
 query TIII
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
             ELSE ['ducklake_inlined_data_1_4_3', 'ducklake_inlined_data_2_5_3'] END,
-       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DROP TABLE IF EXISTS \S+_1_4_3";\s*' ||
-           'DROP TABLE IF EXISTS \S+_2_5_3";\s*' ||
+       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 3;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_4_3";\s*DROP TABLE IF EXISTS \S+_2_5_3";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 3;') ELSE true END,
        CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_2_5_3";.*VALUES \(10, 3\);', 's')
             ELSE true END,
@@ -451,12 +451,12 @@ SELECT CASE WHEN counted() THEN branch_statements()
 ----
 [head 2, registrations 0 1 2, data files, delete files, batch]
 
-# the batch drops the tables of the id 1 at the head of its block and takes the key of the id 2 alone
+# the batch drops the tables of the id 1 behind its snapshots and takes the key of the id 2 alone
 query TIII
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
             ELSE ['ducklake_inlined_data_1_3_1', 'ducklake_inlined_data_2_4_1'] END,
-       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DROP TABLE IF EXISTS \S+_1_3_1";\s*' ||
-           'DROP TABLE IF EXISTS \S+_2_4_1";\s*' ||
+       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_3_1";\s*DROP TABLE IF EXISTS \S+_2_4_1";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
        CASE WHEN counted() THEN regexp_extract_all(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(9, (\d+)\)', 1) ELSE ['2'] END,
