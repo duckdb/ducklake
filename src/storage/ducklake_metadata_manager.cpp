@@ -3620,9 +3620,12 @@ LIMIT 1)",
 	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
 		DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+		// the transaction can miss a row above the version of its own snapshot
+		bool found_latest_row =
+		    snapshot.schema_version == schema_version || schema_version <= transaction.GetSnapshot().schema_version;
 		// only cache rows that are already committed - a schema version written by this transaction can still
 		// be rolled back
-		if (!transaction.ChangesMade()) {
+		if (found_latest_row && !transaction.ChangesMade()) {
 			catalog.CacheSchemaVersionRowSnapshot(table_id, schema_version, snapshot);
 		}
 		return snapshot;

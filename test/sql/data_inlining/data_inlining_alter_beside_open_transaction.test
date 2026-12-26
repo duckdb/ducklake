@@ -1,0 +1,65 @@
+# name: test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test
+# description: a read of a transaction that is older than an added column does not hide the values of the column
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(k INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN e INTEGER
+
+# the inlined data tables of the new version are listed for the table of the older one too
+query I
+SELECT count(*) FROM ducklake.t AT (VERSION => 1)
+----
+0
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 7), (2, 8)
+
+# the catalog of the transaction can miss the inlined data table
+statement maybe con1
+SELECT * FROM ducklake.t
+----
+Table with name ducklake_inlined_data_1_2 does not exist
+
+statement ok con1
+ROLLBACK
+
+# the inlined rows are now read as those of an earlier version
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN f INTEGER
+
+query III
+SELECT * FROM ducklake.t ORDER BY k
+----
+1	7	NULL
+2	8	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query III
+SELECT * FROM ducklake.t ORDER BY k
+----
+1	7	NULL
+2	8	NULL
