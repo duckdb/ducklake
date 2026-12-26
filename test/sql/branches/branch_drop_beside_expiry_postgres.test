@@ -24,7 +24,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_SCHEMA 'branch_drop_beside_expiry', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-# an expiry reads the remapped ids behind its delete of the snapshots
+# an expiry reads the name maps behind its delete of the snapshots
 statement ok
 CALL postgres_execute('pg', 'CREATE FUNCTION branch_drop_beside_expiry.wait_for_expiry(waited_for BOOLEAN)
 RETURNS BOOLEAN LANGUAGE plpgsql AS $f$
@@ -33,7 +33,7 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_locks e JOIN pg_locks r ON r.pid = e.pid
                    WHERE e.relation = ''branch_drop_beside_expiry.ducklake_snapshot''::regclass
                      AND e.mode = ''RowExclusiveLock''
-                     AND r.relation = ''branch_drop_beside_expiry.ducklake_snapshot_remap''::regclass
+                     AND r.relation = ''branch_drop_beside_expiry.ducklake_name_mapping''::regclass
                      AND (NOT waited_for OR EXISTS (SELECT 1 FROM pg_locks w
                                                     WHERE NOT w.granted AND e.pid = ANY(pg_blocking_pids(w.pid))))) THEN
             RETURN true;
