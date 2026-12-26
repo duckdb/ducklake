@@ -92,6 +92,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  "sent, for tests of a commit whose publication is unknown",
 	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
+	AddNotNullSetting(config, "ducklake_debug_commit_reply_error",
+	                  "DEBUG SETTING: the error that the commit of the metadata reports after it was carried out, for "
+	                  "tests of a commit whose reply is lost",
+	                  LogicalType::VARCHAR, Value(""));
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());
