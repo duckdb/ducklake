@@ -40,6 +40,11 @@ ALTER TABLE writer.t ADD COLUMN n INTEGER
 statement ok
 CALL ducklake_flush_inlined_data('writer')
 
+query I
+SELECT count(*) FROM writer_metadata.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1'
+----
+0
+
 query I con1
 SELECT i FROM reader.t
 ----

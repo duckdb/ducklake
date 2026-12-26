@@ -3758,12 +3758,18 @@ WHERE {SNAPSHOT_ID} >= %s)",
 }
 
 optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	// a flush moves rows from an inlined data table to a file, so the tables are listed ahead of the files
+	auto inlined_tables = table.GetInlinedDataTables(transaction, snapshot);
 	// CanUseGlobalStats keeps the net count on main, both halves render the chain of the attach all the same
 	auto file_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
 	if (!file_count.IsValid()) {
 		return optional_idx();
 	}
-	return file_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
+	auto row_count = file_count.GetIndex();
+	for (auto &inlined_table : inlined_tables) {
+		row_count += GetNetInlinedRowCount(inlined_table.table_name, snapshot);
+	}
+	return row_count;
 }
 
 idx_t DuckLakeMetadataManager::GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) {

@@ -30,7 +30,7 @@ FROM ducklake.t
 statement ok
 ALTER TABLE ducklake.t ADD COLUMN e INTEGER
 
-# the inlined data table of the old columns is dropped with the flush
+# the flush leaves no row in the inlined data table of the old columns
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
