@@ -238,14 +238,14 @@ SELECT * FROM merge_log(9, 'ducklake_inlined_data_1_3_9')
 ----
 2	2	3	1
 
-# the batch drops the table of hand once, in front of its first delete that names the branch
-query II
+# the batch drops the table of hand once, behind the delete of its snapshots and in front of its other deletes
+query IT
 SELECT len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_3_9";')),
-       strpos(query, 'DROP TABLE IF EXISTS') < strpos(query, regexp_extract(query, 'DELETE FROM \S+ WHERE \S+ = 9;'))
+       regexp_extract_all(split_part(query, 'DROP TABLE IF EXISTS', 1), 'DELETE FROM \S+?(\w+)"? WHERE \S+ = 9;', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
 ----
-1	true
+1	[ducklake_snapshot]
 
 # the merged branch left no registration and no table, the table of live stands
 query I

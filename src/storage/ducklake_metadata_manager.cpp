@@ -1685,7 +1685,10 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 		for (auto &branch_id : deleted) {
 			auto registered = inlined_tables.branch_payloads.find(branch_id);
 			if (registered != inlined_tables.branch_payloads.end()) {
-				// the tables the branch registered go first, a commit of the branch takes its table ahead of its key
+				// the snapshots go first, an open expiry of the branch holds them and takes its tables at the commit
+				result += StringUtil::Format(
+				    "DELETE FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;\n", branch_id);
+				// the tables the branch registered go next, a commit of the branch takes its table ahead of its key
 				string drops;
 				for (auto &table : registered->second) {
 					drops += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table);

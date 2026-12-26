@@ -449,13 +449,14 @@ WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 [ducklake_inlined_data_1_3_1, ducklake_inlined_data_1_4_1, ducklake_inlined_data_2_3_1, ducklake_inlined_data_1_3_2]
 
-# the tables of a branch lead its block, those of dev behind the snapshot of main, those of sib behind the block of dev
+# the snapshots and the tables of a branch lead its block, dev behind the snapshot of main, sib behind the block of dev
 query TT
-SELECT CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DROP TABLE IF EXISTS \S+_1_3_1";\s*' ||
+SELECT CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_3_1";\s*' ||
            'DROP TABLE IF EXISTS \S+_1_4_1";\s*DROP TABLE IF EXISTS \S+_2_3_1";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
        CASE WHEN counted() THEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 1;\s*' ||
-           'DROP TABLE IF EXISTS \S+_1_3_2";\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;\s*DROP TABLE IF EXISTS \S+_1_3_2";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 2;') ELSE true END
 FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
