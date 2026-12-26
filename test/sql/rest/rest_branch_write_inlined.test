@@ -73,7 +73,19 @@ DuckLake writes the rows of table "t" to files instead of inlining them, because
 statement error
 DELETE FROM dev.t WHERE i = 101
 ----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table, or on a direct attach of the branch that inlined them while that branch has a name
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table, or run the statement on a direct attach of the branch
+
+# the attachment of the server deletes it
+statement ok rest_db:rest_server_con
+BEGIN
+
+query I rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 101
+----
+1
+
+statement ok rest_db:rest_server_con
+ROLLBACK
 
 # a commit without a client that deletes the inlined row by its row id is refused
 statement ok
