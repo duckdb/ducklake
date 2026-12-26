@@ -3990,8 +3990,9 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
 SELECT DISTINCT table_name, schema_version%s
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
 WHERE table_id = %d%s
-ORDER BY schema_version%s)",
-	                          registrar, table_id.index, BirthChainFilter(row_visibility, chain, ""), registrar);
+ORDER BY schema_version ASC%s)",
+	                          registrar, table_id.index, BirthChainFilter(row_visibility, chain, ""),
+	                          chain.OnBranch() ? ", branch_id ASC" : "");
 }
 
 string DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
