@@ -86,7 +86,7 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
 
 # an attach at main reads the metadata, an attach at a branch lists the branches and checks its branch in each request
-# the first one at the branch reads the uuid of the first schema
+# the first one at the branch reads the commit that the branch continues from and the uuid of the first schema
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -117,6 +117,7 @@ SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed(
 ----
 ducklake_metadata
 ducklake_metadata
+ducklake_snapshot
 ducklake_schema
 ducklake_branch
 ducklake_metadata

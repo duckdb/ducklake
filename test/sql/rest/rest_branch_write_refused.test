@@ -453,6 +453,45 @@ INSERT INTO dev.t VALUES (8)
 ----
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
+# a dev of such a backup can have the id as well, the one that the client knows continues from the snapshot 2 of main
+# the same commit alone is answered, another snapshot, another commit time and a branch without a parent are refused
+foreach fork,seconds 2,0 1,0 2,1 NULL,0
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
+
+statement ok rest_db:rest_server_con
+UPDATE moved.ducklake_branch SET branch_name = 'dev', parent_branch_snapshot = {fork},
+    parent_id = if({fork} IS NULL, NULL, 0) WHERE branch_id = 1
+
+statement ok rest_db:rest_server_con
+UPDATE moved.ducklake_snapshot SET snapshot_time = (SELECT snapshot_time::TIMESTAMP + INTERVAL {seconds} SECOND
+    FROM moved.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2) WHERE branch_id = 0
+
+statement ok rest_db:rest_server_con
+DETACH moved
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
+
+onlyif fork,seconds=2,0
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 7]
+
+skipif fork,seconds=2,0
+statement error
+INSERT INTO dev.t VALUES (8)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+endloop
+
 # another DuckLake has the data path of the first and a branch dev of the same id, the statements are refused as well
 statement ok rest_db:rest_server_con
 DETACH rest_lake_dev

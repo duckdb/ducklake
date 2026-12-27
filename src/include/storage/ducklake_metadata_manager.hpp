@@ -967,6 +967,8 @@ public:
 	                              bool write_branch_id);
 
 	virtual vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {});
+	//! When a snapshot of the branch was committed, zero for one that does not exist
+	timestamp_tz_t GetSnapshotTime(idx_t branch_id, idx_t snapshot_id);
 	//! The snapshots in the column order of ducklake_snapshots, then next_file_id
 	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
