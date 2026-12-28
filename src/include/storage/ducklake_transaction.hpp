@@ -385,6 +385,8 @@ public:
 	void MarkBranchListing();
 	//! Refuses what a transaction that flushes on a branch holds beside its flush
 	[[noreturn]] void ThrowBranchFlushNotAlone() const;
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot

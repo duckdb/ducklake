@@ -556,6 +556,8 @@ public:
 	bool holds_branch_listing = false;
 	//! The query that made the last such listing, a flush beside it is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
+	//! The tables where a flush found inlined deletions of data files that left the catalog
+	set<TableIndex> unlisted_file_deletions;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
