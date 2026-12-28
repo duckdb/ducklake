@@ -1,0 +1,40 @@
+# name: test/sql/quack/branch_switch_concurrent.test
+# description: on Quack other connections read a DuckLake while ducklake_switch_branch moves it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+concurrentloop connection 0 3
+
+loop round 0 20
+
+onlyif connection=0
+statement ok
+CALL ducklake_switch_branch('lake', CASE WHEN {round} % 2 = 0 THEN 'dev' ELSE 'main' END)
+
+skipif connection=0
+query I
+FROM lake.t
+----
+1
+
+endloop
+
+endloop
