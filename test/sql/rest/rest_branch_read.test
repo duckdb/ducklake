@@ -335,6 +335,41 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(v ORDER BY v) FROM d
 ----
 [2, 3, 100]	[a, b, c]	[a, b, c, d]
 
+# a scan with the head of dev publishes the two inlined rows of n under a second prefix
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'published',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT,
+    inlined_data_path := '{TEST_DIR}')
+
+statement ok
+SET VARIABLE held_scan = (SELECT '{"snapshot": ' || (response->>'$.snapshot') || ', "publish_inlined_data": true}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/published/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT status, response->'$.published_inlined_data.row_count'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/2/scan', getvariable('held_scan'))
+----
+200	2
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server lists the branches once for the scan, as its last statement
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (lists_branches), arg_max(lists_branches, timestamp)
+FROM (SELECT timestamp, regexp_matches(query, '\.ducklake_branch\b') AS lists_branches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+1	true
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
+----
+1
+
 # a transaction of the client and one of the attachment of the server are open while the branch is dropped
 statement ok
 BEGIN
@@ -385,6 +420,33 @@ statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+# the scan that carries the head of the dropped branch is refused and publishes nothing
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/2/scan', getvariable('held_scan'))
+----
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
+----
+1
+
+# the name created again is another branch, the scan fails as for a reset and publishes nothing
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/2/scan', getvariable('held_scan'))
+----
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
+----
+1
 
 statement ok
 DETACH dev
