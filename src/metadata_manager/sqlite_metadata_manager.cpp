@@ -42,6 +42,10 @@ bool SQLiteMetadataManager::IsRetryableCommitError(const string &message) const 
 	return StringUtil::EndsWith(lower_message, "database is locked") && !IsLockedCommit(lower_message);
 }
 
+bool SQLiteMetadataManager::IsCatalogRejection(const string &message) const {
+	return IsLockedCommit(StringUtil::Lower(message));
+}
+
 string SQLiteMetadataManager::CommitErrorHint(const string &message) const {
 	if (!IsLockedCommit(StringUtil::Lower(message))) {
 		return string();

@@ -230,6 +230,10 @@ public:
 	virtual bool IsRetryableCommitError(const string &) const {
 		return false;
 	}
+	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
+	virtual bool IsCatalogRejection(const string &) const {
+		return false;
+	}
 	//! The error of a failed commit without the text of the failed query that it repeats
 	virtual string CommitErrorWithoutQuery(const string &message) const {
 		return message;

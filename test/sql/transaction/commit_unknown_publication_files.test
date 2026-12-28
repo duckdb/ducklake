@@ -1,0 +1,309 @@
+# name: test/sql/transaction/commit_unknown_publication_files.test
+# description: a commit that was sent and failed without a rejection keeps the files it wrote
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the files of the data path in front of a statement, and the files that came behind it
+statement ok
+CREATE TEMP TABLE files_before (file VARCHAR)
+
+statement ok
+CREATE TEMP MACRO new_files() AS TABLE
+SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**') WHERE file NOT IN (SELECT file FROM files_before)
+
+# an INSERT whose commit is not durable: the commit skips the WAL for a checkpoint that fails
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection:
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the failed checkpoint invalidated the metadata database
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+1
+
+# the file of the commit that was not published is an orphan
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM new_files()
+----
+0
+
+# an INSERT whose commit is durable: it is written to the WAL in front of the checkpoint that fails
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+INSERT INTO dl.t VALUES (3)
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the failed checkpoint invalidated the metadata database
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# a DELETE whose commit is durable
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+DELETE FROM dl.t WHERE i = 5
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the failed checkpoint invalidated the metadata database
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# a rewrite of a file with deleted rows whose commit is durable
+statement ok
+CREATE OR REPLACE TABLE dl.t AS SELECT range::INTEGER AS i FROM range(1, 6)
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+SET VARIABLE snapshot_before = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the failed checkpoint invalidated the metadata database
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => getvariable('snapshot_before'))
+----
+[1, 2, 3, 4]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# a merge of adjacent files whose commit is durable, the merged file also holds the rows of the older snapshots
+statement ok
+CREATE OR REPLACE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE snapshot_before = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{TEST_DIR}/commit_unknown_publication_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 9999999999
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_header_non_fatal'
+
+statement error
+CALL ducklake_merge_adjacent_files('dl', 't')
+----
+Transaction COMMIT succeeded and is durable
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the failed checkpoint invalidated the metadata database
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_unknown_publication.db' AS dl
+(DATA_PATH '{TEST_DIR}/commit_unknown_publication_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => getvariable('snapshot_before'))
+----
+[1, 2]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

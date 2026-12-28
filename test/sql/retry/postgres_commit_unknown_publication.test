@@ -1,0 +1,80 @@
+# name: test/sql/retry/postgres_commit_unknown_publication.test
+# description: a commit that loses its Postgres connection while the server runs COMMIT keeps its data file
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS commit_unknown_publication CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/commit_unknown_publication', METADATA_SCHEMA 'commit_unknown_publication',
+DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a deferred trigger runs inside COMMIT, so the connection is lost after the COMMIT was sent
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION commit_unknown_publication.lose_connection() RETURNS trigger
+LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE CONSTRAINT TRIGGER lose_connection AFTER INSERT
+ON commit_unknown_publication.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION commit_unknown_publication.lose_connection()')
+
+statement error
+INSERT INTO dl.t VALUES (1)
+----
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection:
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/commit_unknown_publication/**/*.parquet')
+----
+1
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER lose_connection ON commit_unknown_publication.ducklake_snapshot')
+
+# this commit did not take effect, so its file is an orphan
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/commit_unknown_publication/**/*.parquet')
+----
+0
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT * FROM dl.t
+----
+2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA commit_unknown_publication CASCADE')

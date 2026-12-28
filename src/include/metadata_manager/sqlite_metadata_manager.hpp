@@ -33,6 +33,7 @@ public:
 		return {"rowid", "oid", "_rowid_"};
 	}
 	bool IsRetryableCommitError(const string &message) const override;
+	bool IsCatalogRejection(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	void RenameInlinedColumns(const map<Identifier, vector<pair<Identifier, Identifier>>> &renames) override;
 

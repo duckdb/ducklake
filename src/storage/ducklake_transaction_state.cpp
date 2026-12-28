@@ -2724,6 +2724,13 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(DuckLakeSnapshot tra
 	return found_conflict;
 }
 
+//! Whether a commit that failed with the error may have been published whatever the text of the error holds
+static bool CommitMayHaveBeenPublished(const ErrorData &error) {
+	// DuckDB reports a checkpoint that fails after the commit as an error of the commit
+	return error.Type() == ExceptionType::IO || Exception::InvalidatesDatabase(error.Type()) ||
+	       StringUtil::Contains(error.RawMessage(), "Transaction COMMIT succeeded and is durable");
+}
+
 void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
                                       const TransactionChangeInformation &transaction_changes,
                                       const DuckLakeRetryConfig &retry_config, const DuckLakeCommitContext &context) {
@@ -2735,6 +2742,8 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
+		// only a commit that was sent can be published, a failure before that published nothing
+		bool commit_sent = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -2771,6 +2780,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			flushed_inlined = !flushed_inlined_tables.empty();
 			context.flush_cache_if_pending();
+			commit_sent = true;
 			context.commit_connection();
 			new_entry_oids = std::move(commit_state.new_entry_oids);
 			break;
@@ -2780,11 +2790,15 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
+			bool retryable =
+			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
+			// sent and not rejected, as after a lost connection: the commit may have been published
+			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
+			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not
-			bool retry_on_error =
-			    error.Type() != ExceptionType::INTERNAL &&
-			    (retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query)));
+			// a commit that may have been published is not sent again
+			bool retry_on_error = error.Type() != ExceptionType::INTERNAL && retryable && !publication_unknown;
 			// We perform one initial attempt plus up to max_retry_count retries. Since i is the
 			// zero-based attempt index, we are done retrying once i reaches max_retry_count.
 			bool finished_retrying = i >= retry_config.max_retry_count;
@@ -2794,7 +2808,10 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			}
 			if (!retry_on_error || finished_retrying) {
 				// we abort after the max retry count
-				CleanupFiles();
+				// a commit that may have been published keeps its files, the metadata can name them
+				if (!publication_unknown) {
+					CleanupFiles();
+				}
 				string error_message = "Failed to commit DuckLake transaction.\n";
 				// only an error that another retry could solve gets the advice to raise the retry count
 				if (retry_on_error) {
@@ -2806,6 +2823,14 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 					    retry_config.max_retry_count, suggested_count);
 				}
 				error_message += context.commit_error_hint(error.Message());
+				// an internal error and an error that invalidates the database keep their type and their text
+				if (publication_unknown && error.Type() != ExceptionType::INTERNAL &&
+				    !Exception::InvalidatesDatabase(error.Type())) {
+					error = ErrorData(ExceptionType::IO,
+					                  "It is unknown whether the transaction was committed, its commit was sent and "
+					                  "failed without a rejection: " +
+					                      error.RawMessage());
+				}
 				error.Throw(error_message);
 			}
 
