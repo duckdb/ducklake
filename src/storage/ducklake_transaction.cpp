@@ -1103,6 +1103,9 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
 		DeleteUnreachableInlinedRowsAfterCommit();
 	}
+	if (!state->unlisted_file_deletions.empty()) {
+		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnlistedFileDeletions(state->unlisted_file_deletions); });
+	}
 	ClearMaintenanceChanges();
 	CommitConfigOptions();
 	FlushNameMapCacheInvalidations();
@@ -1226,7 +1229,8 @@ bool DuckLakeTransaction::ChangesMade() const {
 bool DuckLakeTransaction::HasPendingWrites() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
-	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty();
+	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty() ||
+	       !state->unlisted_file_deletions.empty();
 }
 
 bool DuckLakeTransaction::SupportsBranches() const {
@@ -3447,6 +3451,11 @@ void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, i
 bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
+}
+
+void DuckLakeTransaction::MarkUnlistedFileDeletions(TableIndex table_id) {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	state->unlisted_file_deletions.insert(table_id);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
