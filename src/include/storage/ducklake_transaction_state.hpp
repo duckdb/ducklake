@@ -41,6 +41,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
 		return false;
 	};
+	//! Whether the catalog rejected the commit with the error: it rolled back, so nothing was published.
+	std::function<bool(const string &)> is_catalog_rejection = [](const string &) {
+		return false;
+	};
 	//! The commit error without the failed query text that it repeats.
 	std::function<string(const string &)> commit_error_without_query = [](const string &message) {
 		return message;
