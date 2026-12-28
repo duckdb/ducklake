@@ -365,3 +365,59 @@ statement ok
 DETACH {branch}
 
 endloop
+
+# the value of a map has a smaller id than its key, as another writer can give it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.maps (a INTEGER, m MAP(INTEGER, VARCHAR))
+
+statement ok
+UPDATE meta.ducklake_column SET column_id = 7 - column_id WHERE column_name IN ('key', 'value')
+    AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO lake.maps VALUES (1, MAP {1: 'x'})
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'maps')
+
+statement ok
+CALL ducklake_create_branch('lake', 'mapped')
+
+# main inlines the row as it was, supersedes its table and updates it there
+statement ok
+UPDATE lake.maps SET a = 1
+
+foreach old,new a,b b,a
+
+statement ok
+ALTER TABLE lake.maps RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+UPDATE lake.maps SET a = 2
+
+statement ok
+SET VARIABLE updated = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mapped (METADATA_CATALOG 'meta', BRANCH 'mapped')
+
+query TTIII
+CALL ducklake_cherry_pick('mapped', 'main', getvariable('updated'))
+----
+main	maps	0	1	0
+
+query IT
+FROM mapped.maps
+----
+2	{1=x}

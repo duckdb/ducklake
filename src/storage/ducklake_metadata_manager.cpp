@@ -9782,6 +9782,7 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 			// the catalog stores the default as text and casts it to the type of a column that holds no fields
 			column.initial_default = Value(row.GetValue<string>(4)).DefaultCastAs(column.type);
 		}
+		column.place = columns.size();
 		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
 	}
 	return columns;

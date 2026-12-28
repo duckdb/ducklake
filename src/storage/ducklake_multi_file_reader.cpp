@@ -539,6 +539,11 @@ static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, Duc
 				                            row.name.GetIdentifierName(), EnumUtil::ToString(type.id()),
 				                            children.size());
 			}
+			if (type.id() == LogicalTypeId::MAP &&
+			    rows.at(children[0]->GetFieldIndex().index).place > rows.at(children[1]->GetFieldIndex().index).place) {
+				// the key of a map comes first
+				std::swap(children[0], children[1]);
+			}
 			type = GetNewNestedType(type, children);
 		}
 		field_ids.push_back(
