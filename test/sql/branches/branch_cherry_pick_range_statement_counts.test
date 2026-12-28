@@ -24,7 +24,7 @@ CREATE MACRO logged_kinds() AS TABLE SELECT count(*) AS statements,
     count(*) FILTER (contains(query, 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot'))
         AS branch_rows,
     count(*) FILTER (contains(query, 'SELECT tablename FROM pg_catalog.pg_tables')
-        OR contains(query, 'SELECT table_name FROM duckdb_tables()')) AS server_tables
+        OR contains(query, 'FROM duckdb_tables()')) AS server_tables
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 # ahead of each deletion listing Postgres and Quack ask the server for its inlined deletion tables, the others do not
