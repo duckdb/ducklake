@@ -269,6 +269,8 @@ public:
 	string &Separator() {
 		return separator;
 	}
+	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
+	string PathSeparator(const string &path) const;
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
 	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
@@ -342,7 +344,8 @@ public:
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
 	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
-	string GeneratePathFromName(const string &uuid, const string &name);
+	//! The path of a new directory below the parent path, with a separator at its end
+	string GeneratePathFromName(const string &parent_path, const string &uuid, const string &name);
 
 	bool InMemory() override;
 	string GetDBPath() override;
