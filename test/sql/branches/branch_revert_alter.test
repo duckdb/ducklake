@@ -257,6 +257,10 @@ ALTER TABLE lake.o ALTER b SET DEFAULT 5
 statement ok
 UPDATE meta.ducklake_column_visibility SET end_snapshot = 34 WHERE branch_id = 0 AND end_snapshot = 33
 
+# the older name loads first
+statement ok
+UPDATE meta.ducklake_column SET column_order = begin_snapshot WHERE begin_snapshot > 31
+
 statement ok
 DETACH lake
 
