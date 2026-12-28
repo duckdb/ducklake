@@ -79,7 +79,11 @@ SELECT count(i) FROM dev.scratch
 statement ok
 INSERT INTO dev.scratch VALUES (3)
 
-query II
-SELECT (SELECT list(i) FROM dev.scratch), (SELECT list(i) FROM other.scratch)
+foreach reader dev other
+
+query I
+SELECT list(i) FROM {reader}.scratch
 ----
-[3]	[3]
+[3]
+
+endloop

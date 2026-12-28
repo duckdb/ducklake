@@ -2881,7 +2881,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	// a branch registers its payloads in the shape of 2.0
 	bool has_branch = HasMetadataColumn("ducklake_inlined_data_tables", "branch_id");
 	auto payloads = Query(StringUtil::Format("SELECT table_id, table_name FROM {METADATA_CATALOG}."
-	                                         "ducklake_inlined_data_tables%s ORDER BY table_name",
+	                                         "ducklake_inlined_data_tables%s ORDER BY table_name ASC",
 	                                         has_branch ? " WHERE branch_id = 0" : ""));
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
 	for (auto &row : *payloads) {
@@ -3944,7 +3944,7 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain) {
 	// a branch reads the tables of its chain, each with its schema version and the branch that registered it
 	string columns = chain.OnBranch() ? ", schema_version, branch_id" : "";
-	string order = chain.OnBranch() ? "\nORDER BY schema_version, branch_id" : "";
+	string order = chain.OnBranch() ? "\nORDER BY schema_version ASC, branch_id ASC" : "";
 	return StringUtil::Format(R"(
 SELECT DISTINCT table_name%s
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
@@ -6843,6 +6843,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &query) {
 	return Query(query);
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) {
+	return Execute(snapshot, query);
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string &query) {
 	return ExecuteInTransaction(query);
 }
@@ -8487,34 +8491,44 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 }
 
 vector<DuckLakeInlinedFileDeletionEntry>
-DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                         bool &has_unlisted_files) {
 	vector<DuckLakeInlinedFileDeletionEntry> deletions;
 	auto table_id = table.GetTableId();
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot);
 	if (inlined_table_name.empty()) {
 		return deletions;
 	}
+	// the files of the deletions alone, so the join does not read the events of every file of the table
+	auto file_ids = StringUtil::Format("SELECT file_id FROM {METADATA_CATALOG}.%s", inlined_table_name);
+	auto data_files = DataFileSource(WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(),
+	                                 "{METADATA_CATALOG}", table_id.index, file_ids);
 	// the inlined deletions with the delete file active when their data file was last visible
 	auto result = Query(snapshot, StringUtil::Format(R"(
-SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
+SELECT data.data_file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
        existing_del.format as del_format, existing_del.file_size_bytes as del_file_size_bytes,
        existing_del.footer_size as del_footer_size, existing_del.delete_count as del_delete_count
 FROM {METADATA_CATALOG}.%s del
-JOIN %s data ON del.file_id = data.data_file_id
+LEFT JOIN %s data ON del.file_id = data.data_file_id
 LEFT JOIN %s existing_del
     ON del.file_id = existing_del.data_file_id AND existing_del.table_id = %d
        AND {SNAPSHOT_ID} >= existing_del.begin_snapshot
        AND (existing_del.end_snapshot IS NULL
             OR existing_del.end_snapshot >= COALESCE(data.end_snapshot, {SNAPSHOT_ID} + 1))
-WHERE %s
+WHERE %s OR data.data_file_id IS NULL
 	)",
-	                                                 inlined_table_name, DataFiles(table_id), DeleteFiles(table_id),
+	                                                 inlined_table_name, data_files, DeleteFiles(table_id),
 	                                                 table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));
 	result->ThrowIfError("Failed to query inlined file deletions for flush: ");
 	auto &separator = transaction.GetCatalog().Separator();
 	for (auto &row : *result) {
+		if (row.IsNull(0)) {
+			// no snapshot reads the deletions of a data file that left the catalog, so no delete file takes them
+			has_unlisted_files = true;
+			continue;
+		}
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
 		DuckLakePath data_file_path {row.GetValue<string>(1), row.GetValue<bool>(2)};
@@ -8723,8 +8737,8 @@ string DuckLakeMetadataManager::StorePath(string path, const string &separator) 
 }
 
 string DuckLakeMetadataManager::LoadPath(string path, const string &separator) {
-	// a remote path, absolute or resolved against a remote parent, keeps its slashes whatever the data path uses
-	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path)) {
+	// a URL, absolute or resolved against a parent, keeps its slashes whatever the data path uses
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsURL(path)) {
 		return path;
 	}
 	// LCOV_EXCL_START
@@ -8750,7 +8764,10 @@ DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const 
 		result.path = path;
 		result.path_is_relative = false;
 	}
-	result.path = StorePath(std::move(result.path), separator);
+	// a relative path does not show that its parent is remote
+	if (!DuckLakeUtil::IsRemotePath(path)) {
+		result.path = StorePath(std::move(result.path), separator);
+	}
 	return result;
 }
 
@@ -11482,27 +11499,39 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
 	}
 }
 
+//! Deletes the inlined deletions of the data files that left the catalog, on a branch those of the branch alone
+static string DeleteUnlistedFileDeletionsSql(const DuckLakeCatalog &catalog, const Identifier &deletion_table) {
+	string branch_filter;
+	if (catalog.OnBranch()) {
+		branch_filter = StringUtil::Format("d.branch_id = %llu AND ", catalog.AttachedBranchId());
+	}
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE %sNOT EXISTS (SELECT 1 FROM "
+	                          "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
+	                          deletion_table, branch_filter);
+}
+
+void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids) {
+	string query;
+	for (auto &table_id : table_ids) {
+		query += DeleteUnlistedFileDeletionsSql(transaction.GetCatalog(), InlinedFileDeletionTableName(table_id));
+	}
+	// waiting for a transaction that holds these rows could end in a deadlock, so they are left to the next flush
+	auto result = ExecuteWithoutWaiting(transaction.GetSnapshot(), query);
+	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
+}
+
 void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	if (expired_file_tables.empty()) {
 		return;
 	}
 	// the inlined deletions of data files that left the catalog, from the deletion tables that exist now
 	auto deletion_tables = ListInlinedDeletionTables();
-	// an expiry on a branch deletes the rows of that branch alone
-	string branch_filter;
-	auto &catalog = transaction.GetCatalog();
-	if (catalog.OnBranch()) {
-		branch_filter = StringUtil::Format("d.branch_id = %llu AND ", catalog.AttachedBranchId());
-	}
 	// in the order of the table ids, as the commit of a flush deletes from these tables
 	string delete_file_deletions;
 	for (auto &table_id : expired_file_tables) {
 		auto deletion_table = InlinedFileDeletionTableName(table_id);
 		if (deletion_tables.count(deletion_table.GetIdentifierName())) {
-			delete_file_deletions +=
-			    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS d WHERE %sNOT EXISTS (SELECT 1 FROM "
-			                       "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id);\n",
-			                       deletion_table, branch_filter);
+			delete_file_deletions += DeleteUnlistedFileDeletionsSql(transaction.GetCatalog(), deletion_table);
 		}
 	}
 	expired_file_tables.clear();

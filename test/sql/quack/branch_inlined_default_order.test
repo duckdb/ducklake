@@ -182,5 +182,34 @@ SELECT a, b FROM c.s
 statement ok
 DETACH c
 
+# main and the branch d each inline a row of w into a table of their own
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'w')
+
+statement ok
+INSERT INTO lake.w VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (DATA_PATH '{DATA_PATH}/branch_inlined_default_order', BRANCH 'd')
+
+statement ok
+INSERT INTO d.w VALUES (2)
+
+# the row of main is read ahead of the row of the branch
+query I
+SELECT i FROM d.w
+----
+1
+2
+
+statement ok
+DETACH d
+
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')
