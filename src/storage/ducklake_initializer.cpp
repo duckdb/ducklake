@@ -288,16 +288,20 @@ void DuckLakeInitializer::CheckMetadataCatalogName() {
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	weak_ptr<AttachedDatabase> standing = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
 	CheckMetadataCatalogName();
-	const string attach_query =
-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
-	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
-	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
-	                     catalog.MetadataPath() + "\"");
+	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
+	if (!catalog.VerifySwitchBranch(context)) {
+		const string attach_query =
+		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
+		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
+	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
 	catalog.SetMetadataDatabase(transaction, opened);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
+	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,
