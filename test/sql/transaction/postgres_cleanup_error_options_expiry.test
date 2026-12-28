@@ -1,0 +1,142 @@
+# name: test/sql/transaction/postgres_cleanup_error_options_expiry.test
+# description: A commit whose cleanup after an expiry fails as an error still publishes its options
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS cleanup_error_options_expiry CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/cleanup_error_options_expiry',
+METADATA_SCHEMA 'cleanup_error_options_expiry', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+# an inlined row that the expiry leaves unreachable
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION cleanup_error_options_expiry.refuse() RETURNS trigger AS
+$$ BEGIN RAISE EXCEPTION ''refused''; END $$ LANGUAGE plpgsql')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER refuse BEFORE DELETE
+ON cleanup_error_options_expiry.ducklake_inlined_data_1_1
+FOR EACH ROW EXECUTE FUNCTION cleanup_error_options_expiry.refuse()')
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+SET warnings_as_errors = true
+
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 50)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the catalog carried the COMMIT out, the warning of the cleanup is the error
+statement error
+COMMIT
+----
+DuckLake post-commit cleanup failed
+
+statement ok
+SET warnings_as_errors = false
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER refuse ON cleanup_error_options_expiry.ducklake_inlined_data_1_1')
+
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl')), value FROM postgres_query('pg', 'SELECT value
+FROM cleanup_error_options_expiry.ducklake_metadata WHERE key = ''data_inlining_row_limit'' AND scope IS NULL')
+----
+1	50
+
+# the deferred trigger ends the backend of the lake while it carries the COMMIT of the option out
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION cleanup_error_options_expiry.fail_commit() RETURNS trigger AS $$
+BEGIN
+	PERFORM pg_terminate_backend(pg_backend_pid());
+	RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT OR UPDATE ON cleanup_error_options_expiry.ducklake_metadata
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION cleanup_error_options_expiry.fail_commit()', prepare = false)
+
+statement error
+CALL dl.set_option('data_inlining_row_limit', 90)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER fail_commit ON cleanup_error_options_expiry.ducklake_metadata')
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT value FROM cleanup_error_options_expiry.ducklake_metadata
+WHERE key = ''data_inlining_row_limit'' AND scope IS NULL')
+----
+50
+
+# the session follows the catalog, so 60 rows go to a data file
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(60)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'd')
+----
+1
+
+# so does a new attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/cleanup_error_options_expiry',
+METADATA_SCHEMA 'cleanup_error_options_expiry', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl2.d2 (i INTEGER)
+
+statement ok
+INSERT INTO dl2.d2 SELECT range FROM range(60)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl2', 'd2')
+----
+1
+
+statement ok
+DETACH dl2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA cleanup_error_options_expiry CASCADE')

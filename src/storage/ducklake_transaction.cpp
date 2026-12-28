@@ -1100,6 +1100,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		ClearMaintenanceChanges();
 		throw;
 	}
+	CommitConfigOptions();
 	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
 		DeleteUnreachableInlinedRowsAfterCommit();
 	}
@@ -1107,7 +1108,6 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		RunPostCommitCleanup([&]() { metadata_manager->DeleteUnlistedFileDeletions(state->unlisted_file_deletions); });
 	}
 	ClearMaintenanceChanges();
-	CommitConfigOptions();
 	FlushNameMapCacheInvalidations();
 	connection.reset();
 	state->local_changes.Clear();

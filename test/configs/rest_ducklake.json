@@ -881,6 +881,8 @@
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/transaction/postgres_cleanup_error_options_expiry.test",
+        "test/sql/transaction/postgres_cleanup_error_options_flush.test",
         "test/sql/transaction/postgres_failed_commit_outcome.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
