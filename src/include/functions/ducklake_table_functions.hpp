@@ -259,6 +259,11 @@ public:
 	DuckLakeRebaseBranchFunction();
 };
 
+class DuckLakeSwitchBranchFunction : public TableFunction {
+public:
+	DuckLakeSwitchBranchFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
