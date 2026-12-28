@@ -477,6 +477,8 @@
         "test/sql/issues/issue_1573_flushed_file_delete_snapshot.test",
         "test/sql/issues/issue_1573_rewritten_delete_snapshot.test",
         "test/sql/issues/issue_1665_interval_null_counts.test",
+        "test/sql/issues/issue_1956_url_path_separators.test",
+        "test/sql/issues/issue_1956_url_schema_path.test",
         "test/sql/issues/issue_852_cache_growth.test",
         "test/sql/macros/test_default_parameter.test",
         "test/sql/macros/test_defined_types.test",

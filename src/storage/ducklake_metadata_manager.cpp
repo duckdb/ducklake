@@ -8477,8 +8477,8 @@ string DuckLakeMetadataManager::StorePath(string path, const string &separator) 
 }
 
 string DuckLakeMetadataManager::LoadPath(string path, const string &separator) {
-	// a remote path, absolute or resolved against a remote parent, keeps its slashes whatever the data path uses
-	if (separator.empty() || separator == "/" || DuckLakeUtil::IsRemotePath(path)) {
+	// a URL, absolute or resolved against a parent, keeps its slashes whatever the data path uses
+	if (separator.empty() || separator == "/" || DuckLakeUtil::IsURL(path)) {
 		return path;
 	}
 	// LCOV_EXCL_START
@@ -8504,7 +8504,10 @@ DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const 
 		result.path = path;
 		result.path_is_relative = false;
 	}
-	result.path = StorePath(std::move(result.path), separator);
+	// a relative path does not show that its parent is remote
+	if (!DuckLakeUtil::IsRemotePath(path)) {
+		result.path = StorePath(std::move(result.path), separator);
+	}
 	return result;
 }
 
