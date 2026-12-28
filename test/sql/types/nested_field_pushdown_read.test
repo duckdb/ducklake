@@ -214,3 +214,18 @@ query II
 SELECT id, s.a FROM ducklake.behind_map WHERE s.a.b = 4;
 ----
 4	{'b': 4, 'c': 5}
+
+# a row group that holds only NULLs in a field does not hide the values of the next one
+statement ok
+CALL ducklake.set_option('parquet_row_group_size', 2048)
+
+statement ok
+CREATE TABLE ducklake.late_values (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO ducklake.late_values SELECT i, CASE WHEN i < 2048 THEN {'a': NULL}::VARIANT ELSE {'a': DATE '2020-01-01'}::VARIANT END FROM range(4096) t(i);
+
+query I
+SELECT count(v.a) FROM ducklake.late_values;
+----
+2048
