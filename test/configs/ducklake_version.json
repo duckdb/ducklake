@@ -1157,7 +1157,13 @@
         "test/sql/branches/branch_superseded_inlined_tables.test",
         "test/sql/branches/branch_merge_branch_flush.test",
         "test/sql/branches/branch_attach_after_lost_snapshot.test",
-        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
+        "test/sql/branches/branch_switch_options.test",
+        "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]

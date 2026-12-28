@@ -510,8 +510,8 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// a drop or a rename waits for every open transaction that read the table, so it gives up and the commit fails
-	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
+	// a drop or a rename behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
@@ -555,6 +555,11 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 		});
 	}
 	return result;
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) {
+	query = "SET LOCAL lock_timeout = 1;" + query;
+	return Execute(snapshot, query);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
