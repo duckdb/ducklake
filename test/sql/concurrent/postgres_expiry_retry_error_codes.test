@@ -1,0 +1,205 @@
+# name: test/sql/concurrent/postgres_expiry_retry_error_codes.test
+# description: The retry of an expiry starts over when it cannot get a lock and ends when the server cancels it
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# one retry is enough, starting over without the lock does not count
+statement ok
+SET ducklake_max_retry_count = 1
+
+# the first attempt meets a conflict
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE attempt')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempt() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF (SELECT last_value FROM attempt) = 1 THEN
+        PERFORM setval(''attempt'', 2);
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempt BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_first_attempt()')
+
+# the second one fails in a read, a stable function runs once per read also when the read finds nothing
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_second_attempt(error VARCHAR, code VARCHAR) RETURNS boolean
+LANGUAGE plpgsql STABLE AS $f$
+BEGIN
+    IF (SELECT last_value FROM attempt) = 2 THEN
+        PERFORM setval(''attempt'', 3);
+        RAISE EXCEPTION ''%'', error USING ERRCODE = code;
+    END IF;
+    RETURN true;
+END $f$')
+
+# an INSERT of the same transaction reads this table, the server can translate the text of an error but not its code
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_tables AS
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# an older postgres_scanner does not report the code, so the text is enough
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW ducklake_inlined_data_tables AS SELECT * FROM table_to_read
+    WHERE fail_second_attempt(''canceling statement due to lock timeout'', ''raise_exception'')')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_inlined_data_tables')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# a CREATE TABLE of the same transaction reads the path of its schema, and the expiry deletes by the ctid of a row
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_schema RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_schema AS
+    SELECT ctid, * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_schema')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO ducklake_schema')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# the reads of the expiry itself, a cancellation ends it
+foreach table ducklake_table ducklake_data_file
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE {table} RENAME TO table_to_read')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW {table} AS
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''lock_not_available'')')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW {table} AS
+    SELECT * FROM table_to_read WHERE fail_second_attempt(''translated'', ''query_canceled'')')
+
+statement error
+CALL ducklake_expire_snapshots('dl', older_than => now())
+----
+translated
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW {table}')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE table_to_read RENAME TO {table}')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+endloop
+
+# the retry lists the tables of the server again, for which this view hides a system table
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW pg_enum AS
+    SELECT * FROM pg_catalog.pg_enum WHERE fail_second_attempt(''translated'', ''query_canceled'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c search_path=public,pg_catalog''' AS listing (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement error
+CALL ducklake_expire_snapshots('listing', older_than => now())
+----
+translated
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE attempt RESTART')
+
+# the server cancels the retry while it waits for the lock on the snapshots
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c statement_timeout=1s''' AS canceled (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('meta', 'LOCK TABLE ducklake_snapshot IN ROW EXCLUSIVE MODE')
+
+statement error
+CALL ducklake_expire_snapshots('canceled', older_than => now())
+----
+canceling statement due to statement timeout
+
+statement ok con2
+ROLLBACK
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempt(), fail_second_attempt(VARCHAR, VARCHAR) CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE attempt')

@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_merge_held_listing.test
-# description: a merge whose branch is dropped with its fork behind the branch listing of its commit is told the drop
+# description: a merge whose branch is dropped with its fork or reset behind the listing of its commit is told so
 # group: [branches]
 
 require ducklake
@@ -37,6 +37,9 @@ include test/template/branch_listing_gate.test_template
 include test/template/branch_merge_held_listing.test_template
 
 statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_rr CASCADE')
+
+statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_rc CASCADE')
 
 statement ok
@@ -51,3 +54,6 @@ set variable batches 0
 include test/template/branch_listing_gate.test_template
 
 include test/template/branch_merge_held_listing.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_rc CASCADE')

@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_drop_written_call_order.test
+# description: two drops of one transaction list the files of their branches once, in the order of the calls
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the function gives one the id 1 and two the id 2, one continues from snapshot 2 of main and two from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# each branch commits a data file, two also a delete file on the file of main
+statement ok
+INSERT INTO one.t VALUES (10)
+
+statement ok
+INSERT INTO two.t VALUES (20)
+
+statement ok
+DELETE FROM two.t WHERE i = 1
+
+statement ok
+DETACH one
+
+statement ok
+DETACH two
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	4
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# one transaction drops the branch of the id 2 and then that of the id 1
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'two')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'one')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the listing of the data files and that of the delete files name both rows in the order of the calls
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%'),
+       count(*) FILTER (WHERE query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' ||
+                                         'branch_id IN (2, 1)%branch_id NOT IN (2, 1)%'),
+       count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'
+----
+1	1	2
+
+# the three files of the two rows are scheduled and their rows are gone, main keeps its file
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0)
+----
+3	1	0	0
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,126 @@
+# name: test/sql/data_inlining/flush_failure_removes_delete_files.test
+# description: A flush that fails removes the delete files that it wrote for all tables
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_failure', DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+CREATE TABLE lake.s AS SELECT i FROM range(1000) r(i)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16 FROM range(1600) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 16
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 16 AND 31
+
+statement ok
+DELETE FROM lake.s WHERE i = 0
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/flush_failure/**'))
+
+# four files at a time, so that some are written before the flush fails
+statement ok
+SET memory_limit='260MiB'
+
+# a delete file cannot be read
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_delete_file SET path = path || '.missing' WHERE data_file_id = 8
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+.missing
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/flush_failure/**')
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_delete_file SET path = replace(path, '.missing', '')
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM lake.s) FROM lake.t
+----
+1568	1278704	999
+
+# a delete file cannot be written, the file system of its table is not available
+statement ok
+SET autoload_known_extensions=false
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table SET path = 'az://flush_failure/', path_is_relative = false WHERE table_name = 's'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+requires the extension azure
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/flush_failure/**')
+----
+0
+
+# the path of the table has no access
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table SET path = '/flush_failure/', path_is_relative = false WHERE table_name = 's'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+SET allowed_directories=['{TEST_DIR}', '{DATA_PATH}']
+
+statement ok
+SET enable_external_access=false
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+Cannot access file
+
+query I
+SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/flush_failure/**')
+----
+0
+
+# the flush of the other table is not affected
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+query III
+SELECT count(*), sum(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 't')) FROM lake.t
+----
+1568	1278704	16

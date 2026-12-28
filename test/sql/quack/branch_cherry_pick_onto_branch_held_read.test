@@ -1,0 +1,288 @@
+# name: test/sql/quack/branch_cherry_pick_onto_branch_held_read.test
+# description: on Quack a pick onto a branch ends whole beside a merge or expiry of its source inside a read of its call
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2)
+
+# src has the id 1 and tgt the id 2, both continue from snapshot 2 of main, src inserts a row in its snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'src')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'src', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (10, 10)
+
+statement ok
+DETACH src
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach of tgt loads its catalog with this read, ahead of the call of the pick
+query I
+SELECT count(*) FROM tgt.t
+----
+2
+
+# the merge is committed through an attach of its own while a read of that call waits
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
+
+# the server counts the reads of a held table and the releases, an arming names the read that waits and its release
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.read_arm AS SELECT 0::BIGINT AS k, 0::BIGINT AS r')
+
+# a view in the place of a table, the armed read of it waits in the server for its release and fails after a minute
+statement ok
+CREATE MACRO hold_reads(tbl) AS 'BEGIN; ALTER TABLE main.' || tbl || ' RENAME TO ' || tbl || '_rows;
+    CREATE VIEW main.' || tbl || ' AS SELECT * FROM main.' || tbl || '_rows
+    WHERE (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.read_began'') <> (SELECT k FROM main.read_arm)
+        UNION ALL
+        SELECT w.i + 1, a.r <= COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0)
+        FROM w, main.read_arm a WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT'
+
+# the columns are read through such a view, the first round takes their table back for its merge
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_column'))
+
+# one statement that waits in the server until the armed read pauses, it fails when none paused within a minute
+statement ok
+CREATE MACRO read_paused() AS (SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}',
+    'WITH RECURSIVE w(i, paused) AS (SELECT 0, false UNION ALL
+    SELECT i + 1, (SELECT k <= COALESCE((SELECT last_value FROM duckdb_sequences()
+        WHERE sequence_name = ''read_began''), 0) FROM main.read_arm)
+    FROM w WHERE NOT paused AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read paused'') END AS waited FROM w'))
+
+# the statements of an attach in the log, each is logged when it returns, its span begins at the end of the one before
+statement ok
+CREATE MACRO logged(attached) AS TABLE SELECT query, timestamp AS ended,
+    lag(timestamp) OVER (ORDER BY timestamp) AS idle_since
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attached
+
+# where a read of tgt stands to the commit of the other attach, around it when its span holds that of the commit
+statement ok
+CREATE MACRO read_beside_commit(read) AS (
+    SELECT string_agg(CASE WHEN l.ended < c.idle_since THEN 'before' WHEN l.idle_since > c.ended THEN 'behind'
+        WHEN l.idle_since < c.idle_since AND l.ended > c.ended THEN 'around' ELSE 'across' END, ' ' ORDER BY l.ended)
+    FROM logged('tgt') l, logged('other') c WHERE l.query LIKE read AND c.query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
+
+# the next read of the columns waits, the call of tgt reads them behind the rows of the commit
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the call finds no row to write, lists the branches again and is told that its branch was dropped, reset or merged
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'src', 3)
+----
+<REGEX>:.*cherry pick snapshot 3 of branch src - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+# the batch of a merge updates the table of the columns, which goes back under its name first
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_column;
+    ALTER TABLE main.ducklake_column_rows RENAME TO ducklake_column; COMMIT')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_branch('other', 'src')
+
+# the armed read goes on behind the commit of the merge
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the columns stands around the commit of the merge
+query T
+SELECT read_beside_commit('%FROM %ducklake_column col%')
+----
+around
+
+# src2 has the id 3 and continues from snapshot 6 of main, its snapshot 7 inserts a row and 8 deletes it
+statement ok
+CALL ducklake_create_branch('lake', 'src2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'src2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src2.t VALUES (20, 20)
+
+statement ok
+DELETE FROM src2.t WHERE id = 20
+
+# the server keeps the snapshot row of 7, its expiry removes it with the file that 8 ended
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE main.kept_snapshot AS SELECT * FROM main.ducklake_snapshot
+    WHERE branch_id = 3 AND snapshot_id = 7')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('src2', versions => [7])
+----
+7
+
+statement ok
+DETACH src2
+
+# the expiry left src2 its snapshot 8 and committed 9, the two files of the table are those main reads
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 1)
+----
+[8, 9]	2
+
+# the columns are read through such a view again
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', hold_reads('ducklake_column'))
+
+# an expiry by this client would end the read that waits, so the row it removed is written back and deleted by hand
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'INSERT INTO main.ducklake_snapshot SELECT * FROM main.kept_snapshot')
+
+# the next read of the columns waits again, the row of 7 goes in that read of the call
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_began''), r = 1 + (SELECT COALESCE(last_value, 0)
+    FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the listing names no file of the commit, the call reads its snapshot rows again and is told that one was removed
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'src2', 7)
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 7 of branch src2 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+SELECT read_paused()
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_snapshot WHERE branch_id = 3 AND snapshot_id = 7')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# tgt lists the branches behind its head, the call checked its row behind its listing and read the snapshot rows again
+query T
+SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
+    WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = 3 AND snapshot_id = 7)%' THEN 'snapshot rows'
+    WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+    WHEN query LIKE '%FROM %ducklake_column col%' THEN 'column rows'
+    WHEN query LIKE '%FROM %ducklake_data_file f JOIN%' THEN 'listing' END AS read FROM logged('tgt'))
+WHERE read IS NOT NULL
+----
+[branch rows, branch rows, snapshot rows, column rows, listing, branch rows, snapshot rows, branch rows]
+
+# the same call in a new transaction is told that the snapshot was expired
+statement error
+CALL ducklake_cherry_pick('tgt', 'src2', 7)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 7 of branch "src2": the snapshot was expired\n
+
+# tgt gained no commit by either call, the row of src stands on main by the merge alone
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2
+----
+0
+
+query I
+SELECT list(id ORDER BY id) FROM tgt.t
+----
+[1, 2]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 10]
+
+# no call left a file, every file under the data path is one that a row of the catalog names or schedules for removal
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok
+DETACH other
+
+statement ok
+DETACH tgt
+
+statement ok
+DETACH lake

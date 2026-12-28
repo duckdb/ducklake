@@ -1,0 +1,27 @@
+# name: test/sql/quack/branch_reset_drop_files_retry.test
+# description: on Quack the later of two drops in open transactions sweeps the row without a name in its first attempt
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the attaches of the branches share the metadata catalog of main
+set variable writer_meta meta
+
+# a call of a client reads what is committed when it runs, the later drop lands in its first attempt
+set variable retried_listings 0
+
+include test/template/branch_reset_drop_files_retry.test_template
+
+include test/template/branch_write_invariants.test_template

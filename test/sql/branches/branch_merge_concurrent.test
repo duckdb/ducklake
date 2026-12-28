@@ -63,7 +63,7 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has dropped or merged it already
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 # a merge of the branch from another connection lands while the merge is open
 statement ok
@@ -81,7 +81,7 @@ CALL ducklake_merge_branch('dl', 'dev')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has dropped or merged it already
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id

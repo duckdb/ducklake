@@ -1,0 +1,37 @@
+# name: test/sql/sorted_table/insert_sorted_inlining_small_tail_parallel.test
+# description: A parallel sorted insert keeps its order when the last batch alone fits in the inlining limit
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# whole row groups make the small last batch arrive first
+statement ok
+PRAGMA disable_verify_parallelism
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/insert_sorted_inlining_small_tail_parallel', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(k BIGINT, payload VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (k)
+
+statement ok
+SET threads = 8
+
+statement ok
+INSERT INTO dl.t SELECT 245764 - i, md5(i::VARCHAR) FROM range(245765) r(i)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k < previous_k)
+FROM (SELECT k, lag(k) OVER (ORDER BY filename, file_row_number) AS previous_k
+      FROM read_parquet('{DATA_PATH}/insert_sorted_inlining_small_tail_parallel/**/*.parquet', filename = true, file_row_number = true))
+----
+245765	0

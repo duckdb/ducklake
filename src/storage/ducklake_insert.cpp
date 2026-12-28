@@ -1039,9 +1039,14 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 	return result;
 }
 
-PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalOperator &insert, PhysicalOperator &copy) {
+PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert,
+                                                       PhysicalOperator &copy) {
 	if (inline_data) {
 		inline_data->insert = insert.Cast<DuckLakeInsert>();
+		// a batch copy and a sorted table keep the order of the rows, unless a sort follows this operator
+		if (&root.get() == inline_data.get() && (sorted || copy.RequiredPartitionInfo().RequiresBatchIndex())) {
+			inline_data->PreserveOrder(planner);
+		}
 	}
 	insert.Cast<DuckLakeInsert>().sort_requires_rebind = sort_requires_rebind;
 	insert.children.push_back(copy);
@@ -1109,7 +1114,7 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 	copy_input.ordered_input = pipeline.sorted;
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert = DuckLakeInsert::PlanInsert(context, planner, ducklake_table, std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert, physical_copy);
+	return pipeline.AttachInsert(planner, insert, physical_copy);
 }
 
 PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1154,7 +1159,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	    planner.Make<DuckLakeInsert>(op.types, op.schema, std::move(op.info), std::move(table_uuid),
 	                                 std::move(table_data_path), std::move(partition_data), std::move(sort_data),
 	                                 std::move(table_options), std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert, physical_copy);
+	return pipeline.AttachInsert(planner, insert, physical_copy);
 }
 
 } // namespace duckdb

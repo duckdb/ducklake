@@ -1,0 +1,19 @@
+# Twenty rows of main in one file and the branch dev with a delete file on it, needs rc, {schema}, {DUCKLAKE_CONNECTION}
+
+# the attach at READ COMMITTED writes the rows of main and creates the branch
+statement ok
+CREATE TABLE rc.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO rc.t SELECT r, r FROM range(20) x(r)
+
+statement ok
+CALL ducklake_create_branch('rc', 'dev')
+
+# the branch is written through an attach that keeps the level of its metadata catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 3 leaves a delete file on the file of main, which every later delete of the branch replaces in place
+statement ok
+DELETE FROM dev.t WHERE id = 0

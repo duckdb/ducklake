@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -16,6 +17,7 @@
 namespace duckdb {
 class DuckLakeInsert;
 class DuckLakeTableEntry;
+class PhysicalPlanGenerator;
 struct DuckLakeInlinedData;
 
 class DuckLakeInlineData : public PhysicalOperator {
@@ -28,8 +30,16 @@ public:
 	Catalog &catalog;
 	idx_t inline_row_limit;
 	optional_ptr<DuckLakeInsert> insert;
+	//! Whether the copy keeps the order in which the rows leave this operator
+	bool preserve_order = false;
+	//! The rows that the sorts and windows below have read so far, if all of their rows get here
+	atomic<idx_t> counted_rows {0};
 
 public:
+	//! Makes the rows keep their order, for a copy that depends on it
+	void PreserveOrder(PhysicalPlanGenerator &planner);
+
+	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override;
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override;
 	unique_ptr<GlobalOperatorState> GetGlobalOperatorState(ClientContext &context) const override;
 	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,

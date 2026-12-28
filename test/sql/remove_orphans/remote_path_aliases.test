@@ -12,8 +12,6 @@ require-env S3_TEST_SERVER_AVAILABLE 1
 
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
-test-env DATA_PATH s3://mybucket
-
 # The query-string alias below exercises deprecated S3 URL parameters.
 statement ok
 SET s3_enable_deprecated_url_parameters = true;
@@ -44,7 +42,7 @@ statement ok
 SET s3_enable_deprecated_url_parameters=true;
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/remote_path_aliases/')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH 's3://mybucket/remote_path_aliases/')
 
 # clear objects left under the prefix by an interrupted run
 statement ok
@@ -54,10 +52,10 @@ statement ok
 CREATE TABLE ducklake.t(i INTEGER);
 
 statement ok
-COPY (SELECT 1 AS i) TO '{DATA_PATH}/remote_path_aliases/manual/a.parquet';
+COPY (SELECT 1 AS i) TO 's3://mybucket/remote_path_aliases/manual/a.parquet';
 
 statement ok
-COPY (SELECT 2 AS i) TO '{DATA_PATH}/remote_path_aliases/manual/b.parquet';
+COPY (SELECT 2 AS i) TO 's3://mybucket/remote_path_aliases/manual/b.parquet';
 
 # registered with a scheme alias
 statement ok
@@ -68,7 +66,7 @@ statement ok
 CALL ducklake_add_data_files('ducklake', 't', 's3://mybucket/remote_path_aliases/manual/b.parquet?s3_region=us-east-1');
 
 statement ok
-COPY (SELECT 3 AS i) TO '{DATA_PATH}/remote_path_aliases/manual/orphan.parquet';
+COPY (SELECT 3 AS i) TO 's3://mybucket/remote_path_aliases/manual/orphan.parquet';
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true);
@@ -76,6 +74,6 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => t
 1
 
 query I
-SELECT count(*) FROM glob('{DATA_PATH}/remote_path_aliases/manual/*.parquet')
+SELECT count(*) FROM glob('s3://mybucket/remote_path_aliases/manual/*.parquet')
 ----
 2

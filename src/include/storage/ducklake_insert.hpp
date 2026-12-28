@@ -81,7 +81,7 @@ struct DuckLakeInsertPipeline {
 	//! Whether the sort keys depend on the session, like getvariable()
 	bool sort_requires_rebind = false;
 
-	PhysicalOperator &AttachInsert(PhysicalOperator &insert, PhysicalOperator &copy);
+	PhysicalOperator &AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert, PhysicalOperator &copy);
 };
 
 class DuckLakeInsert : public PhysicalOperator {

@@ -119,12 +119,12 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
-	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
-	// expire snapshots, and it commits on main
+	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files,
+	// expire snapshots or read the snapshots of a cherry pick, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
 	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
-	       transaction.GetCatalog().OnBranch();
+	       transaction.HasPickedCommits() || transaction.GetCatalog().OnBranch();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
@@ -165,7 +165,17 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
-	auto result = Query(batch);
+	unique_ptr<QueryResult> result;
+	{
+		annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock(),
+		                                                 std::defer_lock);
+		// a commit without retries does not wait, it can need the snapshot id that the expiry takes
+		if (retry_config.max_retry_count > 0) {
+			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
+			attempt_guard.lock();
+		}
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}

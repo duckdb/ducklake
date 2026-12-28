@@ -16,11 +16,13 @@ add_library(
   ducklake_set_option.cpp
   ducklake_snapshots.cpp
   ducklake_branches.cpp
+  ducklake_cherry_pick.cpp
   ducklake_snapshot_tags.cpp
   ducklake_options.cpp
   ducklake_register_metadata_profile.cpp
   ducklake_settings.cpp
   ducklake_table_changes.cpp
+  ducklake_tables_changed.cpp
   ducklake_table_info.cpp
   ducklake_table_insertions.cpp
   ducklake_murmur3.cpp

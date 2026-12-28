@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_merge_reset_variant.test
+# description: a merge of a reset branch writes a kept merged file with a shredded variant column again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (v VARIANT)
+
+statement ok
+INSERT INTO dl.t VALUES ({'a': 1}::VARIANT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts at 3 and 4, merges the two files at 5 and inserts at 6, the reset keeps the merged file
+statement ok
+INSERT INTO dev.t VALUES ({'a': 10}::VARIANT)
+
+statement ok
+INSERT INTO dev.t VALUES ({'a': 11}::VARIANT)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+INSERT INTO dev.t VALUES ({'a': 99}::VARIANT)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+SET VARIABLE file_id = (SELECT data_file_id FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)
+
+# the merged file has the statistics of a shredded field
+query I
+SELECT count(*) > 0 FROM meta.ducklake_file_variant_stats WHERE data_file_id = getvariable('file_id')
+----
+true
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+5	7
+
+statement ok
+SET VARIABLE new_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE data_file_id = getvariable('file_id'))
+
+# the file the merge wrote again is shredded as the file of the branch was, the catalog holds the sizes of its fields
+query I
+SELECT (SELECT sum(column_size_bytes) FROM meta.ducklake_file_variant_stats
+        WHERE data_file_id = getvariable('file_id')) =
+    (SELECT sum(total_compressed_size) FROM parquet_metadata(getvariable('new_file'))
+        WHERE path_in_schema LIKE 'v, %typed_value')
+----
+true
+
+query II
+SELECT v.a::INTEGER, snapshot_id FROM dl.t ORDER BY 1
+----
+1	2
+10	5
+11	6
+
+query II
+SELECT (SELECT count(*) FROM dl.t WHERE v.a::INTEGER >= 10), (SELECT count(*) FROM dl.t AT (VERSION => 5))
+----
+2	2

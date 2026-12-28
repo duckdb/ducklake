@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_merge_reset_inherited_delete.test
+# description: a merge of a reset branch moves a kept delete file that holds a deletion of main from below the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev deletes at 4 from the file main deleted from and inserts at 5, the reset keeps the delete
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM br.t WHERE i = 2
+
+statement ok
+INSERT INTO br.t VALUES (99)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO br.t VALUES (12)
+
+query I
+SELECT list(i ORDER BY i) FROM br.t
+----
+[3, 4, 12]
+
+statement ok
+DETACH br
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6
+5	7
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[2, 3, 4]	[3, 4]	[3, 4, 12]	[3, 4, 12]
+
+# the deletion of main keeps its date, the kept deletion is one of main at 6
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 3, 8) ORDER BY ALL
+----
+3	0	delete	1
+6	1	delete	2
+7	5	insert	12
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+3	2	2
+4	3	2
+12	5	7
+
+# the statistics count the rows of the files that stand, a deletion in a delete file takes none
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+5	6
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_stored_files.test_template
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 12]

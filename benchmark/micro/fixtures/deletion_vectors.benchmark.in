@@ -1,0 +1,42 @@
+# name: benchmark/micro/fixtures/deletion_vectors.benchmark.in
+# description: A table without deletes and a table with a deletion vector for each of 500 snapshots, both in one file
+# group: [fixtures]
+
+argument lake deletion_vectors
+
+cache_file ${lake}_ready.marker
+
+# The deletes are inlined, so that a single flush writes the deletion vectors of all snapshots
+# Those of the first snapshot are spread over the file, every deletion vector holds them
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('write_deletion_vectors', true);
+CALL lake.set_option('data_inlining_row_limit', 10000);
+CREATE TABLE lake.fresh AS SELECT i AS id FROM range(5000000) t(i);
+CREATE TABLE lake.history AS SELECT i AS id FROM range(2000000) t(i);
+DELETE FROM lake.history WHERE id % 200 = 101;
+@for k in range(499)
+DELETE FROM lake.history WHERE id = @{200 * k + 1};
+@end
+CALL ducklake_flush_inlined_data('lake');
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file) <> 2
+OR (SELECT count(*) <> 1 OR sum(delete_count) <> 10499 FROM __ducklake_metadata_lake.ducklake_delete_file)
+OR (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**/*.puffin')) <> 1
+OR (SELECT count(DISTINCT snapshot_id) FROM ducklake_table_deletions('lake', 'main', 'history', 0, 502)) <> 500
+THEN error('unexpected deletion vectors fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

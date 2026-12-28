@@ -1,0 +1,328 @@
+# Picks onto a branch beside its target on lake and meta, needs {branch_meta}, {stale_attempts}, lake with inlining 0
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# three targets and two sources continue from snapshot 2 of main, upd has the id 4
+foreach name tgt tgt2 tgt3 upd gone
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# upd updates a row and gone inserts one in their snapshot 3
+statement ok
+UPDATE upd.t SET a = 10 WHERE id = 1
+
+statement ok
+INSERT INTO gone.t VALUES (30, 30)
+
+# main renames the table behind the forks, late continues from the rename
+statement ok
+ALTER TABLE lake.t RENAME TO renamed
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# upd wrote its commit to the table under its old name, the result row names the table as late does, its snapshot 9
+query TTIII
+CALL ducklake_cherry_pick('late', 'upd', 3)
+----
+main	renamed	0	1	0
+
+query IIII
+SELECT (SELECT id FROM late.current_snapshot()), rowid, id, a FROM late.renamed ORDER BY rowid
+----
+9	0	1	10
+9	1	2	2
+9	2	3	3
+9	3	4	4
+
+# main inserts into the renamed table, tgt names it t and takes the row there as its snapshot 3
+statement ok
+INSERT INTO lake.renamed VALUES (90, 90)
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 10)
+----
+main	t	1	0	0
+
+query IIII
+SELECT (SELECT id FROM tgt.current_snapshot()), rowid, id, a FROM tgt.t ORDER BY rowid
+----
+3	0	1	1
+3	1	2	2
+3	2	3	3
+3	3	4	4
+3	8	90	90
+
+# tgt3 is dropped behind the call of a pick onto it, the commit ends with the text of a drop
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt3', 'upd', 3)
+----
+main	t	0	1	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'tgt3')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tgt3" that DuckLake "tgt3" is attached at was dropped.*
+
+# the attach of the dropped row picks no more
+statement error
+CALL ducklake_cherry_pick('tgt3', 'upd', 3)
+----
+The branch "tgt3" that DuckLake "tgt3" is attached at was dropped
+
+statement ok
+DETACH tgt3
+
+# tgt2 and the source are dropped behind the call of a pick onto tgt2, the commit ends at the snapshot that is gone
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt2', 'gone', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'tgt2')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone - but another transaction has removed the snapshot\n
+
+statement ok
+DETACH tgt2
+
+# upd2 has the id 7, it continues from snapshot 2 of main and updates another row in its snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'upd2', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'upd2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE upd2.t SET a = 20 WHERE id = 2
+
+# a pick of its update, then tgt inserts into the table and upd2 is dropped, two reasons for the commit to end
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'upd2', 3)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO tgt.t VALUES (81, 81)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'upd2')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the conflict of the tables is checked first and leads over the snapshot that is gone
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+statement ok
+CALL disable_logging()
+
+# every attempt reads the changes of tgt, the one that reads its insert ends there and reads no picked snapshot
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%STRING_AGG(changes_made%') - 1,
+    count(*) FILTER (WHERE query LIKE '%(branch_id = 7 AND snapshot_id = 3) OR (branch_id = 0 AND snapshot_id = 2)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+{stale_attempts}	{stale_attempts}
+
+# tgt holds the row of main it picked and its own insert, the row of the update holds the value of the fork
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+4	[(1, 1), (2, 2), (3, 3), (4, 4), (81, 81), (90, 90)]
+
+# a pick of the update of upd, then tgt inserts into the table and is reset to its snapshot 3, two reasons again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'upd', 3)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO tgt.t VALUES (82, 82)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 3)
+
+# the conflict of the tables leads over the reset of the target as well
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+statement ok
+DETACH tgt
+
+# an attach of the name reads snapshot 3 without the two inserts, the row of the update holds the value of the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+3	[(1, 1), (2, 2), (3, 3), (4, 4), (90, 90)]
+
+# main took the commits of its own statements alone, the rename, late, the insert, four drops, upd2 and the reset
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	{tables_created=[main.renamed]}
+9	{branches_created=[late]}
+10	{tables_inserted_into=[1]}
+11	{branches_dropped=[tgt3]}
+12	{branches_dropped=[tgt2]}
+13	{branches_dropped=[gone]}
+14	{branches_created=[upd2]}
+15	{branches_dropped=[upd2]}
+16	{branches_created=[tgt], branches_dropped=[tgt]}
+
+# the reset left the row of tgt without a name, tgt continues from its snapshot 3
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+4	upd	0	2
+6	late	0	8
+8	tgt	1	3
+
+# upd, the source of the pick that landed on late, holds its snapshot to the end, the row without a name its three
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[3, 4, 5]
+4	[3]
+6	[9]
+
+# upd updates the row again in its snapshot 4, late inserts and holds two files of its own
+statement ok
+UPDATE upd.t SET a = 11 WHERE id = 1
+
+statement ok
+INSERT INTO late.renamed VALUES (91, 91)
+
+# late merges its files behind the call of a pick that updates a row of them, the commit ends at the merged file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'upd', 4)
+----
+main	renamed	0	1	0
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('late')
+----
+2	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "\d+" - but another transaction has compacted it\n
+
+# the pick lands when it is called again, upd updates the row once more and late inserts a second file
+query TTIII
+CALL ducklake_cherry_pick('late', 'upd', 4)
+----
+main	renamed	0	1	0
+
+statement ok
+UPDATE upd.t SET a = 12 WHERE id = 1
+
+statement ok
+INSERT INTO late.renamed VALUES (92, 92)
+
+# a merge of late is open while a pick that updates a row of its files commits, the commit of the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('late')
+----
+2	1
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'upd', 5)
+----
+main	renamed	0	1	0
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to compact file with index "\d+" - but another transaction has deleted from it\n
+
+# late holds the row of both picks under its row id, its merge of before and no file of the merge that ended
+query IIII
+SELECT (SELECT id FROM late.current_snapshot()), rowid, id, a FROM late.renamed ORDER BY rowid
+----
+14	0	1	12
+14	1	2	2
+14	2	3	3
+14	3	4	4
+14	13	91	91
+14	16	92	92
+
+# no pick that ended left a file, a file is a data file, a delete file or one a drop or a merge scheduled
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

@@ -66,8 +66,10 @@ public:
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
-	//! Whether the path has a remote scheme, in any case of letters
+	//! Whether the path has any scheme but file, in any case of letters
 	static bool IsRemotePath(const string &path);
+	//! Whether the path has a scheme, in any case of letters
+	static bool IsURL(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
 
@@ -81,6 +83,8 @@ public:
 
 	//! Create the data path directory if it does not yet exist
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
+	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
+	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 
 	//! Replace occurrences of `from` with `to`, skipping content inside
 	//! single-quoted string literals and double-quoted identifiers.

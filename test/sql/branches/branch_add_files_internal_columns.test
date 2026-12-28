@@ -1,0 +1,76 @@
+# name: test/sql/branches/branch_add_files_internal_columns.test
+# description: a branch adds a file that carries row ids and snapshot ids as a merged file does, they are not read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+# the file has the two columns under the field ids a reader goes by, with values of another history
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x', 100::BIGINT, 1::BIGINT), (11, 'y', 101, 9))
+      v(i, j, _ducklake_internal_row_id, _ducklake_internal_snapshot_id))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+(FIELD_IDS {i: 1, j: 2, _ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
+
+query I
+SELECT count(*) FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+WHERE field_id IN (2147483540, 2147483539)
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# as on main the two columns are extra columns of the file
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+----
+ignore_extra_columns
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet',
+    ignore_extra_columns => true)
+
+# the rows take row ids of the branch and date from the add
+query IIII
+SELECT i, j, rowid, snapshot_id FROM dev.t ORDER BY rowid
+----
+1	a	0	2
+2	b	1	2
+10	x	2	3
+11	y	3	3
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 2)
+----
+2
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 3) ORDER BY rowid
+----
+3	2	insert	10
+3	3	insert	11
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

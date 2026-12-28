@@ -648,7 +648,7 @@ COMMIT
 statement error con_to_own
 COMMIT
 ----
-<REGEX>:.*Failed to commit: (Branch "to_own" was dropped or changed since it was attached|The branch "to_own" that DuckLake "to_own" is attached at was reset): detach and attach it again\s*
+<REGEX>:.*Failed to commit: The branch "to_own" that DuckLake "to_own" is attached at was reset: detach and attach it again\s*
 
 statement ok
 CALL disable_logging()

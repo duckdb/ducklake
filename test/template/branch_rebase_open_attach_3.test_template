@@ -592,7 +592,7 @@ onlyif reads=snapshot
 statement error w_staged
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 # where it reads what is committed its scan is refused and its commit rolls the insert back
 onlyif reads=committed
@@ -792,43 +792,43 @@ onlyif reads=snapshot
 statement error w_insert
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_delete
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_update
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_delete_main
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_update_main
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_merge
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 onlyif reads=snapshot
 statement error w_tag
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "side" that DuckLake "side" is attached at was reset: detach and attach it again\s*
 
 endloop
 

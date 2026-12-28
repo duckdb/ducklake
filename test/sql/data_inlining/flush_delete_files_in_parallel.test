@@ -1,0 +1,130 @@
+# name: test/sql/data_inlining/flush_delete_files_in_parallel.test
+# description: A flush writes the delete files of all its tables side by side instead of one after the other
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the memory limit bounds the files of a batch
+statement ok
+SET memory_limit='4GB'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_delete_files_in_parallel', DATA_INLINING_ROW_LIMIT 100)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16 FROM range(1600) r(i)
+
+statement ok
+CREATE TABLE lake.s AS SELECT i FROM range(1000) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i < 16
+
+statement ok
+DELETE FROM lake.s WHERE i = 0
+
+statement ok
+SET VARIABLE first_deletes = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# one batch holds the delete files of both tables
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 17
+----
+1
+
+# the existing delete files are read in the batch too
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 16 AND 31
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
+----
+1
+
+query III
+SELECT count(*), sum(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 't')) FROM lake.t
+----
+1568	1278704	16
+
+query II
+SELECT count(*), sum(i) FROM lake.t AT (VERSION => getvariable('first_deletes'))
+----
+1584	1279080
+
+# tables with rows that were deleted before they were written, the file of the last partition has none
+foreach table u v w
+
+statement ok
+CREATE TABLE lake.{table} (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.{table} SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.{table} SELECT i, i % 16 FROM range(64) r(i)
+
+endloop
+
+statement ok
+SET VARIABLE all_rows = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+foreach table u v w
+
+statement ok
+DELETE FROM lake.{table} WHERE i < 15
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query III rowsort
+CALL ducklake_flush_inlined_data('lake')
+----
+main	u	64
+main	v	64
+main	w	64
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
+----
+3
+
+foreach table u v w
+
+query III
+SELECT count(*), sum(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', '{table}')) FROM lake.{table}
+----
+49	1911	15
+
+query II
+SELECT count(*), sum(i) FROM lake.{table} AT (VERSION => getvariable('all_rows'))
+----
+64	2016
+
+endloop

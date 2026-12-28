@@ -1,0 +1,61 @@
+# name: test/sql/branches/postgres_branch_merge_held_call.test
+# description: a call of a merge whose branch left behind its listing is told so ahead of the refusal it meets
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_call_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_held_call_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_held_call_rr
+
+include test/template/branch_listing_gate.test_template
+
+# a call keeps the snapshot of its transaction, the second listing of a refusal shows the rows of the first
+foreach level rr
+
+include test/template/branch_merge_held_call.test_template
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_call_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_held_call_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_held_call_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_held_call_rc
+
+include test/template/branch_listing_gate.test_template
+
+# every statement reads the rows of the moment, the second listing of a refusal shows that the branch left
+foreach level rc
+
+include test/template/branch_merge_held_call.test_template
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_held_call_rc CASCADE')

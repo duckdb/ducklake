@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_add_files_update.test
+# description: a branch updates and rewrites a file it added, the rows keep their row ids and main reads none of it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+UPDATE dev.t SET j = 'u' WHERE i = 10
+
+query III
+SELECT i, j, rowid FROM dev.t WHERE i >= 10 ORDER BY i
+----
+10	u	2
+11	y	3
+12	z	4
+
+# below the update the branch reads the row as the file holds it
+query III
+SELECT i, j, rowid FROM dev.t AT (VERSION => 3) WHERE i = 10
+----
+10	x	2
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+# the rewrite takes the added file with its two deleted rows
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	u	2
+12	z	4
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,245 @@
+# name: test/sql/data_inlining/data_inlining_ordered_insert.test
+# description: Parallel inserts of ordered rows keep the order when they outgrow the inlining limit
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_ordered_insert', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 8
+
+# a sort returns partitions of 2048 rows, the last one fits in the inlining limit
+statement ok
+PRAGMA verify_parallelism
+
+foreach table sorted merged per_thread
+
+statement ok
+CREATE TABLE ducklake.{table} (k BIGINT)
+
+statement ok
+ALTER TABLE ducklake.{table} SET SORTED BY (k)
+
+endloop
+
+statement ok
+MERGE INTO ducklake.merged USING range(4101) t(i) ON k = i WHEN NOT MATCHED THEN INSERT VALUES (4100 - i)
+
+statement ok
+CREATE TABLE ducklake.ordered AS SELECT 4100 - i AS k FROM range(4101) t(i) ORDER BY k
+
+# every thread returns one chunk of the window, the last one fits in the inlining limit
+statement ok
+CREATE TABLE ducklake.windowed (k BIGINT, s STRUCT(total BIGINT) NOT NULL)
+
+statement ok
+CREATE SECURE VIEW totals AS SELECT i, {'total': sum(i) OVER (ORDER BY i)} FROM range(14341) t(i)
+
+statement ok
+INSERT INTO ducklake.windowed FROM totals
+
+# both executions run the same plan, which counts the rows again
+statement ok
+CREATE TABLE ducklake.prepared (k BIGINT)
+
+statement ok
+PREPARE ordered_insert AS INSERT INTO ducklake.prepared FROM range(4101) t(i) WHERE i < $1 ORDER BY i
+
+statement ok
+EXECUTE ordered_insert(4101::BIGINT)
+
+statement ok
+EXECUTE ordered_insert(10::BIGINT)
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('ducklake', 'prepared')) FROM ducklake.prepared
+----
+4111	1
+
+# the rows of a CTE scan or of an unnest are not counted before they are inserted
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 5000)
+
+statement ok
+CREATE TABLE ducklake.cte AS
+WITH c AS MATERIALIZED (SELECT 9999 - i AS k FROM range(10000) t(i) ORDER BY k) SELECT * FROM c
+
+# a CTE with two readers or a recursive CTE in it is finished before its rows are inserted
+statement ok
+CREATE TABLE ducklake.cte_twice AS
+WITH c AS MATERIALIZED (FROM range(50000) t(k) ORDER BY k) FROM c UNION ALL SELECT 50000 + k AS k FROM c
+
+statement ok
+CREATE TABLE ducklake.recursive_cte AS
+WITH RECURSIVE r(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM r WHERE n < 4),
+c AS MATERIALIZED (SELECT n * 10000 + i AS k FROM r, range(10000) t(i) ORDER BY k) FROM c
+
+statement ok
+CREATE TABLE ducklake.unnested AS SELECT unnest([i]) AS k FROM (FROM range(50000) t(i) ORDER BY i)
+
+statement ok
+CREATE TABLE numbers AS SELECT i AS k FROM range(300000) t(i)
+
+# the first child of the UNION ALL has no order and fits in the inlining limit, the last one only exceeds it later on
+statement ok
+CREATE TABLE ducklake.unioned AS
+(FROM numbers WHERE k < 1000) UNION ALL (FROM range(1000, 2000) t(k) ORDER BY k) UNION ALL
+(SELECT 2000 + unnest([i]) AS k FROM (FROM range(50000) t(i) ORDER BY i))
+
+# the second sort only counts its rows once those of the first child are held back, and its first batch is slow
+statement ok
+CREATE TABLE ducklake.delayed AS
+(FROM range(1000) t(k) ORDER BY k) UNION ALL
+(SELECT 1000 + k + len(range(CASE k WHEN 0 THEN 1000000 ELSE 0 END)) % 1 AS k FROM (SELECT DISTINCT k FROM numbers ORDER BY k))
+
+# no row of the first child is held back
+statement ok
+CREATE TABLE ducklake.empty_child AS
+(FROM numbers WHERE k % 2 = 2 ORDER BY k) UNION ALL (FROM range(50000) t(k) ORDER BY k)
+
+foreach table,rows merged,4101 ordered,4101 windowed,14341 cte,10000 cte_twice,100000 recursive_cte,50000 unnested,50000 unioned,52000 delayed,301000 empty_child,50000
+
+query III
+SELECT count(*) = {rows}, count(*) FILTER (WHERE k <> file_row_number),
+(SELECT count(*) FROM ducklake_list_files('ducklake', '{table}'))
+FROM ducklake.{table}
+----
+true	0	1
+
+endloop
+
+# the copy is sequential, as a GROUP BY has no batches
+statement ok
+CREATE TABLE ducklake.sequential AS
+(SELECT i AS k FROM range(1000) t(i) ORDER BY k) UNION ALL (SELECT 1000 + i AS k FROM range(10000) t(i) GROUP BY ALL)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE file_row_number < 1000 AND k <> file_row_number) FROM ducklake.sequential
+----
+11000	0
+
+# the rows below a sort or window are counted, so an insert over the limit can run in parallel
+query II
+EXPLAIN INSERT INTO ducklake.sorted FROM range(10)
+----
+physical_plan	<REGEX>:(?i).*ducklake.inline.data.*order.by.*ducklake.count.rows.*
+
+query II
+EXPLAIN INSERT INTO ducklake.windowed SELECT i, {'total': sum(i) OVER (ORDER BY i)} FROM range(10) t(i)
+----
+physical_plan	<REGEX>:(?i).*ducklake.inline.data.*ducklake.verify.not.null.*window.*ducklake.count.rows.*
+
+query II
+EXPLAIN INSERT INTO ducklake.unioned (FROM range(10) t(i) ORDER BY i) UNION ALL (FROM range(10) t(i) ORDER BY i)
+----
+physical_plan	<REGEX>:(?i).*ducklake.inline.data.*union.*ducklake.count.rows.*ducklake.count.rows.*
+
+query II
+EXPLAIN INSERT INTO ducklake.cte WITH c AS MATERIALIZED (FROM range(10) t(i)) FROM c ORDER BY i
+----
+physical_plan	<REGEX>:(?i).*ducklake.inline.data.*cte.*ducklake.count.rows.*
+
+# the order of the query does not matter if the rows are sorted after inlining
+statement ok
+CALL ducklake.set_option('sort_on_insert', false, table_name => 'sorted')
+
+query II
+EXPLAIN INSERT INTO ducklake.sorted FROM range(10) t(i) ORDER BY i
+----
+physical_plan	<!REGEX>:(?i).*ducklake.count.rows.*
+
+# rows that do not exceed the limit are inlined in their order
+statement ok
+CREATE TABLE ducklake.inlined AS SELECT 4999 - i AS k FROM range(5000) t(i) ORDER BY k
+
+statement ok
+CREATE TABLE ducklake.inlined_window AS SELECT row_number() OVER (ORDER BY i) - 1 AS k FROM range(5000) t(i)
+
+foreach table inlined inlined_window
+
+query III
+SELECT count(*), count(*) FILTER (WHERE k <> rowid),
+(SELECT count(*) FROM ducklake_list_files('ducklake', '{table}'))
+FROM ducklake.{table}
+----
+5000	0	0
+
+endloop
+
+# a window reads more rows than the limit but only some of them are inserted
+statement ok
+CREATE TABLE ducklake.filtered AS SELECT i AS k FROM range(14341) t(i) QUALIFY rank() OVER (ORDER BY i) <= 5000
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('ducklake', 'filtered')) FROM ducklake.filtered
+----
+5000	0
+
+statement ok
+PRAGMA disable_verify_parallelism
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 200000)
+
+# several threads write a sorted file each, the last of the eight partitions of the sort fits in the inlining limit
+statement ok
+CALL ducklake.set_option('per_thread_output', true, table_name => 'per_thread')
+
+statement ok
+INSERT INTO ducklake.per_thread SELECT 879999 - i FROM range(880000) t(i)
+
+query III
+SELECT count(*), count(*) FILTER (WHERE k < previous_k), count(DISTINCT filename) > 1
+FROM (SELECT k, filename, lag(k) OVER (PARTITION BY filename ORDER BY file_row_number) AS previous_k
+FROM ducklake.per_thread)
+----
+880000	0	true
+
+# such a copy does not keep the order of the query, so the insert keeps its threads
+statement ok
+CREATE TABLE ducklake.per_thread_query WITH (per_thread_output = true) AS FROM range(880000) t(k) ORDER BY k
+
+query II
+SELECT count(*), count(DISTINCT filename) > 1 FROM ducklake.per_thread_query
+----
+880000	true
+
+# the copy keeps the order of the build side, although threads can share the batches of the CTE
+statement ok
+CREATE TABLE ducklake.joined AS
+WITH c AS MATERIALIZED (FROM numbers) SELECT c.k FROM c, (FROM numbers ORDER BY k LIMIT 1)
+
+query II
+SELECT count(*), count(DISTINCT k) FROM ducklake.joined
+----
+300000	300000
+
+# only the second child of the UNION ALL is ordered
+statement ok
+CREATE TABLE ducklake.unioned_window AS
+WITH c AS MATERIALIZED (FROM numbers)
+FROM c UNION ALL (SELECT 299999 + row_number() OVER (ORDER BY i) FROM range(300000) t(i))
+
+# the last child only exceeds the limit after the last row of the second one, which still reads
+statement ok
+CREATE TABLE ducklake.overtaken AS
+(FROM range(1000) t(k) ORDER BY k) UNION ALL
+(SELECT 1000 + k AS k FROM numbers WHERE CASE k WHEN 5000 THEN sleep_ms(500) IS NOT NULL ELSE k < 1000 END) UNION ALL
+(SELECT 2000 + k AS k FROM numbers WHERE CASE k WHEN 0 THEN sleep_ms(100) IS NULL ELSE true END ORDER BY k)
+
+foreach table,rows unioned_window,600000 overtaken,302000
+
+query II
+SELECT count(*) = {rows}, count(*) FILTER (WHERE k <> file_row_number) FROM ducklake.{table}
+----
+true	0
+
+endloop

@@ -12,47 +12,29 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_delete_filter.hpp"
+#include "storage/ducklake_deleted_rows.hpp"
+#include "storage/ducklake_deletes_with_snapshots.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "common/ducklake_data_file.hpp"
 
 namespace duckdb {
+class DeleteFileTasks;
 class DuckLakeTableEntry;
 class DuckLakeDeleteGlobalState;
 class DuckLakeTransaction;
 class MultiFileList;
 
-//! A deletion position with the snapshot ID from which it became valid
-struct PositionWithSnapshot {
-	int64_t position;
-	int64_t snapshot_id;
-
-	bool operator<(const PositionWithSnapshot &other) const {
-		return position < other.position;
-	}
-};
-
-inline idx_t MaxSnapshotId(const set<PositionWithSnapshot> &positions) {
-	idx_t result = 0;
-	for (auto &pos : positions) {
-		result = MaxValue(result, static_cast<idx_t>(pos.snapshot_id));
-	}
-	return result;
-}
-
+//! Adds deletes read from a delete file, dated to fallback_snapshot when the file has no snapshot ids
 template <class T>
-void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<PositionWithSnapshot> &result) {
+void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, DuckLakeDeletesWithSnapshots &result) {
 	bool has_snapshots = !deletes.snapshot_ids.empty();
 	for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
-		PositionWithSnapshot pos_with_snap;
-		pos_with_snap.position = static_cast<int64_t>(deletes.deleted_rows[i]);
-		auto snapshot_id = has_snapshots ? deletes.snapshot_ids[i] : fallback_snapshot;
-		pos_with_snap.snapshot_id = static_cast<int64_t>(snapshot_id);
-		result.insert(pos_with_snap);
+		result.Add(deletes.deleted_rows[i], has_snapshots ? deletes.snapshot_ids[i] : fallback_snapshot);
 	}
 }
 
 //! Input parameters for writing a delete file
-template <typename PositionType>
+template <class POSITIONS>
 struct WriteDeleteFileInputBase {
 	ClientContext &context;
 	DuckLakeTransaction &transaction;
@@ -60,17 +42,17 @@ struct WriteDeleteFileInputBase {
 	string data_path;
 	string encryption_key;
 	string data_file_path;
-	set<PositionType> positions;
+	const POSITIONS &positions;
 	DeleteFileSource source;
 	//! Told the path of the file ahead of its creation, by a writer whose file no local change names
 	std::function<void(const string &)> on_create;
 };
 
 //! Input for writing a delete file without per-position snapshot IDs, used for deletion
-using WriteDeleteFileInput = WriteDeleteFileInputBase<idx_t>;
+using WriteDeleteFileInput = WriteDeleteFileInputBase<DuckLakeDeletedRows>;
 
 //! Input for writing a delete file with per-position snapshot IDs, used for flushing
-using WriteDeleteFileWithSnapshotsInput = WriteDeleteFileInputBase<PositionWithSnapshot>;
+using WriteDeleteFileWithSnapshotsInput = WriteDeleteFileInputBase<DuckLakeDeletesWithSnapshots>;
 
 //! Util class for writing delete files
 struct DuckLakeDeleteFileWriter {
@@ -208,13 +190,13 @@ public:
 
 private:
 	void FlushDelete(DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
-	                 const string &filename, ColumnDataCollection &deleted_rows) const;
+	                 DeleteFileTasks &tasks, const string &filename, ColumnDataCollection &deleted_rows) const;
 	//! The scanned deletes are those of a branch, on main the entry of the data file names its delete file
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
-	                              DuckLakeDeleteGlobalState &global_state, const string &filename,
-	                              const DuckLakeFileListExtendedEntry &data_file_info,
+	                              DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,
+	                              const string &filename, const DuckLakeFileListExtendedEntry &data_file_info,
 	                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
-	                              const DuckLakeScannedDeletes &scanned_deletes, const set<idx_t> &sorted_deletes,
+	                              const DuckLakeScannedDeletes &scanned_deletes, const DuckLakeDeletedRows &new_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
 	bool TryDropFullyDeletedFile(ClientContext &context, DuckLakeTransaction &transaction,

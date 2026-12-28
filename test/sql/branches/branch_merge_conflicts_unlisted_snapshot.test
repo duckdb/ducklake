@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_conflicts_unlisted_snapshot.test
-# description: a row of a branch at a snapshot without a change list counts for the newest snapshot that has one
+# description: a row of a branch meets main at the snapshot that wrote it, a snapshot without a change list is refused
 # group: [branches]
 
 require ducklake
@@ -108,20 +108,19 @@ FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 2	3	NULL
 3	4	snapshot 2 of main - attempting to rename view with index "N" - but another transaction has renamed it
 
-# by hand the newest snapshot of the branch has no change list, the row it wrote counts for the snapshot before it
+# by hand the newest snapshot of the branch has no change list, what it changed cannot be compared with main
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 3
 
-query IIT
-SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
-FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-2	3	snapshot 2 of main - attempting to rename view with index "N" - but another transaction has renamed it
+Cannot merge branch "dev", it holds no changes row for 1 of its 2 snapshots since snapshot 1, which it continues from
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*attempting to merge branch "dev" - but its snapshot 2 meets snapshot 2 of main - attempting to rename view with index "\d+" - but another transaction has renamed it.*
+it holds no changes row for 1 of its 2 snapshots since snapshot 1
 
 statement ok
 DETACH dl

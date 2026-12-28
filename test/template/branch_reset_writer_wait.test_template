@@ -1,0 +1,379 @@
+# Open batches of a reset and a commit of its branch on dl and a Postgres meta, needs gate_wait, {level}, {writer_meta}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# dev has the id 1 and continues from snapshot 2 of main, it commits its snapshots 3 to 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{level}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop k 3 6
+
+statement ok
+INSERT INTO dev.t VALUES ({k} * 10)
+
+endloop
+
+# a batch that holds a row returns from this call once two batches wait behind it, one of them behind the other
+statement ok
+SET VARIABLE hold_two = 'CALL postgres_execute(''meta'', ''DO $$
+BEGIN
+	FOR i IN 1..1200 LOOP
+		IF (WITH w AS (SELECT DISTINCT pid, pg_blocking_pids(pid) AS b FROM pg_locks WHERE NOT granted)
+			SELECT count(*) FROM w WHERE pg_backend_pid() = ANY (b)
+				OR b && ARRAY(SELECT pid FROM w WHERE pg_backend_pid() = ANY (b))) >= 2 THEN
+			RETURN;
+		END IF;
+		PERFORM pg_sleep(0.05);
+	END LOOP;
+	RAISE EXCEPTION $m$two batches did not wait behind this one$m$;
+END $$'', prepare=FALSE)'
+
+set variable hold_two <variable:hold_two>
+
+# a call that is to wait behind an open batch starts once a batch of this database waits
+statement ok
+SET VARIABLE follow = 'CALL postgres_execute(''meta'', ''DO $$
+BEGIN
+	FOR i IN 1..1200 LOOP
+		PERFORM pg_stat_clear_snapshot();
+		IF EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+			WHERE NOT l.granted AND a.datname = current_database()) THEN
+			RETURN;
+		END IF;
+		PERFORM pg_sleep(0.05);
+	END LOOP;
+	RAISE EXCEPTION $m$no batch waited behind the open one$m$;
+END $$'', prepare=FALSE)'
+
+set variable follow <variable:follow>
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**'))
+
+# a batch by hand holds the changes row of snapshot 4 of main, a reset waits for it with the other rows of its batch
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (4, 0)',
+    prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_reset.csv'
+
+# it gives way once the reset waits for it and a commit of dev waits for the reset
+onlyif threadid=0
+statement ok
+{hold_two}
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_reset.csv', 1, {wait})
+
+endloop
+
+# the reset of dev to its snapshot 4 holds the key 6 of the id 1 in its open batch and lands
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+loop wait 0 60
+
+onlyif threadid=2
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_reset.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=2
+statement ok
+{follow}
+
+# a commit of dev that read the head 5 waits at that key, fails when the reset commits and ends at its row
+onlyif threadid=2
+statement error
+INSERT INTO dev.t VALUES (60)
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+endloop
+
+# the row of the id 1 keeps its three snapshots without a name, the reset took its key and the commit left nothing
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+[3, 4, 5]	[3, 4, 5, 6]
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**'))
+----
+0
+
+statement ok
+DETACH dev
+
+# the name stands under the id 2, it commits its snapshots 5 and 6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{level}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (51)
+
+statement ok
+INSERT INTO dev.t VALUES (61)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**'))
+
+# a batch by hand holds the changes row of snapshot 5 of main, a transaction of main that deletes and resets waits
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (5, 0)',
+    prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_shared.csv'
+
+onlyif threadid=0
+statement ok
+{hold_two}
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_shared.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+# the delete of main moves the id counter row and writes the stats row of t, which a commit of dev writes as well
+onlyif threadid=1
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# its batch holds those rows and the key 7 of the id 2 while it waits, then it lands
+onlyif threadid=1
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=2
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_shared.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=2
+statement ok
+{follow}
+
+# a commit of dev that read the head 6 waits at the id counter row, fails when main commits and ends at its row
+onlyif threadid=2
+statement error
+INSERT INTO dev.t VALUES (71)
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+endloop
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+
+# the delete of main landed with the reset in one snapshot, the commit of dev left nothing
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 2)
+----
+[5, 6]	[5, 6, 7]
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 4
+ORDER BY snapshot_id
+----
+4	created_branch:"dev",dropped_branch:"dev"
+5	deleted_from_table:1,created_branch:"dev",dropped_branch:"dev"
+
+# the delete file of main is the one file more
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**')) - getvariable('files_before'),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	[2, 3, 4]
+
+statement ok
+DETACH dev
+
+# the name stands under the id 3, it commits its snapshots 6 and 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{level}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (62)
+
+statement ok
+INSERT INTO dev.t VALUES (72)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**'))
+
+# a batch by hand holds the key 8 of the id 3, a commit of dev waits for it with the other rows of its batch
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (8, 3)',
+    prepare=FALSE)
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS batch_open) TO '{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_writer.csv'
+
+# it gives way once the commit of dev waits for it and the transaction of main waits for that commit
+onlyif threadid=0
+statement ok
+{hold_two}
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_writer.csv', 1, {wait})
+
+endloop
+
+# the commit of dev holds the id counter row and the stats row of t in its open batch and lands as snapshot 8
+onlyif threadid=1
+statement ok
+INSERT INTO dev.t VALUES (82)
+
+loop wait 0 60
+
+onlyif threadid=2
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{level}_gate_writer.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=2
+statement ok
+{follow}
+
+onlyif threadid=2
+statement ok
+BEGIN
+
+onlyif threadid=2
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# the reset read the head 7 while the batch of dev was open
+onlyif threadid=2
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+# its batch waits at the id counter row, fails when the commit of dev lands and ends at the commit it did not read
+onlyif threadid=2
+statement error
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 8 on it
+
+endloop
+
+# the commit of dev landed, nothing of the transaction of main is left and its delete file is gone
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	5
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+----
+[6, 7, 8]	[6, 7, 8]	5
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{level}_files/**')) - getvariable('files_before'),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+1	[2, 3, 4]
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+8	[1, 2, 3, 4, 30, 40, 51, 62, 72, 82]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

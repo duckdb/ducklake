@@ -701,7 +701,7 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE 
 statement error
 CALL ducklake_rebase_branch('dl', 'work')
 ----
-Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data\s*
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
@@ -716,10 +716,27 @@ SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase
 ----
 10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0
 
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 statement error
 CALL ducklake_rebase_branch('dl', 'work')
 ----
 Transaction conflict - attempting to rebase branch "work" - but its snapshot 10 meets snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+CALL disable_logging()
+
+# a conflict of the plan is told behind a second listing of the branches, the head of the branch is read once
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
 
 # the refused call wrote nothing
 query IIII

@@ -136,8 +136,12 @@ DELETE FROM dli.d WHERE i = 0
 statement ok
 DELETE FROM dli.w WHERE i = 20
 
-query II
-SELECT (SELECT id FROM dl.current_snapshot()),
-    (SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 41)
+query I
+SELECT id FROM dl.current_snapshot()
 ----
-41	29
+41
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE snapshot_id = 41
+----
+29

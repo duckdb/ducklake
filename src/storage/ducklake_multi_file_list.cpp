@@ -476,10 +476,7 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	auto &file = file_entry.file;
 	OpenFileInfo result(file.path);
 	auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	idx_t inlined_data_file_start = files.size() - inlined_data_tables.size();
-	if (transaction_local_data) {
-		inlined_data_file_start--;
-	}
+	auto inlined_data_file_start = GetInlinedDataFileStart();
 	if (transaction_local_data && i + 1 == files.size()) {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
@@ -556,6 +553,18 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	return std::move(result);
 }
 
+const vector<DuckLakeInlinedTableInfo> &DuckLakeMultiFileList::GetInlinedDataTables() const {
+	// the inlined tables are read with the files
+	GetFiles();
+	return inlined_data_tables;
+}
+
+idx_t DuckLakeMultiFileList::GetInlinedDataFileStart() const {
+	// only the transaction local data comes after the inlined tables
+	auto start = GetFiles().size() - inlined_data_tables.size();
+	return transaction_local_data ? start - 1 : start;
+}
+
 const DuckLakeFileListEntry &DuckLakeMultiFileList::GetFileEntry(idx_t file_idx) const {
 	auto &files = GetFiles();
 	return files[file_idx];
@@ -614,6 +623,10 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 }
 
 void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+	if (read_info.chain) {
+		// the table entry lists the inlined data tables of the attached chain
+		return;
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
@@ -718,13 +731,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
-			vector<MultiFileColumnDefinition> columns;
-			// an invalid schema version reads the inlined data in the schema of the table at the snapshot
-			auto schema_version =
-			    table.schema_version == DConstants::INVALID_INDEX ? optional_idx() : optional_idx(table.schema_version);
-			if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, schema_version, columns)) {
-				continue;
-			}
+			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
 			if (scan_field_ids) {
 				columns.erase(std::remove_if(columns.begin(), columns.end(),
 				                             [&](const MultiFileColumnDefinition &col) {
@@ -808,11 +815,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection());
+		                                            GetProjection(), read_info.chain.get());
 	} else {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection());
+		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

@@ -80,6 +80,13 @@ SELECT snapshot_id, rowid, * FROM ducklake_table_insertions_since('dl', 'main', 
 4	1	2	B
 5	3	3	c
 
+query ITTTTTTIIIIIII con1
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	t	NULL	NULL	false	false	0	0	2	1	0	0	2
+
 query IIIT con1
 SELECT snapshot_id, rowid, * FROM ducklake_table_deletions_since('dl', 'main', 't', 'dev')
 ----
@@ -100,6 +107,11 @@ FROM ducklake_shared_snapshot('dl', 'newer')
 
 query I con1
 SELECT count(*) FROM ducklake_snapshots_since('dl', 'newer')
+----
+0
+
+query I con1
+SELECT count(*) FROM ducklake_tables_changed_since('dl', 'newer')
 ----
 0
 
@@ -255,6 +267,49 @@ statement error con1
 FROM ducklake_table_changes_since('dl', 'main', 't', 'main')
 ----
 No snapshot found at version 11
+
+statement ok con1
+ROLLBACK
+
+# the other connection drops x and y and expires every snapshot they live at, the head the transaction read among them
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.x VALUES (1)
+
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok con1
+BEGIN
+
+query ITTTTTTIIIIIII con1
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 1
+----
+2	main	x	NULL	NULL	true	false	0	0	1	0	0	0	2
+3	main	y	NULL	NULL	true	false	0	0	0	0	0	0	1
+
+statement ok con2
+DROP TABLE dl.x
+
+statement ok con2
+DROP TABLE dl.y
+
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [14, 15, 16, 17])
+----
+[14, 15, 16, 17]
+
+# the second call lists x by its insert alone, as dropped and without names, and y not at all
+query ITTTTTTIIIIIII con1
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 1
+----
+2	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	1
 
 statement ok con1
 ROLLBACK

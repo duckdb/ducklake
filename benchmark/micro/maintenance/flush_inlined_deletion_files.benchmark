@@ -1,0 +1,28 @@
+# name: benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
+# description: Flush the inlined deletions of 10000 partition files to a delete file each, with commit
+# group: [maintenance]
+
+name Flush Inlined Deletion Files
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work flush_deletion_files_work
+
+include benchmark/micro/fixtures/inlined_deletion_files.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+CALL ducklake_flush_inlined_data('lake');
+
+# Every file gets a delete file with its one deletion
+result_query III
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_delete_file),
+(SELECT sum(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file),
+(SELECT count(*) FROM lake.t)
+----
+10000	10000	190000

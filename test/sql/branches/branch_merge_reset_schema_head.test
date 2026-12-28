@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_merge_reset_schema_head.test
+# description: a merge of a reset branch takes the schema version of its head from the commits the reset kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query III
+SELECT branch_id, snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE snapshot_id >= 2 ORDER BY ALL
+----
+0	2	1
+0	3	1
+0	4	1
+1	3	1
+1	4	1
+
+# by hand the kept commit stands at schema version 7, the undone one at 90 and the head of main at 3
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 7 WHERE branch_id = 1 AND snapshot_id = 3
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 90 WHERE branch_id = 1 AND snapshot_id = 4
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 3 WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the kept version moves by the two versions main has gone since the fork, the undone one counts nowhere
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id >= 5
+ORDER BY snapshot_id
+----
+5	9
+6	9

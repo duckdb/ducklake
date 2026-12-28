@@ -1,0 +1,27 @@
+# name: benchmark/micro/write/window_ctas.benchmark
+# description: CREATE TABLE AS of a filtered window over 5M rows that outgrows the inlining limit, including the commit
+# group: [write]
+
+name Window CTAS
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work window_ctas_work
+
+include benchmark/micro/fixtures/sorted.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The fixture turns inlining off
+run
+CREATE TABLE lake.filtered WITH (data_inlining_row_limit = 10) AS
+FROM lake.probe QUALIFY sum(x) OVER (ORDER BY k) >= 0;
+
+result_query I
+SELECT count(*) FROM lake.filtered
+----
+5000000

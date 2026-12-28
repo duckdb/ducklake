@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_create_from_branch_reset_beside_expiry.test
+# description: a reset of a branch to a snapshot of the branch it was created from beside an expiry of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_expiry
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_reset
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# dev writes a file at each of its snapshots 3, 4 and 5 and ends the file of snapshot 5 at 6, 7 adds a file
+statement ok
+INSERT INTO at_dev.t VALUES (3)
+
+statement ok
+INSERT INTO at_dev.t VALUES (4)
+
+statement ok
+INSERT INTO at_dev.t VALUES (5)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 5
+
+statement ok
+INSERT INTO at_dev.t VALUES (7)
+
+# k continues from snapshot 7 of dev, its creation is snapshot 8 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'k', from_branch => 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)
+----
+[1, 3, 4, 5]
+
+# an expiry of dev selected snapshot 5 and is open across a reset of k to snapshot 5 of dev
+statement ok con_expiry
+BEGIN
+
+query I con_expiry
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [5]) ORDER BY snapshot_id
+----
+5
+
+statement ok
+CALL ducklake_reset_branch('dl', 'k', version => 5)
+
+# the expiry commits behind the snapshot the reset left on dev and keeps snapshot 5
+statement ok con_expiry
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+3	k	1	5
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5, 6, 7, 8, 9]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	created_branch:"k"
+9	created_branch:"k"
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k')
+
+# k reads the row dev deleted above snapshot 5, the file of that row is not scheduled
+query II
+SELECT (SELECT id FROM at_k.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_k.t)
+----
+5	[1, 3, 4, 5]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+5	0
+
+# the mirror, a reset of k2 to snapshot 6 of dev is open across the expiry of snapshot 6 and ends
+statement ok
+CALL ducklake_create_branch('dl', 'k2', from_branch => 'dev')
+
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_reset_branch('dl', 'k2', version => 6)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [6]) ORDER BY snapshot_id
+----
+6
+
+statement error con_reset
+COMMIT
+----
+Transaction conflict - attempting to reset branch k2 to snapshot 6 - but another transaction has expired the snapshot
+
+# k2 stays at the snapshot it was created at, dev holds that snapshot and the one k continues from
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 3
+ORDER BY branch_id
+----
+4	k2	1	9
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5, 7, 8, 9, 10, 11]
+
+# k commits above the snapshot it was reset to
+statement ok
+INSERT INTO at_k.t VALUES (99)
+
+query II
+SELECT (SELECT id FROM at_k.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_k.t)
+----
+6	[1, 3, 4, 5, 99]

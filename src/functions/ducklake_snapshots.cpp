@@ -257,6 +257,7 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsSinceBind(ClientContext &contex
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto result = make_uniq<DuckLakeSnapshotsBindData>();
 	result->snapshots = transaction.GetMetadataManager().QueryBranchSteps(side)->TakeCollection();
+	transaction.VerifyAttachedBranchRow();
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 	// the branch that committed the step, a side can cross the branches of its chain
 	names.emplace_back("branch_id");

@@ -1,0 +1,63 @@
+# name: test/sql/retry/branch_create_batch_order_postgres.test
+# description: on Postgres a commit of main takes the key of a branch it creates a branch under ahead of the id counter
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# under repeatable read the insert of a key another commit inserted meanwhile fails on the key as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the threads of an include meet through files that carry its level and a token of the run, so older files match none
+statement ok
+SET VARIABLE level = 'repeatable_read_{UUID}'
+
+set variable level <variable:level>
+
+include test/template/open_batch_hold.test_template
+
+include test/template/gate_wait.test_template
+
+include test/template/branch_create_batch_order.test_template
+
+statement ok
+DETACH dl
+
+# a new catalog in place of the first
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA public CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA public')
+
+statement ok
+DETACH pg
+
+# under READ COMMITTED each attempt of main reads the head of dev that is committed by then
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files_committed',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+SET VARIABLE level = 'read_committed_{UUID}'
+
+set variable level <variable:level>
+
+include test/template/branch_create_batch_order.test_template
+
+statement ok
+DETACH dl

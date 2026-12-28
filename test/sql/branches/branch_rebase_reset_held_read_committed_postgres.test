@@ -188,7 +188,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_rebase_branch('dl', 'b')
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name b - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name b - but another transaction has dropped, merged, rebased or reset it already\n
 
 onlyif threadid=1
 statement ok

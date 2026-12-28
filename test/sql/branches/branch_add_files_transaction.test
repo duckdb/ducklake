@@ -1,0 +1,195 @@
+# name: test/sql/branches/branch_add_files_transaction.test
+# description: a file a branch adds is the lake's with the commit, a rollback leaves it and a commit can hold more
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a rollback registers nothing and leaves the file where it is
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query I
+SELECT count(*) FROM dev.t
+----
+5
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM dev.t
+----
+2
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')
+----
+1
+
+# so does an error behind the add
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement error
+SELECT * FROM dev.no_such_table
+----
+does not exist
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL)
+----
+1	0
+
+# an add and a removal of the file in one transaction commit no file, the new name map alone as on main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+SET VARIABLE added = (SELECT filename FROM dev.t WHERE i = 10)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('added'))
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM dev.t
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1)
+----
+1	0
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+1
+
+# an add, an insert and a delete of a row of the added file are one snapshot of the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+COMMIT
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+12	z	4
+13	w	5
+
+query II
+SELECT count(DISTINCT snapshot_id), count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete
+----
+1	2
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+----
+1
+
+# two adds in one transaction are one snapshot and share the name map that is there
+statement ok
+COPY (SELECT * FROM (VALUES (20, 'p'), (21, 'q')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_second.parquet'
+
+statement ok
+COPY (SELECT 30 AS i, 'm' AS j)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_third.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_second.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_third.parquet')
+
+statement ok
+COMMIT
+
+query III
+SELECT i, j, rowid FROM dev.t WHERE i >= 20 ORDER BY rowid
+----
+20	p	6
+21	q	7
+30	m	8
+
+query IIII
+SELECT count(*), list(DISTINCT v.snapshot_id), count(f.mapping_id), count(DISTINCT f.mapping_id)
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE f.row_id_start >= 6
+----
+2	[5]	2	1
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+1
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

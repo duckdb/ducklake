@@ -1,0 +1,299 @@
+# name: test/sql/branches/postgres_branch_create_from_branch_held_listing_read_committed.test
+# description: on Postgres under READ COMMITTED a creation under a branch dropped or reset behind its first listing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_from_branch_held CASCADE')
+
+# every statement of dl reads the rows of the moment
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_from_branch_held', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_from_branch_held
+
+include test/template/branch_listing_gate.test_template
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# a time at which snapshot 2 was the head of main, read from the catalog
+statement ok
+SET VARIABLE time_main_2 = (SELECT * FROM postgres_query('pg', 'SELECT snapshot_time
+    FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2'))
+
+set variable time_main_2 <variable:time_main_2>
+
+# dev has the id 1 and continues from snapshot 4 of main, a branch commits on a metadata catalog at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits its snapshots 5 and 6
+loop i 5 7
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# the call lists dev under the id 1, then a drop of dev lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# without the snapshots of dev its chain ends at snapshot 4, the call is not told that dev holds no snapshot 6
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 6)
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# dev has the id 2, continues from snapshot 6 of main and commits its snapshots 7 and 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 7 9
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# the call lists dev under the id 2, then a reset of dev below its fork drops that row
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the name stands at snapshot 5 under the id 3, the call is not told that dev holds no snapshot 8
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 8)
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	dev	0	5
+
+# the call names the time of snapshot 2 and lists dev under the id 3, then snapshot 3 is expired and dev is dropped
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# that time is ahead of the gap the expiry leaves, the call is told that dev does not exist and not the gap
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', timestamp => '{time_main_2}'::TIMESTAMPTZ)
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+3
+
+# the other thread names the same time while dev stands and is refused with the gap
+onlyif threadid=1
+statement error
+CALL ducklake_create_branch('dl', 'other', from_branch => 'dev', timestamp => '{time_main_2}'::TIMESTAMPTZ)
+----
+<REGEX>:.*snapshot 3 was expired and its commit time is not kept.*reaches snapshot 4 .*snapshot 2 or an older.*
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# dev has the id 4 and continues from snapshot 10 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the call lists dev under the id 4, then dev is dropped and every snapshot its chain read is expired
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the call is not told that dev holds no snapshot
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# dev has the id 5 and continues from snapshot 13 of main, the time of that snapshot is read from the catalog
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE time_main_13 = (SELECT * FROM postgres_query('pg', 'SELECT snapshot_time
+    FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 13'))
+
+set variable time_main_13 <variable:time_main_13>
+
+# the call names that time and lists dev under the id 5, then the same drop and expiry land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the call is not told that no snapshot is found at that time
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', timestamp => '{time_main_13}'::TIMESTAMPTZ)
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[12, 13, 14]
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# none of the creations that ended left a snapshot, main holds those of the other thread up to its last expiry
+query I
+SELECT * FROM postgres_query('pg', 'SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0')
+----
+16
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')

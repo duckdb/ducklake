@@ -1,0 +1,29 @@
+# name: benchmark/micro/write/sorted_insert_inlined.benchmark
+# description: INSERT 5M permuted keys into an empty SORTED BY table with the default inlining limit, including the commit
+# group: [write]
+
+name Sorted Insert Inlined
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work sorted_insert_inlined_work
+
+include benchmark/micro/fixtures/sorted.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The insert passes the inlining limit, so every row goes through the inlining operator into the files
+run
+INSERT INTO lake.ins_inl SELECT (i * 7919) % 5000000, 'v' || i, i * 0.5 FROM range(5000000) t(i);
+
+# Rows held back for inlining that reach a later file make its key range overlap
+result_query III
+WITH ranges AS (SELECT min(k) AS lo, max(k) AS hi FROM lake.ins_inl GROUP BY filename),
+ordered AS (SELECT lo, lag(hi) OVER (ORDER BY lo) AS prev FROM ranges)
+SELECT (SELECT count(*) FROM lake.ins_inl), count(*) > 1, count(*) FILTER (WHERE lo <= prev) FROM ordered
+----
+5000000	true	0

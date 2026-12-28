@@ -1,0 +1,28 @@
+# name: test/sql/rest/rest_idle_connections.test
+# description: A DuckLake REST server answers new clients while more clients than it has threads stay connected
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+# a request that waits for the thread of an idle connection waits up to 5 seconds
+set query_timeout 3
+
+# every client keeps a connection, a server on 16 CPUs has at most 60 threads
+loop i 0 64
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client_{i}
+
+endloop
+
+# the client that was idle the longest still works
+query I
+FROM client_0.t
+----
+42
+
+# the server stops while the clients are connected
+include test/template/rest_teardown.test_template

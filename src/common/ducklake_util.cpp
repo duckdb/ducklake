@@ -241,9 +241,23 @@ void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path
 	}
 }
 
+void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
+	try {
+		fs.RemoveFiles(paths);
+	} catch (...) {
+		// one by one they would take a timeout each when the storage is unreachable
+	}
+}
+
 bool DuckLakeUtil::IsRemotePath(const string &path) {
-	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
-	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
+	// one letter in front of the colon is a drive
+	auto slash = path.find_first_of("/\\");
+	return slash != string::npos && slash > 2 && path.compare(slash - 1, 3, "://") == 0 &&
+	       !StringUtil::CIStartsWith(path, "file:");
+}
+
+bool DuckLakeUtil::IsURL(const string &path) {
+	return IsRemotePath(path) || StringUtil::CIStartsWith(path, "file:/");
 }
 
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {

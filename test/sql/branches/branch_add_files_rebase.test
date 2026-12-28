@@ -1,0 +1,219 @@
+# name: test/sql/branches/branch_add_files_rebase.test
+# description: a rebase of a branch that added a file moves the file with its row ids, its name map and its bounds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# the file of the second table carries row ids and snapshot ids of another history
+statement ok
+COPY (SELECT * FROM (VALUES (30, 100::BIGINT, 1::BIGINT), (31, 101, 9), (32, 102, 9))
+      v(i, _ducklake_internal_row_id, _ducklake_internal_snapshot_id))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/u/added_u.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, NULL), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+COPY (SELECT * FROM (VALUES (20, 'm')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_main.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch adds a file to each table at its snapshots 4 and 5 and deletes a row of the second file at 6
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dev', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/u/added_u.parquet',
+    ignore_extra_columns => true)
+
+statement ok
+DELETE FROM dev.u WHERE i = 32
+
+statement ok
+DETACH dev
+
+# main inserts into the first table at 5 and adds a file of its own at 6, with a name map of its own
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_main.parquet')
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+5	8	{tables_inserted_into=[1]}	NULL
+6	9	{tables_inserted_into=[2]}	NULL
+7	10	{tables_deleted_from=[2]}	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+5	8	NULL
+6	9	NULL
+7	10	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads main up to its head and its files behind it, each row with the row id it had
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+11	NULL	3
+12	z	4
+3	c	5
+20	m	6
+
+# the rows of the second file keep the row ids of the branch and date from the replayed add
+query III
+SELECT i, rowid, snapshot_id FROM dev.u ORDER BY rowid
+----
+1	0	4
+30	1	9
+31	2	9
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+3	c	5
+20	m	6
+
+# the two files stand on the new row of the branch at the replayed snapshots, each with its name map
+query IIIII
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.row_id_start, f.mapping_id IS NOT NULL
+FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE f.record_count = 3 ORDER BY f.table_id
+----
+1	2	8	2	true
+2	2	9	1	true
+
+# a name map has no branch: the file of main took the map the branch wrote for the table, and it stands
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+2
+
+query I
+SELECT count(DISTINCT mapping_id) FROM meta.ducklake_data_file WHERE table_id = 1 AND mapping_id IS NOT NULL
+----
+1
+
+# the branch dates its rows at the replayed snapshots
+query II
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 7)), (SELECT count(*) FROM dev.t AT (VERSION => 8))
+----
+4	7
+
+query II
+SELECT (SELECT count(*) FROM dev.u AT (VERSION => 9)), (SELECT count(*) FROM dev.u AT (VERSION => 10))
+----
+4	3
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 8, 10) ORDER BY snapshot_id, rowid
+----
+8	2	insert	10
+8	3	insert	11
+8	4	insert	12
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('u', 8, 10) ORDER BY snapshot_id, rowid
+----
+9	1	insert	30
+9	2	insert	31
+9	3	insert	32
+10	3	delete	32
+
+# the branch deletes from an added file as before the rebase
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 12, 20]
+
+statement ok
+DETACH dev
+
+# the merge of the rebased branch gives main the files
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+8	9
+9	10
+10	11
+11	12
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[1, 30, 31]
+
+# the expiry and the cleanup leave the added files
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/u/added*.parquet'))
+----
+2	1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.u
+----
+[1, 30, 31]

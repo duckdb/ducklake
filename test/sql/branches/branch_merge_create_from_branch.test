@@ -1,0 +1,216 @@
+# name: test/sql/branches/branch_merge_create_from_branch.test
+# description: what a merge refuses beside branches created from a branch, an expiry and a creation behind a merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+# kid continues from the head of dev, low from snapshot 2, which dev reads from main
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	4
+3	low	0	2
+
+# a branch another branch continues from is not merged, nor is a branch that continues from a branch other than main
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" yet, a branch is merged into main, on a DuckLake attached at main, and it has to continue
+
+# low continues from main although the call named dev, it merges beside the branches of dev
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'low')
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a branch this transaction creates continues from dev as well
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', from_branch => 'dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "pending" continues from it
+
+statement ok
+ROLLBACK
+
+# a creation behind the call of a merge fails the commit, as every change beside a merge does
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+3
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement error
+COMMIT
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# dev merges once no branch continues from it, the snapshot it took for the creation of kid is snapshot 10 of main
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# kid is created again and continues from snapshot 11 of main
+statement ok
+CALL ducklake_create_branch('dl', 'kid')
+
+# side continues from snapshot 12 of main and is reset to its snapshot 13, sub is created from side behind the reset
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (30)
+
+statement ok
+INSERT INTO at_side.t VALUES (31)
+
+statement ok
+DETACH at_side
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 13)
+
+statement ok
+CALL ducklake_create_branch('dl', 'sub', from_branch => 'side')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	kid	0	11
+5	(empty)	0	12
+6	side	5	13
+7	sub	5	13
+
+# sub continues from the row the reset left without a name, as side does, and is not merged
+statement error
+CALL ducklake_merge_branch('dl', 'sub')
+----
+Cannot merge branch "sub" yet, it continues from the commits a reset kept and not from main
+
+# the snapshots a merge gave main share its time, a creation from a branch by that time continues from the newest
+statement ok
+SET VARIABLE merged = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 11)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_time = getvariable('merged')
+----
+[8, 9, 10, 11]
+
+statement ok
+CALL ducklake_create_branch('dl', 'timed', from_branch => 'kid', timestamp => getvariable('merged'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
+----
+8	timed	0	11
+
+# side takes its snapshot 15 for the creation of more and is reset to it, its two old rows keep three snapshots
+statement ok
+CALL ducklake_drop_branch('dl', 'sub')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (32)
+
+statement ok
+CALL ducklake_create_branch('dl', 'more', from_branch => 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (33)
+
+statement ok
+DETACH at_side
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 15)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'more')
+
+# main takes the three snapshots, the copy of the creation lists no change
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'side') ORDER BY source_snapshot
+----
+13	21	{tables_inserted_into=[1]}
+14	22	{tables_inserted_into=[1]}
+15	23	{branches_created=[more]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{tables_inserted_into=[1]}
+22	{tables_inserted_into=[1]}
+23	{}
+24	{branches_merged=[side]}

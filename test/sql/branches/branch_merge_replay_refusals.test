@@ -119,16 +119,27 @@ UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHE
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or rewrote data files
+<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data\s*
 
-# as does one that rewrote a data file, whose rows another file numbered
+# as does one that lists the compaction of an older version, whose files no rule of the merge covers
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'rewrite_delete:1' WHERE branch_id = 1 AND snapshot_id = 4
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 1 AND snapshot_id = 4
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data or rewrote data files
+Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch lists a compaction of an older version
+
+# a rebase is refused for it in its own words
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch lists a compaction of an older version
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch lists a compaction of an older version
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE branch_id = 1 AND snapshot_id = 4

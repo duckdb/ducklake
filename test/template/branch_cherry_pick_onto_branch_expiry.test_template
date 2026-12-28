@@ -1,0 +1,247 @@
+# Picks onto a branch beside the expiry of main on lake and meta, needs {branch_meta}, {view_lands}, lake inlines no row
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# dev continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# snapshot 4 of main inserts, 5 updates two rows and 6 updates them again, which empties the file 5 wrote
+statement ok
+INSERT INTO lake.t VALUES (5, 5, 'e')
+
+statement ok
+UPDATE lake.t SET a = a + 10 WHERE id <= 2
+
+statement ok
+UPDATE lake.t SET a = a + 100 WHERE id <= 2
+
+# snapshot 7 deletes, 8 updates a row and 9 updates it again, 10 and 11 insert
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+UPDATE lake.t SET s = 'D' WHERE id = 4
+
+statement ok
+UPDATE lake.t SET s = 'DD' WHERE id = 4
+
+statement ok
+INSERT INTO lake.t VALUES (6, 6, 'f')
+
+statement ok
+INSERT INTO lake.t VALUES (7, 7, 'g')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev picks the insert and the first update of main
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 4)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+main	t	0	2	0
+
+# the feed of main reads its snapshot 6 as two updates
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('t', 6, 6)
+ORDER BY snapshot_id, rowid, change_type
+----
+6	0	update_postimage	1	111	a
+6	0	update_preimage	1	11	a
+6	1	update_postimage	2	112	b
+6	1	update_preimage	2	12	b
+
+# main expires its snapshot 5, the cleanup removes the files no snapshot of main reads any more
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [5])
+----
+5
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query II
+SELECT getvariable('scheduled_files'), getvariable('files_before') - count(*) - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+2	0
+
+# the file that snapshot 6 emptied is gone, the feed of main now reads the two updates as inserts
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('t', 6, 6)
+ORDER BY snapshot_id, rowid, change_type
+----
+6	0	insert	1	111	a
+6	1	insert	2	112	b
+
+# a pick of the expired snapshot and of the commit behind it is refused, dev holds the rows that commit found
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+Cannot cherry pick snapshot 5 of branch "main": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+Cannot cherry pick snapshot 6 of branch "main": snapshot 5, the snapshot before it, was expired
+
+query IIIT
+SELECT rowid, id, a, s FROM dev.t ORDER BY rowid
+----
+0	1	11	a
+1	2	12	b
+2	3	3	c
+3	4	4	d
+13	5	5	e
+
+# the commits behind snapshots that stand are picked, a delete and an update
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	0	1	0
+
+# main expires snapshot 8 and cleans up behind the call of a pick of snapshot 9, whose rows the call read
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	1	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [8])
+----
+8
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
+statement maybe con1
+COMMIT
+----
+attempting to cherry pick snapshot 9 of branch main - but another transaction has removed the snapshot before it
+
+query II
+SELECT (SELECT count(*) FROM dev.t WHERE s = 'DD'), (SELECT id FROM dev.current_snapshot()) - 6
+----
+{view_lands}	{view_lands}
+
+# a call behind the expiry is refused
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+Cannot cherry pick snapshot 9 of branch "main": snapshot 8, the snapshot before it, was expired
+
+# main expires snapshot 10 behind the call of a pick of it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+main	t	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
+----
+10
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+# the same two ends, with the text of the picked snapshot
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 10 of branch main - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM dev.t WHERE id = 6), (SELECT id FROM dev.current_snapshot()) - 6 - {view_lands}
+----
+{view_lands}	{view_lands}
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+Cannot cherry pick snapshot 10 of branch "main": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+Cannot cherry pick snapshot 11 of branch "main": snapshot 10, the snapshot before it, was expired
+
+# the expiry of main keeps the snapshot dev continues from and takes the one that created dev
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('lake', versions => [2])
+----
+0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+3
+
+# so the commit that only inserted is refused as well, its feed still reads the row
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 4)
+----
+Cannot cherry pick snapshot 4 of branch "main": snapshot 3, the snapshot before it, was expired
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('t', 4, 4)
+----
+4	4	insert	5	5	e
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 1, 2, 4, 6, 7, 9, 11, 12, 13, 14, 15]
+
+# no expiry and no pick that ended left a file that no row names
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# no row id stands twice among the rows dev reads
+query I
+SELECT count(*) - count(DISTINCT rowid) FROM dev.t
+----
+0

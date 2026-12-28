@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_add_files_same_path.test
+# description: a path a branch and main both add is two files of the lake, the cleanup keeps it while one row names it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+# main adds the path the branch added, a second file row, and each lineage reads its own
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL
+----
+2	1
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	2
+11	y	3
+12	z	4
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	5
+11	y	6
+12	z	7
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1
+----
+0
+
+# the drop scheduled the file of the branch, the row of main still names its path
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL)
+----
+1	1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+10	x	5
+11	y	6
+12	z	7
+
+# main adds the file of a dropped branch behind the drop that scheduled it
+statement ok
+CREATE TABLE dl.u (i INTEGER, j VARCHAR)
+
+statement ok
+COPY (SELECT * FROM (VALUES (20, 'q'), (21, 'r')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_late.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('late', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_late.parquet')
+
+statement ok
+DETACH late
+
+statement ok
+CALL ducklake_drop_branch('dl', 'late')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_late.parquet')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT i, j FROM dl.u ORDER BY i
+----
+20	q
+21	r
+
+# the file goes with the last row that names it
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(DISTINCT path) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_late*')),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*'))
+----
+0	1

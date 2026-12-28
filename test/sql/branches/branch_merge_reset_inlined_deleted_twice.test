@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_reset_inlined_deleted_twice.test
+# description: a reset branch with a kept inlined deletion and a later delete file on one data file is refused by the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two data files, the rows 0 to 39 and 100 to 139
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(100, 140)
+
+# three inlined deletions on the first file become the commits of a branch that forks at 3 and was reset
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# no branch attach writes inlined deletions yet, by hand the old row keeps 4 and undid 5 and dev holds its own 5
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, NULL, 0, 3)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'dev', 1, 4)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 2, snapshot_id = 5 WHERE snapshot_id = 6
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 2, snapshot_id = 5 WHERE snapshot_id = 6
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET branch_id = 2, begin_snapshot = 5 WHERE begin_snapshot = 6
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET branch_id = 1 WHERE begin_snapshot > 3 AND branch_id = 0
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY branch_id, begin_snapshot
+----
+0	0	4	1
+0	1	5	1
+0	2	5	2
+
+# the commit behind the reset goes with its inlined deletion, the kept deletion is the one of the branch that stands
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 2
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 2
+
+# main deletes a row of the second file inlined as its snapshot 4
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the delete file dev writes carries the kept inlined deletion it reads
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+query I
+SELECT count(*) FROM dev.t
+----
+78
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 4 OR i = 100
+----
+[1, 2, 100]
+
+statement ok
+DETACH dev
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it deleted from a data file before and behind the snapshot it was reset to
+
+query I
+SELECT count(*) FROM dl.t
+----
+79

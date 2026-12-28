@@ -9,9 +9,13 @@ DEFAULT_TEST_EXTENSION_DEPS=
 # For cloud testing we also need these extensions
 FULL_TEST_EXTENSION_DEPS=httpfs
 
-# Stabilize all tests in CI
-ifdef CI
+# Stabilize all tests in CI, on the platforms with the fastest runners
+ifneq ($(and $(CI),$(filter linux_amd64 linux_amd64_musl,$(DUCKDB_PLATFORM))),)
 TEST_FLAGS:=--stabilize-tests
+endif
+# A slow arm64 runner in CI can take more than the default of 300 seconds for a batch of tests
+ifneq ($(and $(CI),$(filter linux_arm64 linux_arm64_musl,$(DUCKDB_PLATFORM))),)
+TEST_FLAGS:=--batch-timeout 900
 endif
 # ~[.] excludes hidden/slow (.test_slow) tests
 T ?= $(TEST_FLAGS) "~[.]test/*"

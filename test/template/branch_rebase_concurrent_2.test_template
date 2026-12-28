@@ -39,9 +39,11 @@ statement ok
 CALL disable_logging()
 
 # the attempt that finds the conflict is the last, the log holds the batches, the branch listings and the head reads
+# the refused attempt lists the branches twice, a change of the branch behind the first listing would be told first
 foreach reads <variable:main_reads>
 
 # a transaction that holds one snapshot sends one batch, which meets the key of main, and plans once more
+# the refusal is told behind one more listing of the branches
 onlyif reads=snapshot
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUES%'),
@@ -49,7 +51,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUE
     count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	2	2
+1	3	2
 
 # a commit that reads what is committed plans above the insert at once and sends no batch
 onlyif reads=committed
@@ -59,7 +61,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUE
     count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0	1	1
+0	2	1
 
 endloop
 
