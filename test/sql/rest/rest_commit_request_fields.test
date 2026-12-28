@@ -33,4 +33,15 @@ SELECT bool_or(j->>'$.view_uuid' = '22222222-2222-4222-8222-222222222222') FROM 
 ----
 true
 
+# the path of a schema that is a URL ends in a slash, whatever the data path of the server uses
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[{"create_schema":{"placeholder_id":-1,"schema_name":"url","path":"abfs://container@account/chosen"}}]}')
+----
+200
+
+query I
+SELECT j->>'$.path' FROM (SELECT unnest(from_json(response->'$.catalog.schemas', '["JSON"]')) AS j FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')) WHERE j->>'$.schema_name' = 'url'
+----
+abfs://container@account/chosen/
+
 include test/template/rest_teardown.test_template
