@@ -391,6 +391,9 @@ public:
 	ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge,
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
 	                      const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Refuses a delete file of a merged branch whose row names another table than the row of its data file
+	static void CheckMergedDeleteFileTables(const DuckLakeBranchMerge &merge,
+	                                        const vector<DuckLakeMergedDeleteFile> &files);
 	//! The statements that move the rows of a merged or rebased branch, the statements of a drop then end the branch
 	string WriteBranchMerge(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                        const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
@@ -410,7 +413,7 @@ public:
 	                          DuckLakeCommitState &commit_state) const;
 	//! A rewritten delete file replaces its predecessor, a merged one also the delete file of main it stands in for
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
-	                            DuckLakeCommitState &commit_state) const;
+	                            DuckLakeCommitState &commit_state);
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
