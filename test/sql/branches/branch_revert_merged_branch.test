@@ -145,10 +145,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'beside')
 
-query II
-SELECT (SELECT count(*) FROM beside.t), (SELECT count(*) FROM lake.t)
+query I
+SELECT count(*) FROM beside.t
 ----
-2	0
+2
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
 
 statement error
 CALL ducklake_revert('lake', 12)

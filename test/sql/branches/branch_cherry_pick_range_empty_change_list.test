@@ -76,7 +76,10 @@ CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 6)
 ----
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 6 of branch "main": its change list is empty\n
 
-# the commits between the two are a range that lands
+# the commits between the two are a range that lands, a comma at the end of the list of 4 is no entry
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2,' WHERE snapshot_id = 4
+
 query TTIII
 SELECT * FROM ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5) ORDER BY table_name
 ----

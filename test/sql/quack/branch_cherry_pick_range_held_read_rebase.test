@@ -117,7 +117,7 @@ statement ok
 CREATE MACRO kind_of(query) AS CASE
     WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' THEN 'batch'
     WHEN contains(query, 'ducklake_commit(') THEN 'server commit'
-    WHEN regexp_matches(query, 'SELECT data\.path AS data_path|WITH main_results AS') THEN 'listing'
+    WHEN regexp_matches(query, 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS') THEN 'listing'
     WHEN contains(query, 'SELECT data.data_file_id, ') THEN 'file list'
     WHEN contains(query, 'SELECT changes.snapshot_id') THEN 'rewrites'
     WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
@@ -183,7 +183,7 @@ SELECT reads_begun() - getvariable('reads_before')
 
 # a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
 query T
-SELECT string_agg(CASE WHEN query LIKE '%SELECT data.path AS data_path%' THEN 'I' WHEN query LIKE
+SELECT string_agg(CASE WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'I' WHEN query LIKE
     '%WITH main_results AS%' THEN 'D' WHEN query LIKE '%SELECT earlier.data_file_id%' THEN 'e' END, '' ORDER BY ended)
 FROM logged() WHERE catalog = 'r1'
 ----
