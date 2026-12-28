@@ -696,20 +696,20 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
+		auto &table_path = table.DataPath();
+		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
 		if (partition_table) {
-			data_path =
-			    DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, catalog.Separator());
+			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
 		} else {
 			// no schema version has the spec, as when it was set and reset in one transaction
 			auto &file_path = source_files[0].file.data.path;
-			auto &table_path = table.DataPath();
 			if (StringUtil::StartsWith(file_path, table_path)) {
 				// keep the directory of the source files, which is the table directory without hive_file_pattern
 				auto relative_path = file_path.substr(table_path.size());
-				auto separator_pos = relative_path.rfind(catalog.Separator());
+				auto separator_pos = relative_path.rfind(separator);
 				if (separator_pos != string::npos) {
-					data_path = relative_path.substr(0, separator_pos + catalog.Separator().size());
+					data_path = relative_path.substr(0, separator_pos + separator.size());
 				}
 			}
 			// files outside the table directory, as added files can be, are written to the table directory
