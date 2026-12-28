@@ -1,0 +1,94 @@
+# name: test/sql/data_inlining/data_inlining_async_pool.test
+# description: A scan reads the columns and the rows of its inlined tables without holding up the async pool, which a remote catalog needs for its own reads
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/data_inlining_async_pool.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', DATA_INLINING_ROW_LIMIT 10000);
+
+# 3000 fields fill more than a vector of the catalog, which only lookups of older schema versions read after the drop
+statement ok
+CREATE TABLE ducklake.dropped AS SELECT p FROM (PIVOT range(3000) ON range USING first(range)) p WITH NO DATA;
+
+statement ok
+CREATE TABLE ducklake.t (id BIGINT, note VARCHAR);
+
+# the attach does not load all the blocks of this many rows
+statement ok
+INSERT INTO ducklake.t SELECT range, sha256(range::VARCHAR) FROM range(10000);
+
+# twelve more schema versions, each with an inlined table of its own
+loop i 0 12
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN c{i} INT;
+
+statement ok
+INSERT INTO ducklake.t (id, c{i}) VALUES ({i}, {i});
+
+endloop
+
+statement ok
+DROP TABLE ducklake.dropped;
+
+statement ok
+DETACH ducklake;
+
+# the catalog reads its blocks through the async pool, like a catalog on HTTP or S3, and the pool has one thread
+statement ok
+SET storage_block_prefetch = 'debug_force_always';
+
+statement ok
+SET async_threads = 1;
+
+# all the inlined tables are opened at once
+statement ok
+SET read_ahead_depth = 100;
+
+# four threads look up the columns at once, a single one leaves nobody else to run the reads of the pool
+foreach query_threads 4 1
+
+statement ok
+SET threads = {query_threads};
+
+# none of the blocks are in memory after an attach
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', READ_ONLY);
+
+query IIIIII
+SELECT count(*), sum(id), sum(length(note)), sum(c1), sum(c6), sum(c11) FROM ducklake.t;
+----
+10012	49995066	640000	1	6	11
+
+statement ok
+DETACH ducklake;
+
+endloop
+
+# the change feed too
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_async_pool/', METADATA_CATALOG 'metadata', READ_ONLY);
+
+query II
+SELECT change_type, count(*) FROM ducklake.table_changes('t', 0, 28) GROUP BY ALL;
+----
+insert	10012
+
+statement ok
+RESET storage_block_prefetch;
+
+statement ok
+RESET async_threads;
+
+statement ok
+RESET threads;
+
+statement ok
+RESET read_ahead_depth;
