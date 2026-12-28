@@ -585,9 +585,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
-		// LCOV_EXCL_START
 		return nullptr;
-		// LCOV_EXCL_STOP
 	}
 	return &entry->Cast<DuckLakeTableEntry>();
 }
