@@ -1,0 +1,45 @@
+# name: test/sql/deletion_inlining/flush_overlapping_deletes.test
+# description: A flush keeps the earliest snapshot of a row that is deleted in a delete file and in the inlined deletes
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/flush_overlapping_deletes',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(100) t(i)
+
+statement ok
+DELETE FROM dl.t WHERE id = 0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE id = 1
+
+# DuckDB 1.5.6 could commit two concurrent deletes of the same row
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot)
+	SELECT file_id, 0, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE row_id = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 2)
+----
+99
+
+query I
+SELECT count(*) FROM dl.t
+----
+98

@@ -1,0 +1,103 @@
+# name: test/sql/quack/branch_open_attach_filter_query.test
+# description: on Quack a transaction that first read its branch in a filter query is refused behind a rebase or a reset
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+statement ok
+SET VARIABLE statements = ['SELECT id FROM dev.current_snapshot()', 'INSERT INTO dev.t VALUES (30)',
+    'SELECT count(*) FROM duckdb_tables() WHERE database_name = ''dev''', 'DESCRIBE dev.t']
+
+foreach move rebase_branch('dl','dev') reset_branch('dl','dev',version=>2)
+
+foreach later <variable:statements>
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok reader
+BEGIN
+
+# the filter query runs on a connection of its own, which is gone behind the statement
+query I reader
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dev.t'}])
+----
+2
+
+statement ok reader
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_{move}
+
+statement error reader
+{later}
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok reader
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+endloop
+
+endloop
+
+# a filter query is refused where the one ahead of it in the same statement dropped the row of its branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+# the files of a scan are opened one behind the other, and so are their filter queries
+statement ok
+SET threads = 1
+
+statement ok
+SET GLOBAL read_ahead_depth = 0
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + count(*)::BIGINT, NULL::BIT FROM dev.current_snapshot()'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + n::BIGINT, NULL::BIT FROM quack_query(''{DUCKLAKE_CONNECTION}'',
+        ''DELETE FROM main.ducklake_branch WHERE branch_name = ''''dev'''' RETURNING 1 AS n'')'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 1 + count(*)::BIGINT, NULL::BIT FROM dev.current_snapshot()'}])
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped

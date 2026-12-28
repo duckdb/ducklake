@@ -22,6 +22,7 @@ add_library(
   ducklake_register_metadata_profile.cpp
   ducklake_settings.cpp
   ducklake_table_changes.cpp
+  ducklake_tables_changed.cpp
   ducklake_table_info.cpp
   ducklake_table_insertions.cpp
   ducklake_murmur3.cpp

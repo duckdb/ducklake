@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_attached_branch.test
+# description: ducklake_current_branch answers the id and the name of the branch an attach is at
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT branch_id, branch_name FROM ducklake_current_branch('lake'))
+----
+branch_id	BIGINT
+branch_name	VARCHAR
+
+# an attach without a BRANCH is at main, its options hold no branch
+query III
+SELECT branch_id, branch_name, (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'lake')
+FROM ducklake_current_branch('lake')
+----
+0	main	NULL
+
+# the name main in another case is main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_main (METADATA_CATALOG 'meta', BRANCH 'MAIN',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT branch_id, branch_name, (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_main')
+FROM ducklake_current_branch('at_main')
+----
+0	main	MAIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'DEV', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# at a branch the name is the one the attach gave
+query III
+SELECT branch_id, branch_name, (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'at_dev')
+FROM ducklake_current_branch('at_dev')
+----
+1	DEV	DEV
+
+statement ok
+CALL disable_logging()
+
+# the call issues no statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+# the listing holds the stored name under the id
+query II
+SELECT c.branch_id, b.branch_name
+FROM ducklake_current_branch('at_dev') c JOIN ducklake_branches('at_dev') b USING (branch_id)
+----
+1	dev
+
+# an attach pinned at the snapshot of main that its branch continues from is at the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_pin (METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 2,
+    DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT branch_id, branch_name, (SELECT id FROM ducklake_current_snapshot('at_pin'))
+FROM ducklake_current_branch('at_pin')
+----
+1	dev	2
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+# the attach of a dropped branch answers as before, the listing holds no row of its id
+query III
+SELECT c.branch_id, c.branch_name,
+    (SELECT count(*) FROM ducklake_branches('at_dev') b WHERE b.branch_id = c.branch_id)
+FROM ducklake_current_branch('at_dev') c
+----
+1	DEV	0
+
+statement error
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+The branch "DEV" that DuckLake "at_dev" is attached at was dropped
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# a new branch of the name has another id, the attach stays at the dropped one
+query III
+SELECT c.branch_id, c.branch_name,
+    (SELECT b.branch_id FROM ducklake_branches('at_dev') b WHERE b.branch_name = 'dev')
+FROM ducklake_current_branch('at_dev') c
+----
+1	DEV	2

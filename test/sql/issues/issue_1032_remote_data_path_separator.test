@@ -38,3 +38,18 @@ query I
 SELECT value FROM dl.options() WHERE option_name = 'data_path'
 ----
 gs://my-bucket/my-data/
+
+# a scheme that is not one of the remote prefixes of DuckDB
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_metadata SET value = 'abfs://container@account/my-data/' WHERE key = 'data_path'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+query I
+SELECT data_path FROM ducklake_settings('dl')
+----
+abfs://container@account/my-data/

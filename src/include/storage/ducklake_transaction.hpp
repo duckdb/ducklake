@@ -142,7 +142,7 @@ public:
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
-	void GetWrittenFiles(vector<string> &result) const;
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
@@ -365,6 +365,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -638,7 +640,9 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The base client of the starting connection, if it has one
+	weak_ptr<ClientContext> base_context;
+	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;

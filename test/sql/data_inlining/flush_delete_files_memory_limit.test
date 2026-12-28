@@ -41,7 +41,7 @@ CREATE TABLE lake.u (i INTEGER, p INTEGER)
 statement ok
 ALTER TABLE lake.u SET PARTITIONED BY (p)
 
-# an eighth holds the upload buffers of four files and little more than 3000 deletes
+# an eighth holds the upload buffers of four files and little more than 4000 deletes
 statement ok
 SET memory_limit='260MiB'
 
@@ -59,9 +59,9 @@ SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WH
 ----
 4	4
 
-# with 1000 inlined deletes per file three files fit, the last file is on its own
+# with 1100 inlined deletes per file three files fit, the last file is on its own
 statement ok
-DELETE FROM lake.t WHERE i < 16016
+DELETE FROM lake.t WHERE i < 17616
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -76,7 +76,7 @@ SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WH
 
 # the same number of deletes comes from the existing delete files
 statement ok
-DELETE FROM lake.t WHERE i < 16032
+DELETE FROM lake.t WHERE i < 17632
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -92,7 +92,7 @@ SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WH
 query III
 SELECT count(*), min(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 't')) FROM lake.t
 ----
-7968	16032	16
+6368	17632	16
 
 # or from the delete files that the same transaction wrote
 statement ok
@@ -105,7 +105,7 @@ statement ok
 BEGIN
 
 statement ok
-DELETE FROM lake.l WHERE i < 4004
+DELETE FROM lake.l WHERE i < 4404
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -124,7 +124,7 @@ COMMIT
 query III
 SELECT count(*), min(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'l')) FROM lake.l
 ----
-19996	4004	4
+19596	4404	4
 
 # or from rows that were deleted before they were written
 statement ok
@@ -134,7 +134,7 @@ statement ok
 INSERT INTO lake.u SELECT i, i % 5 FROM range(10000) r(i)
 
 statement ok
-DELETE FROM lake.u WHERE i < 5000
+DELETE FROM lake.u WHERE i < 5500
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -152,4 +152,4 @@ SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WH
 query III
 SELECT count(*), min(i), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'u')) FROM lake.u
 ----
-5000	5000	5
+4500	5500	5

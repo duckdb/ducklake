@@ -274,6 +274,28 @@ static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, Table
 	return std::move(result);
 }
 
+static unique_ptr<FunctionData> CurrentBranchBind(ClientContext &context, TableFunctionBindInput &input,
+                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	auto result = make_uniq<MetadataBindData>();
+	names.emplace_back("branch_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("branch_name");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	vector<Value> row;
+	if (catalog.SupportsBranching()) {
+		row.push_back(Value::BIGINT(NumericCast<int64_t>(catalog.AttachedBranchId())));
+		// the name is the one the attach was given, main in any spelling is main
+		row.emplace_back(catalog.OnBranch() ? catalog.AttachedBranchName() : string("main"));
+	} else {
+		// a catalog before 2.0 has no branch, main included
+		row.emplace_back(LogicalType::BIGINT);
+		row.emplace_back(LogicalType::VARCHAR);
+	}
+	result->rows.push_back(std::move(row));
+	return std::move(result);
+}
+
 DuckLakeCreateBranchFunction::DuckLakeCreateBranchFunction()
     : TableFunction("ducklake_create_branch",
                     FunctionSignature()
@@ -324,6 +346,10 @@ DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunct
 DuckLakeSharedSnapshotFunction::DuckLakeSharedSnapshotFunction()
     : DuckLakeBaseMetadataFunction("ducklake_shared_snapshot", SharedSnapshotBind) {
 	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
+}
+
+DuckLakeCurrentBranchFunction::DuckLakeCurrentBranchFunction()
+    : DuckLakeBaseMetadataFunction("ducklake_current_branch", CurrentBranchBind) {
 }
 
 } // namespace duckdb
