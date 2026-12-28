@@ -161,7 +161,7 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 
 string DuckLakeSchemaEntry::GenerateTableDataPath(const string &table_uuid, const string &table_name) const {
 	auto &duck_catalog = catalog.Cast<DuckLakeCatalog>();
-	return DataPath() + duck_catalog.GeneratePathFromName(table_uuid, table_name);
+	return duck_catalog.GeneratePathFromName(DataPath(), table_uuid, table_name);
 }
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateTable(CatalogTransaction transaction,
