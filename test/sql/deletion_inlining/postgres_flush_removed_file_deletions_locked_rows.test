@@ -1,0 +1,64 @@
+# name: test/sql/deletion_inlining/postgres_flush_removed_file_deletions_locked_rows.test
+# description: a flush does not wait for a transaction that holds the deletions of removed files
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/flush_removed_file_deletions_locked_rows', METADATA_CATALOG 'meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# the deletion an earlier release left for a file that an expiry removed
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+statement ok con1
+BEGIN
+
+# Postgres ends this transaction when the flush waits for it
+statement ok con1
+CALL postgres_execute('meta', 'SET LOCAL idle_in_transaction_session_timeout = 10000')
+
+statement ok con1
+DELETE FROM meta.ducklake_inlined_delete_1
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+1
+
+# the next flush deletes it
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
