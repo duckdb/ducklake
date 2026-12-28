@@ -100,7 +100,7 @@ CREATE MACRO request_name(query) AS CASE
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
     WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
     WHEN contains(query, ',rewrite_delete:') THEN 'rewrite markers'
-    WHEN query LIKE '%SELECT data.path AS data_path, data.path_is_relative%' THEN 'insertions'
+    WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
     WHEN query LIKE '%WITH main_results AS%' OR query LIKE '%WITH inlined_dels AS%' THEN 'deletions'
     WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
     WHEN query LIKE '%SELECT data.data_file_id, del.delete_file_id, data.record_count,%' THEN 'delete map'
