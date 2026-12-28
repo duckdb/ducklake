@@ -795,6 +795,19 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		alters.push_back(
 		    make_uniq<SetCommentInfo>(CatalogType::TABLE_ENTRY, entry.qualified_name, to.comment, entry.if_not_found));
 	}
+	// a version that DuckDB 1.3 or 1.4 wrote can hold a column under each name it had
+	auto count_names = [](const DuckLakeTableEntry &table, const DuckLakeTableEntry &other) {
+		idx_t count = 0;
+		for (auto &field : table.GetFieldData().GetFieldIds()) {
+			count += other.GetFieldId(field->GetFieldIndex()) ? 1 : 0;
+		}
+		return count;
+	};
+	auto from_count = count_names(from, to);
+	auto to_count = count_names(to, from);
+	if (from_count != to_count) {
+		return refuse("altered a column with several names", ", ALTER TABLE does");
+	}
 	return alters;
 }
 

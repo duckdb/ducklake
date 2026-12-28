@@ -235,5 +235,42 @@ FROM lake.j
 ----
 1	NULL	NULL
 
+# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so snapshot 33 holds one column under two names
+statement ok
+CREATE TABLE lake.o (a INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN a TO b
+
+statement ok
+COMMENT ON TABLE lake.j IS 'beside'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.o ALTER b SET DEFAULT 5
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 34 WHERE branch_id = 0 AND end_snapshot = 33
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 33 34
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+of table "o", which a revert does not undo, ALTER TABLE
+
+endloop
+
 statement ok
 DETACH lake
