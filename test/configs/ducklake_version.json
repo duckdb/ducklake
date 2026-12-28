@@ -1198,7 +1198,13 @@
         "test/sql/branches/branch_rebase_ddl_dropped_expired.test",
         "test/sql/branches/branch_cherry_pick_ddl_dropped.test",
         "test/sql/branches/branch_reset_ddl_dropped.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
+        "test/sql/branches/branch_switch_options.test",
+        "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
