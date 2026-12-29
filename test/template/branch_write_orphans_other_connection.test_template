@@ -1,0 +1,148 @@
+# An orphan removal through main beside a write that another connection holds open through a branch attach
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# twenty rows are above the inlining limit, they are written to a file
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+# dev is branch 1 and continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a table is counted by its name on the server, the listing of a client can differ from it
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+# dev inlines three rows, ends one of them and inlines a deletion of a row of the file of main
+statement ok
+INSERT INTO dev.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+# a file that no row of the catalog names
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan_1.parquet'
+
+# a flush on dev held open on one connection, its statement has ended
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CALL ducklake_flush_inlined_data('dev')
+
+# the orphan and the three files of the flush stand beside the data file of main
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+5
+
+# the removal through main on another connection takes the orphan and no file of the flush
+query II
+SELECT count(*), count(*) FILTER (WHERE path LIKE '%orphan_1.parquet')
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+statement ok con_writer
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+21	387
+
+# behind the flush every attach reads each row id once
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan_2.parquet'
+
+# an insert above the inlining limit held open on one connection, its statement has ended
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dev.t SELECT range FROM range(1000, 1020)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE path LIKE '%orphan_2.parquet')
+FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1	1
+
+statement ok con_writer
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+41	20577
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	190
+
+# behind the commits every file under the data path is a file the catalog names
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+# the table of dev stands behind its last write
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1

@@ -1,0 +1,54 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_two_branches.test
+# description: on a SQLite catalog in WAL mode a later inlined commit of another lineage meets the lock and lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 10)
+
+# the first write of a transaction that read before another commit meets the lock, whatever it writes
+statement ok
+SET VARIABLE row_text = 'database is locked'
+
+set variable row_text <variable:row_text>
+
+set variable later_fails true
+
+set variable insert_retries 1
+
+set variable main_counted true
+
+# the lock answers a commit that takes no id as well
+set variable end_retries 1
+
+set variable no_id_fails true
+
+include test/template/branch_write_inlined_two_branches_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_two_branches_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_two_branches_3.test_template
+
+include test/template/branch_write_inlined_two_branches_4.test_template
+
+include test/template/branch_write_inlined_two_branches_5.test_template
+
+include test/template/branch_write_invariants.test_template

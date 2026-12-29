@@ -111,8 +111,9 @@ CREATE TEMP TABLE pinned_moved AS SELECT * FROM (VALUES
     (69, 'e83b1b67077cf756'), (70, '739c49a33692b2a0'), (71, '86d6521439e936b7'), (72, 'ae81c066993045f1'),
     (73, '55e01dcc36ea72d3'), (74, 'afe33473666849f9'), (75, '22c4cfe7a5e872f1'), (76, 'f3ee595a790fb43c'),
     (77, 'db1e653f46f8e1d3'), (78, '7d3812a059729683'), (79, '58fea1c14f7cfda1'), (80, 'e175d2fc08175a43'),
-    (81, '9ca17cd045cf941c'), (82, '24f8c1bd82b14383'), (83, '0c4b069ded3b27f6'), (84, 'ce60fef72d24a3ce'),
-    (85, '6631f4292605642e'), (86, '6f7f895410e3cc29'), (87, '56c104dd0787e382')) pinned(position, hash)
+    (81, '9ca17cd045cf941c'), (82, 'a8106826122cad8b'), (83, '24f8c1bd82b14383'), (84, '0c4b069ded3b27f6'),
+    (85, 'ce60fef72d24a3ce'), (86, '6631f4292605642e'), (87, '6f7f895410e3cc29'),
+    (88, '56c104dd0787e382')) pinned(position, hash)
 
 # every position whose statement differs from the pinned one, with the hash and the text it holds
 query ITT
@@ -123,7 +124,7 @@ WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 query I
 SELECT count(*) FROM merge_batch()
 ----
-87
+88
 
 # a hash that no longer fits answers with the hash to pin and the statement, here the move of the snapshot rows
 statement ok
@@ -173,9 +174,9 @@ CREATE TEMP TABLE pinned_empty AS SELECT * FROM (VALUES
     (57, 'b156d1d23d520e4c'), (58, 'ed6e8b62bc75b706'), (59, '28f9cc2960dbdc06'), (60, '1d0fb27ae5497f32'),
     (61, 'bba3ca65f4b64451'), (62, '71eeba13633df39f'), (63, '400387ea1f2859a3'), (64, '3f8cd97fcca7d662'),
     (65, 'bda09a58d9a4b523'), (66, '6f9d4b1f45b0e5de'), (67, '553e72d842fef844'), (68, '32c4606d5fa8de7e'),
-    (69, 'af95749f83fab0c1'), (70, '711efa6126c3504e'), (71, 'e67302aebfab06a9'), (72, '55244370e118ecf7'),
-    (73, '7658390131fd234b'), (74, 'ce60fef72d24a3ce'), (75, '52fc001f1876bf4b'),
-    (76, '53a808c4653c9e4d')) pinned(position, hash)
+    (69, 'af95749f83fab0c1'), (70, '711efa6126c3504e'), (71, 'e67302aebfab06a9'), (72, '1d88695edf0565be'),
+    (73, '55244370e118ecf7'), (74, '7658390131fd234b'), (75, 'ce60fef72d24a3ce'), (76, '52fc001f1876bf4b'),
+    (77, '53a808c4653c9e4d')) pinned(position, hash)
 
 query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_empty USING (position)
@@ -185,7 +186,7 @@ WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 query I
 SELECT count(*) FROM merge_batch()
 ----
-76
+77
 
 # a branch whose fork is the head of main, which a row by hand alone reaches
 statement ok
@@ -237,8 +238,9 @@ CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (61, '029cd134d12bfa33'), (62, '655c3b34042e3fe2'), (63, 'ed789c455e13dcda'), (64, '3414bbb6fd63565e'),
     (65, '84d19d7387954497'), (66, '4292dc40856e8458'), (67, 'd0619e300ef9168a'), (68, '29339ecf09b0b383'),
     (69, '8ff4c2270ce426ec'), (70, '39a1c36d67a21322'), (71, '6952574ab6eb94cb'), (72, '28c4f6513b3c447f'),
-    (73, '79a19954ec89f50a'), (74, 'f960fea9da8602a8'), (75, '33714971345c9cc9'), (76, 'ce60fef72d24a3ce'),
-    (77, '6631f4292605642e'), (78, '1b09d783f18ab938'), (79, '75675996b6e4323b')) pinned(position, hash)
+    (73, '79a19954ec89f50a'), (74, 'd383e82ecdcf0965'), (75, 'f960fea9da8602a8'), (76, '33714971345c9cc9'),
+    (77, 'ce60fef72d24a3ce'), (78, '6631f4292605642e'), (79, '1b09d783f18ab938'),
+    (80, '75675996b6e4323b')) pinned(position, hash)
 
 query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_unmoved USING (position)
@@ -248,7 +250,7 @@ WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 query I
 SELECT count(*) FROM merge_batch()
 ----
-79
+80
 
 # main attaches again, a delete of one row is inlined from here on and a larger one writes a file
 statement ok
@@ -316,8 +318,9 @@ CREATE TEMP TABLE pinned_folded AS SELECT * FROM (VALUES
     (65, 'b77ccb2756802a6a'), (66, '5e2a5e89905a35db'), (67, 'b5f04598cbbe897b'), (68, 'a94791108a0da96f'),
     (69, 'af0a61010cb77d76'), (70, '15823e853ed409cc'), (71, 'd31139ac9ff66067'), (72, '1811a24b8633864e'),
     (73, '43ac2df59325a029'), (74, 'f566675555de3eb6'), (75, '9d91f23b4901c5ef'), (76, '099a128508cbbdb8'),
-    (77, '22d0dcfc5247960c'), (78, '508154180d56db44'), (79, 'ce73b0139ac484e3'), (80, '328b8aec38016aff'),
-    (81, 'ce60fef72d24a3ce'), (82, 'e76abec55de38011'), (83, '601d528d7983c378')) pinned(position, hash)
+    (77, '22d0dcfc5247960c'), (78, '508154180d56db44'), (79, 'be1395334822d635'), (80, 'ce73b0139ac484e3'),
+    (81, '328b8aec38016aff'), (82, 'ce60fef72d24a3ce'), (83, 'e76abec55de38011'),
+    (84, '601d528d7983c378')) pinned(position, hash)
 
 query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_folded USING (position)
@@ -327,7 +330,7 @@ WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 query I
 SELECT count(*) FROM merge_batch()
 ----
-83
+84
 
 # main makes the same changes on a new data file
 statement ok
@@ -392,9 +395,9 @@ CREATE TEMP TABLE pinned_dated AS SELECT * FROM (VALUES
     (69, '912728170dceaded'), (70, '5893982d5633a9eb'), (71, 'efee787817dfde52'), (72, 'a1e9eb235763a881'),
     (73, '6fec996234fd332d'), (74, '2a273f37825d6551'), (75, 'fe2a8e10b07376a8'), (76, '1324f14120dc2920'),
     (77, 'b084c83385bb9143'), (78, '90d204e950d48853'), (79, '328407b0f98cd915'), (80, 'b94fd73e9a4afc7e'),
-    (81, '1453689d8fe59573'), (82, '13b4b58ebc42d9a9'), (83, '60ed25c42527162b'), (84, '6592dc3aec98d966'),
-    (85, 'a7f53d97c590c37e'), (86, 'ce60fef72d24a3ce'), (87, '91ebf7bfc496c899'),
-    (88, '77af9f4df0f85eb7')) pinned(position, hash)
+    (81, '1453689d8fe59573'), (82, '13b4b58ebc42d9a9'), (83, '60ed25c42527162b'), (84, '70c3e0806b8dfe66'),
+    (85, '6592dc3aec98d966'), (86, 'a7f53d97c590c37e'), (87, 'ce60fef72d24a3ce'), (88, '91ebf7bfc496c899'),
+    (89, '77af9f4df0f85eb7')) pinned(position, hash)
 
 query ITT
 SELECT position, left(md5(statement), 16), statement FROM merge_batch() FULL JOIN pinned_dated USING (position)
@@ -404,4 +407,4 @@ WHERE hash IS DISTINCT FROM left(md5(statement), 16) ORDER BY position
 query I
 SELECT count(*) FROM merge_batch()
 ----
-88
+89

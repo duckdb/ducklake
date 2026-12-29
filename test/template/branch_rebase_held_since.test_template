@@ -771,7 +771,7 @@ SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THE
     WHEN query LIKE '%FULL JOIN%' THEN 'steps' ELSE 'read' END ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
 ----
-[branches, branches, steps, branches, branches, branches, steps, branches, read, branches, branches, branches]
+[branches, branches, steps, branches, branches, branches, steps, branches, read, read, branches, branches, branches]
 
 statement ok
 CALL truncate_duckdb_logs()

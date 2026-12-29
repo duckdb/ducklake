@@ -27,7 +27,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_dev.t VALUES (2)

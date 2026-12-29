@@ -1,0 +1,151 @@
+# Two writers of dev where the later one has no retry, needs the parts in front of it and the text of the own key
+
+# the commits of the two writers changed no row of main
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+3	1
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+loop round 0 3
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# round 0, both writers inline a row into a
+onlyif round=0
+statement ok con1
+INSERT INTO dev.a VALUES (45)
+
+onlyif round=0
+statement ok con2
+INSERT INTO dev.a VALUES (46)
+
+# round 1, the writers end own rows of two tables
+onlyif round=1
+statement ok con1
+DELETE FROM dev.a WHERE i = 42
+
+onlyif round=1
+statement ok con2
+DELETE FROM dev.b WHERE i = 52
+
+# round 2, both writers inline the first row of e
+onlyif round=2
+statement ok con1
+INSERT INTO dev.e VALUES (71)
+
+onlyif round=2
+statement ok con2
+INSERT INTO dev.e VALUES (72)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
+      UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'a ' || t::VARCHAR FROM meta."{dev_a}" t
+      UNION ALL SELECT 'b ' || t::VARCHAR FROM meta."{dev_b}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# the later commit meets its own key and has no attempt left
+statement error con2
+COMMIT
+----
+{own_key_text}
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
+      UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'a ' || t::VARCHAR FROM meta."{dev_a}" t
+      UNION ALL SELECT 'b ' || t::VARCHAR FROM meta."{dev_b}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# it left no snapshot, no registration, no end, no moved counter, no row in a table of dev and no file
+query II
+SELECT count(DISTINCT checksum), count(DISTINCT files) FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+1	1
+
+endloop
+
+# the commit of the first writer of e created the one table of dev for e, it holds the row of that writer alone
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id = 4
+----
+1	16	4	{dev_e}	8
+
+query I
+{table_count_begin}{dev_e}{table_count_end}
+----
+1
+
+query IIII
+SELECT * FROM meta."{dev_e}"
+----
+0	16	71	1
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 AND snapshot_id > 13 ORDER BY snapshot_id
+----
+14	7	5	10
+15	7	5	10
+16	8	5	11
+
+# dev reads the rows of the commits that landed, each row id once
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FROM dev.a
+----
+true	[1, 2, 43, 44, 45]
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.b), (SELECT list(i ORDER BY i) FROM dev.c),
+       (SELECT list(i ORDER BY i) FROM dev.e)
+----
+[52]	[61, 62]	[71]
+
+# no row of a table of dev names another branch or a snapshot at or below the fork, no name stands twice
+query IIII
+SELECT (SELECT count(*) FROM meta."{dev_a}" WHERE _ducklake_branch_id <> {dev} OR _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."{dev_b}" WHERE _ducklake_branch_id <> {dev} OR _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."{dev_c}" WHERE _ducklake_branch_id <> {dev} OR _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."{dev_e}" WHERE _ducklake_branch_id <> {dev} OR _ducklake_begin_snapshot <= {fork})
+----
+0	0	0	0
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+4	4
+
+# main holds the snapshots its own commits wrote and no other, every snapshot of dev has its changes row
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c
+            USING (branch_id, snapshot_id) WHERE c.snapshot_id IS NULL)
+----
+7	0

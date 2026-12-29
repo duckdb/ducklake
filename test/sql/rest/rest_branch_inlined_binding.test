@@ -1,0 +1,91 @@
+# name: test/sql/rest/rest_branch_inlined_binding.test
+# description: A REST server binds an inlined data table a served branch registered by the version rows of that branch
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# b is table 1 of schema version 1, its one row is inlined on main
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.b (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.b VALUES (10)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# dev is branch 1 and continues from snapshot 2
+query II rest_db:rest_server_con
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('rest_lake') WHERE branch_name = 'dev'
+----
+1	2
+
+# the first commit of dev by hand renames the column of b to k at its snapshot 3, a version row of dev of the number 2
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 3, NOW(), schema_version + 1, next_catalog_id, next_file_id, 1
+FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (3, 'altered_table:1', NULL, NULL, NULL, 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column_visibility
+SELECT 1, table_id, column_id, branch_id, begin_snapshot, 3
+FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1 AND column_name = 'i'
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column
+SELECT column_id, 3, table_id, column_order, 'k', column_type, initial_default, default_value, nulls_allowed,
+    parent_column, default_value_type, default_value_dialect, 1
+FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1 AND column_name = 'i'
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (3, 2, 1, 1)
+
+# its second commit by hand registers a table for b under that number at its snapshot 4, in the layout of that version
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 4, NOW(), schema_version + 1, next_catalog_id, next_file_id, branch_id
+FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 3
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (4, 'inlined_insert:1', NULL, NULL, NULL, 1)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_tables
+VALUES (1, 'ducklake_inlined_data_1_2_1', 2, 4, 1)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE __ducklake_metadata_rest_lake."ducklake_inlined_data_1_2_1"("_ducklake_row_id" BIGINT,
+    "_ducklake_begin_snapshot" BIGINT, "k" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake."ducklake_inlined_data_1_2_1" VALUES (1, 4, 11, 1)
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the attach of the server at dev reads the row of main and its own under the name of the branch
+query I rest_db:rest_server_con
+SELECT list(k ORDER BY k) FROM rest_lake_dev.b
+----
+[10, 11]
+
+# a client at the branch reads the same rows, the server binds the table of dev by the version row of dev
+query I
+SELECT list(k ORDER BY k) FROM dev.b
+----
+[10, 11]
+
+# main keeps its column and its one row
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM rest_lake.b
+----
+[10]
