@@ -1556,6 +1556,19 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, DuckLakeTransaction &transaction,
                                                         AlterTableInfo &info) {
+	if (info.alter_table_type != AlterTableType::RENAME_TABLE &&
+	    info.alter_table_type != AlterTableType::RENAME_COLUMN) {
+		// an old version of a lake of DuckDB 1.3 or 1.4 can show a renamed column under each name it had
+		map<FieldIndex, Identifier> names;
+		for (auto &field_id : field_data->GetFieldIds()) {
+			auto entry = names.emplace(field_id->GetFieldIndex(), field_id->Name());
+			if (!entry.second) {
+				throw NotImplementedException("Cannot alter table %s because it shows one column as %s and as %s, "
+				                              "rename the column first",
+				                              name, entry.first->second, field_id->Name());
+			}
+		}
+	}
 	if (transaction.HasTransactionInlinedData(GetTableId())) {
 		if (info.alter_table_type != AlterTableType::ADD_COLUMN &&
 		    info.alter_table_type != AlterTableType::REMOVE_COLUMN &&
