@@ -143,7 +143,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'exp
 13	14	NULL
 14	15	NULL
 
-# main gets no snapshot for an expired one, and the record of the expiry names them under their new ids
+# main gets no snapshot for an expired one, and its copy of the record of the expiry names none
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 9
 ----
@@ -152,7 +152,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 15
 ----
-expired_snapshot:11,expired_snapshot:12
+NULL
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 13)), (SELECT list(i ORDER BY i) FROM dl.t)
