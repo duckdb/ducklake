@@ -73,11 +73,11 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only writes files, ends them, compacts them, expires snapshots or changes snapshot tags
-	bool OnlyWritesFiles() const {
+	//! Whether the commit only writes data or snapshot tags, compacts or expires, or flushes where admitted
+	bool OnlyWritesData(bool admits_flush = false) const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
-		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
-		       tables_flushed_inlined.empty() && merged_branches.empty();
+		       merged_branches.empty() && tables_set_not_null.empty() &&
+		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
 	//! The tables whose data or schema the transaction changes

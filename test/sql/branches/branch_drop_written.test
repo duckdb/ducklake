@@ -253,6 +253,9 @@ SELECT list(kind ORDER BY timestamp) FROM (
 	SELECT timestamp,
 	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
 	                THEN 'head'
+	            WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+	                                       '\S+ducklake_inlined_data_tables WHERE branch_id IN \(0, [1-9]\d*\);')
+	                THEN 'registrations'
 	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
 	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
 	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
@@ -294,9 +297,10 @@ CALL disable_logging()
 
 # the two listings stand behind the head read of dev, nothing reads the head of main, its catalog or a table path
 query T
-SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'data files', 'delete files', 'batch'] END
+SELECT CASE WHEN counted() THEN drop_statements()
+            ELSE ['head', 'registrations', 'data files', 'delete files', 'batch'] END
 ----
-[head, data files, delete files, batch]
+[head, registrations, data files, delete files, batch]
 
 # behind the block of the branch and the sweep of tag ends the batch deletes the file rows and schedules seven files,
 # each kind scheduled ahead of its rows because the scheduled size comes from them
@@ -336,7 +340,7 @@ query TII
 SELECT table_name, n, (SELECT count(*) FROM dev_rows WHERE stage = 'after') FROM dev_rows
 WHERE stage = 'after' AND n > 0 ORDER BY table_name
 ----
-ducklake_snapshot_changes	9	30
+ducklake_snapshot_changes	9	31
 
 # the row of the commit with the message is as it was, the row of the drop holds its key alone
 query ITTTT
@@ -536,9 +540,9 @@ CALL disable_logging()
 # the schema of the head of main does not hold the table, one statement behind the listings reads its path
 query T
 SELECT CASE WHEN counted() THEN drop_statements()
-            ELSE ['head', 'data files', 'delete files', 'table paths', 'batch'] END
+            ELSE ['head', 'registrations', 'data files', 'delete files', 'table paths', 'batch'] END
 ----
-[head, data files, delete files, table paths, batch]
+[head, registrations, data files, delete files, table paths, batch]
 
 # that statement names the dropped table alone
 query T
@@ -624,9 +628,10 @@ CALL disable_logging()
 
 # the branch committed, so both listings run, they list nothing and the batch names no file table
 query T
-SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'data files', 'delete files', 'batch'] END
+SELECT CASE WHEN counted() THEN drop_statements()
+            ELSE ['head', 'registrations', 'data files', 'delete files', 'batch'] END
 ----
-[head, data files, delete files, batch]
+[head, registrations, data files, delete files, batch]
 
 query TI
 SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END
@@ -655,11 +660,11 @@ CALL ducklake_drop_branch('dl', 'idle')
 statement ok
 CALL disable_logging()
 
-# no listing is issued and the batch names no file table, its deletes are those by the branch and the sweep
+# no file listing is issued and the batch names no file table, its deletes are those by the branch and the sweep
 query T
-SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'batch'] END
+SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'registrations', 'batch'] END
 ----
-[head, batch]
+[head, registrations, batch]
 
 query TI
 SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END
@@ -668,10 +673,10 @@ FROM drop_file_statements()
 []	0
 
 query I
-SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 30 END
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query, 'DELETE FROM ')) ELSE 31 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-30
+31
 
 # an expiry of main runs, main and the sibling read on
 statement ok

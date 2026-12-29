@@ -78,7 +78,7 @@ CALL ducklake_create_branch('dl', 'held')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'held')
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
 
 query TT
 SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
@@ -157,7 +157,7 @@ CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_counter BEFORE UPDATE ON
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'other')
+    METADATA_CATALOG 'meta_writer', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 concurrentloop threadid 0 2
 
@@ -222,7 +222,7 @@ DETACH held
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'held')
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_old_key BEFORE INSERT ON ducklake_snapshot
@@ -295,7 +295,7 @@ DETACH held
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'held')
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
 
 query IT
 SELECT (SELECT id FROM held.current_snapshot()), (SELECT list(i ORDER BY i) FROM held.t)

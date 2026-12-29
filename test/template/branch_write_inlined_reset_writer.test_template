@@ -1,0 +1,1009 @@
+# A reset of a branch against writers of it that inline rows or end them, the commit that fails leaves nothing
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer2
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_new
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_reset
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 1 at schema version 1, main inlines three rows into it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# a table is counted by its name on the server, the listing of a client keeps a table that a batch dropped
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+# what the commit of an attach sent, its batches, those that register a table, its conflict reads, its branch listings
+statement ok
+CREATE MACRO commit_log(attach) AS TABLE
+SELECT count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches,
+       count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_inlined_data_tables %CREATE TABLE IF NOT EXISTS %')
+           AS registering_batches,
+       count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS conflict_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %')
+           AS branch_listings
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+
+foreach catalog <variable:catalog_type>
+
+# a reset to an own snapshot beside an insert into the table of the branch, the branch has the id 1
+statement ok
+CALL ducklake_create_branch('dl', 'ar')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ar (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ar', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO ar.t VALUES (10)
+
+statement ok
+INSERT INTO ar.t VALUES (11)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO ar.t VALUES (12)
+
+# the reset retires the row of the id 1, the name stands under the id 2 and continues from snapshot 3 of the id 1
+statement ok
+CALL ducklake_reset_branch('dl', 'ar', version => 3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the changes row of the writer meets the key of the reset, its retry finds the row of its id without the name
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "ar" that DuckLake "ar" is attached at was reset: detach and attach it again.*
+
+statement ok
+CALL disable_logging()
+
+# one batch, no table to register, one conflict read behind it and the branch rows listed in both attempts
+skipif catalog=quack
+query IIII
+SELECT * FROM commit_log('ar')
+----
+1	0	1	2
+
+# on Quack the first attempt lists the branch rows as they stand and ends there, it sends no batch
+onlyif catalog=quack
+query IIII
+SELECT * FROM commit_log('ar')
+----
+0	0	0	1
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (1, 2) ORDER BY branch_id
+----
+1	NULL	0	2
+2	ar	1	3
+
+# the retired row keeps its two snapshots, its registration and the key of the reset above its changes rows
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+2	1	0	3
+
+# its table holds the rows of the commits that landed, also the one above the reset snapshot, and no row of the writer
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_2_1
+ORDER BY ALL
+----
+3	3	10	1
+4	4	11	1
+
+# the next statement on the attach ends at its head read, on the connection of the writer as well
+statement error
+INSERT INTO ar.t VALUES (13)
+----
+The branch "ar" that DuckLake "ar" is attached at was reset: detach and attach it again
+
+statement error con_writer
+SELECT count(*) FROM ar.t
+----
+The branch "ar" that DuckLake "ar" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH ar
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# attached again the name reads the reset snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ar (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ar', DATA_INLINING_ROW_LIMIT 10)
+
+query IT
+SELECT (SELECT id FROM ar.current_snapshot()), (SELECT list(i ORDER BY i) FROM ar.t)
+----
+3	[1, 2, 3, 10]
+
+statement ok
+DETACH ar
+
+# a reset to the snapshot the branch continues from beside an insert into its table, the branch has the id 3
+statement ok
+CALL ducklake_create_branch('dl', 'ad')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ad (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ad', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO ad.t VALUES (20)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 3
+----
+3	5	1	ducklake_inlined_data_1_2_3	2
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO ad.t VALUES (21)
+
+# the reset deletes the row of the id 3 as a drop does and drops the table it registered, the name is the id 4
+statement ok
+CALL ducklake_reset_branch('dl', 'ad', version => 4)
+
+# the retry of the writer finds no row of its id and the name at another, the commit answers with the text of a reset
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "ad" that DuckLake "ad" is attached at was reset: detach and attach it again.*
+
+# on Postgres the row stands in the batch in front of the changes row and meets the table the reset took
+onlyif catalog=postgres
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*relation ".*ducklake_inlined_data_1_2_3" does not exist.*
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (3, 4) ORDER BY branch_id
+----
+4	ad	0	4
+
+# no snapshot, no registration and no end of the id 3 is left, its changes rows are its commit and the key of the reset
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 3),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 3)
+----
+0	0	0	2
+
+# the next statement on the attach ends with the text of a reset
+statement error
+INSERT INTO ad.t VALUES (22)
+----
+The branch "ad" that DuckLake "ad" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH ad
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_3{table_count_end}
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ad (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ad', DATA_INLINING_ROW_LIMIT 10)
+
+query IT
+SELECT (SELECT id FROM ad.current_snapshot()), (SELECT list(i ORDER BY i) FROM ad.t)
+----
+4	[1, 2, 3]
+
+statement ok
+DETACH ad
+
+# a reset to an own snapshot beside the first inlined row of a branch, whose commit creates its table, the id is 5
+statement ok
+CALL ducklake_create_branch('dl', 'br')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'br', DATA_INLINING_ROW_LIMIT 10)
+
+# two inserts above the inlining limit, the branch holds two snapshots and no table of its own
+statement ok
+INSERT INTO br.t SELECT range FROM range(1000, 1020)
+
+statement ok
+INSERT INTO br.t SELECT range FROM range(2000, 2020)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO br.t VALUES (30)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'br', version => 7)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+statement ok
+CALL disable_logging()
+
+# the one batch registered and created the table in front of its changes row, the catalog took both back
+skipif catalog=quack
+query IIII
+SELECT * FROM commit_log('br')
+----
+1	1	1	2
+
+# on Quack the first attempt lists the branch rows as they stand and ends there, it sends no batch
+onlyif catalog=quack
+query IIII
+SELECT * FROM commit_log('br')
+----
+0	0	0	1
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 5),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 5)
+----
+2	0	0	3
+
+statement ok
+DETACH br
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_5{table_count_end}
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'br', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT id FROM br.current_snapshot()), count(*), count(*) FILTER (WHERE i = 30) FROM br.t
+----
+7	23	0
+
+statement ok
+DETACH br
+
+# a reset below the fork beside the first inlined row of a branch without a snapshot of its own, the id is 7
+statement ok
+CALL ducklake_create_branch('dl', 'bd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'bd', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO bd.t VALUES (40)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'bd', version => 2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+statement ok
+CALL disable_logging()
+
+skipif catalog=quack
+query IIII
+SELECT * FROM commit_log('bd')
+----
+1	1	1	2
+
+# on Quack the first attempt lists the branch rows as they stand and ends there, it sends no batch
+onlyif catalog=quack
+query IIII
+SELECT * FROM commit_log('bd')
+----
+0	0	0	1
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (7, 8) ORDER BY branch_id
+----
+8	bd	0	2
+
+# the one changes row of the id 7 is the key of the reset
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 7),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 7)
+----
+0	0	0	1
+
+statement ok
+DETACH bd
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_7{table_count_end}
+----
+0
+
+# a reset to an own snapshot beside the end of an own inlined row, the id is 9
+statement ok
+CALL ducklake_create_branch('dl', 'cr')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS cr (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'cr', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO cr.t VALUES (50), (51)
+
+statement ok
+INSERT INTO cr.t VALUES (52)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+DELETE FROM cr.t WHERE i = 50
+
+statement ok
+CALL ducklake_reset_branch('dl', 'cr', version => 11)
+
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+# no end is left, the retired row keeps its two snapshots and its registration
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+2	1	0	3
+
+statement ok
+DETACH cr
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS cr (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'cr', DATA_INLINING_ROW_LIMIT 10)
+
+query IT
+SELECT (SELECT id FROM cr.current_snapshot()), (SELECT list(i ORDER BY i) FROM cr.t)
+----
+11	[1, 2, 3, 50, 51]
+
+statement ok
+DETACH cr
+
+# a reset to the snapshot the branch continues from beside the end of an own inlined row, the id is 11
+statement ok
+CALL ducklake_create_branch('dl', 'cd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS cd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'cd', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO cd.t VALUES (60), (61)
+
+# on Postgres a reset that drops the table of the branch would wait for the scan of the writer
+skipif catalog=postgres
+statement ok con_writer
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer
+DELETE FROM cd.t WHERE i = 60
+
+statement ok
+CALL ducklake_reset_branch('dl', 'cd', version => 12)
+
+skipif catalog=postgres
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 11),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 11)
+----
+0	0	0	2
+
+statement ok
+DETACH cd
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_11{table_count_end}
+----
+0
+
+# with no retry left the first inlined row of a branch beside a reset to an own snapshot, the id is 13
+statement ok
+CALL ducklake_create_branch('dl', 'dr')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dr (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dr', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dr.t SELECT range FROM range(1000, 1020)
+
+statement ok
+INSERT INTO dr.t SELECT range FROM range(2000, 2020)
+
+statement ok con_writer
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dr.t VALUES (70)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dr', version => 15)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# its one attempt ends as a commit with retries left does, with the text of a reset and no advice
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dr" that DuckLake "dr" is attached at was reset: detach and attach it again.*
+
+statement ok
+CALL disable_logging()
+
+# its one attempt fails, the commit reads the conflicts and the branch rows once more and no second batch follows
+skipif catalog=quack
+query IIII
+SELECT * FROM commit_log('dr')
+----
+1	1	1	2
+
+# on Quack the first attempt lists the branch rows as they stand and ends there, it sends no batch
+onlyif catalog=quack
+query IIII
+SELECT * FROM commit_log('dr')
+----
+0	0	0	1
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 13),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 13)
+----
+2	0	0	3
+
+statement ok
+DETACH dr
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_13{table_count_end}
+----
+0
+
+# the same beside a reset below the fork of a branch without a snapshot of its own, the id is 15
+statement ok
+CALL ducklake_create_branch('dl', 'dd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dd', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dd.t VALUES (80)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dd', version => 2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the row of its id is gone and the name stands at another, its one attempt ends with the text of a reset and no advice
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dd" that DuckLake "dd" is attached at was reset: detach and attach it again.*
+
+statement ok
+CALL disable_logging()
+
+skipif catalog=quack
+query IIII
+SELECT * FROM commit_log('dd')
+----
+1	1	1	2
+
+# on Quack the first attempt lists the branch rows as they stand and ends there, it sends no batch
+onlyif catalog=quack
+query IIII
+SELECT * FROM commit_log('dd')
+----
+0	0	0	1
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 15),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 15),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 15),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 15)
+----
+0	0	0	1
+
+statement ok con_writer
+RESET SESSION ducklake_max_retry_count
+
+statement ok
+DETACH dd
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_15{table_count_end}
+----
+0
+
+# two writers read their head, then a reset to an own snapshot and a drop of the name land, the id is 17
+statement ok
+CALL ducklake_create_branch('dl', 'e1')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS e1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'e1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO e1.t VALUES (90)
+
+statement ok
+INSERT INTO e1.t VALUES (91)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO e1.t VALUES (92)
+
+# on Postgres the drop of the name would wait for the scan of the second writer
+skipif catalog=postgres
+statement ok con_writer2
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer2
+DELETE FROM e1.t WHERE i = 90
+
+statement ok
+CALL ducklake_reset_branch('dl', 'e1', version => 19)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'e1')
+
+statement ok
+CALL disable_logging()
+
+# the drop lists the registrations of the row that holds the name and of the retired row it sweeps, and drops the table
+query II
+SELECT count(*) FILTER (WHERE q LIKE '%SELECT table_id, table_name, schema_version, branch_id FROM %' ||
+                                 'ducklake_inlined_data_tables WHERE branch_id IN (0, 17, 18);%'),
+       count(*) FILTER (WHERE q LIKE '%DROP TABLE IF EXISTS %ducklake_inlined_data_1_2_17%')
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+1	1
+
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+skipif catalog=postgres
+statement error con_writer2
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+query I
+SELECT count(*) FROM meta.ducklake_branch WHERE branch_id IN (17, 18)
+----
+0
+
+# the changes rows of the id 17 are its two commits and the key of the reset, the id 18 holds the key of the drop
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 17),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 17),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 17),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 17)
+----
+0	0	0	3
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 18),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 18),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 18),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 18)
+----
+0	0	0	1
+
+statement error
+SELECT count(*) FROM e1.t
+----
+The branch "e1" that DuckLake "e1" is attached at was dropped
+
+statement ok
+DETACH e1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_17{table_count_end}
+----
+0
+
+# two writers of the first attach are open across a reset, a second attach at the name inlines a row beside them
+statement ok
+CALL ducklake_create_branch('dl', 'h')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS h (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'h', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO h.t VALUES (130)
+
+statement ok
+INSERT INTO h.t VALUES (131)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO h.t VALUES (132)
+
+statement ok con_writer2
+BEGIN
+
+statement ok con_writer2
+DELETE FROM h.t WHERE i = 130
+
+statement ok
+CALL ducklake_reset_branch('dl', 'h', version => 22)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS h_new (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'h', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_new
+BEGIN
+
+statement ok con_new
+INSERT INTO h_new.t VALUES (133)
+
+# the first stale commit fails while the transaction of the new attach is open, the second behind its commit
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+statement ok con_new
+COMMIT
+
+statement error con_writer2
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (19, 20) ORDER BY branch_id
+----
+19	NULL	0	21
+20	h	19	22
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id IN (19, 20) ORDER BY branch_id
+----
+19	22	1	ducklake_inlined_data_1_2_19	2
+20	23	1	ducklake_inlined_data_1_3_20	3
+
+# no end of either id, the table of the retired row holds its two rows and the table of the new row its one
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id IN (19, 20)),
+       (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_19),
+       (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_3_20)
+----
+0	[130, 131]	[133]
+
+query IT
+SELECT (SELECT id FROM h_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM h_new.t)
+----
+23	[1, 2, 3, 130, 133]
+
+statement ok
+DETACH h
+
+statement ok
+DETACH h_new
+
+# the first inlined row of a branch lands while a reset below its fork is open, the branch has the id 21
+statement ok
+CALL ducklake_create_branch('dl', 'lb')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lb (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lb', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_reset_branch('dl', 'lb', version => 2)
+
+statement ok
+INSERT INTO lb.t VALUES (140)
+
+# a reset removes the commits its call read and no commit that landed behind them
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name lb - but another transaction has committed snapshot 24 on it
+
+# the branch keeps its row, its registration and the table its commit created
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id >= 21 ORDER BY branch_id
+----
+21	lb	0	23
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 21
+----
+21	24	1	ducklake_inlined_data_1_2_21	2
+
+query T
+SELECT list(i ORDER BY i) FROM lb.t
+----
+[1, 2, 3, 140]
+
+statement ok
+DETACH lb
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_21{table_count_end}
+----
+1
+
+# two writers read their head, an insert of the branch lands, then a reset to an own snapshot, the id is 22
+statement ok
+CALL ducklake_create_branch('dl', 'oc')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS oc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'oc', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO oc.t VALUES (150)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO oc.t VALUES (151)
+
+statement ok con_writer2
+BEGIN
+
+statement ok con_writer2
+DELETE FROM oc.t WHERE i = 150
+
+statement ok
+INSERT INTO oc.t VALUES (152)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'oc', version => 25)
+
+# two inlined inserts do not conflict, the writer with the older head meets the chain check
+statement error con_writer
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+# the retry of the end reads the kept changes row of the insert in front of the chain check, a conflict of its lineage
+skipif catalog=quack
+statement error con_writer2
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "\d+" - but another transaction has inserted into it.*
+
+# on Quack its first attempt lists the branch rows and ends at the chain check
+onlyif catalog=quack
+statement error con_writer2
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 22),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 22),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 22),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 22)
+----
+2	1	0	3
+
+statement ok
+DETACH oc
+
+# the same end behind a reset to the snapshot the branch continues from, the changes rows of a deleted id stay
+statement ok
+CALL ducklake_create_branch('dl', 'od')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS od (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'od', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO od.t VALUES (160)
+
+# on Postgres a reset that drops the table of the branch would wait for the scan of the writer
+skipif catalog=postgres
+statement ok con_writer2
+BEGIN
+
+skipif catalog=postgres
+statement ok con_writer2
+DELETE FROM od.t WHERE i = 160
+
+statement ok
+INSERT INTO od.t VALUES (161)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'od', version => 26)
+
+skipif catalog=postgres
+skipif catalog=quack
+statement error con_writer2
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "\d+" - but another transaction has inserted into it.*
+
+# on Quack its first attempt lists the branch rows and ends at the chain check
+onlyif catalog=quack
+statement error con_writer2
+COMMIT
+----
+Failed to commit DuckLake transaction.
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id >= 24 ORDER BY branch_id
+----
+25	od	0	26
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 24),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 24),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 24),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 24)
+----
+0	0	0	3
+
+statement ok
+DETACH od
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_24{table_count_end}
+----
+0
+
+endloop
+
+# main reads its rows, its table for t and its registration are as its inserts left them
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0)
+----
+3	1

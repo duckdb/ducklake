@@ -1,4 +1,4 @@
-# Gates the reads of the inlined data tables on PostgreSQL, sets arm, arm_again, began, release, needs pg and {read}
+# Gates reads of the inlined data tables of Postgres, sets arm, arm_again, began, release, gated_read, needs pg, {read}
 
 # a read of the inlined data tables that an arming counts down to waits in the server for the next release
 statement ok
@@ -14,13 +14,16 @@ CALL postgres_execute('pg', 'SELECT nextval(''read_released'')')
 statement ok
 CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO ducklake_inlined_data_tables_rows')
 
-# a read notes the releases before it is counted, the release of a read that waits follows its count
+# a read notes the releases before it is counted, so its release follows its count, a batch that deletes is not counted
 statement ok
 CALL postgres_execute('pg', 'CREATE FUNCTION hold_read() RETURNS SETOF ducklake_inlined_data_tables_rows
 LANGUAGE plpgsql VOLATILE AS $f$
 DECLARE
     releases BIGINT := (SELECT last_value FROM read_released);
 BEGIN
+    IF current_query() LIKE ''%DELETE FROM %'' THEN
+        RETURN;
+    END IF;
     IF nextval(''read_began'') = 0 THEN
         FOR tick IN 1..2400 LOOP
             IF (SELECT last_value > releases FROM read_released) THEN
@@ -37,6 +40,18 @@ END $f$')
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW ducklake_inlined_data_tables AS
     SELECT * FROM ducklake_inlined_data_tables_rows UNION ALL SELECT * FROM hold_read()')
+
+# a commit writes the table through the view
+statement ok
+CALL postgres_execute('pg', 'CREATE RULE insert_row AS ON INSERT TO ducklake_inlined_data_tables DO INSTEAD
+    INSERT INTO ducklake_inlined_data_tables_rows VALUES (NEW.*)')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE RULE delete_row AS ON DELETE TO ducklake_inlined_data_tables DO INSTEAD
+    DELETE FROM ducklake_inlined_data_tables_rows r WHERE r.table_name = OLD.table_name')
+
+statement ok
+SET VARIABLE gated_read = '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (%'
 
 # the read that waits is the one the loop variable read counts to from the arming
 statement ok

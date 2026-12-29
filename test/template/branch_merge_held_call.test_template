@@ -28,7 +28,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_dev.t VALUES (10)
@@ -123,7 +123,7 @@ statement ok
 CALL ducklake_create_branch('dl', 'far')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_far.t VALUES (20)
@@ -197,7 +197,8 @@ statement ok
 CALL ducklake_create_branch('dl', 'near')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near',
+    DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_near.u VALUES (1)

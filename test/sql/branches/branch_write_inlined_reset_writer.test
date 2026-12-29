@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_write_inlined_reset_writer.test
+# description: a reset of a branch beside writers of it that inline rows or end them leaves nothing of a failed commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_inlined_reset_writer.test_template
+
+include test/template/branch_write_invariants.test_template
