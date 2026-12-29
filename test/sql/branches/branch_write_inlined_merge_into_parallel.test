@@ -1,0 +1,117 @@
+# name: test/sql/branches/branch_write_inlined_merge_into_parallel.test
+# description: a MERGE on four threads through a branch attach inlines the rows of its two inserting actions once each
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 4
+
+statement ok
+INSERT INTO dev.t VALUES (0, 0)
+
+loop n 0 20
+
+# a merge planned behind an insert of its transaction updates the row of the insert and a committed row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (1000 + {n}, 100)
+
+query I
+MERGE INTO dev.t USING (VALUES (0), (1000 + {n}), (2000 + {n}), (3000 + {n})) s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = v + 1 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+----
+4
+
+statement ok
+COMMIT
+
+# a merge in autocommit updates the committed row 0 and inserts a row
+query I
+MERGE INTO dev.t USING (VALUES (0), (4000 + {n})) s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = v + 1 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+----
+2
+
+# a round adds four rows and 103 to the sum, the rounds before it are taken off each count
+query IIII
+SELECT count(*) - 4 * {n}, count(DISTINCT id) - 4 * {n}, count(DISTINCT rowid) - 4 * {n}, sum(v) - 103 * {n}
+FROM dev.t
+----
+5	5	5	103
+
+endloop
+
+query IIII
+SELECT count(*), count(DISTINCT id), count(DISTINCT rowid), sum(v) FROM dev.t
+----
+81	81	81	2060
+
+# every row of the loop stands in the one table dev registered, no commit wrote a data file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+1	0
+
+# a last round with sources of thirty rows, the insert action of each merge passes the limit and writes a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (1020, 100)
+
+query I
+MERGE INTO dev.t USING (SELECT unnest([0, 1020] || range(5000, 5028)) AS id) s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = v + 1 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+----
+30
+
+statement ok
+COMMIT
+
+query I
+MERGE INTO dev.t USING (SELECT unnest([0] || range(6000, 6029)) AS id) s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = v + 1 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+----
+30
+
+query IIII
+SELECT count(*), count(DISTINCT id), count(DISTINCT rowid), sum(v) FROM dev.t
+----
+139	139	139	2163
+
+# the two files hold the rows the two insert actions wrote, the rows of the update actions are inlined
+query IT
+SELECT count(*), list(record_count ORDER BY record_count) FROM meta.ducklake_data_file
+----
+2	[28, 29]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1
+
+include test/template/branch_write_invariants.test_template

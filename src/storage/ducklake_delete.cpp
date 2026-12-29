@@ -437,12 +437,19 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				}
 				auto file_path = file_name.GetValue().GetString();
 				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-				// a branch cannot end an inlined row yet, the statement fails before it writes a delete file
-				if (catalog.OnBranch() &&
-				    delete_map->GetExtendedFileInfo(file_path).data_type == DuckLakeDataType::INLINED_DATA) {
-					catalog.ThrowUnsupportedOnBranch(
-					    "deleting or updating inlined rows",
-					    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table");
+				// an inlined row the branch inherits fails the statement before it writes a delete file
+				if (catalog.OnBranch()) {
+					auto file_info = delete_map->GetExtendedFileInfo(file_path);
+					if (file_info.data_type == DuckLakeDataType::INLINED_DATA &&
+					    file_info.registrar_branch_id != catalog.AttachedBranchId()) {
+						string main_hint =
+						    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table";
+						string branch_hint =
+						    "flush them with ducklake_flush_inlined_data on an attach of the branch that "
+						    "inlined them while that branch has a name";
+						catalog.ThrowUnsupportedOnBranch("deleting or updating inlined rows it inherits",
+						                                 file_info.registrar_branch_id == 0 ? main_hint : branch_hint);
+					}
 				}
 				local_state.filenames.emplace(file_index, std::move(file_path));
 			}
@@ -538,9 +545,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 		MergeDeletesWithSnapshots(*existing_delete_data, fallback_snapshot, deletes);
 	}
 	// the delete file of a branch also names what its ancestors deleted inlined, a flush removes those rows
-	for (auto &inlined_deletion : scanned_deletes.inherited_inlined_deletions) {
-		deletes.Add(inlined_deletion.first, inlined_deletion.second);
-	}
+	MergeDatedDeletes(scanned_deletes.inherited_inlined_deletions, deletes);
 
 	// add new deletes with the commit snapshot
 	new_deletes.ForEach([&](idx_t pos) { deletes.Add(pos, new_delete_snapshot); });

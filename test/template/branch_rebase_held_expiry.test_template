@@ -8,7 +8,7 @@ CALL ducklake_create_branch('dl', 'dry_{event}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'dry_{event}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dry_{event}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits its snapshots 4 to 6, an expiry can take those between its fork and its head
 statement ok
@@ -25,7 +25,8 @@ DETACH dry_{event}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'dry_{event}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'dry_{event}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 # the log is on until the held dry run has ended
 statement ok

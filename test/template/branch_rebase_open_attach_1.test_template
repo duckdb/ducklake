@@ -24,16 +24,16 @@ CALL ducklake_create_branch('dl', 'dev')
 # one attach of the branch writes, a second one only reads
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # a third attach is the default database of a client of its own
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_home (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{reader_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok home
 USE dev_home
@@ -375,7 +375,7 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 # a new attach reads the branch above the commit of main, with the rows the open transactions wrote to
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_new (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query ITT
 SELECT (SELECT id FROM dev_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev_new.t),

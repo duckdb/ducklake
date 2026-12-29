@@ -66,6 +66,21 @@ A DuckLake attached at a branch does not support schema changes yet
 include test/template/branch_lake_state.test_template
 
 statement error
+CREATE OR REPLACE TABLE dev.t (i INTEGER)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+# a replacement that reads the table it replaces
+statement error
+CREATE OR REPLACE TABLE dev.t AS SELECT i + 1 AS i, j FROM dev.t
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+include test/template/branch_lake_state.test_template
+
+statement error
 CREATE SCHEMA dev.s2
 ----
 A DuckLake attached at a branch does not support schema changes yet
@@ -324,11 +339,275 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 1	dev	0	8
 
-# maintenance
+# maintenance, a flush behind a change of its transaction is refused where it is planned
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (9, 'x')
+
 statement error
 CALL ducklake_flush_inlined_data('dev')
 ----
-A DuckLake attached at a branch does not support flushing inlined data yet
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a read of a table behind the flush of its transaction is refused where it lists the table
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement error
+SELECT count(*) FROM dev.t
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a change behind the flush of its transaction is refused where the transaction commits
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+INSERT INTO dev.t VALUES (9, 'x')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
+# a removal of a data file behind the flush of its transaction is refused where the transaction commits
+statement ok
+SET VARIABLE t_file = (SELECT filename FROM dev.t WHERE i = 1)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('t_file'))
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
+# a drop of an inherited snapshot tag behind the flush of its transaction is refused where the transaction commits
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+include test/template/branch_lake_state.test_template
+
+# a flush behind a tag change of its transaction is refused where it is planned
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a second flush in one transaction is refused where it is planned
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a flush that is prepared behind a tag change of its transaction is refused where it is executed
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'v1')
+
+statement ok
+PREPARE flush_changed AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement error
+EXECUTE flush_changed
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# two flushes of one statement are refused, a prepared statement that holds two is refused where it is executed
+statement error
+SELECT * FROM ducklake_flush_inlined_data('dev') UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('dev') a, ducklake_flush_inlined_data('dev') b
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+PREPARE flush_twice AS SELECT * FROM ducklake_flush_inlined_data('dev')
+UNION ALL SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement error
+EXECUTE flush_twice
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+# a prepared flush is executed once in a transaction, a second execution is refused, also where dev has no table
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+query TTI
+EXECUTE flush_dev
+----
+
+statement error
+EXECUTE flush_dev
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# the prepare of a flush plans no flush, a read and a call of the flush behind it pass
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+query I
+SELECT count(*) FROM dev.t
+----
+2
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+statement ok
+ROLLBACK
+
+# in autocommit the prepare and each execution are transactions of their own
+statement ok
+PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+query TTI
+EXECUTE flush_dev
+----
+
+query TTI
+EXECUTE flush_dev
+----
+
+include test/template/branch_lake_state.test_template
+
+# in a transaction that cannot write the flush and the checkpoint are refused as on main
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CHECKPOINT dev
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a flush in a transaction of its own passes, dev holds no row of its own here and the call moves nothing
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+include test/template/branch_lake_state.test_template
+
+# behind a read and in front of a read at a version the flush passes as well
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+2
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 8)
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't', snapshot_version => 8)
+----
+1
+
+statement ok
+COMMIT
 
 include test/template/branch_lake_state.test_template
 
@@ -370,7 +649,7 @@ include test/template/branch_lake_state.test_template
 statement error
 DELETE FROM dev.w WHERE i = 1
 ----
-<REGEX>:.*inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
+<REGEX>:.*it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table.*
 
 include test/template/branch_lake_state.test_template
 
@@ -399,7 +678,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-47	1
+59	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
@@ -436,6 +715,332 @@ query II
 SELECT count(*), max(i) FROM dl.t
 ----
 2	2
+
+# dev inlines two rows into w, the limit of the table wins over the limit 0 of its attach
+statement ok
+INSERT INTO dev.w VALUES (2), (3)
+
+statement ok
+SET VARIABLE dev_w = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
+
+set variable dev_w <variable:dev_w>
+
+# the rows of the table of dev, recorded here and after every statement below that the attach refuses
+statement ok
+CREATE TEMP TABLE branch_rows AS SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) AS content
+FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a flush beside a scan in one statement is refused
+statement error
+SELECT (SELECT count(*) FROM dev.w), f.* FROM ducklake_flush_inlined_data('dev') f
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a flush as the source of an insert is refused where the statement commits
+statement error
+INSERT INTO dev.w SELECT rows_flushed FROM ducklake_flush_inlined_data('dev')
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a flush in the subquery of a delete of the flushed table is refused
+statement error
+DELETE FROM dev.w WHERE i IN (SELECT rows_flushed FROM ducklake_flush_inlined_data('dev'))
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a read behind a flush that moved rows is refused, the transaction ends and its files go
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement error
+SELECT count(*) FROM dev.w
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# an insert behind a flush that moved rows is refused where the transaction commits, which removes its files
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement ok
+INSERT INTO dev.w VALUES (4)
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# a snapshot tag behind a flush that moved rows is refused where the transaction commits as well
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+statement ok
+CALL ducklake_create_tag('dev', 'beside_flush')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# the six refused statements left the table of dev, the metadata catalog and the data path as they were
+query IIII
+SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 7)
+----
+7	1	1	0
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
+----
+1	2	1
+2	3	1
+
+# the prepared flush moves the rows of dev once, its second execution in the transaction is refused
+statement ok
+BEGIN
+
+query TTI
+EXECUTE flush_dev
+----
+main	w	2
+
+statement error
+EXECUTE flush_dev
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# an execution behind an insert is refused, also where the flush was prepared in front of the insert
+statement ok
+BEGIN
+
+statement ok
+PREPARE flush_dev AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement ok
+INSERT INTO dev.w VALUES (4)
+
+statement error
+EXECUTE flush_dev
+----
+A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
+
+include test/template/branch_lake_state.test_template
+
+# the two refused transactions left the table of dev, the metadata catalog and the data path as they were
+query IIII
+SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 3)
+----
+3	1	1	0
+
+# a flush behind a read and in front of a read at a version commits, the rows of dev move into a file of dev
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.w
+----
+3
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	2
+
+query I
+SELECT count(*) FROM dev.w AT (VERSION => 9)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't', snapshot_version => 9)
+----
+2
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.w
+----
+3	3
+
+query I
+SELECT count(*) FROM meta."{dev_w}"
+----
+0
+
+query III
+SELECT v.branch_id, f.record_count, f.partial_max IS NOT NULL FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE f.table_id = (SELECT table_id FROM meta.ducklake_table
+    WHERE table_name = 'w')
+----
+1	2	true
+
+# dev inlines one more row into w, which the flush behind a failed call moves
+statement ok
+INSERT INTO dev.w VALUES (4)
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
+----
+3	4	1
+
+include test/template/branch_lake_state.test_template
+
+# a flush that names a table that does not exist fails where its scope is resolved, which ends the transaction
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_flush_inlined_data('dev', table_name => 'no_such_table')
+----
+Table with name no_such_table does not exist!
+
+# the read behind it answers as it does behind any error, the failed call left the transaction without a flush
+statement error
+SELECT count(*) FROM dev.w
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# the failed call left the metadata catalog, the data path and the row in the table of dev as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
+----
+3	4	1
+
+# where a catalog error leaves a transaction open a read and a flush behind the failed call pass
+statement ok
+SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_flush_inlined_data('dev', table_name => 'no_such_table')
+----
+Table with name no_such_table does not exist!
+
+query I
+SELECT count(*) FROM dev.w
+----
+4
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	w	1
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query T
+SELECT current_setting('default_transaction_invalidation_policy')
+----
+ALL_ERRORS_INVALIDATE_TRANSACTION
+
+# the commit landed, the row stands in a second file of dev and its table is empty
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+ORDER BY snapshot_id DESC LIMIT 1
+----
+13	inline_flush:5
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.w
+----
+4	4
+
+query I
+SELECT count(*) FROM meta."{dev_w}"
+----
+0
+
+query III
+SELECT v.branch_id, f.record_count, f.partial_max IS NOT NULL FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE f.table_id = (SELECT table_id FROM meta.ducklake_table
+    WHERE table_name = 'w') ORDER BY ALL
+----
+1	1	true
+1	2	true
 
 statement ok
 DETACH dev
@@ -478,3 +1083,47 @@ statement error
 CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
 ----
 Cannot write to "dev", which is attached in read-only mode
+
+# a catalog migrated from 1.0 holds a table with a column that carries a name of the inlined data tables
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.t (i INTEGER, _ducklake_row_id INTEGER)
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('old', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old_dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS old_dev0 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files',
+    METADATA_CATALOG 'old_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# above limit 0 a reset of the limit of that table validates its columns in front of the refusal, as on main
+statement error
+ALTER TABLE old_dev.t RESET (data_inlining_row_limit)
+----
+Cannot enable data inlining for table "t". Column "_ducklake_row_id" conflicts with a reserved DuckLake internal column
+
+statement error
+ALTER TABLE old_dev0.t RESET (data_inlining_row_limit)
+----
+<REGEX>:.*does not support changing options yet: options are shared by every branch, change them on an attach of main.*
+
+# neither statement wrote a snapshot or an option
+query II
+SELECT (SELECT count(*) FROM old_meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT count(*) FROM old_meta.ducklake_metadata WHERE scope = 'table')
+----
+0	0

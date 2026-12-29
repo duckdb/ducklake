@@ -227,7 +227,7 @@ ROLLBACK
 # second commits its snapshot 3 through an attach of its own
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'second')
+    METADATA_CATALOG 'meta', BRANCH 'second', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO second.t VALUES (2)
