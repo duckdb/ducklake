@@ -370,7 +370,7 @@ CALL truncate_duckdb_logs()
 
 endloop
 
-# a merge call through that attach names the table in the guard of its candidate listing alone
+# a merge call through that attach names no deletion table, its listing asks about no branch
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -420,7 +420,7 @@ SELECT step, named, file_ids, guard FROM main_log WHERE step NOT LIKE 'before%' 
 ----
 fresh, scan 0	1	1	0
 fresh, scan 1	1	1	0
-held, merge	1	0	1
+held, merge	0	0	0
 held, scan 0	0	0	0
 held, scan 1	0	0	0
 
@@ -476,56 +476,6 @@ CALL truncate_duckdb_logs()
 
 endloop
 
-# and a merge call reads the file ids with deletion rows of main and names the table in its guard
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-statement ok
-CALL ducklake_merge_adjacent_files('dl', 'b')
-
-statement ok
-CALL disable_logging()
-
-statement ok
-INSERT INTO main_log SELECT 'moved, merge', * FROM main_logged('dl')
-
-statement ok
-CALL truncate_duckdb_logs()
-
-query TIII
-SELECT step, named, file_ids, guard FROM main_log WHERE step LIKE 'moved%' ORDER BY step
-----
-moved, merge	2	1	1
-moved, scan 0	1	1	0
-moved, scan 1	1	1	0
-
-# a second scan and a merge call log one statement more than before, no more while the attach holds its verdict
-query TI
-SELECT l.step, l.statements - b.statements
-FROM main_log l JOIN main_log b ON b.step = 'before, ' || split_part(l.step, ', ', 2)
-WHERE l.step LIKE '%merge' OR l.step LIKE '%scan 1' ORDER BY l.step
-----
-before, merge	0
-before, scan 1	0
-fresh, scan 1	1
-held, merge	0
-held, scan 1	0
-moved, merge	1
-moved, scan 1	1
-
-# the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
-query I
-SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
-           WHEN 'duckdb' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'sqlite' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'postgres' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
-                                AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0]
-           WHEN 'quack' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
-                             AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0] END
-FROM (SELECT list(statements ORDER BY step) AS totals, list(listings ORDER BY step) AS listings FROM main_log)
-----
-true
-
 # main inlines its next deletion on the file of b into the table dev created, through the attach that was open before
 query I
 DELETE FROM dl.b WHERE i = 101
@@ -553,6 +503,56 @@ query II
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 103) FROM dl.b
 ----
 21	[100, 102]
+
+# a merge call reads the file ids with deletion rows of main and leaves that file, its listing names no deletion table
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO main_log SELECT 'moved, merge', * FROM main_logged('dl')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TIII
+SELECT step, named, file_ids, guard FROM main_log WHERE step LIKE 'moved%' ORDER BY step
+----
+moved, merge	1	1	0
+moved, scan 0	1	1	0
+moved, scan 1	1	1	0
+
+# a second scan and a merge call log one statement more than before, no more while the attach holds its verdict
+query TI
+SELECT l.step, l.statements - b.statements
+FROM main_log l JOIN main_log b ON b.step = 'before, ' || split_part(l.step, ', ', 2)
+WHERE l.step LIKE '%merge' OR l.step LIKE '%scan 1' ORDER BY l.step
+----
+before, merge	0
+before, scan 1	0
+fresh, scan 1	1
+held, merge	0
+held, scan 1	0
+moved, merge	1
+moved, scan 1	1
+
+# the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
+query I
+SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
+           WHEN 'duckdb' THEN totals = [2, 4, 3, 12, 4, 2, 3, 3, 3, 4, 4] AND list_sum(listings) = 0
+           WHEN 'sqlite' THEN totals = [2, 4, 3, 12, 4, 2, 3, 3, 3, 4, 4] AND list_sum(listings) = 0
+           WHEN 'postgres' THEN totals = [2, 5, 3, 13, 4, 2, 3, 3, 3, 5, 4]
+                                AND listings = [0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0]
+           WHEN 'quack' THEN totals = [2, 6, 4, 14, 5, 2, 4, 4, 3, 6, 5]
+                             AND listings = [0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0] END
+FROM (SELECT list(statements ORDER BY step) AS totals, list(listings ORDER BY step) AS listings FROM main_log)
+----
+true
 
 # a small delete of every row of the clean file of s ends the file for dev at 15 and writes no deletion row
 query I
