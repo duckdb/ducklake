@@ -1,0 +1,707 @@
+# name: test/sql/branches/branch_since_tables.test
+# description: one row per table that the attached branch changed since the snapshot it shares with another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the base is the second argument, given by position and never by its name
+query TT
+SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_tables_changed_since'
+----
+[catalog, base_branch]	[VARCHAR, VARCHAR]
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', base_branch => 'main')
+----
+Invalid named parameter "base_branch"
+
+# the id, the names at the head and at the shared snapshot, the two marks and seven counts of snapshots
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_tables_changed_since('dl', 'main'))
+----
+table_id	BIGINT
+schema_name	VARCHAR
+table_name	VARCHAR
+previous_schema_name	VARCHAR
+previous_table_name	VARCHAR
+created	BOOLEAN
+dropped	BOOLEAN
+renamed	BIGINT
+altered	BIGINT
+inserted_into	BIGINT
+deleted_from	BIGINT
+delete_attempted	BIGINT
+maintained	BIGINT
+snapshots	BIGINT
+
+# the base is looked up as the snapshot listing looks it up
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'nope')
+----
+A branch with the name "nope" does not exist
+
+# the tables of main below the snapshot it shares with dev, in the order of their ids from 1
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+statement ok
+INSERT INTO dl.keep VALUES (1)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c2 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.r1 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.sw1 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.sw2 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.m (i INTEGER)
+
+statement ok
+CREATE TABLE dl.idle (i INTEGER)
+
+# table 10 is renamed below the shared snapshot
+statement ok
+CREATE TABLE dl.low0 (i INTEGER)
+
+statement ok
+ALTER TABLE dl.low0 RENAME TO low
+
+statement ok
+CREATE TABLE dl.self (i INTEGER)
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+CREATE TABLE dl.ren (i INTEGER)
+
+# the schemas 14 and 15 hold table 16
+statement ok
+CREATE SCHEMA dl.o
+
+statement ok
+CREATE SCHEMA dl.o.p
+
+statement ok
+CREATE TABLE dl.o.p.tt (i INTEGER)
+
+# an inlined row to flush
+statement ok
+CREATE TABLE dl.fl (i INTEGER)
+
+statement ok
+INSERT INTO dl.fl VALUES (1)
+
+# a file with a delete file to rewrite
+statement ok
+CREATE TABLE dl.q (i INTEGER)
+
+statement ok
+INSERT INTO dl.q SELECT i FROM range(30) r(i)
+
+statement ok
+DELETE FROM dl.q WHERE i < 20
+
+statement ok
+CREATE TABLE dl.fc (i INTEGER)
+
+statement ok
+INSERT INTO dl.fc VALUES (1)
+
+statement ok
+CREATE TABLE dl.up (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.up VALUES (1, 'a')
+
+statement ok
+CREATE TABLE dl.cased (i INTEGER)
+
+# two files of m below the shared snapshot
+statement ok
+INSERT INTO dl.m SELECT i FROM range(20) r(i)
+
+statement ok
+INSERT INTO dl.m SELECT i FROM range(20, 40) r(i)
+
+# dev continues from snapshot 30, its creation is snapshot 31 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the side of main holds the creation of dev alone, a step that names no table gives no row
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('dl', 'dev')),
+    (SELECT count(*) FROM ducklake_tables_changed_since('dl', 'dev'))
+----
+1	0
+
+# main against itself shares its head, a side without a step
+query I
+SELECT count(*) FROM ducklake_tables_changed_since('dl', 'main')
+----
+0
+
+# a rename there and back in one transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a RENAME TO a4
+
+statement ok
+ALTER TABLE dl.a4 RENAME TO a
+
+statement ok
+COMMIT
+
+# a swap of two names in one transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.sw1 RENAME TO tmp
+
+statement ok
+ALTER TABLE dl.sw2 RENAME TO sw1
+
+statement ok
+ALTER TABLE dl.tmp RENAME TO sw2
+
+statement ok
+COMMIT
+
+# renamed counts the version row of the transaction, an old name is told where the name is another
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (2, 6, 7)
+----
+2	main	a	NULL	NULL	false	false	1	0	0	0	0	0	1
+6	main	sw2	main	sw1	false	false	1	0	0	0	0	0	1
+7	main	sw1	main	sw2	false	false	1	0	0	0	0	0	1
+
+# a table dropped and created again under its name in one transaction, and by a replacement
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE dl.b
+
+statement ok
+CREATE TABLE dl.b (z INTEGER)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE OR REPLACE TABLE dl.c2 AS SELECT 1 AS q
+
+# a rename and a drop in one transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.r1 RENAME TO r2
+
+statement ok
+DROP TABLE dl.r2
+
+statement ok
+COMMIT
+
+# two ids under one name, the old one dropped and the new one created, r1 keeps its last committed name
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (3, 4, 5, 22, 23)
+----
+3	main	b	NULL	NULL	false	true	0	0	0	0	0	0	1
+4	main	c2	NULL	NULL	false	true	0	0	0	0	0	0	1
+5	main	r1	NULL	NULL	false	true	0	0	0	0	0	0	1
+22	main	b	NULL	NULL	true	false	0	0	0	0	0	0	1
+23	main	c2	NULL	NULL	true	false	0	0	1	0	0	0	1
+
+# a rename there and back and an alter that is undone, in four commits
+statement ok
+ALTER TABLE dl.keep RENAME TO kept
+
+statement ok
+ALTER TABLE dl.kept RENAME TO keep
+
+statement ok
+ALTER TABLE dl.keep ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.keep DROP COLUMN c
+
+# the counts are a log of the snapshots, the table is as it was at the shared snapshot and no old name is told
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 1
+----
+1	main	keep	NULL	NULL	false	false	2	2	0	0	0	0	4
+
+# a delete that matches no row commits nothing
+statement ok
+DELETE FROM dl.idle WHERE i = 99
+
+statement ok
+INSERT INTO dl.low VALUES (1)
+
+# a rename to its own name
+statement ok
+ALTER TABLE dl.self RENAME TO self
+
+statement ok
+DROP TABLE dl.gone
+
+# a table renamed and then dropped
+statement ok
+ALTER TABLE dl.ren RENAME TO ren2
+
+statement ok
+DROP TABLE dl.ren2
+
+statement ok
+DROP SCHEMA dl.o CASCADE
+
+# idle has no row, a dropped table is named as it was named last, under the path of its dropped schema
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id BETWEEN 8 AND 16
+----
+10	main	low	NULL	NULL	false	false	0	0	1	0	0	0	1
+11	main	self	NULL	NULL	false	false	1	0	0	0	0	0	1
+12	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	1
+13	main	ren2	main	ren	false	true	1	0	0	0	0	0	2
+16	o.p	tt	NULL	NULL	false	true	0	0	0	0	0	0	1
+
+# a flush alone, a rewrite alone, an insert with a flush in one commit and an update
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'fl')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'q', delete_threshold => 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.fc VALUES (2)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'fc')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dl.up SET v = 'b' WHERE i = 1
+
+# a snapshot counts once a column and can count in two, the update is one snapshot under an insert and a delete
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id BETWEEN 17 AND 20
+----
+17	main	fl	NULL	NULL	false	false	0	0	0	0	0	1	1
+18	main	q	NULL	NULL	false	false	0	0	0	0	0	1	1
+19	main	fc	NULL	NULL	false	false	0	0	1	0	0	1	1
+20	main	up	NULL	NULL	false	false	0	0	1	1	0	0	1
+
+# the tables that maintenance alone touched
+query IT
+SELECT table_id, table_name FROM ducklake_tables_changed_since('dl', 'dev')
+WHERE NOT created AND NOT dropped AND renamed + altered + inserted_into + deleted_from + delete_attempted = 0
+----
+17	fl
+18	q
+
+# a table created and dropped, one created and renamed in one transaction, one created with its rows
+statement ok
+CREATE TABLE dl.x (a INTEGER)
+
+statement ok
+DROP TABLE dl.x
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.cr (a INTEGER)
+
+statement ok
+ALTER TABLE dl.cr RENAME TO cr2
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.ctas AS SELECT i FROM range(20) r(i)
+
+# a rename in case alone
+statement ok
+ALTER TABLE dl.cased RENAME TO CASED
+
+# the first version row of a created table is its creation and no rename, names are compared as they are stored
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (21, 24, 25, 26)
+----
+21	main	CASED	main	cased	false	false	1	0	0	0	0	0	1
+24	main	x	NULL	NULL	true	true	0	0	0	0	0	0	2
+25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
+26	main	ctas	NULL	NULL	true	false	0	0	1	0	0	0	1
+
+# nested schemas and names that need quotes
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE SCHEMA dl.s.n
+
+statement ok
+CREATE TABLE dl.s.n.deep (a INTEGER)
+
+statement ok
+INSERT INTO dl.s.n.deep VALUES (1)
+
+statement ok
+CREATE SCHEMA dl."s.x"
+
+statement ok
+CREATE TABLE dl."s.x"."t""q:1" (a INTEGER)
+
+statement ok
+INSERT INTO dl."s.x"."t""q:1" VALUES (1)
+
+statement ok
+CREATE TABLE dl."Quo ted, x.y" (a INTEGER)
+
+statement ok
+INSERT INTO dl."Quo ted, x.y" VALUES (5)
+
+statement ok
+CREATE SCHEMA dl."select"
+
+statement ok
+CREATE TABLE dl."select"."from" (a INTEGER)
+
+statement ok
+INSERT INTO dl."select"."from" VALUES (1)
+
+statement ok
+CREATE SCHEMA dl."UPPER"
+
+statement ok
+CREATE TABLE dl."UPPER"."MiXed" (a INTEGER)
+
+statement ok
+INSERT INTO dl."UPPER"."MiXed" VALUES (1)
+
+statement ok
+CREATE SCHEMA dl.s.n."d.e"
+
+statement ok
+CREATE TABLE dl.s.n."d.e".leaf (a INTEGER)
+
+statement ok
+INSERT INTO dl.s.n."d.e".leaf VALUES (1)
+
+statement ok
+CREATE SCHEMA dl._1x
+
+statement ok
+CREATE TABLE dl._1x.under (a INTEGER)
+
+# the schema is its path in the identifier form of the snapshot changes, the table its bare name
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 26
+----
+29	s.n	deep	NULL	NULL	true	false	0	0	1	0	0	0	2
+31	"s.x"	t"q:1	NULL	NULL	true	false	0	0	1	0	0	0	2
+32	main	Quo ted, x.y	NULL	NULL	true	false	0	0	1	0	0	0	2
+34	"select"	from	NULL	NULL	true	false	0	0	1	0	0	0	2
+36	UPPER	MiXed	NULL	NULL	true	false	0	0	1	0	0	0	2
+38	s.n."d.e"	leaf	NULL	NULL	true	false	0	0	1	0	0	0	2
+40	"_1x"	under	NULL	NULL	true	false	0	0	0	0	0	0	1
+
+# the two names of a row are the strings a row function takes
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dl', 's.n."d.e"', 'leaf', 'dev')
+----
+1
+
+# a view and a tag of the side
+statement ok
+CREATE VIEW dl.vw AS SELECT 1 AS x
+
+statement ok
+DROP VIEW dl.vw
+
+statement ok
+CALL ducklake_create_tag('dl', 'rel')
+
+# the rows come in the order of the table ids, the schemas, the view and the tag have none
+query I
+SELECT list(table_id) FROM ducklake_tables_changed_since('dl', 'dev')
+----
+[1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 31, 32, 34, 36, 38, 40]
+
+# a table with both marks lived inside the side alone, the tables that live at an end are the others
+query I
+SELECT count(*) FROM ducklake_tables_changed_since('dl', 'dev') WHERE NOT (created AND dropped)
+----
+28
+
+# an attach at dev, the branch that continues from snapshot 30
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a delete that matches no row is listed beside the insert of its commit, alone it commits nothing
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.ren VALUES (1)
+
+statement ok
+DELETE FROM dev.idle WHERE i = 99
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.idle WHERE i = 99
+
+# two files, a delete and a merge of the two files
+statement ok
+INSERT INTO dev.m SELECT i FROM range(40, 60) r(i)
+
+statement ok
+INSERT INTO dev.m SELECT i FROM range(60, 80) r(i)
+
+statement ok
+DELETE FROM dev.m WHERE i = 3
+
+# a merge into that only inserts reads the table it writes, its commit counts as a delete attempt too
+statement ok
+MERGE INTO dev.fc AS target USING (SELECT 3 AS i) AS source ON target.i = source.i
+WHEN NOT MATCHED THEN INSERT VALUES (source.i)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev', 'm')
+
+# the six snapshots of dev, ren is named as the chain of dev reads it, main renamed and dropped it
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dev', 'main')
+----
+8	main	m	NULL	NULL	false	false	0	0	2	1	0	1	4
+9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
+13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
+19	main	fc	NULL	NULL	false	false	0	0	1	0	1	0	1
+
+statement ok
+DETACH dev
+
+# feat and base continue from snapshot 78, the head of main, the one commit of feat inserts and attempts a delete
+statement ok
+CALL ducklake_create_branch('dl', 'feat')
+
+statement ok
+CALL ducklake_create_branch('dl', 'base', version => 78)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feat (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feat', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO feat.keep VALUES (7)
+
+statement ok
+DELETE FROM feat.idle WHERE i = 99
+
+statement ok
+COMMIT
+
+# dev parted from main earlier, the side of feat against it holds the snapshots of main between the two forks
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('feat', 'dev') WHERE table_id IN (1, 9)
+----
+1	main	keep	NULL	NULL	false	false	2	2	1	0	0	0	5
+9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
+
+statement ok
+DETACH feat
+
+statement ok
+CALL ducklake_merge_branch('dl', 'feat')
+
+# the merge copies the commit of feat to main, main against base answers the copy with its delete attempt
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'base')
+----
+1	main	keep	NULL	NULL	false	false	0	0	1	0	0	0	1
+9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
+
+# dev is reset to its snapshot 33, the three snapshots above it are left behind, then it commits again
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 33)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.idle VALUES (5)
+
+# the side crosses the two ids of dev, the three snapshots the reset kept and the one above it
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dev', 'main')
+----
+8	main	m	NULL	NULL	false	false	0	0	2	0	0	0	2
+9	main	idle	NULL	NULL	false	false	0	0	1	0	1	0	2
+13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
+
+statement ok
+DETACH dev
+
+# four snapshots of main create late, write to it, rename it and drop it, one creates edge and the head drops it
+statement ok
+CREATE TABLE dl.late (i INTEGER)
+
+statement ok
+INSERT INTO dl.late VALUES (1)
+
+statement ok
+ALTER TABLE dl.late RENAME TO late2
+
+statement ok
+DROP TABLE dl.late2
+
+statement ok
+CREATE TABLE dl.edge (i INTEGER)
+
+statement ok
+DROP TABLE dl.edge
+
+# both are created and dropped by the side, each is named as it was named last
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 40
+----
+42	main	late2	NULL	NULL	true	true	1	0	1	0	0	0	4
+43	main	edge	NULL	NULL	true	true	0	0	0	0	0	0	2
+
+# an expiry of the snapshot ren2 lived in, of the creation of cr2, of the four of late and of the creation of edge
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dl', versions => [44, 53, 84, 85, 86, 87, 88])
+----
+[44, 53, 84, 85, 86, 87, 88]
+
+# the steps still count, a table that lives at a kept snapshot keeps its names, late and edge live at none
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (13, 25) OR table_id > 40
+----
+13	main	ren2	main	ren	false	true	1	0	0	0	0	0	2
+25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
+42	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	2
+43	NULL	NULL	NULL	NULL	true	true	0	0	0	0	0	0	1
+
+# a transaction holds a rename, a creation and a drop
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.low RENAME TO low9
+
+statement ok
+CREATE TABLE dl.pending (i INTEGER)
+
+statement ok
+DROP TABLE dl.self
+
+# none of the three shows, the committed rows are answered
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (10, 11) OR table_id > 43
+----
+10	main	low	NULL	NULL	false	false	0	0	1	0	0	0	1
+11	main	self	NULL	NULL	false	false	1	0	0	0	0	0	1
+
+statement ok
+ROLLBACK
+
+# by hand, the row of the dropped schema p is gone, its table is named without a schema
+statement ok
+DELETE FROM meta.ducklake_schema WHERE schema_name = 'p'
+
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 16
+----
+16	NULL	tt	NULL	NULL	false	true	0	0	0	0	0	0	1
+
+# by hand, the changes rows of a drop and of a creation are gone, the creation alone still counts its snapshot
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (43, 53) AND branch_id = 0
+
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (12, 25)
+----
+12	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	0
+25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,113 @@
+# A creation under a branch reset since its transaction began on dl, needs {writer_meta}, the catalog dev commits on
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 to 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 3 6
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# a transaction creates temporary under dev and drops it again, then another connection resets dev to its snapshot 4
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'temporary', from_branch => 'dev')
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'temporary')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# the transaction lists the row of dev without a name by now, kept continues from that row and the commit lands
+statement ok con1
+CALL ducklake_create_branch('dl', 'kept', from_branch => 'dev')
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	4
+3	kept	1	4
+
+# dev commits its snapshots 5 to 7 under its new row, kid continues from its snapshot 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+loop i 15 18
+
+statement ok
+INSERT INTO at_dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# a transaction resets kid to snapshot 6 of dev while that row holds the name, then another connection resets dev to 6
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+# the transaction lists that row without a name by now, x continues from it and the commit lands for kid and for x
+statement ok con1
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	(empty)	1	4
+3	kept	1	4
+5	dev	2	6
+6	kid	2	6
+7	x	2	6
+
+# a row without a name took no snapshot for kept, kid or x, snapshot 8 is the one the first creation of kid left
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2)
+GROUP BY branch_id ORDER BY branch_id
+----
+1	[3, 4, 5]
+2	[5, 6, 7, 8]

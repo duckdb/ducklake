@@ -1,0 +1,48 @@
+# name: test/sql/delete/delete_positions_memory_limit.test_slow
+# description: The positions a DELETE collects for a file without deletes count against memory_limit
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_positions_memory_limit_slow', DATA_INLINING_ROW_LIMIT 0)
+
+# the rest of the DELETE fits in about 11MB on one thread
+statement ok
+SET threads=1
+
+# one data file of 640MB, so that no other delete file is written first
+statement ok
+CALL dl.set_option('target_file_size', '1GB')
+
+# positions take at most a bit per row, so it takes this many rows to need more than the rest of the DELETE
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(160000000) t(i)
+
+# one in 65 stays a sorted list, 8 bytes a position, about 20MB
+statement ok
+SET memory_limit='14MB'
+
+statement error
+DELETE FROM dl.t WHERE id % 65 = 0
+----
+failed to allocate data
+
+statement ok
+SET memory_limit='1GB'
+
+query I
+DELETE FROM dl.t WHERE id % 65 = 0
+----
+2461539
+
+query I
+SELECT count(*) FROM dl.t
+----
+157538461

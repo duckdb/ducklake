@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_delete_file_puffin.test
-# description: a branch writes its delete files as deletion vectors, the copies and the inlined deletions it inherits
+# description: a branch writes its delete files as deletion vectors, copies, inherited inlined deletions and its flush
 # group: [branches]
 
 require ducklake
@@ -59,7 +59,7 @@ INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 9)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the vector of dev on file 1 dates the copy of the vector of main at the snapshot that vector began at
 statement ok
@@ -191,5 +191,137 @@ query I
 SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0
 ----
 0
+
+# a second attach of dev inlines its small deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev writes a data file at 16, inlines a deletion on file 3 at 17 and two deletions on its own file at 18
+statement ok
+INSERT INTO dev.t SELECT range FROM range(401, 441)
+
+statement ok
+DELETE FROM devi.t WHERE i = 303
+
+statement ok
+DELETE FROM devi.t WHERE i IN (401, 402)
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 ORDER BY ALL
+----
+3	2	17	1
+14	0	18	1
+14	1	18	1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 AND begin_snapshot <= 9
+----
+0
+
+# every read of dev in front of its flush and behind it
+statement ok
+CREATE TEMP TABLE flush_reads (step VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+foreach step before after
+
+onlyif step=after
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'head', NULL, {'rows': count(*), 'ids': count(DISTINCT rowid), 'sum': sum(i)}::VARCHAR FROM dev.t
+
+loop v 13 19
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'at', {v}, {'rows': count(*), 'sum': sum(i)}::VARCHAR FROM dev.t AT (VERSION => {v})
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'deletions', {v}, list(i ORDER BY i)::VARCHAR
+FROM ducklake_table_deletions('dev', 'main', 't', {v}, {v})
+
+endloop
+
+statement ok
+INSERT INTO flush_reads
+SELECT '{step}', 'changes', NULL,
+       list({'s': snapshot_id, 'c': change_type, 'i': i} ORDER BY snapshot_id, change_type, i)::VARCHAR
+FROM dev.table_changes('t', 10, 18) WHERE change_type = 'delete'
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM flush_reads b JOIN flush_reads a ON a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+14	0
+
+query IT
+SELECT version, value FROM flush_reads WHERE step = 'after' AND read = 'deletions' ORDER BY ALL
+----
+13	[3]
+14	[301]
+15	[302]
+16	NULL
+17	[303]
+18	[401, 402]
+
+# the vector on file 3 keeps its begin and dates the moved row, the one on the file of dev begins at its one date
+query ITIII
+SELECT data_file_id, format, delete_count, partial_max, snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) WHERE branch_id = 1 AND NOT is_delete ORDER BY ALL
+----
+0	puffin	3	13	12
+1	puffin	3	10	10
+2	puffin	13	11	11
+3	puffin	3	17	14
+14	puffin	2	NULL	18
+
+# a vector of several dates is a container of dated blobs, the vector of one date a bare blob without a date
+statement ok
+SET VARIABLE dated_vector = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
+    FROM meta.ducklake_delete_file WHERE data_file_id = 3)
+
+statement ok
+SET VARIABLE bare_vector = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path
+    FROM meta.ducklake_delete_file WHERE data_file_id = 14)
+
+query I
+SELECT content[1:4] = 'PFA1'::BLOB FROM read_blob(getvariable('dated_vector'))
+----
+true
+
+query I
+SELECT content[1:4] = 'PFA1'::BLOB FROM read_blob(getvariable('bare_vector'))
+----
+false
+
+# no deletion row of dev is left, the vector the flush replaced is scheduled
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+----
+0
+
+query I
+SELECT count(*) - getvariable('scheduled_before') FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+statement ok
+DETACH devi
 
 include test/template/branch_write_invariants.test_template

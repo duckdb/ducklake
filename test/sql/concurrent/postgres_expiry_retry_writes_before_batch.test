@@ -1,0 +1,146 @@
+# name: test/sql/concurrent/postgres_expiry_retry_writes_before_batch.test
+# description: A commit that writes files or metadata before its batch starts over behind the retry of an expiry
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# a delete file with the snapshots of its rows
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(1000)
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', 'false')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+FROM ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# a file to clean up
+statement ok
+CREATE TABLE dl.dropped AS FROM dl.t
+
+statement ok
+DROP TABLE dl.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+# a branch whose merge writes a delete file again, as it holds the snapshots of two deletes
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t FROM range(1000, 2000)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1001
+
+statement ok
+DELETE FROM dev.t WHERE i = 1002
+
+# one retry is enough, starting over behind the expiry does not count
+statement ok
+SET ducklake_max_retry_count = 1
+
+include test/template/postgres_wait_for.test_template
+
+foreach change merge delete cleanup
+
+include test/template/postgres_hold_expiry.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1&&change=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+onlyif threadid=1&&change=delete
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+onlyif threadid=1&&change=cleanup
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif threadid=1&&change=cleanup
+statement ok
+INSERT INTO dl.t VALUES (2000)
+
+# the retry of the expiry runs and sees this transaction
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''commit_seen WHERE is_called'')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query I
+FROM postgres_query('meta', 'SELECT last_value FROM snapshots_sent')
+----
+4
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION hold_expiry() CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent, commit_seen')
+
+endloop
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (i IN (1, 2, 1001, 1002, 2000)) FROM dl.t
+----
+1997	[2000]
+
+# no attempt left a file behind
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)
+----
+0
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

@@ -4,6 +4,8 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 //! The text of a scalar of a request, as it is written in a URL
@@ -105,7 +107,8 @@ static JSONMutableValue ParameterToJson(JSONWriter &writer, const RESTRouteParam
 		return writer.CreateString(value);
 	case RESTParameterType::UINT: {
 		uint64_t result;
-		if (!TryCast::Operation<string_t, uint64_t>(string_t(value), result)) {
+		if (value.empty() || !std::all_of(value.begin(), value.end(), StringUtil::CharacterIsDigit) ||
+		    !TryCast::Operation<string_t, uint64_t>(string_t(value), result)) {
 			ThrowInvalidParameter(parameter.name, value);
 		}
 		return writer.CreateUnsignedInteger(result);

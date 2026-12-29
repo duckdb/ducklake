@@ -157,7 +157,11 @@ string DuckLakeViewEntry::GetQuerySQL() const {
 void DuckLakeViewEntry::BindView(ClientContext &context, BindViewAction action) {
 	try {
 		ViewCatalogEntry::BindView(context, action);
-	} catch (...) {
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransaction::IsRefusedBesidePick(ex)) {
+			// the scan or call is refused beside a cherry pick alone, the view keeps its columns
+			throw;
+		}
 		// If binding fails, we reset the view
 		UpdateBinding({}, {});
 	}

@@ -6,6 +6,9 @@ require ducklake
 
 require parquet
 
+# its batch of tests exceeds the 300-second extension CI timeout with the musl allocator
+require notmusl
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}

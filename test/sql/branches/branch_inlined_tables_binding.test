@@ -1,0 +1,251 @@
+# name: test/sql/branches/branch_inlined_tables_binding.test
+# description: an inlined data table binds by the version rows of the chain, also one of a table main dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# a is table 1 of schema version 1, b is table 2 of schema version 2
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+INSERT INTO dl.b VALUES (10)
+
+# dev continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE a_table = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+
+statement ok
+SET VARIABLE b_table = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+
+statement ok
+SET VARIABLE b_first = 'ducklake_inlined_data_2_3_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable a_table <variable:a_table>
+
+set variable b_table <variable:b_table>
+
+set variable b_first <variable:b_first>
+
+# the snapshots by hand below continue from this fork
+query I
+SELECT {fork}
+----
+4
+
+# the first commit of dev by hand registers a table for a and one for b at its snapshot 5, at the version 3 it raises to
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 5, NOW(), schema_version + 1, next_catalog_id, next_file_id, {dev}
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = {fork}
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_insert:2', NULL, NULL, NULL, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{a_table}', 3, 5, {dev})
+
+statement ok
+CREATE TABLE meta."{a_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
+    "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."{a_table}" VALUES (2, 5, 40, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_first}', 3, 5, {dev})
+
+statement ok
+CREATE TABLE meta."{b_first}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
+    "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."{b_first}" VALUES (1, 5, 12, {dev})
+
+query I
+SELECT count(*) FROM meta."{a_table}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{a_table}" WHERE _ducklake_begin_snapshot <= {fork}
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+# its second commit by hand renames the column of b to k at its snapshot 6, a version row of dev of the number 4
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 6, NOW(), schema_version + 1, next_catalog_id, next_file_id, branch_id
+FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id = 5
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'altered_table:2', NULL, NULL, NULL, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility SELECT {dev}, table_id, column_id, branch_id, begin_snapshot, 6
+FROM meta.ducklake_column WHERE table_id = 2 AND column_name = 'i'
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT column_id, 6, table_id, column_order, 'k', column_type, initial_default,
+    default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, {dev}
+FROM meta.ducklake_column WHERE table_id = 2 AND column_name = 'i'
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (6, 4, 2, {dev})
+
+# its third commit by hand registers a table for b under that number at its snapshot 7, in the layout of that version
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 7, NOW(), schema_version + 1, next_catalog_id, next_file_id, branch_id
+FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id = 6
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_table}', 4, 7, {dev})
+
+statement ok
+CREATE TABLE meta."{b_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "k" INTEGER,
+    "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."{b_table}" VALUES (2, 7, 11, {dev})
+
+query I
+SELECT count(*) FROM meta."{b_table}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{b_table}" WHERE _ducklake_begin_snapshot <= {fork}
+----
+0
+
+statement ok
+DETACH dl
+
+# a fresh attach of dev scans the table dev registered for a, its head carries the schema version 5
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[1, 2, 40]
+
+statement ok
+CALL disable_logging()
+
+# b read at the snapshot of dev that carries the number of that table has its row and its column of then
+query I
+SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 5)
+----
+[10, 12]
+
+foreach catalog <variable:catalog_type>
+
+# the table of dev bound through the version rows of the chain, capped at the fork for main
+skipif catalog=quack
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
+    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND (branch_id <> 0 OR %'
+----
+1
+
+# where a scan reads the inlined rows before it lists its files it binds the table twice
+onlyif catalog=quack
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
+    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND (branch_id <> 0 OR %'
+----
+2
+
+endloop
+
+# the table dev registered under the number of its own version row is read in the layout of that row, the first below it
+query I
+SELECT list(k ORDER BY k) FROM dev.b
+----
+[10, 11, 12]
+
+# an attach pinned in front of that row reads the column of then, the later table keeps the layout of its row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', SNAPSHOT_VERSION 5, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM pin.b
+----
+[10, 12]
+
+statement ok
+DETACH pin
+
+statement ok
+DETACH dev
+
+# main drops b and late forks behind it, the row of b is read at the last snapshot that holds the table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DROP TABLE dl.b
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i) FROM late.b AT (VERSION => 4)
+----
+[10]

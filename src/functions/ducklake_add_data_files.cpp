@@ -1,6 +1,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/parquet_file_scanner.hpp"
@@ -16,6 +17,9 @@
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/main/settings.hpp"
 #include "storage/ducklake_geo_stats.hpp"
 #include <unordered_set>
 
@@ -145,6 +149,7 @@ public:
 
 private:
 	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
+	void AddFilesFromMetadata(const DataChunk &chunk, vector<DuckLakeDataFile> &result);
 	DuckLakeDataFile AddFileToTable(ParquetFileMetadata &file);
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
 	void CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
@@ -238,7 +243,14 @@ static InvalidInputException MappingError(const string &column_name, const strin
 }
 
 void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &written_files) {
-	auto result = transaction.ExecuteRaw(StringUtil::Format(R"(
+	// mapping a file can query the metadata connection, so the stream has its own and never reads the metadata catalog
+	auto connection = transaction.NewMetadataConnection();
+	CatalogSearchEntry system_entry(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA));
+	ClientData::Get(*connection->context).catalog_search_path->Set(system_entry, CatalogSetPathType::SET_DIRECTLY);
+	// the stream lasts as long as the mapping, so it takes the time limit of the caller
+	auto time_limit = Settings::Get<MaxExecutionTimeSetting>(context);
+	Settings::Set<MaxExecutionTimeSetting>(*connection->context, SetScope::SESSION, Value::BIGINT(time_limit));
+	auto result = connection->Submit(StringUtil::Format(R"(
 SELECT
     list_transform(parquet_file_metadata, lambda x: struct_pack(
         file_name := x.file_name,
@@ -273,17 +285,25 @@ SELECT
     )) AS parquet_schema
 FROM parquet_full_metadata(%s)
 )",
-	                                                        SQLString(glob)));
+	                                                    SQLString(glob)));
 	result->ThrowIfError("Failed to add data files to DuckLake: ");
+	QueryResultStream<> stream(std::move(result));
+	while (auto chunk = stream.Fetch()) {
+		context.InterruptCheck();
+		AddFilesFromMetadata(*chunk, written_files);
+	}
+	if (stream.HasError()) {
+		stream.GetErrorObject().Throw("Failed to add data files to DuckLake: ");
+	}
+}
 
+void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<DuckLakeDataFile> &written_files) {
 	using ParquetFileRow = VectorStructType<string_t, int64_t, uint64_t, uint64_t, int64_t>;
 	using ParquetBBoxRow = VectorStructType<double, double, double, double, double, double, double, double>;
 	using ParquetStatsRow = VectorStructType<int64_t, string_t, string_t, int64_t, int64_t, int64_t, ParquetBBoxRow,
 	                                         VectorListType<string_t>, bool, bool, string_t, string_t, string_t>;
 	using ParquetSchemaRow = VectorStructType<string_t, int64_t, string_t, int64_t, string_t, string_t, string_t>;
-	for (auto &row : *result) {
-		auto &chunk = row.GetChunk();
-		auto row_idx = row.GetRowInChunk();
+	for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 		auto file_iter = chunk.data[0].Values<VectorListType<ParquetFileRow>>();
 		auto stats_iter = chunk.data[1].Values<VectorListType<ParquetStatsRow>>();
 		auto schema_iter = chunk.data[2].Values<VectorListType<ParquetSchemaRow>>();

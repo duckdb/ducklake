@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_rebase_create_from_branch.test
+# description: a rebase on a lake where a branch continues from a branch, what it refuses and what does not hold it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2, continues from snapshot 3 of dev and commits its snapshot 4, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+# low has the id 3, it is created through dev at snapshot 2, which dev reads from main, so it continues from main
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+3	low	0	2
+
+include test/template/branch_lake_state.test_template
+
+# a branch another branch continues from is not rebased, the call and its dry run name that branch
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
+
+# a branch that continues from a branch other than main is not rebased either, a rebase lands on the head of main
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+----
+Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
+
+include test/template/branch_lake_state.test_template
+
+# no refused call wrote a row of the metadata catalog or left a file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the attaches of dev and of kid go on
+query T
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 10, 20]
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+# once kid is dropped no row continues from the row of dev, low is stored under main and does not hold the rebase back
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	7
+4	8
+
+# dev has the id 4 and continues from snapshot 6 of main, the row of low stands as it stood
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	low	0	2
+4	dev	0	6
+
+# the copy of the snapshot that recorded the creation of kid lists no change, the old id keeps its rows and the next key
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id IN (1, 4) ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+1	5	NULL
+4	7	inserted_into_table:1
+4	8	NULL
+
+# low reads what it read through the attach it held
+query T
+SELECT list(i ORDER BY i) FROM at_low.t
+----
+[1]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# dev lists the creation of kid once, as the snapshot of main below its fork
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_created=[low]}
+6	{branches_dropped=[kid]}
+7	{tables_inserted_into=[1]}
+8	{}
+
+query IT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+8	[1, 10]
+
+# a creation from dev by the number of its insert from before the rebase continues from main
+statement ok
+CALL ducklake_create_branch('dl', 'old', from_branch => 'dev', version => 3)
+
+# by the number the insert holds now it continues from dev
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev', version => 7)
+
+# both snapshots the rebase moved carry its time, a creation by that time continues from the newer one
+statement ok
+SET VARIABLE rebased = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 7)
+
+statement ok
+CALL ducklake_create_branch('dl', 'timed', from_branch => 'dev', timestamp => getvariable('rebased'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 4
+ORDER BY branch_id
+----
+5	old	0	3
+6	mid	4	7
+7	timed	4	8
+
+include test/template/branch_write_invariants.test_template

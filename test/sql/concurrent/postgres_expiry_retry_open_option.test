@@ -1,0 +1,179 @@
+# name: test/sql/concurrent/postgres_expiry_retry_open_option.test
+# description: An expiry commits while the retry of another commit waits for a transaction that set an option
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL dl.set_option('expire_older_than', '3 days')
+
+include test/template/postgres_wait_for.test_template
+
+# a transaction has set an option
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW option_locks AS
+    SELECT * FROM pg_locks WHERE relation = ''ducklake_metadata''::regclass AND mode = ''RowExclusiveLock''')
+
+# another transaction waits for it
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW option_waits AS
+    SELECT FROM option_locks JOIN pg_locks waiting USING (relation)
+    WHERE waiting.locktype = ''tuple'' AND waiting.pid <> option_locks.pid')
+
+# a transaction expired snapshots or locks them
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW snapshot_locks AS
+    SELECT FROM pg_locks WHERE relation = ''ducklake_snapshot''::regclass AND mode LIKE ''%RowExclusiveLock''')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE retry_waits MINVALUE 0 INCREMENT 4')
+
+# one for the first attempt and one for the attempt that waits, starting over without the lock does not count
+statement ok
+SET ducklake_max_retry_count = 2
+
+# the retry that waits is that of an expiry in the first round and that of an INSERT in the second
+foreach first 0 4
+
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0&&first=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [0])
+
+onlyif threadid=0&&first=4
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+onlyif threadid=0
+statement ok
+CALL dl.set_option('expire_older_than', '1 day')
+
+onlyif threadid=0
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''option_waits'')', use_transaction = false)
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the INSERT takes the snapshot id of the first attempt, which fails and leaves the option to this transaction
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''option_locks'')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL dl.set_option('expire_older_than', '2 days')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''option_waits WHERE NOT EXISTS (SELECT FROM snapshot_locks)'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT nextval(''retry_waits'') = {first}', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''ducklake_snapshot WHERE snapshot_id = {first} + 4'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+# this expiry has to retry as well, the other attach commits first and takes its snapshot id
+onlyif threadid=2
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''retry_waits WHERE is_called AND last_value = {first}'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=2
+statement ok
+BEGIN
+
+onlyif threadid=2
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [{first} + 1])
+
+onlyif threadid=2
+statement ok
+INSERT INTO other.t VALUES (3)
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() ORDER BY snapshot_id
+----
+2	{inlined_insert=[1]}
+3	{inlined_insert=[1]}
+4	{snapshots_expired=[1]}
+6	{inlined_insert=[1]}
+7	{inlined_insert=[1]}
+8	{snapshots_expired=[5]}
+9	{inlined_insert=[1]}
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT value FROM dl.options() WHERE option_name = 'expire_older_than')
+----
+[1, 2, 2, 3, 3, 4]	1 day
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW option_waits, option_locks, snapshot_locks')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE retry_waits')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

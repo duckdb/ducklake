@@ -1,0 +1,50 @@
+# name: benchmark/micro/read/json_pruning_many_files.benchmark
+# description: Run 26 selective queries on a column created as JSON over ~1024 files with disjoint values
+# group: [read]
+
+name JSON Pruning Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+require json
+
+include benchmark/micro/fixtures/json_pruning.benchmark.in
+
+# Point lookups, ranges and an IN list on a JSON column
+run
+SELECT sum(cnt) AS cnt, sum(sid) AS sid FROM (
+SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0104729"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0209458"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0314187"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0418916"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0523645"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0628374"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0733103"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0837832"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k0942561"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1047290"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1152019"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1256748"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1361477"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1466206"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1570935"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1675664"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1780393"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1885122"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k1989851"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c = '"k2094580"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c BETWEEN '"k0098765"' AND '"k0101765"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c BETWEEN '"k0197530"' AND '"k0200530"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c BETWEEN '"k0296295"' AND '"k0299295"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c BETWEEN '"k0395060"' AND '"k0398060"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j WHERE c BETWEEN '"k0493825"' AND '"k0496825"'
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.j
+WHERE c IN ('"k0104729"', '"k0628374"', '"k1047290"')
+);
+
+result II
+15028	4492187458

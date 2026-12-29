@@ -1,0 +1,25 @@
+# name: test/sql/branches/sqlite_wal_branch_attached_branch_transactions.test
+# description: on a SQLite catalog in WAL mode ducklake_current_branch in a transaction open across a move of its alias
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which no commit of this test may end with
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal')
+
+include test/template/branch_attached_branch_transactions.test_template
+
+include test/template/branch_write_invariants.test_template

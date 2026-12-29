@@ -49,7 +49,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 3	5
 4	6
 
-# no function creates a branch on a branch yet, by hand side continues from the kept commit; main commits 5
+# side is a row by hand that continues from the kept commit, main commits its snapshot 5
 statement ok con2
 INSERT INTO meta.ducklake_branch VALUES (9, 'side', 1, 3)
 

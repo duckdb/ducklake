@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_merge_reset_kept_delete_file.test
+# description: a merge lands the inlined deletions a reset branch adds to a data file with a kept delete file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots 1 to 3 of main, the rows 0 to 39 of t stand in one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# dev deletes twelve rows at 4 with a delete file and writes a data file at 5, the reset keeps the delete file
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM br.t WHERE i < 12
+
+statement ok
+INSERT INTO br.t SELECT * FROM range(100, 120)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# behind the reset one more row of that data file is deleted inlined
+statement ok
+DELETE FROM br.t WHERE i = 20
+
+query TIIII
+SELECT 'file', e.branch_id, e.snapshot_id, f.data_file_id, f.delete_count
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+UNION ALL
+SELECT 'row', branch_id, begin_snapshot, file_id, row_id FROM meta.ducklake_inlined_delete_1
+ORDER BY ALL
+----
+file	1	4	0	12
+row	2	5	0	20
+
+query III
+SELECT (SELECT count(*) FROM br.t AT (VERSION => 4)), (SELECT count(*) FROM br.t), (SELECT sum(i) FROM br.t)
+----
+28	27	694
+
+statement ok
+DETACH br
+
+# main commits beside it
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	7
+5	8
+
+query TIIII
+SELECT 'file', e.branch_id, e.snapshot_id, f.data_file_id, f.delete_count
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+UNION ALL
+SELECT 'row', branch_id, begin_snapshot, file_id, row_id FROM meta.ducklake_inlined_delete_1
+ORDER BY ALL
+----
+file	0	7	0	12
+row	0	8	0	20
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t), (SELECT sum(i) FROM dl.t)
+----
+40	28	27	694
+
+query III
+SELECT snapshot_id, change_type, list(i ORDER BY i) FROM dl.table_changes('t', 7, 8) GROUP BY ALL ORDER BY ALL
+----
+7	delete	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+8	delete	[20]
+
+# side deletes a row inlined at 10 and flushes it at 11, the undone flush leaves its delete file under the kept commit
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM br.t WHERE i = 30
+
+statement ok
+CALL ducklake_flush_inlined_data('br')
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_reset_branch('dl', 'side', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM br.t WHERE i = 31
+
+query III
+SELECT (SELECT count(*) FROM br.t AT (VERSION => 10)), (SELECT count(*) FROM br.t), (SELECT sum(i) FROM br.t)
+----
+26	25	633
+
+statement ok
+DETACH br
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'side')
+----
+10	12
+11	13
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 12)), (SELECT count(*) FROM dl.t), (SELECT sum(i) FROM dl.t)
+----
+26	25	633
+
+# a flush of main moves the inlined deletions, every version reads as before
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 12)), (SELECT count(*) FROM dl.t)
+----
+28	27	26	25
+
+query III
+SELECT count(*), count(i), sum(i) FROM dl.t WHERE i >= 0
+----
+25	25	633

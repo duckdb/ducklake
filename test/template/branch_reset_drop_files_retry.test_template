@@ -31,7 +31,7 @@ INSERT INTO dev.t VALUES (50)
 statement ok
 DELETE FROM dev.t WHERE i = 0
 
-# no function creates a branch on a branch, kid continues from snapshot 5 of dev by hand
+# kid is a row by hand that continues from snapshot 5 of dev
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (5, 'kid', 1, 5)
 

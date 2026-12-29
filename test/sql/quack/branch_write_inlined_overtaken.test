@@ -1,0 +1,348 @@
+# name: test/sql/quack/branch_write_inlined_overtaken.test
+# description: on Quack a commit overtaken by a drop of its branch and a change feed overtaken by a reset say so
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 1
+
+# t is table 1, u is table 2 with one data file of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(1000)
+
+# both branches continue from snapshot 3, each attach has a server session of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_late', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+INSERT INTO late.u VALUES (-1), (-1)
+
+query II
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY branch_id
+----
+1	ducklake_inlined_data_1_3_1
+2	ducklake_inlined_data_2_3_2
+
+# a server transaction holds the table of dev dropped, as the one of a drop or a reset does until it commits
+statement ok
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_3_1')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the server rejects every batch of the commit, which wrote one row inline and twenty into a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100, 120)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+# the flush is rejected as well
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+# a rejected commit removes the files it wrote
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/**')
+----
+0
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+# none of the rejected commits landed
+query II
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), (SELECT list(i) FROM dev.t)
+----
+4	[1]
+
+# another missing table of the metadata is no sign of a reset, the commit is sent once
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_snapshot_changes RENAME TO taken')
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_snapshot_changes')
+
+# no reset takes an inlined data table of main, a commit of main that meets one held is sent once as well
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+statement ok
+CALL quack_query_by_name('meta_dev', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_1')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement error
+COMMIT
+----
+It is unknown whether the transaction was committed
+
+statement ok
+CALL quack_query_by_name('meta_dev', 'ROLLBACK')
+
+query II
+SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM dev.t)
+----
+[0]	[1]
+
+# renamed, the table is gone for a batch as behind a drop that landed, the branch stands and the read says what failed
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nExceeded the maximum retry count of 2 .*
+
+statement error
+SELECT i FROM dev.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
+
+# a server transaction by hand ends with the failed read, no listing of the branches follows and the error stays
+statement ok
+CALL quack_query_by_name('meta_dev', 'BEGIN TRANSACTION')
+
+statement error
+SELECT i FROM dev.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
+
+statement ok
+CALL quack_query_by_name('meta_dev', 'ROLLBACK')
+
+# a reset of kept to its own snapshot leaves its row and table to an open transaction, a read there keeps its error
+statement ok
+CALL ducklake_create_branch('dl', 'kept', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_kept', BRANCH 'kept', DATA_INLINING_ROW_LIMIT 10)
+
+loop k 1 3
+
+statement ok
+INSERT INTO kept.t VALUES ({k})
+
+endloop
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+[1, 2]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => 4)
+
+query I con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+[1, 2]
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_3 RENAME TO kept_away')
+
+statement error con2
+SELECT list(i ORDER BY i) FROM kept.t
+----
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_3 does not exist!
+
+statement ok con2
+ROLLBACK
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.kept_away RENAME TO ducklake_inlined_data_1_3_3')
+
+statement ok
+DETACH kept
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kept')
+
+# from here a rejected commit waits two seconds at least for its next attempt
+statement ok
+SET ducklake_retry_wait_ms = 4000
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# the table of dev comes back while its commit waits, the next attempt writes the rows and the file once
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN; INSERT INTO dev.t VALUES (2); INSERT INTO dev.t SELECT range FROM range(100, 120); COMMIT
+
+onlyif threadid=1
+statement ok
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+            AND query = 'CALL quack_clear_cache();'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no rejected attempt of the commit') END FROM gate
+
+onlyif threadid=1
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_inlined_data_1_3_1')
+
+endloop
+
+query IIII
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('dev')), count(*), count(DISTINCT i),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/**'))
+FROM dev.t
+----
+5	22	22	1
+
+statement ok
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# each rejected attempt refreshes every attached session and ends what runs there, so dev is dropped behind the refresh
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+INSERT INTO dev.t VALUES (3)
+----
+<REGEX>:.*The branch "dev" that DuckLake "dev" is attached at was dropped.*
+
+onlyif threadid=1
+statement ok
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+            AND query = 'CALL quack_clear_cache();'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no rejected attempt of the insert') END FROM gate
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP TABLE main.taken')
+
+# the change feed of late and the reset of late wait for each other, the log carries both signals
+statement ok
+CALL enable_logging('', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# the feed lists its tables in its plan and reads them behind the join, which waits until late is reset to its fork
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+SELECT count(*) FROM late.table_changes('u', 4, 4) f SEMI JOIN (WITH RECURSIVE gate(done, i) AS (
+        SELECT write_log('the join waits', return_value := false), 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'late is reset'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN -1 ELSE error('no signal of the reset') END AS v FROM gate) s ON f.i = s.v
+----
+<REGEX>:.*The branch "late" that DuckLake "late" is attached at was reset: detach and attach it again.*
+
+onlyif threadid=1
+statement ok
+WITH RECURSIVE gate(done, i) AS (
+        SELECT false, 0
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'the join waits'), i + 1
+        FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(done) THEN true ELSE error('no signal of the join') END FROM gate
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 3)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('late is reset')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH late

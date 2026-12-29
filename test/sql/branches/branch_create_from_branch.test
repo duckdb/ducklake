@@ -1,0 +1,603 @@
+# name: test/sql/branches/branch_create_from_branch.test
+# description: branches are created from a branch that commits, then read, written, listed and dropped with it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 3 of main and commits its snapshots 4 and 5, main holds a snapshot 4 of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# kid continues from the head of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	kid	1	5
+
+# the creation of kid left snapshot 6 on dev, the head that kid2 continues from
+statement ok
+CALL ducklake_create_branch('dl', 'kid2', from_branch => 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 2
+----
+3	kid2	1	6
+
+# a version is a number of the chain of dev, its 4 is the first insert of dev and not snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('dl', 'old', from_branch => 'dev', version => 4)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 3
+----
+4	old	1	4
+
+# dev reads snapshot 2 from main, the parent of base2 is the branch that holds the snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'base2', from_branch => 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 4
+----
+5	base2	0	2
+
+# idle holds no snapshot of its own, a branch from it continues from the snapshot of main that idle continues from
+statement ok
+CALL ducklake_create_branch('dl', 'idle')
+
+statement ok
+CALL ducklake_create_branch('dl', 'idle_kid', from_branch => 'idle')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+ORDER BY branch_id
+----
+6	idle	0	8
+7	idle_kid	0	8
+
+# main as the argument is the call without it
+statement ok
+CALL ducklake_create_branch('dl', 'm2', from_branch => 'main')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
+----
+8	m2	0	10
+
+# each creation is one snapshot of main, the three under dev are the next snapshots of dev as well
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3
+ORDER BY branch_id, snapshot_id
+----
+0	4	created_branch:"dev"
+0	5	created_branch:"kid"
+0	6	created_branch:"kid2"
+0	7	created_branch:"old"
+0	8	created_branch:"base2"
+0	9	created_branch:"idle"
+0	10	created_branch:"idle_kid"
+0	11	created_branch:"m2"
+1	4	inserted_into_table:1
+1	5	inserted_into_table:1
+1	6	created_branch:"kid"
+1	7	created_branch:"kid2"
+1	8	created_branch:"old"
+
+# each child reads the rows of the snapshot it continues from
+foreach branch kid kid2 old base2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query II
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+5	[1, 2, 10, 11]
+
+query II
+SELECT (SELECT id FROM at_kid2.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid2.t)
+----
+6	[1, 2, 10, 11]
+
+query II
+SELECT (SELECT id FROM at_old.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_old.t)
+----
+4	[1, 2, 10]
+
+query II
+SELECT (SELECT id FROM at_base2.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_base2.t)
+----
+2	[1]
+
+# every attach lists the branch rows as they are stored
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('at_kid') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	kid	1	5
+3	kid2	1	6
+4	old	1	4
+5	base2	0	2
+6	idle	0	8
+7	idle_kid	0	8
+8	m2	0	10
+
+# before kid commits its head is snapshot 5 of dev, the attach at dev reads its name and main does not
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'kid')
+----
+[1, 2, 10, 11]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'kid')
+----
+Reading branch "kid" requires attaching it with the BRANCH option
+
+# the first commit of kid takes the number 6, the number of the snapshot its creation left on dev
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t), (SELECT id FROM at_kid.current_snapshot())
+----
+[1, 2, 10, 11, 20]	6
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT id FROM at_dev.current_snapshot())
+----
+[1, 2, 10, 11, 12]	9
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+[1, 2]	11
+
+# a creation and an insert on the attach at dev write two attached databases, one transaction writes one
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'x', from_branch => 'dev')
+
+statement error
+INSERT INTO at_dev.t VALUES (99)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# the heads of dev and of its children are snapshots of dev or of a child, main reads none of them by its name
+foreach name dev kid kid2 old
+
+statement error
+SELECT * FROM dl.t AT (VERSION => '{name}')
+----
+requires attaching it with the BRANCH option
+
+endloop
+
+# a branch whose head is a snapshot of main reads by its name on main
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'base2')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'idle')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'idle_kid')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'm2'))
+----
+[1]	[1, 2]	[1, 2]	[1, 2]
+
+# on the attach at dev main reads the snapshot dev continues from, old and kid2 read snapshots 4 and 6 of dev
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'old')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'kid2'))
+----
+[1, 2]	[1, 2, 10]	[1, 2, 10, 11]
+
+# kid committed, its head is its own snapshot
+statement error
+SELECT * FROM at_dev.t AT (VERSION => 'kid')
+----
+Reading branch "kid" requires attaching it with the BRANCH option
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'main')),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'kid')),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 'old'))
+----
+[1, 2]	[1, 2, 10, 11, 20]	[1, 2, 10]
+
+# kid reads dev up to snapshot 5, the heads of dev and of kid2 are snapshots of dev above it
+foreach name dev kid2
+
+statement error
+SELECT * FROM at_kid.t AT (VERSION => '{name}')
+----
+requires attaching it with the BRANCH option
+
+endloop
+
+# a version is a snapshot of the chain of the attach, the number 6 names one of main, one of dev and one of kid
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6))
+----
+[1, 2]	[1, 2, 10]	[1, 2, 10, 11]	[1, 2, 10, 11, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)
+----
+[1, 2, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2]
+
+statement error
+SELECT * FROM at_kid.t AT (VERSION => 7)
+----
+No snapshot found at version 7
+
+# a change feed of dev across the snapshots the creations left returns the inserts on both sides of them
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('at_dev', 'main', 't', 5, 9) ORDER BY snapshot_id
+----
+5	11
+9	12
+
+# between two of those snapshots it returns no row
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('at_dev', 'main', 't', 6, 8)
+----
+
+# kid2 continues from the snapshot the creation of kid left on dev, which is no insert there either
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('at_kid2', 'main', 't', 5, 6)
+----
+5	11
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('at_kid2', 'main', 't', 6, 6)
+----
+
+# dev lists a snapshot for each branch created under it, between its inserts
+query II
+SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+5	{tables_inserted_into=[1]}
+6	{branches_created=[kid]}
+7	{branches_created=[kid2]}
+8	{branches_created=[old]}
+9	{tables_inserted_into=[1]}
+
+# kid lists its own snapshot 6 and not the one its creation left on dev, kid2 continues from that one and lists it
+query II
+SELECT snapshot_id, changes FROM at_kid.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+5	{tables_inserted_into=[1]}
+6	{tables_inserted_into=[1]}
+
+query II
+SELECT snapshot_id, changes FROM at_kid2.snapshots() WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+5	{tables_inserted_into=[1]}
+6	{branches_created=[kid]}
+
+# main creates a table, its snapshots then hold another schema version and catalog counter than those of dev
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# a time names the newest snapshot of the chain of dev at or before it, the time of its second insert snapshot 5
+statement ok
+SET VARIABLE dev5 = (SELECT snapshot_time FROM at_dev.snapshots() WHERE snapshot_id = 5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'timed', from_branch => 'dev', timestamp => getvariable('dev5'))
+
+# a prepared creation reads the head of dev when it is executed, the second time behind a commit of dev
+statement ok
+PREPARE from_dev AS SELECT * FROM ducklake_create_branch('dl', $1, from_branch => 'dev')
+
+statement ok
+EXECUTE from_dev('first')
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+EXECUTE from_dev('second')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 8
+ORDER BY branch_id
+----
+9	timed	1	5
+10	first	1	10
+11	second	1	12
+
+# kid2 commits its snapshot 7, gk continues from it and its chain holds main, dev, kid2 and gk
+statement ok
+INSERT INTO at_kid2.t VALUES (30)
+
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'gk')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 11
+----
+12	gk	3	7
+
+# every branch of the chain commits, each reads its own rows above the snapshot it continues from
+statement ok
+INSERT INTO at_gk.t VALUES (40)
+
+statement ok
+INSERT INTO at_kid2.t VALUES (31)
+
+statement ok
+INSERT INTO at_dev.t VALUES (14)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT list(i ORDER BY i) FROM at_gk.t
+----
+[1, 2, 10, 11, 30, 40]
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid2.t
+----
+[1, 2, 10, 11, 30, 31]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 10, 11, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+# gk reads each version of its chain in the branch that holds it, 6 is the snapshot the creation of kid left on dev
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_gk.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_gk.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_gk.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_gk.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_gk.t AT (VERSION => 8))
+----
+[1, 2]	[1, 2, 10, 11]	[1, 2, 10, 11]	[1, 2, 10, 11, 30]	[1, 2, 10, 11, 30, 40]
+
+query II
+SELECT (SELECT id FROM at_gk.current_snapshot()),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_gk.snapshots())
+----
+8	[0, 1, 2, 3, 4, 5, 6, 7, 8]
+
+# the change feed of kid2 returns the inserts on both sides of the snapshot of dev it continues from
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions('at_kid2', 'main', 't', 5, 7) ORDER BY snapshot_id
+----
+5	11
+7	30
+
+# the snapshot a creation left on dev or on kid2 holds the counters of the snapshot below it, not those of main
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE (branch_id = 0 AND snapshot_id = 16) OR (branch_id = 1 AND snapshot_id > 8) OR branch_id = 3
+ORDER BY branch_id, snapshot_id
+----
+0	16	2	3	6
+1	9	1	2	6
+1	10	1	2	6
+1	11	1	2	6
+1	12	1	3	7
+1	13	1	3	7
+1	14	1	3	11
+3	7	1	3	8
+3	8	1	3	8
+3	9	1	3	10
+
+# on the attach at dev a creation is refused ahead of its argument, whatever it holds
+foreach value NULL '' 'nope'
+
+statement error
+CALL ducklake_create_branch('at_dev', 'x', from_branch => {value})
+----
+attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# dev is not dropped while a branch continues from it, the refusal names one of them
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot drop branch "dev", branch "(kid|kid2|old|timed|first|second)" continues from it.*
+
+# idle_kid continues from main, the drop of idle does not ask for it
+statement ok
+CALL ducklake_drop_branch('dl', 'idle')
+
+# the drop of kid schedules the file kid added and writes nothing on dev
+statement ok
+SET VARIABLE kid_file_id = (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+
+statement ok
+SET VARIABLE kid_file = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('kid_file_id'))
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE ends_with(path, getvariable('kid_file')))
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+1	1
+
+query II
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	{branches_dropped=[idle]}
+19	{branches_dropped=[kid]}
+
+# dev keeps its head and the snapshot the creation of kid left on it
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT changes FROM at_dev.snapshots() WHERE snapshot_id = 6)
+----
+14	{branches_created=[kid]}
+
+# a transaction writes on gk, the dry runs of the cleanups of main list the file of kid and no other
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_gk.t VALUES (41)
+
+query II
+SELECT (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
+----
+1	0
+
+statement ok
+ROLLBACK
+
+# a cleanup removes the file of kid and no file that a branch names
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+include test/template/branch_named_files.test_template
+
+# the attaches at dev and at kid2 go on, the attach at kid ends at its next transaction
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 10, 11, 12, 13, 14]
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid2.t
+----
+[1, 2, 10, 11, 30, 31]
+
+statement error
+SELECT * FROM at_kid.t
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+# dev still has children, the refusal names one of them
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot drop branch "dev", branch "(kid2|old|timed|first|second)" continues from it.*
+
+# kid2 is not dropped ahead of gk in one transaction either
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_drop_branch('dl', 'kid2')
+----
+Cannot drop branch "kid2", branch "gk" continues from it
+
+statement ok
+ROLLBACK
+
+# in one transaction each branch goes behind every branch that continues from it
+statement ok
+BEGIN
+
+foreach name gk kid2 old timed first second dev
+
+statement ok
+CALL ducklake_drop_branch('dl', '{name}')
+
+endloop
+
+statement ok
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+5	base2	0	2
+7	idle_kid	0	8
+8	m2	0	10
+
+query I
+SELECT changes FROM dl.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_dropped=[dev, first, gk, kid2, old, second, timed]}
+
+# the files the dropped branches added are scheduled, main and base2 read the files of main
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+8
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT list(i ORDER BY i) FROM at_base2.t
+----
+[1]
+
+include test/template/branch_write_invariants.test_template

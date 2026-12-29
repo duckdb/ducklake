@@ -1,0 +1,115 @@
+# ducklake_current_branch inside a transaction open across a move of its alias, the wrapper attaches lake with meta
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'other')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+# a transaction of con2 reads the alias at main, con1 moves the alias to dev
+statement ok con2
+BEGIN
+
+query I con2
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a connection without a transaction follows the alias
+query III con3
+SELECT branch_id, branch_name, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_current_branch('lake')
+----
+1	dev	[1]
+
+# the options name dev, the call answers main, where the transaction reads
+query IIII con2
+SELECT branch_id, branch_name, (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'lake'),
+       (SELECT list(i ORDER BY i) FROM lake.t)
+FROM ducklake_current_branch('lake')
+----
+0	main	dev	[1, 2]
+
+statement ok con2
+INSERT INTO lake.t VALUES (3)
+
+statement ok con2
+COMMIT
+
+# behind its commit the connection follows the alias, dev holds no row of the transaction
+query III con2
+SELECT branch_id, branch_name, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_current_branch('lake')
+----
+1	dev	[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+# the row landed on main
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3]
+
+# the call is the first use of the alias in a transaction of con2, the alias moves on behind it
+statement ok con2
+BEGIN
+
+query I con2
+SELECT 42
+----
+42
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II con2
+SELECT branch_id, branch_name FROM ducklake_current_branch('lake')
+----
+2	other
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+# the options hold no branch, the call answers other, where the transaction reads
+query IIII con2
+SELECT branch_id, branch_name, (SELECT options['branch'] FROM duckdb_databases() WHERE database_name = 'lake'),
+       (SELECT list(i ORDER BY i) FROM lake.t)
+FROM ducklake_current_branch('lake')
+----
+2	other	NULL	[1]
+
+statement ok con2
+INSERT INTO lake.t VALUES (20)
+
+statement ok con2
+COMMIT
+
+# behind its commit the connection follows the alias, main holds no row of the transaction
+query III con2
+SELECT branch_id, branch_name, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_current_branch('lake')
+----
+0	main	[1, 2, 3]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the row landed on other
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 20]

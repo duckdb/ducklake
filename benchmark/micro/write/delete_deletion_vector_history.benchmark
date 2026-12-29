@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/delete_deletion_vector_history.benchmark
+# description: DELETE of 1M rows from a file with deletes of 500 snapshots, which keep a deletion vector each
+# group: [write]
+
+name Delete Deletion Vector History
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_deletion_vector_history_work
+
+include benchmark/micro/fixtures/deletion_vectors.benchmark.in
+
+run
+BEGIN;
+DELETE FROM lake.history WHERE id % 2 = 0;
+
+cleanup
+@rollback ${lake}_pristine TO ${work}
+
+# A committed delete leaves nothing to delete in the next run
+result_query III
+SELECT Count, (SELECT count(*) FROM lake.history), (SELECT sum(id) FROM lake.history) FROM __answer
+----
+1000000	989501	989975139301

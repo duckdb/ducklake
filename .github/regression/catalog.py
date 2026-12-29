@@ -16,6 +16,8 @@ ATTACH = re.compile(r"(IF NOT EXISTS\s+)?(\S+)\s+AS\s+(\w+)(?:\s*\((.*)\))?", re
 REFERENCE = re.compile(r"^\s*(?:include|template)\s+(\S+)", re.IGNORECASE | re.MULTILINE)
 VERBATIM = re.compile(r"^\s*(?:load|run|init|cleanup|reload)\s+(\S+)\s*$", re.IGNORECASE | re.MULTILINE)
 PLACEHOLDER = re.compile(r"\$\{\w+\}")
+# A REST client attaches to a server, which serves the lake whatever its metadata catalog
+DIRECT_ATTACH = re.compile(r"'ducklake:(?!rest:)")
 DATABASE = re.compile(r"[a-z0-9_-]+")
 BLOCK = re.compile(r"@(for|if|end)\b\s*(.*?)")
 LOOP = re.compile(r"(\w+)\s+in\s+range\((.*)\)")
@@ -194,8 +196,7 @@ def iterations(directive, arguments, variables):
 def render_line(line, catalog, variables):
     line = SUBSTITUTION.sub(lambda value: str(evaluate(value.group(1), variables)), line)
     stripped = line.strip()
-    # a REST client attaches to a server, which serves the lake whatever its metadata catalog
-    if "'ducklake:" in stripped.replace("'ducklake:rest:", ""):
+    if DIRECT_ATTACH.search(stripped):
         raise ValueError("attach DuckLake catalogs with @attach, so every metadata catalog can render them")
     if not stripped.startswith("@"):
         return [line]
@@ -254,12 +255,12 @@ def benchmark_path(path):
 
 
 def check_verbatim_files(repository, path, text):
-    """Rejects the SQL files that blocks read verbatim when they attach a DuckLake, since nothing renders them"""
+    """Rejects SQL files that blocks read verbatim when they attach a DuckLake directly, since nothing renders them"""
     for reference in VERBATIM.findall(text):
         # A template parameter can stand for any part of the name, so check every file the reference could name
         pattern = os.path.join(repository, PLACEHOLDER.sub("*", reference).lower())
         for file in glob.glob(pattern):
-            if os.path.isfile(file) and b"'ducklake:" in Path(file).read_bytes():
+            if os.path.isfile(file) and DIRECT_ATTACH.search(Path(file).read_text(encoding="utf-8", errors="replace")):
                 name = os.path.relpath(file, repository)
                 raise ValueError(f"{path}: {name} attaches a DuckLake directly; attach it with @attach instead")
 
