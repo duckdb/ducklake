@@ -1,0 +1,422 @@
+# Picks onto a branch beside its source on lake and meta, needs {branch_meta}, {view_lands}, lake with inlining 0
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# tgt and seven sources continue from snapshot 2 of main and commit through an attach of their own
+foreach name tgt dev gone own low gone2 low2 own2
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# dev, 3 updates a row and 4 deletes a row
+statement ok
+UPDATE dev.t SET a = 20 WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+# gone and low insert a row in their snapshot 3
+statement ok
+INSERT INTO gone.t VALUES (30, 30)
+
+statement ok
+INSERT INTO low.t VALUES (50, 50)
+
+# own, 3 inserts a row and 4 deletes a row
+statement ok
+INSERT INTO own.t VALUES (40, 40)
+
+statement ok
+DELETE FROM own.t WHERE id = 4
+
+# gone2 and low2 insert a row in their snapshot 3, own2 inserts a row in its snapshots 3 and 4
+statement ok
+INSERT INTO gone2.t VALUES (31, 31)
+
+statement ok
+INSERT INTO low2.t VALUES (51, 51)
+
+statement ok
+INSERT INTO own2.t VALUES (41, 41)
+
+statement ok
+INSERT INTO own2.t VALUES (42, 42)
+
+# the source commits an insert behind the call of a pick onto tgt, which lands as snapshot 3 of tgt
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 3)
+----
+main	t	0	1	0
+
+statement ok
+INSERT INTO dev.t VALUES (11, 11)
+
+statement ok con1
+COMMIT
+
+# the source deletes from the file of main that the pick deletes from, both land
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4)
+----
+main	t	0	0	1
+
+statement ok
+DELETE FROM dev.t WHERE id = 1
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT (SELECT id FROM tgt.current_snapshot()), rowid, id, a FROM tgt.t ORDER BY rowid
+----
+4	0	1	1
+4	1	2	20
+4	3	4	4
+
+# the source is dropped behind the call, a commit of main that takes no key of tgt
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone')
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM tgt.t WHERE id = 30), (SELECT id FROM tgt.current_snapshot()) - 4
+----
+{view_lands}	{view_lands}
+
+# a call behind the drop finds no branch of the name
+statement error
+CALL ducklake_cherry_pick('tgt', 'gone', 3)
+----
+A branch with the name "gone" does not exist
+
+# the source is reset to its snapshot 3 behind the call, the row without a name keeps snapshot 4 and the pick lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'own', 4)
+----
+main	t	0	0	1
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own', version => 3)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()) - {view_lands}, (SELECT list(id ORDER BY id) FROM tgt.t WHERE id <> 30)
+----
+5	[1, 2]
+
+# a call behind the reset finds no snapshot 4 under the name
+statement error
+CALL ducklake_cherry_pick('tgt', 'own', 4)
+----
+No snapshot found at version 4 of branch "own"
+
+# the source is reset to its fork behind the call, which removes the picked snapshot as the drop does
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'low', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'low', version => 2)
+
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch low - but another transaction has removed the snapshot\n
+
+query II
+SELECT (SELECT count(*) FROM tgt.t WHERE id = 50), (SELECT id FROM tgt.current_snapshot()) - 5 - {view_lands}
+----
+{view_lands}	{view_lands}
+
+# a call behind the reset finds no snapshot 3 under the name
+statement error
+CALL ducklake_cherry_pick('tgt', 'low', 3)
+----
+No snapshot found at version 3 of branch "low"
+
+# the head of tgt, the two picks beside a removed snapshot landed where the catalog kept the rows of their call
+statement ok
+SET VARIABLE tgt_head = (SELECT id FROM tgt.current_snapshot())
+
+# tgt commits behind the call and gone2 is dropped, the attempt behind that commit reads the rows of now and ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone2', 3)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO tgt.t VALUES (61, 61)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone2')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone2 - but another transaction has removed the snapshot\n
+
+# tgt commits behind the call and low2 is reset to its fork, the pick ends as behind the drop
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'low2', 3)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO tgt.t VALUES (71, 71)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'low2', version => 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch low2 - but another transaction has removed the snapshot\n
+
+# tgt commits behind the call and own2 is reset to its snapshot 3, the attempt behind it reads the kept row and lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'own2', 4)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO tgt.t VALUES (81, 81)
+
+statement ok
+CALL ducklake_reset_branch('lake', 'own2', version => 3)
+
+statement ok con1
+COMMIT
+
+# main holds a second table, gone3 and gone4 continue from snapshot 2 of main and insert a row in their snapshot 3
+statement ok
+CREATE TABLE lake.side (id INTEGER)
+
+foreach name gone3 gone4
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO gone3.t VALUES (32, 32)
+
+statement ok
+INSERT INTO gone4.t VALUES (33, 33)
+
+# gone3 is dropped behind the call and main inserts into its second table, the attempt behind that commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone3', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone3')
+
+statement ok
+INSERT INTO lake.side VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone3 - but another transaction has removed the snapshot\n
+
+# gone4 is dropped behind the call and dev, neither its target nor its source, inserts, the pick ends as well
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'gone4', 3)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'gone4')
+
+statement ok
+INSERT INTO dev.t VALUES (12, 12)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 3 of branch gone4 - but another transaction has removed the snapshot\n
+
+# tgt holds its three inserts behind the picks that landed, the row of own2 and no row of a pick that ended
+query IIT
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), getvariable('tgt_head') - 2 * {view_lands},
+    (SELECT list(id ORDER BY id) FROM tgt.t WHERE id NOT IN (30, 50))
+----
+4	5	[1, 2, 42, 61, 71, 81]
+
+# no row id stands twice among the rows tgt reads
+query II
+SELECT count(*) - count(DISTINCT rowid), count(*) - 6 - 2 * {view_lands} FROM tgt.t
+----
+0	0
+
+# main took the commits of its own statements alone, drops, resets, two branches and its second table with a row
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	{branches_dropped=[gone]}
+12	{branches_created=[own], branches_dropped=[own]}
+13	{branches_created=[low], branches_dropped=[low]}
+14	{branches_dropped=[gone2]}
+15	{branches_created=[low2], branches_dropped=[low2]}
+16	{branches_created=[own2], branches_dropped=[own2]}
+17	{tables_created=[main.side]}
+18	{branches_created=[gone3]}
+19	{branches_created=[gone4]}
+20	{branches_dropped=[gone3]}
+21	{tables_inserted_into=[2]}
+22	{branches_dropped=[gone4]}
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4]
+
+# own and own2 left their row without a name, a reset to the fork gave low and low2 a row without a commit
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	tgt	0	2
+2	dev	0	2
+4	NULL	0	2
+8	NULL	0	2
+9	own	4	3
+10	low	0	2
+11	low2	0	2
+12	own2	8	3
+
+# the source of every pick that landed on every catalog holds its snapshots to the end
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id NOT IN (0, 1)
+GROUP BY branch_id ORDER BY branch_id
+----
+2	[3, 4, 5, 6, 7]
+4	[3, 4]
+8	[3, 4]
+
+# tgt holds the snapshots of its four picks that landed on every catalog, of its three inserts and of the other two
+query I
+SELECT count(*) - 2 * {view_lands} FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+7
+
+# last continues from snapshot 22 of main and inserts a row, it is merged behind the call of a pick onto tgt
+statement ok
+CALL ducklake_create_branch('lake', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO last.t VALUES (90, 90)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'last', 23)
+----
+main	t	1	0	0
+
+statement ok
+CALL ducklake_merge_branch('lake', 'last')
+
+# the commit of the pick ends on every catalog, the merge removed the snapshot of last
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 23 of branch last - but another transaction has removed the snapshot\n
+
+statement ok
+DETACH last
+
+# tgt gained no commit and main holds the row once, by the merge
+query I
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head')
+----
+4
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 90]
+
+# no pick that ended left a file, a file is a data file, a delete file or one a drop, a reset or a delete scheduled
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

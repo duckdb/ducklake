@@ -1,0 +1,395 @@
+# name: test/sql/branches/branch_cherry_pick_unknown_publication.test
+# description: a cherry pick whose commit was sent and failed without a rejection keeps the files it wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev inserts a row, snapshot 4 updates a row and deletes another
+statement ok
+INSERT INTO dev.t VALUES (12, 12, 'z')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM dev.t WHERE id = 4
+
+statement ok
+COMMIT
+
+# the files of the data path in front of a pick, and the names of the files that came behind it
+statement ok
+CREATE TEMP TABLE files_before (file VARCHAR)
+
+statement ok
+CREATE TEMP MACRO new_files() AS TABLE
+SELECT regexp_extract(file, '[^/\\]+$') AS name FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+WHERE file NOT IN (SELECT file FROM files_before)
+
+# the data files and the delete files that the metadata names, and how many of them the data path holds
+statement ok
+CREATE TEMP MACRO named_files() AS TABLE
+SELECT kind, count(*) AS named, count(*) FILTER (WHERE regexp_extract(path, '[^/\\]+$') IN (
+    SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))) AS held
+FROM (SELECT 'data' AS kind, path FROM meta.ducklake_data_file
+      UNION ALL SELECT 'delete', path FROM meta.ducklake_delete_file) GROUP BY kind
+
+# main picks the commit of dev that inserts, and the commit of the pick lands while its checkpoint fails
+statement ok
+INSERT INTO lake.t VALUES (5, 5, 'e')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit skips the WAL, the checkpoint that carries it writes its header and fails behind it
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+# a commit checkpoints once the WAL of the metadata holds an entry written behind the attach
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+# the commit fails with the message of the metadata database
+statement error
+COMMIT
+----
+Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the data file of the pick stays in the data path
+query I
+SELECT count(*) FROM new_files()
+----
+1
+
+# the attaches are made again on the metadata as the disk holds it
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit is in the metadata, the pick is snapshot 5 of main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes
+    USING (branch_id, snapshot_id) WHERE branch_id = 0 AND snapshot_id >= 4 ORDER BY ALL
+----
+4	inserted_into_table:1
+5	inserted_into_table:1
+
+# the data path holds every data file and every delete file that the metadata names
+query TII
+FROM named_files() ORDER BY kind
+----
+data	5	5
+delete	1	1
+
+# main scans and reads the row of the pick from its file
+query IIIT
+SELECT rowid, id, a, s FROM lake.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	3	c
+3	4	4	d
+6	5	5	e
+7	12	12	z
+
+# the metadata names the file of the pick, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+1	0
+
+# main picks the commit of dev that updates and deletes, which writes a data file and a delete file
+statement ok
+INSERT INTO lake.t VALUES (6, 6, 'f')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	1
+
+# the sentence of the unknown publication stands in front of the message of the metadata database
+statement error
+COMMIT
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the data file and the delete file of the pick stay in the data path
+query I
+SELECT count(*) FROM new_files()
+----
+2
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the pick is snapshot 7 of main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes
+    USING (branch_id, snapshot_id) WHERE branch_id = 0 AND snapshot_id >= 6 ORDER BY ALL
+----
+6	inserted_into_table:1
+7	inserted_into_table:1,deleted_from_table:1
+
+query TII
+FROM named_files() ORDER BY kind
+----
+data	7	7
+delete	2	2
+
+# main scans and reads the updated row under its row id and without the deleted row
+query IIIT
+SELECT rowid, id, a, s FROM lake.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	30	c
+6	5	5	e
+7	12	12	z
+8	6	6	f
+
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+2	0
+
+# snapshot 8 of main creates a second table, 9 inserts four rows as one file and 10 deletes one of them
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (8, 8, 'h'), (9, 9, 'i'), (10, 10, 'j'), (11, 11, 'k')
+
+statement ok
+DELETE FROM lake.t WHERE id = 11
+
+# late has the id 2 and continues from snapshot 10 of main
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 11 and 12 of late delete a row of that file and update another
+statement ok
+DELETE FROM late.t WHERE id = 8
+
+statement ok
+UPDATE late.t SET a = 90 WHERE id = 9
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# main picks both commits in a transaction of another connection that stays open
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'late', 11)
+----
+main	t	0	0	1
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'late', 12)
+----
+main	t	0	1	0
+
+# the calls wrote a data file and one delete file, whose new deletes are dated for snapshot 12 of main
+query I
+SELECT count(*) FROM new_files()
+----
+2
+
+# a commit of main to the other table takes snapshot 12
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# the attempt that read before the commit of main sent no batch, the retry behind it sent the batch that landed
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE (branch_id = 2 AND snapshot_id = 11) OR %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the retry wrote the delete file again for snapshot 13, the new file stays and the one of the calls is gone
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM files_before
+        WHERE file NOT IN (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	1
+
+statement ok
+DETACH late
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the picks are snapshot 13 of main, behind its commit to the other table
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes
+    USING (branch_id, snapshot_id) WHERE branch_id = 0 AND snapshot_id >= 12 ORDER BY ALL
+----
+12	inserted_into_table:2
+13	inserted_into_table:1,deleted_from_table:1
+
+query TII
+FROM named_files() ORDER BY kind
+----
+data	11	11
+delete	4	4
+
+# the delete file of main on that file begins at its own delete of snapshot 10 and dates the two of the picks for 13
+query IIII
+SELECT v.snapshot_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 0 AND NOT v.is_delete::BOOLEAN AND d.partial_max = 13
+----
+10	9	3	13
+
+# main scans and reads the updated row under its row id and without the deleted row
+query IIIT
+SELECT rowid, id, a, s FROM lake.t ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	30	c
+6	5	5	e
+7	12	12	z
+8	6	6	f
+11	9	90	i
+12	10	10	j
+
+# the metadata names the delete file of the retry, the lake has no orphan
+query II
+SELECT (SELECT count(*) FROM new_files()),
+       (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+1	0
+
+include test/template/branch_write_invariants.test_template

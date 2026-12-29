@@ -1,0 +1,219 @@
+# name: test/sql/remove_files/remove_local_file_twice_one_statement.test
+# description: two ducklake_remove_data_files calls of one statement for the same file that the transaction wrote
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET threads = 8
+
+# a table of the transaction with two files, the calls list its files without a catalog query in between
+loop n 0 40
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+INSERT INTO lake.x SELECT range FROM range(100)
+
+statement ok
+INSERT INTO lake.x SELECT range + 100 FROM range(100)
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x WHERE k = 0)
+
+# one call drops the file, the other does not find it anymore
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file'), schema => 'main'))
+----
+is not a data file of table
+
+statement ok
+ROLLBACK
+
+endloop
+
+# the only file of a table, the call that drops it leaves no changes of the table behind
+loop n 0 40
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.y (k INTEGER)
+
+statement ok
+INSERT INTO lake.y SELECT range FROM range(100)
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.y WHERE k = 0)
+
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'y', getvariable('local_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'y', getvariable('local_file'), schema => 'main'))
+----
+is not a data file of table
+
+statement ok
+ROLLBACK
+
+endloop
+
+# the error aborts the transaction, a COMMIT rolls it back
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+INSERT INTO lake.x SELECT range FROM range(100)
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x WHERE k = 0)
+
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file'), schema => 'main'))
+----
+is not a data file of table
+
+statement ok
+COMMIT
+
+statement error
+SELECT count(*) FROM lake.x
+----
+does not exist
+
+# the rollbacks removed the files
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+0
+
+# a committed table, each call lists its committed files first
+statement ok
+CREATE TABLE lake.z (k INTEGER)
+
+statement ok
+INSERT INTO lake.z SELECT range FROM range(100)
+
+loop n 0 20
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.z SELECT range + 100 FROM range(100)
+
+statement ok
+INSERT INTO lake.z SELECT range + 200 FROM range(100)
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.z WHERE k = 100)
+
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'z', getvariable('local_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'z', getvariable('local_file'), schema => 'main'))
+----
+is not a data file of table
+
+statement ok
+ROLLBACK
+
+endloop
+
+query II
+SELECT count(*), sum(k) FROM lake.z
+----
+100	4950
+
+# two calls of one statement for two files of the transaction drop both
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.z SELECT range + 100 FROM range(100)
+
+statement ok
+INSERT INTO lake.z SELECT range + 200 FROM range(100)
+
+statement ok
+INSERT INTO lake.z SELECT range + 300 FROM range(100)
+
+statement ok
+SET VARIABLE first_file = (SELECT filename FROM lake.z WHERE k = 100)
+
+statement ok
+SET VARIABLE second_file = (SELECT filename FROM lake.z WHERE k = 200)
+
+query I
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'z', getvariable('first_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'z', getvariable('second_file')))
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.z
+----
+200	39900
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM lake.z
+----
+200	39900
+
+# both files of a table of the transaction, the table stays without files
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.w (k INTEGER)
+
+statement ok
+INSERT INTO lake.w SELECT range FROM range(100)
+
+statement ok
+INSERT INTO lake.w SELECT range + 100 FROM range(100)
+
+statement ok
+SET VARIABLE first_file = (SELECT filename FROM lake.w WHERE k = 0)
+
+statement ok
+SET VARIABLE second_file = (SELECT filename FROM lake.w WHERE k = 100)
+
+query I
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'w', getvariable('first_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'w', getvariable('second_file')))
+----
+0
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.w
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+2

@@ -1,0 +1,109 @@
+# name: test/sql/quack/branch_create_from_branch_held_listing.test
+# description: on Quack a creation under a branch whose rows leave behind its first listing is told it does not exist
+# group: [quack]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the creation comes from dl, the commits of dev from an attach with a metadata catalog and a server session of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# every insert of dev adds the id of its snapshot, dev holds the snapshots 3 and 4
+loop snapshot 3 5
+
+statement ok
+INSERT INTO at_dev.t VALUES ({snapshot})
+
+endloop
+
+statement ok
+DETACH at_dev
+
+# on the server the first read of the branch rows from now on answers eight seconds late
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.branch_reads')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_branch AS SELECT r.* FROM
+    main.ducklake_branch_rows r
+    WHERE (SELECT sleep_ms(CASE WHEN nextval(''main.branch_reads'') = 1 THEN 8000 ELSE 0 END) IS NULL)')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the first listing of the call holds dev, without the snapshots of dev its chain ends at snapshot 2 behind that read
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 4)
+----
+A branch with the name "dev" does not exist
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(3000)
+
+# by hand the snapshots and the row of dev go as behind a drop, in a server session of its own while that listing waits
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN TRANSACTION;
+DELETE FROM main.ducklake_snapshot WHERE branch_id = 1;
+DELETE FROM main.ducklake_branch_rows WHERE branch_id = 1;
+COMMIT;')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP VIEW main.ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch_rows RENAME TO ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP SEQUENCE main.branch_reads')
+
+# the call listed the branch rows in the read that waited and once more behind its lookups, it sent no batch
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%' AND elapsed_ms >= 7000),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%' AND elapsed_ms < 7000),
+    count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot (%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+1	1	0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL

@@ -29,15 +29,14 @@ SELECT bitstring_agg(h), bitstring_agg(u) FROM dl.t
 ----
 1000000001	1000000000000000001
 
-# parquet keeps no bounds for these types, so a flushed table has none either
+# parquet stores these types as DECIMAL(39,0) and keeps their exact bounds, so a flushed table has them too
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
 query IIII
-SELECT (stats(h)).min IS NULL, (stats(h)).max IS NULL, (stats(u)).min IS NULL, (stats(u)).max IS NULL
-FROM dl.t LIMIT 1
+SELECT (stats(h)).min, (stats(h)).max, (stats(u)).min, (stats(u)).max FROM dl.t LIMIT 1
 ----
-true	true	true	true
+1	10	2	20
 
 query I
 SELECT count(*) FROM dl.t WHERE h > 5 AND u > 10

@@ -1,0 +1,62 @@
+# name: test/sql/branches/branch_checkpoint_after_move.test
+# description: a CHECKPOINT in a transaction that wrote a branch leaves main alone when the name moved to main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# main holds three small files
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (BRANCH 'dev')
+
+# a transaction writes the branch, the name moves back to main while it is open
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (13)
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+statement error con2
+CHECKPOINT lake
+----
+Failed to perform CHECKPOINT; in DuckLake:  "lake" no longer stands for the attach that this CHECKPOINT was called on
+
+statement ok con2
+COMMIT
+
+# main keeps its three files and gets no commit
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 't')), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+----
+3	5
+
+# the refusal ended the transaction of the branch
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (BRANCH 'dev')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+----
+[1]	2

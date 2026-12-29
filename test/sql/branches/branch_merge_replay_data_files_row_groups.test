@@ -1,0 +1,231 @@
+# name: test/sql/branches/branch_merge_replay_data_files_row_groups.test
+# description: a merge writes a compacted data file again in the row groups its table asks for, deleted positions hold
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER, s VARCHAR)
+
+statement ok
+COMMIT
+
+# the files of t are written in row groups of 2,048 rows, those of b in the row groups of the default
+statement ok
+CALL dl.set_option('parquet_row_group_size', 2048, table_name => 't')
+
+# 2 the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# 3 to 11 become the commits of a branch: inserts, a compaction per table, two deletes across the row groups of t
+statement ok
+INSERT INTO dl.t SELECT range, 's' || range FROM range(0, 3000)
+
+statement ok
+INSERT INTO dl.t SELECT range, 's' || range FROM range(3000, 6000)
+
+statement ok
+INSERT INTO dl.t SELECT range, 's' || range FROM range(6000, 9000)
+
+statement ok
+INSERT INTO dl.b SELECT range, 's' || range FROM range(0, 6000)
+
+statement ok
+INSERT INTO dl.b SELECT range, 's' || range FROM range(6000, 12000)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
+statement ok
+DELETE FROM dl.t WHERE i IN (10, 2500, 5000)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (2047, 2048, 8999)
+
+# the compacted file of t holds several row groups, that of b one, the delete file the deletions of two snapshots
+query III
+SELECT (SELECT row_group_count > 1 FROM meta.ducklake_data_file WHERE partial_max = 5),
+    (SELECT row_group_count FROM meta.ducklake_data_file WHERE partial_max = 7),
+    (SELECT delete_count FROM meta.ducklake_delete_file)
+----
+true	1	6
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_count BIGINT, t_sum BIGINT, t_row_ids BIGINT, b_count BIGINT, b_sum BIGINT)
+
+loop v 3 12
+
+statement ok
+INSERT INTO want SELECT {v}, t.*, b.*
+FROM (SELECT count(*), coalesce(sum(i), 0), coalesce(sum(rowid), 0) FROM dl.t AT (VERSION => {v})) t,
+    (SELECT count(*), coalesce(sum(i), 0) FROM dl.b AT (VERSION => {v})) b
+
+endloop
+
+statement ok
+CREATE TEMP TABLE branch_file AS SELECT data_file_id, path, row_group_count FROM meta.ducklake_data_file
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits its snapshot 3 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the tables ask for other row groups from here on, t by rows and b by bytes
+statement ok
+CALL dl.set_option('parquet_row_group_size', 4096, table_name => 't')
+
+statement ok
+CALL dl.set_option('parquet_row_group_size_bytes', '10KB', table_name => 'b')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	1
+4	5	0
+5	6	0
+6	7	1
+7	8	0
+8	9	0
+9	10	0
+10	11	1
+11	12	0
+
+# main reads at every replayed snapshot the rows and the row ids the branch read, the deleted rows among them gone
+loop v 3 12
+
+query IIIII
+SELECT w.t_count = t.t_count, w.t_sum = t.t_sum, w.t_row_ids = t.t_row_ids, w.b_count = b.b_count, w.b_sum = b.b_sum
+FROM want w, (SELECT count(*) AS t_count, coalesce(sum(i), 0) AS t_sum, coalesce(sum(rowid), 0) AS t_row_ids
+    FROM dl.t AT (VERSION => {v} + 1)) t,
+    (SELECT count(*) AS b_count, coalesce(sum(i), 0) AS b_sum FROM dl.b AT (VERSION => {v} + 1)) b WHERE w.v = {v}
+----
+true	true	true	true	true
+
+endloop
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i IN (9, 10, 11, 2046, 2047, 2048, 2049, 2500, 5000, 8998, 8999))
+FROM dl.t
+----
+8994	[9, 11, 2046, 2049, 8998]
+
+statement ok
+SET VARIABLE t_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE partial_max = 6)
+
+statement ok
+SET VARIABLE b_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/b/' || path FROM meta.ducklake_data_file
+    WHERE partial_max = 8)
+
+# the row of t names a new file, each of its row groups but the last holds the rows the table asks for now
+query IIIII
+SELECT f.path <> b.path, f.row_group_count = g.row_groups, g.row_groups > 1, g.full_rows >= 4096, g.most_rows < 6144
+FROM meta.ducklake_data_file f JOIN branch_file b USING (data_file_id),
+    (SELECT count(*) AS row_groups, min(num_rows) FILTER (WHERE NOT is_last) AS full_rows, max(num_rows) AS most_rows
+    FROM (SELECT id, num_rows, id = max(id) OVER () AS is_last
+        FROM (SELECT DISTINCT row_group_id AS id, row_group_num_rows AS num_rows
+            FROM parquet_metadata(getvariable('t_file'))))) g
+WHERE f.partial_max = 6
+----
+true	true	true	true	true
+
+# the row of b names a new file in row groups of the bytes its table asks for now, each below a chunk of the file
+query IIIII
+SELECT f.path <> b.path, b.row_group_count, f.row_group_count = g.row_groups, g.row_groups > 10, g.most_rows < 2048
+FROM meta.ducklake_data_file f JOIN branch_file b USING (data_file_id),
+    (SELECT count(DISTINCT row_group_id) AS row_groups, max(row_group_num_rows) AS most_rows
+    FROM parquet_metadata(getvariable('b_file'))) g
+WHERE f.partial_max = 8
+----
+true	1	true	true	true
+
+# main deletes from the files on top
+statement ok
+DELETE FROM dl.t WHERE i = 4096
+
+statement ok
+DELETE FROM dl.b WHERE i = 300
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.b), (SELECT sum(i) FROM dl.b),
+    (SELECT count(*) FROM dl.b AT (VERSION => 12))
+----
+8993	11999	71993700	12000
+
+statement ok
+DETACH dl

@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/ducklake_promote_null.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -159,6 +161,19 @@ statement error
 ALTER TABLE nested_target ALTER id TYPE "NULL"
 ----
 only widening type promotions are allowed
+
+# a NULL column becomes JSON as it becomes VARCHAR
+statement ok
+ALTER TABLE nested_target ALTER n TYPE JSON
+
+statement ok
+INSERT INTO nested_target VALUES (2, '{"a": 1}', {'x': NULL})
+
+query II
+SELECT id, n FROM nested_target WHERE n IS NULL OR n = '{"a": 1}' ORDER BY id
+----
+1	NULL
+2	{"a": 1}
 
 endloop
 

@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_merge_reset_table_versions.test
+# description: a merge of a reset branch moves the column changes the reset kept with their schema versions and ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# the snapshots 3 to 6 become the commits of a branch that forks at 2, each a change of the columns of t
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN z INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+foreach kind table column schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 2
+
+endloop
+
+foreach kind table column
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 2
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 2
+
+endloop
+
+# main numbers its next entries above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a reset to 5 keeps the two new columns and the new name of the first and undoes the third column
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 't'
+----
+[i, kk, m]
+
+statement ok
+DETACH dev
+
+# main changes its other table behind the fork
+statement ok
+ALTER TABLE dl.o ADD COLUMN j INTEGER
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+3	5	NULL
+4	6	NULL
+5	7	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	5
+4	6
+5	7
+
+# the records of the three kept changes are records of main, one schema version up, the undone one is gone
+query IIII
+SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1	0
+2	2	2	0
+4	3	2	0
+5	4	1	0
+6	5	1	0
+7	6	1	0
+
+query TII
+SELECT column_name, begin_snapshot, branch_id FROM meta.ducklake_column WHERE table_id = 1 ORDER BY begin_snapshot
+----
+i	1	0
+k	5	0
+m	6	0
+kk	7	0
+
+# the end the new name wrote on the first column is an end of main
+query IIII
+SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_column_visibility
+----
+0	0	5	7
+
+query T
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 't'
+----
+[i, kk, m]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 6)
+
+query T
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'first' AND table_name = 't'
+----
+[i, k, m]
+
+statement ok
+DETACH first
+
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main

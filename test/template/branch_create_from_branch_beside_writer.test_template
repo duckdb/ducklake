@@ -1,0 +1,186 @@
+# A creation under a branch beside commits of that branch, the later one lands above, an open merge of its files ends
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_create
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main, main then creates a table and holds another schema version than dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# a transaction of dev is open across a creation under dev, its commit lands above the snapshot the creation left
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+CALL ducklake_create_branch('dl', 'a', from_branch => 'dev')
+
+statement ok con_writer
+COMMIT
+
+# a creation under dev is open across a commit of dev, it keeps the snapshot it read and lands above that commit
+statement ok con_create
+BEGIN
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'b', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok con_create
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	a	1	3
+3	b	1	5
+
+# a commit of dev lands between the first read of a transaction and its creation under dev
+statement ok con_create
+BEGIN
+
+query I con_create
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'c', from_branch => 'dev')
+
+statement ok con_create
+COMMIT
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the creation reads the head of dev before that commit
+skipif catalog=quack
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 3
+----
+4	c	1	7
+
+endloop
+
+# a transaction of dev is open across two creations under dev and lands above both
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO at_dev.t VALUES (14)
+
+statement ok
+CALL ducklake_create_branch('dl', 'd', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'e', from_branch => 'dev')
+
+statement ok con_writer
+COMMIT
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 4
+ORDER BY branch_id
+----
+5	d	1	9
+6	e	1	10
+
+# every creation and every insert is one snapshot of dev
+query II
+SELECT snapshot_id, changes FROM at_dev.snapshots() WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+4	{branches_created=[a]}
+5	{tables_inserted_into=[1]}
+6	{tables_inserted_into=[1]}
+7	{branches_created=[b]}
+8	{tables_inserted_into=[1]}
+9	{branches_created=[c]}
+10	{branches_created=[d]}
+11	{branches_created=[e]}
+12	{tables_inserted_into=[1]}
+
+# the snapshot a creation left on dev holds the counters of the snapshot of dev below it, not those of main
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 OR snapshot_id = 9 ORDER BY branch_id, snapshot_id
+----
+0	9	2	3	1
+1	3	1	3	2
+1	4	1	3	2
+1	5	1	3	3
+1	6	1	3	4
+1	7	1	3	4
+1	8	1	3	5
+1	9	1	3	5
+1	10	1	3	5
+1	11	1	3	5
+1	12	1	3	6
+
+# the attach at dev stayed open across the creations and reads every row dev committed, main reads its own
+query I con_writer
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 12, 13, 14]
+
+query I con_writer
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1]
+
+# a merge of the two files of dev above its branches is open across a creation under dev and ends
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok con_writer
+BEGIN
+
+query TII con_writer
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'f', from_branch => 'dev', version => 12)
+
+statement error con_writer
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "1" - but another transaction has created a branch

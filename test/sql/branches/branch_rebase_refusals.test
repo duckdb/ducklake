@@ -1,0 +1,1203 @@
+# name: test/sql/branches/branch_rebase_refusals.test
+# description: what a rebase of a branch refuses, at the call and at the commit, and what its dry run reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'main')
+----
+Invalid Input Error: The main branch cannot be rebased
+
+statement error
+CALL ducklake_rebase_branch('dl', 'MAIN', dry_run => true)
+----
+Invalid Input Error: The main branch cannot be rebased
+
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere')
+----
+A branch with the name "nowhere" does not exist
+
+statement error
+CALL ducklake_rebase_branch('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rebase_branch('dl', '')
+----
+Branch name cannot be NULL or empty
+
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', dry_run => NULL)
+----
+The dry_run option must be a non-null boolean.
+
+# the function takes no argument but the dry run
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', expected_snapshot => 2)
+----
+Invalid named parameter "expected_snapshot" for function ducklake_rebase_branch
+
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', version => 2)
+----
+Invalid named parameter "version" for function ducklake_rebase_branch
+
+# the catalog and the branch are positional
+statement error
+CALL ducklake_rebase_branch('dl', branch_name => 'nowhere')
+----
+No function matches the given name and argument types
+
+# the call returns the plan of the merge, a row per commit of the branch
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'nowhere', dry_run => true))
+----
+source_snapshot	BIGINT
+snapshot	BIGINT
+changes	MAP(VARCHAR, VARCHAR[])
+conflict	VARCHAR
+rewritten_files	BIGINT
+
+# the row of main under another name is main
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'trunk', NULL, NULL)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'trunk')
+----
+Invalid Input Error: The main branch cannot be rebased
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (0, 'main', NULL, NULL)
+
+# a branch the function creates continues from the snapshot before its creation and holds no snapshot to move
+statement ok
+CALL ducklake_create_branch('dl', 'made')
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'made', dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_drop_branch('dl', 'made')
+
+# dev continues from the head of main, kid continues from dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'dev', 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (8, 'kid', 7, 4)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Not implemented Error: Cannot rebase branch "dev" yet, branch "kid" continues from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'kid')
+----
+Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 8
+
+# a branch of this transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'pending')
+----
+Cannot rebase branch "pending", this transaction created it
+
+statement ok
+ROLLBACK
+
+# a rebase is called on an attach of main, an attach of a branch refuses it when the call is bound
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_rebase_branch('dev', 'main')
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dev', 'dev', dry_run => true)
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+# the refusal answers ahead of the check of the name
+statement error
+CALL ducklake_rebase_branch('dev', NULL)
+----
+A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+statement ok
+DETACH dev
+
+# the calls of one statement share its transaction and wait for each other, so it takes one rebase alone
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'other', 0, 4)
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_rebase_branch('dl', 'other')
+----
+a branch is rebased in a transaction of its own
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev') UNION ALL SELECT * FROM ducklake_rebase_branch('dl', 'dev')
+----
+this transaction rebases it already
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) UNION ALL
+    SELECT * FROM ducklake_rebase_branch('dl', 'other', dry_run => true))
+----
+0
+
+# a merge and a rebase do not share a transaction, whichever comes second is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'other')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'other')
+----
+Cannot merge branch "other", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# nor do two rebases
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'other')
+----
+Cannot rebase branch "other", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# the branch a transaction merges is not rebased in it, and a dry run of the rebase plans nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Invalid Input Error: Cannot rebase branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+# nor is the branch a transaction rebases merged in it, with or without a dry run
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Invalid Input Error: Cannot merge branch "dev", this transaction rebases it already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot merge branch "dev", this transaction rebases it already
+
+# the refusal ended the transaction and the rebase it held
+statement error
+SELECT count(*) FROM dl.t
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+7	dev
+9	other
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
+# a rebase is the one change of its transaction, a dry run is no change
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+# the transaction reads main and the branch as before until it commits, and rebases the branch once
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 7), (SELECT id FROM dl.current_snapshot())
+----
+1	4
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", this transaction rebases it already
+
+statement ok
+ROLLBACK
+
+# a change behind the rebase fails the commit, which removes the file the change wrote
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+COMMIT
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+7	dev
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+# a change of an option is a change too, before the rebase and behind it
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB')
+
+statement error
+COMMIT
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 7
+----
+1
+
+# a cleanup of scheduled files writes to the catalog, so it is a change too
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion
+VALUES (999, 'gone.parquet', TRUE, TIMESTAMPTZ '2020-01-01 00:00:00+00', NULL)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a function beside the rebase in one statement changes the transaction while the rebase runs, the commit refuses
+statement ok
+BEGIN
+
+statement ok
+SELECT count(*) FROM (SELECT 1 FROM ducklake_rebase_branch('dl', 'dev') UNION ALL
+    SELECT 1 FROM ducklake_set_option('dl', 'target_file_size', '10MB'))
+
+statement error
+COMMIT
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 7
+----
+1
+
+# a prepared rebase reads the changes of the transaction that executes it
+statement ok
+PREPARE rebase_dev AS SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+EXECUTE rebase_dev
+----
+Cannot rebase branch "dev", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# an explained rebase rebases nothing, nor does a rebase the optimizer drops from the plan
+statement ok
+EXPLAIN CALL ducklake_rebase_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_rebase_branch('dl', 'dev') LIMIT 0)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 7), (SELECT id FROM dl.current_snapshot())
+----
+1	4
+
+# a rollback leaves the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 7
+----
+1
+
+# a branch at the head of main without a commit moves to a new row by the snapshot of the rebase alone
+query I
+EXECUTE rebase_dev
+----
+0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{branches_created=[dev], branches_dropped=[dev]}
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 7
+----
+7	5	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	dev	0	4
+
+# a rebase is a commit of main, where the lake asks for a commit message it needs one in its transaction
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+CALL dl.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late')
+----
+Commit Information for the snapshot is required but has not been provided
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+9	5
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'late')
+
+statement ok
+CALL ducklake_set_commit_message('dl', 'the rebaser', 'late follows main')
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT snapshot_id, author, commit_message, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	NULL	NULL	{branches_created=[late]}
+7	the rebaser	late follows main	{branches_created=[late], branches_dropped=[late]}
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+10	6
+
+statement ok
+CALL dl.set_option('require_commit_message', false)
+
+# a branch whose changes do not begin behind its fork takes no key a commit of main would take next
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'gap', 0, 7)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 20 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 7 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (9, 'inserted_into_table:1', NULL, NULL, NULL, 20)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'gap')
+----
+Invalid Input Error: Cannot rebase branch "gap", its changes do not begin at snapshot 8, the one behind the snapshot it continues from
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'gap', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "gap", its changes do not begin at snapshot 8, the one behind the snapshot it continues from
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 20
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 20
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 20
+
+# a branch row whose fork lies above the head of main reads as a branch newer than the transaction
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (21, 'far', 0, 99)
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'far', dry_run => true)
+----
+Transaction conflict - attempting to rebase branch "far" - but it continues from snapshot 99 of main and this transaction reads main at snapshot 7
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 21
+
+# a branch row whose fork main expired
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (22, 'gone', 0, 1)
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'gone', dry_run => true)
+----
+Invalid Input Error: Corrupt DuckLake - snapshot 1, which branch "gone" continues from, is gone
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 22
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+8	3
+
+# a view of a branch that reads a version above its fork, by rows by hand as a branch attach creates no view
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (23, 'texts', 0, 8)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 9, NOW(), schema_version, next_catalog_id, next_file_id, 23 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 8 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (9, 'created_view:"main"."v"', NULL, NULL, NULL, 23)
+
+statement ok
+INSERT INTO meta.ducklake_view
+VALUES (900, uuid(), 9, 0, 'v', 'duckdb', 'SELECT i FROM t AT (VERSION => 9)', '', 23)
+
+# while main stands at the fork no snapshot moves and the branch plans
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'texts', dry_run => true)
+----
+9	9
+
+# main commits its snapshot 9
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'texts')
+----
+Not implemented Error: Cannot rebase branch "texts" yet, main has committed since snapshot 8, which the branch continues from, and the view "v" of the branch reads a table at a version above that snapshot or at one the rebase cannot judge
+
+statement ok
+DELETE FROM meta.ducklake_view WHERE branch_id = 23
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 23
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 23
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 23
+
+# a branch with a commit of its own, the creation is snapshot 10 of main and the insert snapshot 10 of the branch
+statement ok
+CALL ducklake_create_branch('dl', 'work')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS work (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'work', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO work.t VALUES (10)
+
+statement ok
+DETACH work
+
+query IIII
+SELECT branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 11),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_branch WHERE branch_name = 'work'
+----
+11	9	10	10
+
+# a commit of a branch that flushed inlined data, by a changes row by hand as the attach of the branch inlines nothing
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 11 AND snapshot_id = 10
+
+statement error
+CALL ducklake_rebase_branch('dl', 'work')
+----
+<REGEX>:.*Not implemented Error: Cannot rebase branch "work" yet, main has committed since snapshot 9, which the branch continues from, and snapshot 10 of the branch flushed inlined data\s*
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1'
+WHERE branch_id = 11 AND snapshot_id = 10
+
+# main deletes from the table the branch inserted into, the plan names the commit of main the branch meets
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'work', dry_run => true)
+----
+10	12	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'work')
+----
+Transaction conflict - attempting to rebase branch "work" - but its snapshot 10 meets snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+CALL disable_logging()
+
+# a conflict of the plan is told behind a second listing of the branches, the head of the branch is read once
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the refused call wrote nothing
+query IIII
+SELECT branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 11),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_branch WHERE branch_name = 'work'
+----
+11	9	10	11
+
+statement ok
+CALL ducklake_drop_branch('dl', 'work')
+
+# a branch that inserts into another table, its creation is snapshot 13 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dry')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dry', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dry.o VALUES (1)
+
+statement ok
+DETACH dry
+
+# the dry run is a read of the DuckLake, its plan is stored in a table of another database
+statement ok
+CREATE TABLE plan AS SELECT * FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
+
+query IITTI
+SELECT * FROM plan
+----
+13	14	{tables_inserted_into=[2]}	NULL	0
+
+# a transaction that planned a rebase writes to another database
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
+----
+1
+
+statement ok
+CREATE TABLE other (i INTEGER)
+
+statement ok
+COMMIT
+
+# a rebase is a write of the DuckLake
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other VALUES (1)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dry')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a union that returns its rows runs its calls in their order, a dry run of the merge behind the rebase is refused
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dry') UNION ALL
+    SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true)
+----
+Invalid Input Error: Cannot merge branch "dry", this transaction rebases it already
+
+# ahead of the rebase the dry run reads its plan, the transaction holds the rebase behind the statement
+statement ok
+BEGIN
+
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl', 'dry', dry_run => true) UNION ALL
+    SELECT * FROM ducklake_rebase_branch('dl', 'dry')
+----
+13	14	{tables_inserted_into=[2]}	NULL	0
+13	14	{tables_inserted_into=[2]}	NULL	0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dry')
+----
+Invalid Input Error: Cannot rebase branch "dry", this transaction rebases it already
+
+statement ok
+ROLLBACK
+
+# a read only attach of main reads the plan and refuses the rebase
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
+----
+13	14	NULL
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dry')
+----
+Cannot write to "dl", which is attached in read-only mode
+
+# an attach at a time is read only as well, at the time of the head of main it reads the plan
+statement ok
+SET VARIABLE head_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 13)
+
+statement ok
+SET VARIABLE fork_time = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_head (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_TIME getvariable('head_time'))
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('at_head', 'dry', dry_run => true)
+----
+13	14	NULL
+
+# at an older time the dry run is refused in the sentence of a merge and the rebase as a write
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fork (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_TIME getvariable('fork_time'))
+
+statement error
+SELECT * FROM ducklake_rebase_branch('at_fork', 'dry', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dry" on a DuckLake attached at snapshot 12, a rebase is planned at the head of main, snapshot 13
+
+statement error
+CALL ducklake_rebase_branch('at_fork', 'dry')
+----
+Cannot write to "at_fork", which is attached in read-only mode
+
+statement ok
+DETACH at_head
+
+statement ok
+DETACH at_fork
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dry')
+----
+13	14	NULL
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	dev	0	4
+10	late	0	6
+13	dry	0	13
+
+# main deletes from a data file, 17 is the fork, and the branch deletes from the same data file as its snapshot 18
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d SELECT * FROM range(1, 9)
+
+statement ok
+DELETE FROM dl.d WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'del')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS del (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'del', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM del.d WHERE i = 2
+
+statement ok
+DETACH del
+
+# the delete file of the branch stands in for the one of main and holds both deletions with their snapshots
+query IIII
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.table_id = 3 AND NOT v.is_delete ORDER BY ALL
+----
+0	17	1	NULL
+14	18	2	18
+
+# main commits its snapshot 19 on another table
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+# the delete file of the branch is written again by hand without its snapshot ids
+statement ok
+SET VARIABLE branch_file = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file WHERE table_id = 3)
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/d/' || path FROM meta.ducklake_delete_file
+    WHERE delete_file_id = getvariable('branch_file'))
+
+statement ok
+COPY (SELECT file_path, pos FROM read_parquet(getvariable('old_file')) ORDER BY pos)
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/d/hand-delete.parquet' (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE hand_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/d/hand-delete.parquet'))
+
+statement ok
+SET VARIABLE hand_footer = (SELECT footer_size
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/d/hand-delete.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = 'hand-delete.parquet', partial_max = NULL,
+    file_size_bytes = getvariable('hand_size'), footer_size = getvariable('hand_footer')
+WHERE delete_file_id = getvariable('branch_file')
+
+# the dry run and the call plan the rebase and count the file as one to write again
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'del', dry_run => true)
+----
+18	20	NULL	1
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+BEGIN
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'del')
+----
+18	20	NULL	1
+
+# the commit finds no snapshot id to tell the deletion of main from the one of the branch
+statement error
+COMMIT
+----
+Cannot rebase branch "del", its delete file hand-delete.parquet holds no snapshot ids for the deletions main made on its data file before the fork
+
+# the branch stays under its id, main holds no new snapshot and no record of a renumbering, no file is left
+query IIII
+SELECT branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 14)
+FROM meta.ducklake_branch WHERE branch_name = 'del'
+----
+14	17	19	0
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# main attaches again, a delete of one row is inlined from here on
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+INSERT INTO dl.e SELECT * FROM range(1, 31)
+
+# 22 the fork, an inlined deletion of main on the data file
+statement ok
+DELETE FROM dl.e WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'fold')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM fold.e WHERE i = 2
+
+statement ok
+DETACH fold
+
+# the delete file of the branch folds the inlined deletion of main and holds two dates
+query IIII
+SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.table_id = 4 AND NOT v.is_delete ORDER BY ALL
+----
+15	23	2	23
+
+query II
+SELECT begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_4
+----
+22	0
+
+# main commits its snapshot 24, a file on another table
+statement ok
+INSERT INTO dl.o SELECT * FROM range(100, 120)
+
+statement ok
+SET VARIABLE branch_file = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file WHERE table_id = 4)
+
+statement ok
+CREATE TEMP TABLE kept_file AS SELECT * FROM meta.ducklake_delete_file
+    WHERE delete_file_id = getvariable('branch_file')
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/e/' || path FROM meta.ducklake_delete_file
+    WHERE delete_file_id = getvariable('branch_file'))
+
+statement ok
+COPY (SELECT file_path, pos FROM read_parquet(getvariable('old_file')) ORDER BY pos)
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/e/hand-fold.parquet' (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE hand_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/e/hand-fold.parquet'))
+
+statement ok
+SET VARIABLE hand_footer = (SELECT footer_size
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/e/hand-fold.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = 'hand-fold.parquet', partial_max = NULL,
+    file_size_bytes = getvariable('hand_size'), footer_size = getvariable('hand_footer')
+WHERE delete_file_id = getvariable('branch_file')
+
+# the call plans, the commit refuses the file that carries the inlined deletion of main without its date
+statement ok
+BEGIN
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'fold')
+----
+23	25	NULL	1
+
+statement error
+COMMIT
+----
+Cannot rebase branch "fold", its delete file hand-fold.parquet holds no snapshot ids for the deletions main made on its data file before the fork
+
+query IIII
+SELECT branch_id, parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 15)
+FROM meta.ducklake_branch WHERE branch_name = 'fold'
+----
+15	22	24	0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_4
+----
+1
+
+# with the file as the branch wrote it the rebase commits and writes the file again for the branch
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE delete_file_id = getvariable('branch_file')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * FROM kept_file
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'fold')
+----
+23	25	NULL	1
+
+# the successor is an event of the new branch where its predecessor stood, two snapshots up
+query IIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id > getvariable('branch_file'), f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.table_id = 4 AND NOT v.is_delete ORDER BY ALL
+----
+16	25	true	2	25
+
+# the inlined deletion the file carries stays a row of main, the one file scheduled is the predecessor
+query II
+SELECT begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_4
+----
+22	0
+
+query II
+SELECT count(*) - getvariable('scheduled_before'),
+    count(*) FILTER (WHERE data_file_id = getvariable('branch_file')) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads both deletions at its commit and the one of main below it, main reads its own
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 5) FROM fold.e
+----
+28	[3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM fold.e AT (VERSION => 24) WHERE i < 5
+----
+[2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.e WHERE i < 5
+----
+[2, 3, 4]
+
+statement ok
+DETACH fold
+
+# main inlines a row, a branch that holds an inlined row of its own is refused at the call
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
+----
+ducklake_inlined_data_1_5
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (30, 'own', 0, 26)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 27, NOW(), schema_version, next_catalog_id, next_file_id, 30 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 26 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (27, 'inlined_insert:1', NULL, NULL, NULL, 30)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_5 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 27, 100, 30)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'own')
+----
+Not implemented Error: Cannot rebase branch "own" yet, it holds inlined rows
+
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'own', dry_run => true)
+----
+Not implemented Error: Cannot rebase branch "own" yet, it holds inlined rows
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 30), (SELECT id FROM dl.current_snapshot())
+----
+1	26
+
+statement ok
+DETACH dl

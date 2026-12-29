@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_add_files_remove.test
+# description: a branch removes a file it added by an end event of its own, and its cleanup deletes the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) v(i, j))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query II
+SELECT count(*), count(mapping_id) FROM meta.ducklake_data_file WHERE row_id_start = 2
+----
+1	1
+
+statement ok
+SET VARIABLE added = (SELECT filename FROM dev.t WHERE i = 10)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('added'))
+
+query III
+SELECT i, j, rowid FROM dev.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+
+query III
+SELECT branch_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE branch_id = 1 ORDER BY snapshot_id
+----
+1	3	false
+1	4	true
+
+# below the removal the branch reads the file
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 3)
+----
+5
+
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL)
+----
+0	0
+
+query III
+SELECT i, j, rowid FROM dl.t ORDER BY rowid
+----
+1	a	0
+2	b	1
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,81 @@
+# name: test/sql/data_inlining/data_inlining_table_at_unchanged_version.test
+# description: reading a table at a schema version it did not change at does not hide other tables of that version
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_metadata', DATA_INLINING_ROW_LIMIT 0)
+
+# a is created at snapshot 1 (schema version 1), b at snapshot 2 (schema version 2)
+statement ok
+CREATE TABLE ducklake.a(i BIGINT);
+
+statement ok
+CREATE TABLE ducklake.b(i BIGINT);
+
+statement ok
+INSERT INTO ducklake.b SELECT range FROM range(3);
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 100);
+
+# the first inlined insert into a creates its inlined data table at schema version 3, at which a did not change
+statement ok
+INSERT INTO ducklake.a VALUES (1), (2);
+
+query III
+SELECT table_id, table_name, schema_version FROM ducklake_metadata.ducklake_inlined_data_tables WHERE table_id = 1
+----
+1	ducklake_inlined_data_1_3	3
+
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('ducklake') WHERE snapshot_id = 4
+----
+4	3
+
+statement ok
+CREATE TABLE ducklake.d(i BIGINT);
+
+# a changes after schema version 3, so it is not the table of the current snapshot at 3: reading its inlined rows
+# loads it at its latest version row at or below 3
+statement ok
+ALTER TABLE ducklake.a ADD COLUMN j BIGINT;
+
+# without snapshot 1, the creation of a, the latest version row of a at or below 3 is the only way to load it
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [1])
+
+# start from an empty schema cache
+statement ok
+DETACH ducklake;
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_metadata')
+
+# reading the inlined rows of a looks a up at schema version 3
+query II
+SELECT * FROM ducklake.a ORDER BY ALL
+----
+1	NULL
+2	NULL
+
+# snapshot 4 has schema version 3: b exists there
+query I
+SELECT * FROM ducklake.b AT (VERSION => 4) ORDER BY ALL
+----
+0
+1
+2
+
+query I
+SELECT * FROM ducklake.a AT (VERSION => 4) ORDER BY ALL
+----
+1
+2

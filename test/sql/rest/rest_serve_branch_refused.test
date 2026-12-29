@@ -1,10 +1,12 @@
 # name: test/sql/rest/rest_serve_branch_refused.test
-# description: Serving a branch of a DuckLake through REST is refused, main of the same DuckLake is served
+# description: A catalog attached at a branch is served beside main, a served name attached at another branch is refused
 # group: [rest]
 
 require ducklake
 
 require parquet
+
+require json
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
@@ -61,28 +63,109 @@ SELECT (SELECT count(DISTINCT rowid) = count(*) FROM dev.t), main_rows() = getva
 ----
 true	true
 
-# a catalog attached at a branch is not served
-statement error rest_db:rest_server_con
-SELECT * FROM ducklake_rest_serve('dev')
-----
-Serving a branch of a DuckLake through REST is not supported yet
-
+# a catalog attached at a branch is served
 statement ok rest_db:rest_server_con
-DETACH dev
+SET VARIABLE dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dev'))
 
-# nor is a branch the server attaches in a database of its own
-statement error rest_db:rest_server_con
-SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db', attach_options := 'BRANCH ''dev''')
+set variable dev_server <variable:rest_server_con:dev_listen_uri>
+
+# it is the one catalog of its server, which answers for the branch that the request names
+query II
+SELECT status, response->>'$.branch_name' FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/config?branch=dev', '')
 ----
-Serving a branch of a DuckLake through REST is not supported yet
+200	dev
 
-# main of the same DuckLake is served
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200	3
+
+# a scan that carries the head of the branch as its snapshot reads no head, a client transaction sends such scans
+statement ok
+SET VARIABLE held = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+CREATE MACRO held_scan() AS TABLE SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('held') || '}')
+
+query II
+FROM held_scan()
+----
+200	NULL
+
+# a branch is not served from a path, the refusal leaves the catalog under the prefix in place
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db', attach_options := 'BRANCH ''dev''',
+    prefix := 'dev', port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+----
+Serving a branch from a path is not supported: attach the DuckLake at the branch and serve it by its name
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200	3
+
+# another server serves a branch of a DuckLake of its own under the name relay, the branch has the id of dev
+statement ok relay_db:relay_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_relay.db' AS relay (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_relay_files')
+
+statement ok relay_db:relay_con
+CALL ducklake_create_branch('relay', 'dev')
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_relay.db' AS relay (BRANCH 'dev')
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# a catalog that is a client of the branch on this server is not served by another server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{dev_server}' AS relay (BRANCH 'dev')
+
+statement error relay_db:relay_con
+SELECT * FROM ducklake_rest_serve('relay')
+----
+Serving a branch of a DuckLake REST catalog is not supported yet
+
+# the name that was served ahead of it is refused by every request as well
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest', '')
+----
+501	Serving a branch of a DuckLake REST catalog is not supported yet
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# a second attachment of the DuckLake has to name the metadata catalog of the first
+statement error rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is already attached by database "meta"
+
+# main of the same DuckLake is served beside the branch, under a prefix of its own
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta')
 
 statement ok rest_db:rest_server_con
-SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
 
 set variable rest_server <variable:rest_server_con:rest_listen_uri>
 
@@ -99,31 +182,37 @@ SELECT i FROM client.t
 ----
 1
 
-# a served catalog swapped for an attach at the branch is refused by every request
-statement ok rest_db:rest_server_con
-DETACH dl
-
-statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+# main commits beside the branch, which stays at its head
+statement ok
+INSERT INTO client.t VALUES (2)
 
 query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
-    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+SELECT (SELECT list(i ORDER BY i) FROM client.t), (SELECT max(snapshot_id) FROM ducklake_snapshots('client'))
 ----
-501	true
+[1, 2]	3
 
-# a commit and a compaction are requests like any other, the writable branch attach runs neither
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT id FROM dev.current_snapshot())
+----
+[1, 10]	3
+
 query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
-    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+200	3
+
+# the prefix of the branch refuses a commit and a compaction, the writable attachment runs neither
+query II
+SELECT status, response::VARCHAR LIKE '%Committing to a branch through a DuckLake REST server is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',
     '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
 ----
 501	true
 
 query II
-SELECT status, response::VARCHAR LIKE '%Serving a branch of a DuckLake through REST is not supported yet%'
-    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/compactions',
+SELECT status, response::VARCHAR LIKE '%Maintaining a branch through a DuckLake REST server is not supported yet%'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/compactions',
     '{"type": "merge_adjacent", "schema_name": "main", "table_name": "t"}')
 ----
 501	true
@@ -133,6 +222,385 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
        (SELECT count(*) FROM meta.ducklake_schema)
 ----
 3	1
+
+# a served name attached again at another branch is refused by every request
+statement ok rest_db:rest_server_con
+DETACH dl
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dl/snapshots/latest', '')
+----
+501	DuckLake "dl" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=dl&branch=dev', '')
+----
+501	DuckLake "dl" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dl/transactions/commit', '{"requests": []}')
+----
+501	DuckLake "dl" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+statement error
+SELECT i FROM client.t
+----
+DuckLake "dl" was attached again at another branch than the one it is served at
+
+# the branch beside it answers
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+200	3
+
+# attached as it was served the name answers again, the server is not started again
+statement ok rest_db:rest_server_con
+DETACH dl
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query I
+SELECT list(i ORDER BY i) FROM client.t
+----
+[1, 2]
+
+# the name of the branch attached again at main is refused as well
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+501	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+200	3
+
+# dev writes three files and deletes a row of the first, a merge and a rewrite would take them
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (30), (31)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (32)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (33)
+
+statement ok rest_db:rest_server_con
+DELETE FROM dev.t WHERE i = 31
+
+# the head of dev with its changes, the files and delete files dev reads and the head of main
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO dev_state() AS TABLE SELECT snapshot_id, changes_made, file_count, delete_file_count,
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_snapshot_changes, ducklake_table_info('dev')
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+
+query ITIII rest_db:rest_server_con
+FROM dev_state()
+----
+7	deleted_from_table:1	5	1	3
+
+# the prefix of the branch refuses the merge and the rewrite
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/compactions', '{"type": "merge_adjacent"}')
+----
+501	Maintaining a branch through a DuckLake REST server is not supported yet
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/compactions',
+    '{"type": "rewrite_delete", "delete_threshold": 0}')
+----
+501	Maintaining a branch through a DuckLake REST server is not supported yet
+
+# nothing was written
+query ITIII rest_db:rest_server_con
+FROM dev_state()
+----
+7	deleted_from_table:1	5	1	3
+
+# the attachment runs the merge and the rewrite that the prefix refused, each writes a snapshot of dev
+query TTII rest_db:rest_server_con
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	3	1
+
+query ITIII rest_db:rest_server_con
+FROM dev_state()
+----
+8	merge_adjacent:1	3	1	3
+
+query TTII rest_db:rest_server_con
+SELECT * FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+main	t	1	1
+
+query ITIII rest_db:rest_server_con
+FROM dev_state()
+----
+9	rewrite_delete:1	3	0	3
+
+# a dropped branch fails the requests that read its head and those that carry a snapshot
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('dl', 'dev')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+400	The branch "dev" that DuckLake "dev" is attached at was dropped
+
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was dropped
+
+# the refusal is a JSON document for a request that asks for Arrow tables as well
+query II
+SELECT status, content_type FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('held') || '}', accept := 'multipart/mixed')
+----
+400	application/json
+
+# a branch created again under the name is another branch than the one that is served
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+501	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+# served again the catalog answers for the branch that it is attached at now
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('dev',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+200	2
+
+# a branch that was reset to a snapshot of main fails the scan that carries a snapshot as well
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('dl', 'dev', version => 1)
+
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# a branch that was reset is another branch, the catalog attached again at it is refused
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '')
+----
+501	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+
+# served again the branch writes two snapshots and is reset to the first, the row of its id stands without its name
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('dev',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (20)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (21)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query II
+FROM held_scan()
+----
+400	The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# a rebased branch fails the head read and the scan with a snapshot as a reset does, the read by its name with a 501
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'rebased', version => 2)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS rebased (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebased')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rebased',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+SET VARIABLE held_rebased = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/latest', '')
+----
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rebased/tables/1/scan',
+    '{"snapshot": ' || getvariable('held_rebased') || '}')
+----
+400	The branch "rebased" that DuckLake "rebased" is attached at was reset: detach and attach it again
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rebased/snapshots/at?unit=version&value=rebased', '')
+----
+501	Reading branch "rebased" requires attaching it with the BRANCH option
+
+# the alias dev is attached at main and served under a second prefix, its first prefix was served at the branch
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('dev', prefix := 'dev_main',
+    port := regexp_extract(getvariable('dev_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+# six commits that each add a file of one row to t
+statement ok
+CREATE TABLE commits (i INTEGER, body VARCHAR)
+
+loop i 0 6
+
+statement ok
+COPY (SELECT (10 + {i})::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_queued_{i}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO commits SELECT {i}, json_object('requests', [json_object('insert_files', json_object('table_id', 1,
+    'files', [json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)]))])
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_queued_{i}.parquet')
+
+endloop
+
+statement ok
+CREATE TABLE outcomes (i INTEGER, status INTEGER, response JSON)
+
+# the two prefixes share the commit queue of the alias, a commit to each waits in it until both are there
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+statement ok
+SET VARIABLE body = (SELECT body FROM commits WHERE i = {i})
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status, response FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/' || CASE WHEN {i} % 2 = 0 THEN 'dev' ELSE 'dev_main' END || '/transactions/commit', getvariable('body'))
+
+endloop
+
+# whichever request runs the queue, a commit is refused or applied by the branch that its own prefix was served at
+query III
+SELECT i, status, response->>'$.error.message' FROM outcomes ORDER BY i
+----
+0	501	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+1	200	NULL
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 11]
+
+# two group commits to each prefix wait until all four are there, the two of a prefix form a group
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=4
+
+concurrentloop i 2 6
+
+statement ok
+SET VARIABLE body = (SELECT body FROM commits WHERE i = {i})
+
+# the commits to the second prefix are sent a second later, so that one of them runs the group of the first
+statement ok
+SELECT sleep_ms(CASE WHEN {i} % 2 = 0 THEN 0 ELSE 1000 END)
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status, response FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/' || CASE WHEN {i} % 2 = 0 THEN 'dev' ELSE 'dev_main' END || '/transactions/group-commit',
+    getvariable('body'))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query IIIII
+SELECT i % 2, status, count(*), count(DISTINCT response->>'$.snapshot.snapshot_id'), response->>'$.error.message'
+FROM outcomes WHERE i >= 2 GROUP BY ALL ORDER BY 1
+----
+0	501	2	0	DuckLake "dev" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
+1	200	2	1	NULL
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 11, 13, 15]
 
 statement ok
 DETACH client

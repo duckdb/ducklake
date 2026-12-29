@@ -73,6 +73,17 @@ SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_serve
 ----
 404	Catalog
 
+# A page index must refer to one of the tokens returned for this plan.
+foreach index 3 9223372036854775808
+
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+    '{"page_token": "' || regexp_replace(getvariable('first_page'), '[.][0-9]+$', '.{index}') || '"}')
+----
+404	Catalog
+
+endloop
+
 # a request is either the request for the files or a page token, not both
 query II
 SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || getvariable('first_page') || '", "extended": true}')
@@ -101,6 +112,12 @@ query II
 SELECT status, json_array_length(response->'$.insertions') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"page_token": "' || getvariable('change_page') || '"}')
 ----
 200	2
+
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes',
+    '{"page_token": "' || regexp_replace(getvariable('change_page'), '[.][0-9]+$', '.3') || '"}')
+----
+404	Catalog
 
 query II
 SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"page_token": "' || getvariable('change_page') || '", "changes": "insertions"}')

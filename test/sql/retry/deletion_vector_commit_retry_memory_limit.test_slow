@@ -1,0 +1,62 @@
+# name: test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow
+# description: A commit that runs out of memory while it rewrites a deletion vector file leaves no part of the file behind
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/deletion_vector_commit_retry_memory_limit', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL lake.set_option('write_deletion_vectors', 'true')
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id FROM range(80000000) t(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+# so few deletes per row stay a sorted list, 8 bytes a position
+statement ok
+DELETE FROM lake.t WHERE id % 130 = 0
+
+statement ok con1
+BEGIN
+
+# the new deletes are dated to the next snapshot, since the file has a delete file already
+statement ok con1
+DELETE FROM lake.t WHERE id % 130 = 65
+
+# which another commit takes, so that the commit of con1 writes the delete file again
+statement ok con2
+CREATE TABLE lake.other (i INTEGER)
+
+# enough for the deletion vector of the first snapshot, but not for the one with the deletes of both
+statement ok
+SET memory_limit='54MB'
+
+statement error con1
+COMMIT
+----
+failed to allocate data
+
+statement ok
+SET memory_limit='1GB'
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/deletion_vector_commit_retry_memory_limit/**/*-delete.*')
+----
+1
+
+query I
+SELECT count(*) FROM lake.t
+----
+79384615

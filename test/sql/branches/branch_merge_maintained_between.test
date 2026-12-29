@@ -1,0 +1,16 @@
+# name: test/sql/branches/branch_merge_maintained_between.test
+# description: a merge beside a merge of files, an expiry and a rewrite of its branch between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_maintained_between.test_template
+
+statement ok
+DETACH dl

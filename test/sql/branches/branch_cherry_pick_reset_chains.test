@@ -1,0 +1,354 @@
+# name: test/sql/branches/branch_cherry_pick_reset_chains.test
+# description: a cherry pick reads and writes real commits over chains that run through rows a reset left without a name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# dev has the id 1 and continues from snapshot 2 of main, sib has the id 2 and continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'sib')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits its snapshots 3 to 5 under the id 1, an insert, an update and a delete
+statement ok
+INSERT INTO dev.t VALUES (10, 10)
+
+statement ok
+UPDATE dev.t SET a = 20 WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+DETACH dev
+
+# a reset of dev to its snapshot 4 keeps the row of the id 1 without a name, the name stands under the id 3
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the id 3 commits its snapshots 5 and 6, an insert and a delete of the row that snapshot 3 inserted below the cap
+statement ok
+INSERT INTO dev.t VALUES (11, 11)
+
+statement ok
+DELETE FROM dev.t WHERE id = 10
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+6	11	11
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	sib	0	3
+3	dev	1	4
+
+# the versions of dev at and below the cap read the commits of the id 1, the number above it a commit of the id 3
+query III
+SELECT (SELECT list(id ORDER BY id) FROM dev.t AT (VERSION => 3)),
+    (SELECT list(id ORDER BY id) FROM dev.t AT (VERSION => 4)),
+    (SELECT list(id ORDER BY id) FROM dev.t AT (VERSION => 5))
+----
+[1, 2, 3, 4, 10]	[1, 2, 3, 4, 10]	[1, 2, 3, 4, 10, 11]
+
+# main picks the snapshots 3 and 4 through the row without a name, the number 5 names the commit of the id 3
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+7	10	10
+9	11	11
+
+# the row the pick of 3 inserted stands under another row id on main, a number above the head names no snapshot
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": it deletes row 4 of table "t", which the attached branch does not hold
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+No snapshot found at version 7 of branch "dev"
+
+# sib commits its snapshots 4 to 6 under the id 2, an insert and two picks of commits of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO sib.t VALUES (30, 30)
+
+query TTIII
+CALL ducklake_cherry_pick('sib', 'dev', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('sib', 'dev', 5)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, id, a FROM sib.t ORDER BY rowid
+----
+0	1	1
+1	2	2
+2	3	3
+3	4	4
+10	30	30
+11	10	10
+12	11	11
+
+statement ok
+DETACH sib
+
+# a reset of sib to its snapshot 4 keeps the row of the id 2 without a name, the name stands under the id 4
+statement ok
+CALL ducklake_reset_branch('lake', 'sib', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	0	3
+3	dev	1	4
+4	sib	2	4
+
+query II
+SELECT (SELECT id FROM sib.current_snapshot()), (SELECT list(id ORDER BY id) FROM sib.t)
+----
+4	[1, 2, 3, 4, 30]
+
+# sib holds its snapshot 4 through the row without a name, the number above the cap names no snapshot of it
+statement error
+CALL ducklake_cherry_pick('sib', 'sib', 4)
+----
+Cannot cherry pick snapshot 4 of branch "sib": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('sib', 'sib', 5)
+----
+No snapshot found at version 5 of branch "sib"
+
+# the picks land again as the snapshots 5 to 7 of the id 4, from the row of dev without a name and from its id 3
+query TTIII
+CALL ducklake_cherry_pick('sib', 'dev', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('sib', 'dev', 4)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('sib', 'dev', 5)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, id, a FROM sib.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+10	30	30
+13	10	10
+15	11	11
+
+# the row without a name keeps the three commits it wrote and the key of the reset, the id 4 holds the three picks
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (2, 4) GROUP BY branch_id ORDER BY branch_id
+----
+2	[4, 5, 6, 7]
+4	[5, 6, 7]
+
+# a commit of main is picked onto dev, whose chain runs through its row without a name
+statement ok
+INSERT INTO lake.t VALUES (40, 40)
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+6	11	11
+17	40	40
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+7
+
+# main took its own commits and its three picks, no pick onto a branch wrote a snapshot of main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_branch:"dev",dropped_branch:"dev"
+6	inserted_into_table:1
+7	inserted_into_table:1,deleted_from_table:1
+8	inserted_into_table:1
+9	created_branch:"sib",dropped_branch:"sib"
+10	inserted_into_table:1
+
+# no row id stands twice on any of the three and no refused pick left a file
+query III
+SELECT (SELECT count(*) - count(DISTINCT rowid) FROM lake.t), (SELECT count(*) - count(DISTINCT rowid) FROM dev.t),
+    (SELECT count(*) - count(DISTINCT rowid) FROM sib.t)
+----
+0	0	0
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH sib
+
+# the files the rows of dev and of sib added, counted in front of the drops
+query II
+SELECT branch_id, count(*) FROM (
+    SELECT branch_id FROM meta.ducklake_file_visibility WHERE NOT is_delete::BOOLEAN
+    UNION ALL SELECT branch_id FROM meta.ducklake_delete_file_visibility WHERE NOT is_delete::BOOLEAN)
+WHERE branch_id <> 0 GROUP BY branch_id ORDER BY branch_id
+----
+1	3
+2	3
+3	2
+4	4
+
+# the drop of dev deletes the row of the id 3 and sweeps the row of the id 1 with the files of both
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	NULL	0	3
+4	sib	2	4
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id IN (1, 3)) +
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id IN (1, 3))
+----
+5	0
+
+# the drop of sib does the same for the ids 4 and 2
+statement ok
+CALL ducklake_drop_branch('lake', 'sib')
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0) +
+    (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id <> 0)
+----
+12	0
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# main reads its rows and the rows its picks wrote
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	1
+1	2	20
+2	3	3
+3	4	4
+7	10	10
+9	11	11
+16	40	40
+
+include test/template/branch_write_invariants.test_template

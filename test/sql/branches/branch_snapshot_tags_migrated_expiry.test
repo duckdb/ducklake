@@ -1,0 +1,264 @@
+# name: test/sql/branches/branch_snapshot_tags_migrated_expiry.test
+# description: a branch attach of a catalog that got the expiry time of tags by a migration writes and reads it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 1)
+
+# dev continues from 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the first 2.0-dev1 builds wrote the tag table without the column
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version'
+
+statement ok
+DETACH dl
+
+# a branch attach is refused the missing column as an attach of main is
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+----
+catalog version is 2.0-dev1, but the catalog lacks the expiry time of tags
+
+# and it does not migrate
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0,
+    AUTOMATIC_MIGRATION TRUE)
+----
+A BRANCH attach does not create or migrate a DuckLake
+
+# the migrating attach of main adds the column
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the added column stands behind the two branch columns
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM meta.ducklake_snapshot_tag)
+----
+tag_name
+snapshot_id
+begin_snapshot
+branch_id
+snapshot_branch_id
+expires_at
+
+# the branch lists the inherited tag without an expiry time
+query III
+SELECT tag_name, snapshot_id, expires_at IS NULL FROM ducklake_tags('dev')
+----
+first	1	true
+
+# dev commits 3, a row, then a tag of dev with an expiry time is its snapshot 4 and the commit is logged
+statement ok
+INSERT INTO dev.t VALUES (43)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_tag('dev', 'mine', expires_at => TIMESTAMPTZ '2099-01-01 00:00:00+00')
+
+statement ok
+CALL disable_logging()
+
+# the birth of the tag names its columns, the time among them, under the branch 1
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') LIKE
+    '%INSERT INTO %ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, expires_at, ' ||
+    'branch_id) VALUES (''mine'', 3, 1, 4, %2099-01-01 %, 1)%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query III
+SELECT tag_name, snapshot_id, expires_at = TIMESTAMPTZ '2099-01-01 00:00:00+00' FROM ducklake_tags('dev')
+ORDER BY tag_name
+----
+first	1	NULL
+mine	3	true
+
+# the row of the catalog holds the time in the added column
+query IIIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id,
+       expires_at::TIMESTAMPTZ = TIMESTAMPTZ '2099-01-01 00:00:00+00'
+FROM meta.ducklake_snapshot_tag ORDER BY tag_name
+----
+first	1	2	0	0	NULL
+mine	3	4	1	1	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'mine')
+----
+[42, 43]
+
+# the time changes, the snapshot 5 of dev ends the row and writes the next
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'mine', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at = TIMESTAMPTZ '2100-01-01 00:00:00+00'
+FROM ducklake_tags('dev') WHERE tag_name = 'mine'
+----
+mine	3	5	true
+
+# an inherited tag takes no expiry time through the branch
+statement error
+CALL ducklake_set_tag_expiry('dev', 'first', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+# the snapshot 6 of dev sets a time that passes, as the snapshot 4 of main does for a tag of main
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'mine', now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+statement ok
+CALL ducklake_create_tag('dl', 'brief', version => 1, expires_at => now()::TIMESTAMP + INTERVAL 2 SECOND)
+
+# held names the snapshot 3 of main until 2099, kid continues from 5 and reads it, then main drops it at 7
+statement ok
+CALL ducklake_create_tag('dl', 'held', version => 3, expires_at => TIMESTAMPTZ '2099-01-01 00:00:00+00')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'held')
+
+sleep 2100 milliseconds
+
+# a dry run of an expiry through the branch attach names the snapshots 3 to 5 and writes nothing
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => now(), dry_run => true)
+----
+[3, 4, 5]
+
+# the time in the added column keeps the snapshot 3 of main for kid, the snapshot 4 is free
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [3, 4], dry_run => true)
+----
+[4]
+
+# the expiry of main removes it and drops the tag of main whose time has passed, the snapshot 8 of main
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [3, 4])
+----
+[4]
+
+query I
+SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dl')
+----
+[first]
+
+# it wrote the end of brief and no end for the tag of dev whose time has passed
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, tag_name, row_snapshot
+----
+0	brief	0	4	8
+0	held	0	5	7
+1	mine	1	4	5
+1	mine	1	5	6
+
+# the tag of dev stays listed and resolves until dev drops it or an expiry of dev ends it
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, expires_at < now() FROM ducklake_tags('dev') ORDER BY tag_name
+----
+first	1	2	NULL
+mine	3	6	true
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'mine')
+----
+[42, 43]
+
+# kid commits 6 to 8, its head stands at the end main wrote for brief and above the end of held
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (50)
+
+statement ok
+INSERT INTO kid.t VALUES (51)
+
+statement ok
+INSERT INTO kid.t VALUES (52)
+
+# kid lists the tags main held at its fork with their times from the added column, also the two main ended since
+query IIII
+SELECT tag_name, snapshot_id, expires_at = TIMESTAMPTZ '2099-01-01 00:00:00+00', expires_at < now()
+FROM ducklake_tags('kid') ORDER BY tag_name
+----
+brief	1	false	true
+first	1	NULL	NULL
+held	3	true	false
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'held')
+----
+[42]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL ducklake_drop_tag('dev', 'mine')
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'mine')
+----
+No snapshot tag with the name "mine" exists, nor does a branch
+
+# the rows of the tag table, each with the branch that wrote it and whether it carries a time
+query IIIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id, expires_at IS NULL
+FROM meta.ducklake_snapshot_tag ORDER BY branch_id, tag_name, begin_snapshot
+----
+brief	1	4	0	0	false
+first	1	2	0	0	true
+held	3	5	0	0	false
+mine	3	4	1	1	false
+mine	3	5	1	1	false
+mine	3	6	1	1	false
+
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
+----
+0	[0, 1, 2, 3, 5, 6, 7, 8]
+1	[3, 4, 5, 6, 7]
+2	[6, 7, 8]
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0

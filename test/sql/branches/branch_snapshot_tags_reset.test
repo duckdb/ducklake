@@ -1,0 +1,426 @@
+# name: test/sql/branches/branch_snapshot_tags_reset.test
+# description: behind a reset the name lists the tags its branch held at the reset snapshot and writes on its new row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# gone names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'gone', version => 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds the snapshots 4 to 8, three tags name its snapshot 4
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'low')
+
+statement ok
+CALL ducklake_create_tag('dev', 'low2', version => 4)
+
+statement ok
+CALL ducklake_create_tag('dev', 'mv', version => 4)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# above snapshot 8 dev creates a tag, drops one, moves one and ends the tag it inherits, its snapshots 9 to 12
+statement ok
+CALL ducklake_create_tag('dev', 'high')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'low2')
+
+statement ok
+CALL ducklake_replace_tag('dev', 'mv', version => 8)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'gone')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+high	8	9
+low	4	5
+mv	8	11
+
+# the tag rows and the ends of both tables
+statement ok
+SET VARIABLE tag_row_counts = $q$SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)$q$
+
+set variable tag_row_counts <variable:tag_row_counts>
+
+query II
+{tag_row_counts}
+----
+6	3
+
+statement ok
+DETACH dev
+
+# main resets dev to its own snapshot 8, the row 1 loses the name and the row 2 continues from it
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	dev	1	8
+
+# the reset writes and removes no tag row and no end
+query II
+{tag_row_counts}
+----
+6	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what its branch listed at snapshot 8, the drop, the move and the end above it are not read
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+gone	2	3
+low	4	5
+low2	4	6
+mv	4	7
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'low2')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'mv')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'gone'))
+----
+[1, 10]	[1, 10]	[1]
+
+# a tag written above snapshot 8 is no tag of the name
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'high')
+----
+No snapshot tag with the name "high" exists, nor does a branch
+
+# the snapshots up to 8 are snapshots of the row without a name, the new row holds none before its first commit
+statement error
+CALL ducklake_create_tag('dev', 'high')
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+statement error
+CALL ducklake_create_tag('dev', 'again', version => 4)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+# a new expiry time or a move of a tag is a new row, which would name a snapshot of the row without a name
+statement error
+CALL ducklake_set_tag_expiry('dev', 'low', NULL)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+statement error
+CALL ducklake_replace_tag('dev', 'low', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2), (SELECT id FROM dev.current_snapshot())
+----
+0	8
+
+# the drop of a tag the old row wrote is the first commit of the new row, its snapshot 9
+statement ok
+CALL ducklake_drop_tag('dev', 'low2')
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+# the name high, which the old row took above snapshot 8, is free
+statement ok
+CALL ducklake_create_tag('dev', 'high')
+
+# the new row commits up to snapshot 12, the highest snapshot of the old row
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+gone	2	3
+high	10	11
+low	4	5
+mv	4	7
+
+# behind its commits the new row still cannot tag snapshot 8, a snapshot of the row without a name
+statement error
+CALL ducklake_create_tag('dev', 'again', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch
+
+# it moves a tag of the old row to a snapshot of its own and can then set its expiry time, its snapshots 13 and 14
+statement ok
+CALL ducklake_replace_tag('dev', 'mv', version => 10)
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'mv', NULL)
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+gone	2	3
+high	10	11
+low	4	5
+mv	10	14
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'high')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'low')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'gone'))
+----
+[1, 10, 11, 20]	[1, 10]	[1]
+
+# the old row keeps what it wrote above snapshot 8, the new row ends rows of the old one and bears its own
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, begin_snapshot, tag_name
+----
+gone	2	0	3	0
+low	4	1	5	1
+low2	4	1	6	1
+mv	4	1	7	1
+high	8	1	9	1
+mv	8	1	11	1
+high	10	2	11	2
+mv	10	2	13	2
+mv	10	2	14	2
+
+query IIIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+ORDER BY branch_id, end_snapshot, tag_name
+----
+1	low2	1	6	10
+1	mv	1	7	11
+1	gone	0	3	12
+2	low2	1	6	9
+2	mv	1	7	13
+2	mv	2	13	14
+
+# main reads its own tag alone
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl')
+----
+gone	2	3
+
+include test/template/branch_write_invariants.test_template
+
+# no tag row of a branch on a snapshot of another one, none dated at or below a fork, no end without its row
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 AND snapshot_branch_id <> branch_id),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag r JOIN meta.ducklake_branch b ON b.branch_id = r.branch_id
+        WHERE r.begin_snapshot <= b.parent_branch_snapshot)
+       + (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+          JOIN meta.ducklake_branch b ON b.branch_id = e.branch_id WHERE e.end_snapshot <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility e
+        WHERE NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_tag r WHERE r.tag_name = e.tag_name
+                          AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot))
+----
+0	0	0
+
+statement ok
+DETACH dev
+
+# a second reset, to snapshot 5 of the row without a name, the row 2 goes with its tag rows and ends, the row 1 stays
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+3	dev	1	5
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 2 OR snapshot_branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 2 OR row_branch_id = 2),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2)
+----
+0	0	0
+
+query II
+{tag_row_counts}
+----
+6	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what its branch listed at snapshot 5
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+gone	2	3
+low	4	5
+
+# the row 3 ends low as its first commit, its snapshot 6
+statement ok
+CALL ducklake_drop_tag('dev', 'low')
+
+statement ok
+DETACH dev
+
+# a third reset, to snapshot 3 of main, the rows 3 and 1 go since no named branch continues from the row 1 any more
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	3
+
+# no tag row and no end of the three ids is left
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+----
+gone	2	0	3	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+0	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what main listed at snapshot 3, also the tag its branch had ended, and every name it took is free
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+gone	2	3
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+3	[1]
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+CALL ducklake_create_tag('dev', 'low')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'gone')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+low	4	5
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id = 4),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id = 4)
+----
+1	1
+
+# the row 4 tags its head, drops its own tag and commits a row, its snapshots 7 to 9
+statement ok
+CALL ducklake_create_tag('dev', 'kept')
+
+statement ok
+CALL ducklake_drop_tag('dev', 'low')
+
+statement ok
+INSERT INTO dev.t VALUES (31)
+
+statement ok
+DETACH dev
+
+# a fourth reset, to snapshot 8 of the row 4, which ended gone at 6 and low at 8
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	NULL	0	3
+5	dev	4	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the name lists what its branch listed at snapshot 8, the tag it inherits and its own tag stay ended
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+kept	6	7
+
+# gone is a tag of main and no tag of the name
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'gone')
+----
+No snapshot tag with the name "gone" exists, nor does a branch
+
+# the row 5 ends the tag of the row without a name and tags that commit, its snapshots 9 and 10
+statement ok
+CALL ducklake_drop_tag('dev', 'kept')
+
+statement ok
+CALL ducklake_create_tag('dev', 'last')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+last	9	10
+
+statement ok
+DETACH dev
+
+# the drop of the name leaves no tag row and no end of a branch
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query III
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id <> 0 OR snapshot_branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id <> 0 OR row_branch_id <> 0)
+----
+[0]	0	0
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl')
+----
+gone	2	3
+
+statement ok
+DETACH dl

@@ -1,0 +1,7 @@
+# The commit of the held rebase behind a commit of main whose changes row went, needs the third part
+
+# the commit plans again above 11 and is refused
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot rebase branch "late", main holds no changes row for 1 of its 2 snapshots since snapshot 9, which the branch continues from, so what they changed cannot be compared with the branch\n*$

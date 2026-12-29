@@ -39,7 +39,8 @@ public:
 		return true;
 	}
 	bool HasPendingChanges() const override;
-	void FlushChangesServerSide(DuckLakeTransaction &transaction, DuckLakeSnapshot transaction_snapshot,
+	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
+	                            DuckLakeSnapshot transaction_snapshot,
 	                            const TransactionChangeInformation &transaction_changes,
 	                            const DuckLakeRetryConfig &retry_config) override;
 
@@ -57,8 +58,8 @@ public:
 	unique_ptr<QueryResult> Query(string &query) override;
 
 	unique_ptr<DuckLakeSnapshot> GetSnapshot() override;
-	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
-	                                         idx_t newest_snapshot_id) override;
+	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
+	                                         optional_ptr<ClientContext> context = nullptr) override;
 	DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot) override;
 	vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                    const vector<TableIndex> &table_ids = {}) override;
@@ -80,23 +81,25 @@ public:
 	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                        const vector<string> &columns_to_read) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;
-	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) override;
+	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
-	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than) override;
+	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
-	vector<string> GetKnownFilePaths() override;
+	vector<string> GetKnownFilePaths(CleanupType type, const string &older_than) override;
 	idx_t SetConfigOption(const DuckLakeConfigOption &option) override;
 	bool ResetConfigOption(const DuckLakeConfigOption &option) override;
 	vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot) override;
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(optional_idx start_from) override;
 	vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
+	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
 	vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,
-	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
+	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) override;
 	optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
 	idx_t GetNextColumnId(TableIndex table_id) override;
@@ -108,7 +111,7 @@ public:
 	                   const DuckLakeTableEntry &table) override;
 	void OnCreateView(DuckLakeViewEntry &view) override;
 	void OnCreateMacro(MacroCatalogEntry &macro) override;
-	void OnAlterEntry(CatalogEntry &entry, const AlterInfo &info) override;
+	void OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) override;
 	void OnDropEntry(CatalogEntry &entry) override;
 	void OnEntryChanged(CatalogEntry &entry) override;
 	void OnDropFile(TableIndex table_id, DataFileIndex data_file_id, const string &path, idx_t row_count,

@@ -1,0 +1,36 @@
+# name: test/sql/delete/delete_same_transaction_mask_count.test
+# description: A second DELETE of a file in one transaction records how many rows the file has deleted
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/delete_same_transaction_mask_count', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.u AS SELECT i AS id FROM range(10000) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.u WHERE id % 100 = 0
+
+# merging the 100 this transaction already has switches to the mask, which mustn't count these 100 twice
+statement ok
+DELETE FROM dl.u WHERE id % 100 = 1
+
+statement ok
+COMMIT
+
+# a parquet delete file records the rows it wrote, a deletion vector records the count
+query I
+SELECT delete_count FROM __ducklake_metadata_dl.ducklake_delete_file
+----
+200

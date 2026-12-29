@@ -1,0 +1,108 @@
+# A conflict with main arrives behind the call of a rebase, needs part 1, main_reads and {writer_catalog}
+
+# the creation is snapshot 14 of main, the branch takes the id 8, continues from 13 and removes a file of o
+statement ok
+CALL ducklake_create_branch('dl', 'refused')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS refused (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'refused', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM refused.o WHERE i = 1
+
+statement ok rebase
+BEGIN
+
+query IIT rebase
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'refused')
+----
+14	15	NULL
+
+# main inserts into o behind the call
+statement ok
+INSERT INTO dl.o VALUES (4)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit names the commit of main its plan meets
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch "refused" - but its snapshot 14 meets snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it\n
+
+statement ok
+CALL disable_logging()
+
+# the attempt that finds the conflict is the last, the log holds the batches, the branch listings and the head reads
+# the refused attempt lists the branches twice, a change of the branch behind the first listing would be told first
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot sends one batch, which meets the key of main, and plans once more
+# the refusal is told behind one more listing of the branches
+onlyif reads=snapshot
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUES%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	3	2
+
+# a commit that reads what is committed plans above the insert at once and sends no batch
+onlyif reads=committed
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %VALUES%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id), MAX(schema_version)%WHERE branch_id = 8;%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	2	1
+
+endloop
+
+# the refused commit wrote nothing, the branch stands under its id with its one commit
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	retried	0	12
+8	refused	0	13
+
+query IIITT
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 8),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 8),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 8)
+----
+15	8	0	[14]	[14]
+
+# the attach that stayed open commits on
+statement ok
+INSERT INTO refused.t VALUES (20)
+
+# the call again is refused in front of its commit, a dry run names the commit of main beside each commit it meets
+statement error
+CALL ducklake_rebase_branch('dl', 'refused')
+----
+Transaction conflict - attempting to rebase branch "refused" - but its snapshot 14 meets snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_rebase_branch('dl', 'refused', dry_run => true)
+----
+14	snapshot 15 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+15	NULL
+
+query ITT
+SELECT (SELECT id FROM refused.current_snapshot()), (SELECT list(i ORDER BY i) FROM refused.t),
+    (SELECT list(i ORDER BY i) FROM refused.o)
+----
+15	[1, 20]	[2, 3]
+
+statement ok
+DETACH refused

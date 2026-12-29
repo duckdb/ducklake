@@ -301,7 +301,7 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, Phys
 	                                                   table.name, nullptr, false, GetInliningLimit(context, table));
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert_op = DuckLakeInsert::PlanInsert(context, planner, table, std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(insert_op, physical_copy);
+	return pipeline.AttachInsert(planner, insert_op, physical_copy);
 }
 
 void DuckLakeTableEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,

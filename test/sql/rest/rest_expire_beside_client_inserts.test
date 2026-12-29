@@ -1,0 +1,31 @@
+# name: test/sql/rest/rest_expire_beside_client_inserts.test
+# description: Expiries on the served DuckLake commit while a client keeps inserting through the server
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (a BIGINT, b BIGINT)
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+set variable writer client
+
+include test/template/expire_beside_writer.test_template
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(getvariable('rest_listen_uri'))

@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: A REST client lists the branches and cannot create or drop them, branches are managed on the server
+# description: A REST client creates, lists and drops branches and is refused a reset, a merge, a rebase and a diff
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -10,29 +10,45 @@ ATTACH 'ducklake:rest:{rest_server}' AS dl
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 
-statement error
+# a creation returns no row, as on a direct attach
+query I
 CALL ducklake_create_branch('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
 
-# the refusal is raised when the call is bound
+# the refusal answers ahead of the branch to create from
 statement error
-DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'dev')
+CALL ducklake_create_branch('dl', 'dev', from_branch => '')
 ----
-DuckLake REST catalogs do not support branches
+DuckLake REST catalogs do not support the from_branch option
 
-statement error
+# the call binds on a REST catalog, it returns no rows in one column
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_create_branch('dl', 'described'))
+----
+Success	BOOLEAN
+
+query IIII
+FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+1	dev	0	1
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev'))
+----
+Success	BOOLEAN
+
+query I
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
-
-statement error
-DESCRIBE SELECT * FROM ducklake_drop_branch('dl', 'dev')
-----
-DuckLake REST catalogs do not support branches
 
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
@@ -52,8 +68,41 @@ CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expect
 ----
 DuckLake REST catalogs do not support branches
 
-statement ok
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('dl', 'dev', 1)
+----
+DuckLake REST catalogs do not support branches
+
+# the refusal answers ahead of the checks of the name and of the snapshot
+statement error
+CALL ducklake_cherry_pick('dl', NULL, -1)
+----
+DuckLake REST catalogs do not support branches
+
+query IIII
 FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
 
 statement error
 FROM ducklake_shared_snapshot('dl', 'dev')
@@ -101,7 +150,22 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
 DuckLake REST catalogs do not support branches
 
 statement error
+FROM ducklake_table_net_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
 DESCRIBE SELECT * FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+statement error
+DESCRIBE SELECT table_id FROM ducklake_tables_changed_since('dl', 'dev')
 ----
 DuckLake REST catalogs do not support branches
 
@@ -129,6 +193,12 @@ DuckLake REST catalogs do not support branches
 
 statement error
 FROM ducklake_table_changes_since('dl', NULL, NULL, NULL)
+----
+DuckLake REST catalogs do not support branches
+
+# the listing of the changed tables is refused ahead of the check of the branch name too
+statement error
+SELECT table_id FROM ducklake_tables_changed_since('dl', NULL)
 ----
 DuckLake REST catalogs do not support branches
 

@@ -1,0 +1,258 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_maintained.test
+# description: a pick onto a branch that compacted, and from one that did, finds its rows, one beside a compaction ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+
+# dev and src continue from snapshot 2 of main
+foreach name dev src
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 5 of main updates the rows 0 and 1, 6 deletes row 1, 7 updates row 0 again and 8 inserts
+statement ok
+UPDATE lake.t SET a = a + 10 WHERE id <= 2
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+UPDATE lake.t SET a = a + 10 WHERE id = 1
+
+statement ok
+INSERT INTO lake.t VALUES (5, 5)
+
+# dev picks the first update and inserts, two files of its own, which it merges as its snapshot 5
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+main	t	0	2	0
+
+statement ok
+INSERT INTO dev.t VALUES (10, 10)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+# the picked delete finds its row in the merged file, dev rewrites that file without the row as its snapshot 7
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	0	0	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+1	1
+
+# the picked update finds its row in the rewritten file and keeps its row id, the picked insert takes a new one
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+0	1	21
+2	3	3
+3	4	4
+10	10	10
+12	5	5
+
+# the feed of dev dates the three picks at its snapshots 6, 8 and 9
+query IITII
+SELECT snapshot_id, rowid, change_type, id, a FROM dev.table_changes('t', 6, 9) ORDER BY ALL
+----
+6	1	delete	2	12
+8	0	update_postimage	1	21
+8	0	update_preimage	1	11
+9	12	insert	5	5
+
+# src inserts and updates a row of main, merges its two files, deletes a row of the merged file and rewrites it
+statement ok
+INSERT INTO src.t VALUES (20, 20), (21, 21)
+
+statement ok
+UPDATE src.t SET a = 30 WHERE id = 3
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('src')
+----
+2	1
+
+statement ok
+DELETE FROM src.t WHERE id = 21
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('src', delete_threshold => 0)
+----
+1	1
+
+# dev picks the two commits below that maintenance, each reads its rows as the files of src held them before it
+query TTIII
+CALL ducklake_cherry_pick('dev', 'src', 3)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'src', 4)
+----
+main	t	0	1	0
+
+# the commit of the merge is refused by its kind, as a pick by main is
+statement error
+CALL ducklake_cherry_pick('dev', 'src', 5)
+----
+Cannot cherry pick snapshot 5 of branch "src": it holds the change merge_adjacent:1, only inserts, updates and deletes
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+0	1	21
+2	3	30
+3	4	4
+10	10	10
+12	5	5
+16	20	20
+17	21	21
+
+# snapshot 9 of main updates row 0 again, dev holds that row in a file of its own, which a merge of dev takes
+statement ok
+UPDATE lake.t SET a = a + 10 WHERE id = 1
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a merge behind a pick in its transaction is not refused, it runs and the transaction reads the picked row
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	1	0
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+4	1
+
+query II
+SELECT rowid, a FROM dev.t WHERE id = 1
+----
+0	31
+
+# the commit ends with the text of a transaction that compacts beside a change
+statement error
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction\.\nTransactions can either make changes OR perform compaction - not both\n
+
+# a rewrite ahead of the pick in its transaction runs as well and the commit ends the same way
+statement ok
+BEGIN
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+1	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	1	0
+
+query II
+SELECT rowid, a FROM dev.t WHERE id = 1
+----
+0	31
+
+statement error
+COMMIT
+----
+<REGEX>:TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction\.\nTransactions can either make changes OR perform compaction - not both\n
+
+# neither commit landed its pick or its compaction, dev holds its nine snapshots and its rows
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+[3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+0	1	21
+2	3	30
+3	4	4
+10	10	10
+12	5	5
+16	20	20
+17	21	21
+
+# dev reads the six files it read, two with a delete file, and the data path holds no file more than before
+query III
+SELECT count(*), count(delete_file),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before')
+FROM ducklake_list_files('dev', 't')
+----
+6	2	0
+
+# the pick lands in a transaction of its own, as snapshot 12 of dev
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	t	0	1	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 11
+----
+12	inserted_into_table:1,deleted_from_table:1
+
+query II
+SELECT rowid, a FROM dev.t WHERE id = 1
+----
+0	31
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH src
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

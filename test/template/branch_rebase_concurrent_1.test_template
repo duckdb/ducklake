@@ -1,0 +1,399 @@
+# Setup on dl and meta with limit 0, then commits behind the call of a rebase, needs main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the creation is snapshot 5 of main, the branch continues from 4 and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'retried')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO retried.t VALUES (10)
+
+# main and the branch commit between the call and the commit of a rebase
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'retried')
+----
+5	6
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+INSERT INTO retried.t VALUES (11)
+
+statement ok rebase
+COMMIT
+
+# the commit planned again, the branch continues from the head of main it met and holds both of its commits
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	retried	0	6
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+2	7	1	5	7
+2	7	1	6	8
+
+# the old id keeps its changes rows and the key above them, the new id holds their copies
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 ORDER BY ALL
+----
+0	5	created_branch:"retried"
+0	6	inserted_into_table:2
+0	7	created_branch:"retried",dropped_branch:"retried"
+1	5	inserted_into_table:1
+1	6	inserted_into_table:1
+1	7	NULL
+2	7	inserted_into_table:1
+2	8	inserted_into_table:1
+
+# every snapshot and every file of the branch stands under the new id
+query TII
+SELECT 'snapshot', branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE branch_id > 0
+UNION ALL SELECT 'file', branch_id, snapshot_id FROM meta.ducklake_file_visibility WHERE branch_id > 0 ORDER BY ALL
+----
+file	2	7
+file	2	8
+snapshot	2	7
+snapshot	2	8
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the insert of main under its two commits
+query ITT
+SELECT (SELECT id FROM retried.current_snapshot()), (SELECT list(i ORDER BY i) FROM retried.t),
+    (SELECT list(i ORDER BY i) FROM retried.o)
+----
+8	[1, 10, 11]	[1, 2]
+
+# an insert of the branch alone lands behind the call, it takes a file id
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'retried')
+----
+7	8
+8	9
+
+statement ok
+INSERT INTO retried.t VALUES (12)
+
+statement ok rebase
+COMMIT
+
+# the commit moves the three commits to a third id that continues from 7
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+3	7	8	2	[7, 8, 9]	[8, 9, 10]
+
+# the old id holds its three change lists and the key above them, the new id the copies and the snapshots
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (2, 3) GROUP BY ALL ORDER BY ALL
+----
+2	[7, 8, 9, 10]	3	0
+3	[8, 9, 10]	3	3
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+# a delete of the branch that removes a whole file lands behind the call, it takes no id
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'retried')
+----
+8	9
+9	10
+10	11
+
+statement ok
+DELETE FROM retried.t WHERE i = 12
+
+statement ok rebase
+COMMIT
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+4	8	9	3	[8, 9, 10, 11]	[9, 10, 11, 12]
+
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (3, 4) GROUP BY ALL ORDER BY ALL
+----
+3	[8, 9, 10, 11, 12]	4	0
+4	[9, 10, 11, 12]	4	4
+
+# the delete moved no id, the counter moved by the one file id this rebase takes
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	9
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT (SELECT id FROM retried.current_snapshot()), (SELECT list(i ORDER BY i) FROM retried.t),
+    (SELECT list(i ORDER BY i) FROM retried.o)
+----
+12	[1, 10, 11]	[1, 2]
+
+# what a commit that makes one attempt ends with at the key of main, at the id counter and at the key of the old id
+statement ok
+SET VARIABLE main_key = (SELECT CASE type
+    WHEN 'postgres' THEN 'duplicate key value violates unique constraint "ducklake_snapshot_pkey"'
+    WHEN 'sqlite' THEN 'database is locked'
+    ELSE 'Duplicate key "branch_id: 0, snapshot_id: 10" violates primary key constraint' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE counter = (SELECT CASE type WHEN 'postgres' THEN 'could not serialize access due to concurrent update'
+    WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE old_key = (SELECT CASE type
+    WHEN 'postgres' THEN 'duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"'
+    WHEN 'sqlite' THEN 'database is locked'
+    ELSE 'Duplicate key "branch_id: 6, snapshot_id: 17" violates primary key constraint' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable main_key <variable:main_key>
+
+set variable counter <variable:counter>
+
+set variable old_key <variable:old_key>
+
+statement ok once
+SET SESSION ducklake_max_retry_count = 0
+
+# main inserts behind the call of a rebase that makes one attempt
+statement ok once
+BEGIN
+
+query I once
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'retried')
+----
+4
+
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+foreach reads <variable:main_reads>
+
+# a transaction that holds one snapshot plans below the insert and meets the key of main the insert took
+onlyif reads=snapshot
+statement error once
+COMMIT
+----
+{main_key}
+
+# the attempt left nothing and the call again lands
+onlyif reads=snapshot
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_branch), (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes)
+----
+10	4	4
+
+onlyif reads=snapshot
+statement ok
+CALL ducklake_rebase_branch('dl', 'retried')
+
+# a commit that reads what is committed plans above the insert in its one attempt
+onlyif reads=committed
+statement ok once
+COMMIT
+
+endloop
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+5	10	11	4	[9, 10, 11, 12]	[11, 12, 13, 14]
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch inserts behind the call of a rebase that makes one attempt
+statement ok once
+BEGIN
+
+query I once
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'retried')
+----
+4
+
+statement ok
+INSERT INTO retried.t VALUES (13)
+
+foreach reads <variable:main_reads>
+
+# the insert moved the id counter row, which the rebase moves under its guard for the file id it takes
+onlyif reads=snapshot
+statement error once
+COMMIT
+----
+{counter}
+
+# the insert stands under the old id, nothing of the attempt does
+onlyif reads=snapshot
+query IIT
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 5)
+----
+11	5	[11, 12, 13, 14, 15]
+
+onlyif reads=snapshot
+statement ok
+CALL ducklake_rebase_branch('dl', 'retried')
+
+onlyif reads=committed
+statement ok once
+COMMIT
+
+endloop
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+6	11	12	5	[11, 12, 13, 14, 15]	[12, 13, 14, 15, 16]
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch removes that file behind the call of a rebase that makes one attempt
+statement ok once
+BEGIN
+
+query I once
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'retried')
+----
+5
+
+statement ok
+DELETE FROM retried.t WHERE i = 13
+
+foreach reads <variable:main_reads>
+
+# the delete moved no id, its changes row holds the key the rebase writes above the head it read
+onlyif reads=snapshot
+statement error once
+COMMIT
+----
+{old_key}
+
+onlyif reads=snapshot
+query IIT
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 6)
+----
+12	6	[12, 13, 14, 15, 16, 17]
+
+onlyif reads=snapshot
+statement ok
+CALL ducklake_rebase_branch('dl', 'retried')
+
+onlyif reads=committed
+statement ok once
+COMMIT
+
+endloop
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) GROUP BY ALL
+----
+7	12	13	6	[12, 13, 14, 15, 16, 17]	[13, 14, 15, 16, 17, 18]
+
+# six rebases left the changes rows of six ids and one key each, the snapshots stand under the seventh
+query IIII
+SELECT count(DISTINCT c.branch_id), count(*) FILTER (WHERE c.changes_made IS NULL), count(s.snapshot_id),
+    count(DISTINCT s.branch_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id > 0
+----
+7	6	6	1
+
+statement ok
+DETACH retried
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS retried (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'retried', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the three inserts of main under its commits
+query ITT
+SELECT (SELECT id FROM retried.current_snapshot()), (SELECT list(i ORDER BY i) FROM retried.t),
+    (SELECT list(i ORDER BY i) FROM retried.o)
+----
+18	[1, 10, 11]	[1, 2, 3]
+
+statement ok
+DETACH retried

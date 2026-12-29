@@ -73,6 +73,13 @@ CREATE VIEW ducklake.pv(a1) AS SELECT 1 AS x, 2 AS y
 statement ok
 COMMENT ON COLUMN ducklake.pv.y IS 'note'
 
+# a column with the empty name
+statement ok
+CREATE VIEW ducklake.ev AS SELECT 1 AS ""
+
+statement ok
+COMMENT ON COLUMN ducklake.ev."" IS 'empty name'
+
 statement ok
 USE memory
 
@@ -102,3 +109,8 @@ SELECT count(*) FROM duckdb_columns()
 WHERE table_name = 'pv' AND column_name = 'y' AND schema_name = 'main' AND database_name = 'ducklake' AND comment = 'note'
 ----
 1
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'ducklake' AND table_name = 'ev'
+----
+empty name

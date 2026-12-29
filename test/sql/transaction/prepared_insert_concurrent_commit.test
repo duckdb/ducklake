@@ -1,0 +1,74 @@
+# name: test/sql/transaction/prepared_insert_concurrent_commit.test
+# description: A prepared INSERT keeps its table while another connection commits a schema change
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/prepared_insert_concurrent_commit')
+
+statement ok
+CREATE TABLE lake.t (k BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (-1, 'first')
+
+# the source of the INSERT waits until the other connection has created a table, the log carries both signals
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+PREPARE waits AS INSERT INTO lake.t
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT write_log('insert entered', return_value := false), 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'table created'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 2000
+)
+SELECT range, 'z' FROM range(1000), gate WHERE gate.done
+
+onlyif threadid=0
+statement ok
+EXECUTE waits
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'insert entered'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 2000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('table created')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the INSERT only has rows once it saw that the table was created
+query II
+SELECT count(*), count(DISTINCT v) FROM lake.t
+----
+1001	2

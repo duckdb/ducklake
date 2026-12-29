@@ -1,0 +1,52 @@
+# name: test/sql/metadata/postgres_metadata_no_remote_pushdown.test
+# description: postgres_scanner does not push the metadata queries to Postgres as a whole
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/postgres_metadata_no_remote_pushdown')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT i FROM range(10) t(i)
+
+statement ok
+DELETE FROM ducklake.t WHERE i < 8
+
+statement ok
+CALL enable_logging(level = 'debug', storage = 'memory')
+
+# The query that lists the files to rewrite names them in the CTE candidate_files
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0.5)
+----
+1	1
+
+# Postgres receives the scans of the tables of the query, DuckDB joins them
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'PostgresQueryLog' AND contains(message, 'candidate_files')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# The setting of the session is left alone, it applies to the Postgres databases the user attaches
+query I
+SELECT count(*) FROM duckdb_settings() WHERE name = 'pg_enable_remote_pushdown' AND value = 'false'
+----
+0
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+2

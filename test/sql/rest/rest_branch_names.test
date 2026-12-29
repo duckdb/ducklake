@@ -102,7 +102,7 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=versio
 ----
 400	No snapshot tag with the name "nope" exists, nor does a branch
 
-# with a snapshot of its own, written by hand, dev is read by an attach at the branch alone, which the server refuses
+# with a snapshot of its own, written by hand, dev is read by an attach at the branch alone, not by its name
 statement ok rest_db:rest_server_con
 INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
     branch_id) SELECT 3, NOW(), s.schema_version, s.next_catalog_id, s.next_file_id, b.branch_id

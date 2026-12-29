@@ -66,15 +66,24 @@ statement ok con2
 INSERT INTO own_meta.ducklake_snapshot_changes VALUES (4, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL,
     NULL, 0)
 
-# a drop of dev lands beside it, the open update of the branch row does not stop the delete of the drop
+# a drop of dev beside it is answered at once, its batch ends on the delete of the branch row
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+CALL ducklake_drop_branch('own', 'dev')
+----
+Failed to flush changes into DuckLake: Conflict on tuple deletion!
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the batch of the reset is given up, the drop takes snapshot 4 of main and the key 6 of the id 1
+statement ok con2
+ROLLBACK
+
 statement ok
 CALL ducklake_drop_branch('own', 'dev')
-
-# the drop took snapshot 4 of main and the key 6 of the id 1, the batch of the reset ends at its commit on either key
-statement error con2
-COMMIT
-----
-<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "(1, 6|0, 4)".*
 
 # snapshot 4 of main records the drop and the id 1 holds the key 6 above its changes rows, both are of the drop
 query II

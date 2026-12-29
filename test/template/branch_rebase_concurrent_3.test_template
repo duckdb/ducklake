@@ -1,0 +1,111 @@
+# Hand changes of the branch rows arrive behind the call of a rebase, needs parts 1 and 2 and {writer_catalog}
+
+# the creation is snapshot 16 of main, the branch takes the id 9, continues from 15 and commits its snapshot 16
+statement ok
+CALL ducklake_create_branch('dl', 'parent')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS parent (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'parent', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO parent.t VALUES (30)
+
+statement ok
+DETACH parent
+
+statement ok rebase
+BEGIN
+
+query II rebase
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
+----
+16	17
+
+# a second transaction plans the same rebase, the commit of main below shows the rows to its commit as well
+statement ok second
+BEGIN
+
+query II second
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
+----
+16	17
+
+# a row by hand continues from the head of the branch, a commit of main behind it shows the row to the commit
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (60, 'child', 9, 16)
+
+statement ok
+INSERT INTO dl.o VALUES (5)
+
+statement error rebase
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name parent - but another transaction has created a branch that continues from it\n
+
+# the refused commit wrote nothing
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	retried	0	12
+8	refused	0	13
+9	parent	0	15
+60	child	9	16
+
+query IIITT
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+17	9	0	[16]	[16]
+
+# without that row the fork of the branch raised by hand above the head of main ends the second commit at its plan
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 60
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 99 WHERE branch_id = 9
+
+statement error second
+COMMIT
+----
+<REGEX>:.*transaction\.\nCorrupt DuckLake - branch "parent" continues from snapshot 99, which main does not hold\n
+
+# that commit wrote nothing either
+query IIIITT
+SELECT (SELECT parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id = 9),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+99	17	9	0	[16]	[16]
+
+# with the fork back the call again lands above the commit of main
+statement ok
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 15 WHERE branch_id = 9
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'parent')
+----
+16	18
+
+query IIIITT
+SELECT b.branch_id, b.parent_branch_snapshot, r.merge_snapshot_id, r.old_branch_id,
+    list(r.old_snapshot_id ORDER BY r.old_snapshot_id), list(r.new_snapshot_id ORDER BY r.old_snapshot_id)
+FROM meta.ducklake_branch b JOIN meta.ducklake_snapshot_remap r USING (branch_id) WHERE b.branch_name = 'parent'
+GROUP BY ALL
+----
+10	17	18	9	[16]	[18]
+
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (9, 10) GROUP BY ALL ORDER BY ALL
+----
+9	[16, 17]	1	0
+10	[18]	1	1

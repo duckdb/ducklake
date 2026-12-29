@@ -129,10 +129,14 @@ We are happy to welcome external contributions to our DuckLake extension. Our ac
 ./build/release/test/unittest "test/sql/partitioning/*"
 
 # run DuckDB core tests using DuckLake as storage backend
-./build/release/test/unittest --test-config test/configs/attach_ducklake.json --test-dir duckdb
+python3 duckdb/scripts/ci/run_tests.py build/release/test/unittest \
+    --test-config ../test/configs/attach_ducklake.json --test-dir duckdb --test-root test
 
 # run DuckLake tests using PostgreSQL as catalog database (requires running PostgreSQL)
 ./build/release/test/unittest --test-config test/configs/postgres.json
+# run them on three workers, each with a database of its own: ducklakedb, ducklakedb_1 and ducklakedb_2
+python3 scripts/run_sharded_tests.py --workers 3 --resource ducklakedb --test-config test/configs/postgres.json \
+    "test/sql/*"
 # run DuckLake tests using SQLite as catalog database
 ./build/release/test/unittest --test-config test/configs/sqlite.json
 
@@ -154,5 +158,6 @@ python3 duckdb/scripts/ci/run_tests.py build/codecov/test/unittest --coverage-re
   --test-config test/configs/sqlite.json "test/sql/*"
 ```
 
-CI merges the coverage of the tests of every metadata catalog (DuckDB, PostgreSQL, SQLite and Quack) into the
-`coverage-ducklake` artifact, and fails a pull request that lowers the line coverage of the latest report of `main`.
+CI merges the coverage of the tests of every metadata catalog (DuckDB, PostgreSQL, SQLite, Quack and REST) and on S3
+storage into the `coverage-ducklake` artifact, and fails a pull request that lowers the line coverage of the latest
+report of `main`.

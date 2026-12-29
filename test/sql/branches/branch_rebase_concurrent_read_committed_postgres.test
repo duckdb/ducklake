@@ -1,0 +1,62 @@
+# name: test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test
+# description: under READ COMMITTED commits behind the call of a rebase, and writers and a reader open across it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own at the default level
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+statement ok
+SET VARIABLE branch_reads = ['snapshot']
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_concurrent_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_concurrent_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_concurrent_3.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_concurrent_4.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_merge_named_files.test_template
+
+statement ok
+DETACH dl

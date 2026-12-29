@@ -28,9 +28,6 @@ static unique_ptr<DuckLakeSnapshotTagData> BindTag(ClientContext &context, Table
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
 	}
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch("snapshot tags");
-	}
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeSnapshotTagData>(catalog,
 	                                          DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Tag"));
@@ -138,6 +135,7 @@ static unique_ptr<FunctionData> TagsBind(ClientContext &context, TableFunctionBi
 		row.push_back(tag.expires_at);
 		result->rows.push_back(std::move(row));
 	}
+	transaction.VerifyAttachedBranchRow();
 	return std::move(result);
 }
 

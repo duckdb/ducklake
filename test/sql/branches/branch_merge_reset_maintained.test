@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_reset_maintained.test
+# description: a reset branch merges a merge of adjacent files and a delete file that the reset kept
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits two inserts, a merge of their files, a delete and an insert, the reset undoes the last insert
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+query III
+SELECT i, rowid, snapshot_id FROM dev.t ORDER BY rowid
+----
+2	1	2
+3	2	2
+10	3	3
+11	4	4
+13	6	7
+
+statement ok
+DETACH dev
+
+# the merged file keeps the dates of its rows, moved by the offset of the merge
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+4	6	NULL
+5	7	NULL
+6	8	NULL
+7	9	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+4	6
+5	7
+6	8
+7	9
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t ORDER BY rowid
+----
+2	1	2
+3	2	2
+10	3	5
+11	4	6
+13	6	9
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8))
+----
+[1, 2, 3, 10, 11]	[2, 3, 10, 11]
+
+# the rows the reset left without a name went with the merge
+query I
+SELECT branch_name FROM ducklake_branches('dl')
+----
+main

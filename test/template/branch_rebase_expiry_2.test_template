@@ -1,0 +1,155 @@
+# An expiry of main open across a second rebase, needs what the first part leaves and {writer_catalog}
+
+# main ends its second file with snapshot 11 and adds a third one with snapshot 12
+statement ok
+DELETE FROM dl.u
+
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+# an expiry opens, it finds the fork 8 held and takes what else it is asked for but the head
+statement ok con_expiry
+BEGIN
+
+query T con_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [7, 8, 9, 10, 11, 12])
+----
+[7, 9, 10, 11]
+
+foreach catalog <variable:catalog_type>
+
+# on SQLite the open expiry holds the write lock of the catalog, a rebase beside it is refused and writes nothing
+onlyif catalog=sqlite
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*Exceeded the maximum retry count of 10 .*Failed to flush changes into DuckLake: database is locked.*
+
+onlyif catalog=sqlite
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_branch), (SELECT max(branch_id) FROM meta.ducklake_snapshot_remap)
+----
+12	2	2
+
+# the expiry is rolled back there and begins again behind the rebase
+onlyif catalog=sqlite
+statement ok con_expiry
+ROLLBACK
+
+endloop
+
+# a second rebase is snapshot 13 of main, the name moves to the id 3, which continues from 12
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+9	13	NULL	0
+10	14	NULL	0
+
+foreach catalog <variable:catalog_type>
+
+onlyif catalog=sqlite
+statement ok con_expiry
+BEGIN
+
+onlyif catalog=sqlite
+query T con_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [7, 8, 9, 10, 11, 12])
+----
+[7, 8, 9, 10, 11]
+
+endloop
+
+# the expiry commits behind the rebase, it selects again, takes the old fork with the rest and keeps the new one
+statement ok con_expiry
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 12 ORDER BY snapshot_id
+----
+12	{tables_inserted_into=[2]}
+13	{branches_created=[dev], branches_dropped=[dev]}
+14	{snapshots_expired=[7, 8, 9, 10, 11]}
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
+----
+[0, 1, 2, 3, 12, 13, 14]
+
+# both old forks are gone, the two files they held are scheduled and stand under the data path
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion s, ended_files e
+        WHERE ends_with(s.path, e.path)),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, ended_files e
+        WHERE ends_with(replace(g.file, '\', '/'), '/main/u/' || e.path))
+----
+2	2
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+2	6
+
+# the cleanup removes the two and no other file
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+2
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, ended_files e
+        WHERE ends_with(replace(g.file, '\', '/'), '/main/u/' || e.path))
+----
+0	4	0
+
+# main expires the snapshot of the second rebase as well and keeps the fork of the branch, the expiry is snapshot 15
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [12, 13])
+----
+[13]
+
+# the record of the first rebase went with its row, the one of the second stays and names a snapshot main expired
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	13	2	9	13
+3	13	2	10	14
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	12
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads at its head, at each of its commits and at its fork, a version that is gone answers so
+query ITTTT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 12))
+----
+14	[1, 2, 3, 10, 11]	[3]	[1, 2, 3, 10]	[1, 2, 3]
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10)
+----
+No snapshot found at version 10
+
+# a write lands, snapshot 15 of the branch
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query IT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+15	[1, 2, 3, 10, 11, 12]
+
+statement ok
+DETACH dev

@@ -1,0 +1,257 @@
+# The orphan removal, expiry and cleanup of main beside tag commits of a branch, the wrapper attaches dl with meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the file of snapshot 2 is read at the snapshots 2 and 3 alone, base names snapshot 2
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 5 and reads base
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+# the parquet files on disk and the data files the catalog names
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+3	3
+
+# one transaction of dev writes a file and a tag, its statements have ended and it is open
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan_a.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+CALL ducklake_create_tag('dev', 'v1')
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+5	3
+
+# the removal lists the orphan alone, through dev as a dry run and through main
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true)
+----
+orphan_a.parquet
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+orphan_a.parquet
+
+statement ok
+COMMIT
+
+# the file stayed, the row and the tag landed in one snapshot of dev
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+4	4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 20, 21]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6	inserted_into_table:1
+7	inserted_into_table:1,created_tag:"v1"
+
+# a second connection calls the removal beside such a transaction
+statement ok
+COPY (SELECT 43 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan_b.parquet'
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (22)
+
+statement ok con1
+CALL ducklake_replace_tag('dev', 'v1')
+
+query I con2
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+orphan_b.parquet
+
+# main commits a row behind the first read of that transaction, its snapshot 7
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+COPY (SELECT 44 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan_c.parquet'
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+7	5
+
+# the dry run of con1 through dev lists the orphan alone, the file of the commit of main is known at the head
+query I con1
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true)
+----
+orphan_c.parquet
+
+query I con1
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+orphan_c.parquet
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+6	6
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 20, 21, 22]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')
+----
+[2, 20, 21]
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+base	2	3
+v1	7	8
+
+# main drops base and ends the files it reads, dev ends every file it reads
+statement ok
+CALL ducklake_drop_tag('dl', 'base')
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DELETE FROM dev.t
+
+statement ok
+INSERT INTO dev.t VALUES (23)
+
+# the expiry keeps snapshot 2 for the tag dev inherits, the fork and the head
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 3, 4, 6, 7, 8, 9]
+
+# the cleanup takes the file main wrote above the fork and ended
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+# no file a lineage reads went, the tags of dev read the rows of their snapshots
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+7	7
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'base')),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1]	[2, 20, 21]	[23]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
+
+# dev drops the tag it inherits, snapshot 2 of main is free and its file goes with the cleanup
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [2])
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file LIKE '%.parquet'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+6	6
+
+# the tag dev wrote reads on
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[2, 20, 21]	[23]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3]
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'base')
+----
+No snapshot tag with the name "base" exists, nor does a branch
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0

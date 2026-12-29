@@ -1,0 +1,289 @@
+# Tag commits of a branch beside the reset of that branch, the wrapper attaches dl with meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# base names snapshot 2 of main, dev continues from snapshot 3
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds the snapshots 4 to 6, own names its snapshot 4
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_tag('dev', 'own')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# a writer of dev reads its head and creates a tag, then main resets dev to its own snapshot 5
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dev.t
+----
+3
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'held')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+2	dev	1	5
+
+# the transaction that read its head lists and resolves on
+query II con1
+SELECT tag_name, snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+base	2
+held	6
+own	4
+
+query I con1
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'own')
+----
+[1, 10]
+
+# its commit ends with the text of the reset, the row of its id stands without the name
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# every statement of the attach that begins behind the reset ends at its head read
+statement error
+SELECT tag_name FROM ducklake_tags('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_create_tag('dev', 'late')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_create_tag('dev', 'late', version => 4)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_replace_tag('dev', 'own')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_drop_tag('dev', 'own')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_set_tag_expiry('dev', 'own', NULL)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'own')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+# nothing landed on the row without a name
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT list(tag_name ORDER BY tag_name) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+[4, 5, 6]	[base, own]	0
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the new row commits a row and the end of base, a writer tags its head, then main resets dev to snapshot 3 of main
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'late')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+# the rows of both old ids are gone with the tagged snapshot, the name stands under the id 3
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	3
+
+# the commit ends with the text of the reset, the name stands under another id
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+# the statements of the attach end at its head read as they do where the reset kept the row
+statement error
+SELECT tag_name FROM ducklake_tags('dev')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_create_tag('dev', 'late')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_replace_tag('dev', 'base')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_drop_tag('dev', 'base')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+CALL ducklake_set_tag_expiry('dev', 'base', NULL)
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'base')
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0),
+       (SELECT list(tag_name ORDER BY tag_name) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+0	[base]	0
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the row 3 commits its snapshots 4 and 5, a transaction of main reads the head 5 and queues a reset to snapshot 4
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+INSERT INTO dev.t VALUES (31)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# a tag commit of dev lands as its snapshot 6
+statement ok
+CALL ducklake_create_tag('dev', 'late')
+
+# the reset removes the commits its call read and no commit behind them
+statement error con1
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 6 on it
+
+# a caller that names the head it saw is told the new head
+statement error
+CALL ducklake_reset_branch('dl', 'dev', version => 4, expected_snapshot => 5)
+----
+Branch "dev" is at snapshot 6, not the expected snapshot 5
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	3
+
+# the attach of dev lists its tags and commits on
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+base	2	3
+late	5	6
+
+statement ok
+CALL ducklake_drop_tag('dev', 'base')
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3),
+       (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dev'))
+----
+[4, 5, 6, 7]	[late]
+
+# bud continues from snapshot 6 of main and holds no snapshot, a transaction of main queues its reset to snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'bud')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bud (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'bud', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'bud', version => 3)
+
+# the drop of the tag bud inherits is its first commit, its snapshot 7, and ends the reset the same way
+statement ok
+CALL ducklake_drop_tag('bud', 'base')
+
+statement error con1
+COMMIT
+----
+attempting to reset branch with name bud - but another transaction has committed snapshot 7 on it
+
+# the row of bud stands with its one snapshot and its end of the tag, main lists the tag on
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	3
+4	bud	0	6
+
+query III
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+       (SELECT count(*) FROM ducklake_tags('bud')), (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dl'))
+----
+[7]	0	[base]
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0

@@ -90,6 +90,15 @@ class CatalogOperationTest(unittest.TestCase):
             with self.subTest(database=database), self.assertRaisesRegex(ValueError, "invalid PostgreSQL database"):
                 PostgresCatalog(database)
 
+    def test_rest_client_attach_renders_verbatim(self):
+        line = "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;"
+        for catalog in (DuckDBCatalog(), SQLiteCatalog(), PostgresCatalog("bench")):
+            with self.subTest(catalog=type(catalog).__name__):
+                self.assertEqual(render("x.benchmark", "run\n" + line + "\n", catalog, False), "run\n" + line + "\n")
+        attach = "ATTACH 'ducklake:rest:' || 'ducklake:x.db' AS remote;"
+        with self.assertRaisesRegex(ValueError, r"^x\.benchmark:2: "):
+            render("x.benchmark", "run\n" + attach + "\n", DuckDBCatalog(), False)
+
     def test_invalid_operations(self):
         catalog = DuckDBCatalog()
         for line in ("@restore lake", "@copy a b", "@attach a", "@create a'b", "@", "ATTACH 'ducklake:x.db' AS lake;"):
@@ -175,7 +184,8 @@ class RenderRootTest(unittest.TestCase):
 
     def test_sql_files_read_verbatim_cannot_attach_a_lake(self):
         self.write("benchmark/queries/q1.sql", "ATTACH 'ducklake:other.db' AS lake;\n")
-        self.write("benchmark/queries/q2.sql", "SELECT 2;\n")
+        # The check also reads files that are not UTF-8
+        (self.repository / "benchmark" / "queries" / "q2.sql").write_bytes(b"-- caf\xe9\nSELECT 2;\n")
         self.write("benchmark/a.benchmark", "run benchmark/queries/q2.sql\n")
         self.render("benchmark/a.benchmark")
         for block in ("load benchmark/queries/q1.sql", "run benchmark/queries/q${QUERY}.sql"):
@@ -184,6 +194,26 @@ class RenderRootTest(unittest.TestCase):
                 self.write("benchmark/a.benchmark", f"{block}\n")
                 with self.assertRaisesRegex(ValueError, "q1.sql attaches a DuckLake directly"):
                     self.render("benchmark/a.benchmark")
+
+    def test_rest_client_sql_files_are_accepted(self):
+        rest_sql = "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;\n"
+        self.write("benchmark/queries/rest.sql", rest_sql)
+        self.write("benchmark/a.benchmark", "run benchmark/queries/rest.sql\n")
+        self.render("benchmark/a.benchmark")
+        # The SQL file should remain a symlink and its content unchanged
+        rest_sql_path = self.root / "benchmark" / "queries" / "rest.sql"
+        self.assertTrue(rest_sql_path.is_symlink())
+        self.assertEqual(rest_sql_path.read_text(), rest_sql)
+
+    def test_mixed_direct_and_rest_attach_in_sql_file_is_rejected(self):
+        mixed_sql = (
+            "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;\n"
+            "ATTACH 'ducklake:local.db' AS local_lake;\n"
+        )
+        self.write("benchmark/queries/mixed.sql", mixed_sql)
+        self.write("benchmark/a.benchmark", "run benchmark/queries/mixed.sql\n")
+        with self.assertRaisesRegex(ValueError, "mixed.sql attaches a DuckLake directly"):
+            self.render("benchmark/a.benchmark")
 
     def test_renders_requested_benchmarks_and_their_includes(self):
         with tempfile.TemporaryDirectory() as directory:

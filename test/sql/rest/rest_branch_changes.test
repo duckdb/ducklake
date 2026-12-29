@@ -1,0 +1,258 @@
+# name: test/sql/rest/rest_branch_changes.test
+# description: The change feed of a REST client at a branch applies the bounds that the server sends for the branch
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+# tie holds a file of four rows and a delete file that dates two of them at 2 and 3
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.tie AS SELECT i::INTEGER AS i FROM range(1, 5) r(i)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.tie WHERE i = 1
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.tie WHERE i = 2
+
+# capped holds a file of one row, undated and dated each a file and a delete file of one row
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.capped AS SELECT 10 AS i
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.undated AS SELECT i::INTEGER AS i FROM range(1, 5) r(i)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.undated WHERE i = 1
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.dated AS SELECT i::INTEGER AS i FROM range(1, 4) r(i)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.dated WHERE i = 1
+
+# partial holds two inlined rows
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.partial (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10, table_name => 'partial')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.partial VALUES (3)
+
+# the snapshot of the second inlined row deletes a second row of undated, whose delete file dates the rows of 6 and 11
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.partial VALUES (4)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.undated WHERE i = 4
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+# behind the fork main deletes a row of undated at its 12 and a row of dated at its 13, with dated delete files
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.undated WHERE i = 3
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.dated WHERE i = 2
+
+# it merges a row of its 14 into the file of capped, the merged file dates its rows and begins ahead of the fork
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.capped VALUES (20)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_adjacent_files('rest_lake', 'capped')
+
+# dev continues from the second inlined row, it is created behind the merge of main
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 11)
+
+# main flushes the rows of partial with a row of its 16, the flushed file dates its rows and begins ahead of the fork
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.partial VALUES (6)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake', table_name => 'partial')
+
+# dev holds the snapshots 12 to 17 of its own
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) SELECT own.range, NOW(), s.schema_version, s.next_catalog_id,
+    s.next_file_id, 1 FROM __ducklake_metadata_rest_lake.ducklake_snapshot s, range(12, 18) own
+    WHERE s.snapshot_id = 11 AND s.branch_id = 0
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes SELECT own.range, NULL, NULL, NULL, NULL, 1
+FROM range(12, 18) own
+
+# at its 12 dev ends the delete file of tie and deletes a third row, its delete file dates the rows at 2, 3 and 12
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos, s::BIGINT AS _ducklake_internal_snapshot_id FROM
+    (VALUES (0, 2), (1, 3), (2, 12)) v(p, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_tie_newest.parquet' (FORMAT PARQUET)
+
+# an older delete file of dev begins at 2 as well and holds the rows of main alone, dev ends it at its 12
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, p::BIGINT AS pos, s::BIGINT AS _ducklake_internal_snapshot_id FROM
+    (VALUES (0, 2), (1, 3)) v(p, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_tie_older.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file_visibility SELECT 1, 1, delete_file_id, 12, true
+FROM __ducklake_metadata_rest_lake.ducklake_delete_file WHERE table_id = 1
+
+# the delete file of n rows of tie has the id 998 + n, the newest file is stored behind the older one
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file (delete_file_id, table_id, data_file_id, path,
+    path_is_relative, format, delete_count, file_size_bytes, partial_max) SELECT 998 + written.num_rows, 1,
+    data.data_file_id, written.file_name, false, 'parquet', written.num_rows, written.file_size_bytes,
+    CASE written.num_rows WHEN 2 THEN 3 ELSE 12 END
+FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_tie_*.parquet') written,
+    __ducklake_metadata_rest_lake.ducklake_data_file data WHERE data.table_id = 1 ORDER BY written.num_rows
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file_visibility VALUES (1, 1, 1000, 2, false),
+    (1, 1, 1000, 12, true), (1, 1, 1001, 2, false)
+
+# at its 13 dev deletes the file of tie, at its 16 the merged file of capped and at its 17 the file of dated
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_file_visibility SELECT 1, table_id, data_file_id,
+    CASE table_id WHEN 1 THEN 13 WHEN 2 THEN 16 ELSE 17 END, true
+FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE table_id IN (1, 2, 4)
+
+# dev deletes a third row of undated at its 12 and a fourth at its 14, its delete files carry no dates
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1), (3)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_undated_first.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM (VALUES (0), (1), (2), (3)) v(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_undated_second.parquet' (FORMAT PARQUET)
+
+# the delete file of n rows of undated has the id 1000 + n, the second holds the rows of the first and replaces it
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file (delete_file_id, table_id, data_file_id, path,
+    path_is_relative, format, delete_count, file_size_bytes) SELECT 1000 + written.num_rows, 3, data.data_file_id,
+    written.file_name, false, 'parquet', written.num_rows, written.file_size_bytes
+FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_undated_*.parquet') written,
+    __ducklake_metadata_rest_lake.ducklake_data_file data WHERE data.table_id = 3
+
+# the first file ends two snapshots behind its begin, so that its bound 13 is another number than its begin 12
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_delete_file_visibility VALUES (1, 3, 1003, 12, false),
+    (1, 3, 1003, 14, true), (1, 3, 1004, 14, false)
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the delete file ahead of the file delete of tie is the newest of three that begin at 2, it holds the delete of 12
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('tie', 12, 13) ORDER BY ALL
+----
+12	2	delete	3
+13	3	delete	4
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('tie', 12, 13) ORDER BY ALL
+----
+12	2	delete	3
+13	3	delete	4
+
+# the row that main merged into the file of capped behind the fork is no insertion and no deletion of dev
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('capped', 4, 17) ORDER BY ALL
+----
+4	0	insert	10
+16	0	delete	10
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('capped', 4, 17) ORDER BY ALL
+----
+4	0	insert	10
+16	0	delete	10
+
+# the second file of undated has no dates, the file of main dates the rows of 6 and 11, the first file of dev that of 12
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('undated', 6, 17) ORDER BY ALL
+----
+6	0	delete	1
+11	3	delete	4
+12	1	delete	2
+14	2	delete	3
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('undated', 6, 17) ORDER BY ALL
+----
+6	0	delete	1
+11	3	delete	4
+12	1	delete	2
+14	2	delete	3
+
+# the row of dated that main deleted behind the fork is a row of dev until dev deletes the file
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('dated', 8, 17) ORDER BY ALL
+----
+8	0	delete	1
+17	1	delete	2
+17	2	delete	3
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('dated', 8, 17) ORDER BY ALL
+----
+8	0	delete	1
+17	1	delete	2
+17	2	delete	3
+
+# the row that main flushed into the file of partial behind the fork is no insertion of dev
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, rowid, change_type, i FROM rest_lake_dev.table_changes('partial', 10, 17) ORDER BY ALL
+----
+10	0	insert	3
+11	1	insert	4
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('partial', 10, 17) ORDER BY ALL
+----
+10	0	insert	3
+11	1	insert	4
+
+# main reads the rows and the dates that it wrote behind the fork in its own feeds
+query IIII rest_db:rest_server_con
+SELECT 'capped', snapshot_id, change_type, i FROM rest_lake.table_changes('capped', 12, 17)
+UNION ALL SELECT 'undated', snapshot_id, change_type, i FROM rest_lake.table_changes('undated', 12, 17)
+UNION ALL SELECT 'dated', snapshot_id, change_type, i FROM rest_lake.table_changes('dated', 12, 17)
+UNION ALL SELECT 'partial', snapshot_id, change_type, i FROM rest_lake.table_changes('partial', 12, 17)
+ORDER BY ALL
+----
+capped	14	insert	20
+dated	13	delete	2
+partial	16	insert	6
+undated	12	delete	3
+
+# the deletions of dev carry one bound each, the fork caps the rows and the dates that main wrote behind it
+query IIIIII
+SELECT feed, snapshot_id, end_snapshot, previous_delete_snapshot_max, row_snapshot_max, len(earlier_delete_files)
+FROM (SELECT 'capped' AS feed, * FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake_dev/tables/2/changes', '{"start_snapshot_id": 4, "changes": "deletions"}', part := 'deletions')
+    UNION ALL SELECT 'undated', * FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake_dev/tables/3/changes', '{"start_snapshot_id": 6, "changes": "deletions"}', part := 'deletions')
+    UNION ALL SELECT 'dated', * FROM ducklake_rest_rows('{rest_server}', 'POST',
+        '/v1/rest_lake_dev/tables/4/changes', '{"start_snapshot_id": 8, "changes": "deletions"}', part := 'deletions'))
+ORDER BY ALL
+----
+capped	16	17	NULL	11	NULL
+dated	8	11	NULL	NULL	NULL
+dated	17	17	11	NULL	NULL
+undated	14	17	NULL	NULL	2
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

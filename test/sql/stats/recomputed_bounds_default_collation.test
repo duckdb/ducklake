@@ -17,13 +17,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/reco
 foreach tbl rewritten dropped lower
 
 statement ok
-CREATE TABLE ducklake.${tbl} (id INTEGER, s VARCHAR)
+CREATE TABLE ducklake.{tbl} (id INTEGER, s VARCHAR)
 
 statement ok
-INSERT INTO ducklake.${tbl} SELECT i, 'Y' FROM range(1, 21) g(i)
+INSERT INTO ducklake.{tbl} SELECT i, 'Y' FROM range(1, 21) g(i)
 
 statement ok
-INSERT INTO ducklake.${tbl} VALUES (21, 'Y'), (22, 'a')
+INSERT INTO ducklake.{tbl} VALUES (21, 'Y'), (22, 'a')
 
 endloop
 
@@ -54,20 +54,20 @@ RESET GLOBAL default_collation
 foreach tbl rewritten dropped
 
 query I
-SELECT s FROM ducklake.${tbl} WHERE s > 'Z'
+SELECT s FROM ducklake.{tbl} WHERE s > 'Z'
 ----
 a
 
 query I
-SELECT max(s) FROM ducklake.${tbl}
+SELECT max(s) FROM ducklake.{tbl}
 ----
 a
 
 statement ok
-DELETE FROM ducklake.${tbl} WHERE s <= 'Z'
+DELETE FROM ducklake.{tbl} WHERE s <= 'Z'
 
 query I
-SELECT s FROM ducklake.${tbl}
+SELECT s FROM ducklake.{tbl}
 ----
 a
 

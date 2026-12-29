@@ -1,0 +1,369 @@
+# name: test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test
+# description: under READ COMMITTED the batch of a rebase or of a reset waits while the other one lands on its branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# a, b, c and d take the ids 1 to 4 and continue from the snapshots 2 to 5 of main, each deletes twice from one file
+foreach name a b c d
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM {name}.t WHERE i = 1
+
+statement ok
+DELETE FROM {name}.t WHERE i = 2
+
+statement ok
+DETACH {name}
+
+endloop
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+6
+
+# a statement of a commit waits in the server the first time its trigger fires behind an arming, until its release
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE held_key_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE held_key_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_main_key() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''held_key_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM held_key_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the held statement was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+# the snapshot row of main is the first statement of a commit batch, behind the conflict check of its attempt
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_main_key BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION hold_main_key()')
+
+statement ok
+SET VARIABLE arm = 'CALL postgres_execute(''pg'',
+    ''SELECT setval(''''held_key_began'''', 1, false), setval(''''held_key_released'''', 1, false)'')'
+
+set variable arm <variable:arm>
+
+# the other thread starts once the armed batch waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM held_key_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no batch waited in front of its snapshot row'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''DO $r$
+BEGIN
+    PERFORM nextval(''''held_key_released'''');
+END $r$'')'
+
+set variable release <variable:release>
+
+# the batch of a rebase of a waits while a reset of a to its snapshot 3 lands as snapshot 7 of main
+statement ok
+{arm}
+
+# the second connection of a loop reads this table, a temporary one is of the first connection alone
+statement ok
+CREATE OR REPLACE TABLE held_files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'a')
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name a - but another transaction has reset it already\n
+
+onlyif threadid=1
+statement ok
+{began}
+
+# the delete file the held attempt wrote again stands in the data path while its batch waits
+onlyif threadid=1
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM held_files_before)
+----
+1
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'a', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the trigger fired for the held batch and for the commit that landed, the attempt behind the held one sent no batch
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM held_key_began')
+----
+2
+
+# no file of the held attempt stays and none is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+                              EXCEPT SELECT file FROM held_files_before)),
+    (SELECT count(*) FROM (SELECT file FROM held_files_before
+                           EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# the row of a stays without its name for the commit the reset kept, a continues from it under the id 5
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id IN (1, 5) ORDER BY branch_id
+----
+1	NULL	0	2
+5	a	1	3
+
+# the batch of a rebase of b waits while a reset of b to the snapshot it continues from lands as snapshot 8
+statement ok
+{arm}
+
+statement ok
+CREATE OR REPLACE TABLE held_files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'b')
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name b - but another transaction has dropped, merged, rebased or reset it already\n
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+    EXCEPT SELECT file FROM held_files_before)
+----
+1
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'b', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM held_key_began')
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+                              EXCEPT SELECT file FROM held_files_before)),
+    (SELECT count(*) FROM (SELECT file FROM held_files_before
+                           EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# the reset removed the row of b, b has the id 6 and holds no commit, neither rebase left a record of a renumbering
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id = 2 OR branch_name = 'b'
+----
+6	b	0	3
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+# the batch of a reset of c to its snapshot 5 waits while a rebase of c lands as snapshot 9 of main
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'c', version => 5)
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to reset branch with name c - but another transaction has dropped it already\n
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'c')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM held_key_began')
+----
+2
+
+# the rebase moved both commits of c above the head 8 it met, the reset landed on no number
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id = 3 OR branch_name = 'c'
+----
+7	c	0	8
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id
+FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+7	9	3	5	9
+7	9	3	6	10
+
+# the batch of a reset of d to the snapshot it continues from waits while a rebase of d lands as snapshot 10
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_reset_branch('dl', 'd', version => 5)
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to reset branch with name d - but another transaction has dropped it already\n
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'd')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM held_key_began')
+----
+2
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch
+WHERE branch_id = 4 OR branch_name = 'd'
+----
+8	d	0	9
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id
+FROM meta.ducklake_snapshot_remap WHERE branch_id = 8 ORDER BY ALL
+----
+8	10	4	6	10
+8	10	4	7	11
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION hold_main_key() CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SEQUENCE held_key_began, held_key_released')
+
+statement ok
+DETACH pg
+
+statement ok
+DROP TABLE held_files_before
+
+# a keeps the commit the reset landed on, b holds none, c and d hold both of theirs above the head their rebase met
+foreach name a b c d
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t),
+    (SELECT list(i ORDER BY i) FROM c.t), (SELECT list(i ORDER BY i) FROM d.t), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[2, 3, 4]	[1, 2, 3, 4]	[3, 4]	[3, 4]	[1, 2, 3, 4]
+
+foreach name a b c d
+
+statement ok
+DETACH {name}
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

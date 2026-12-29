@@ -1,0 +1,152 @@
+# An expiry of main behind the call and the commit of a rebase, needs dl and meta with limit 0 and {writer_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# snapshot 4 of main, the fork, adds the first file of the table the branch does not write
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+CREATE TEMP TABLE ended_files AS SELECT path FROM meta.ducklake_data_file WHERE table_id = 2
+
+# a time at which snapshot 4 was the head of main
+statement ok
+SET VARIABLE time_at_4 = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 4)
+
+# the creation is snapshot 5 of main, the branch takes the id 1 and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# main ends that file with snapshot 6 and adds a second one with snapshot 7
+statement ok
+DELETE FROM dl.u
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+INSERT INTO ended_files SELECT path FROM meta.ducklake_data_file f WHERE table_id = 2
+    AND NOT EXISTS (SELECT 1 FROM ended_files e WHERE e.path = f.path)
+
+# a rebase is called in a transaction and plans the branch above the head 7 of main
+statement ok rebase
+BEGIN
+
+query IITI rebase
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	8	NULL	0
+
+# an expiry lands behind the call as snapshot 8, it finds the fork held and takes the two snapshots behind it
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4, 5, 6])
+----
+[5, 6]
+
+# the fork alone reads the first file now, which keeps it
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	4
+
+# main refuses a read by a time ahead of the gap, the branch holds no snapshot of the gap and answers main at its fork
+statement error
+SELECT list(i ORDER BY i) FROM dl.u AT (TIMESTAMP => getvariable('time_at_4'))
+----
+<REGEX>:.*snapshots 5 to 6 were expired.*not kept.*reaches snapshot 7 .*snapshot 4 or an older.*
+
+query T
+SELECT list(i ORDER BY i) FROM dev.u AT (TIMESTAMP => getvariable('time_at_4'))
+----
+[1]
+
+statement ok
+DETACH dev
+
+# the commit plans again above the expiry, the rebase is snapshot 9 of main and the name moves to the id 2
+statement ok rebase
+COMMIT
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch holds the gap of main in its lineage now and refuses the time with the text of main
+statement error
+SELECT list(i ORDER BY i) FROM dev.u AT (TIMESTAMP => getvariable('time_at_4'))
+----
+<REGEX>:.*snapshots 5 to 6 were expired.*not kept.*reaches snapshot 7 .*snapshot 4 or an older.*
+
+# as soon as the rebase commits the old fork expires and the new one is held, the expiry is snapshot 10
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4, 8])
+----
+[4]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 8 ORDER BY snapshot_id
+----
+8	{snapshots_expired=[5, 6]}
+9	{branches_created=[dev], branches_dropped=[dev]}
+10	{snapshots_expired=[4]}
+
+# the file the old fork alone held is scheduled and stands under the data path until a cleanup
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion s, ended_files e
+        WHERE ends_with(s.path, e.path)),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, ended_files e
+        WHERE ends_with(replace(g.file, '\', '/'), '/main/u/' || e.path))
+----
+1	2
+
+# the record of the rebase stays under the id of the branch behind the expiry
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+----
+2	9	1	5	9
+
+# the branch reads at its head and at its fork, the old fork is gone
+query ITTT
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(i ORDER BY i) FROM dev.u), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 8))
+----
+9	[1, 2, 3, 10]	[2]	[1, 2, 3]
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 4)
+----
+No snapshot found at version 4
+
+# a write lands, snapshot 10 of the branch
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev

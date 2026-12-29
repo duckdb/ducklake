@@ -1,0 +1,419 @@
+# name: test/sql/branches/branch_snapshot_tags_since.test
+# description: what a branch that commits snapshot tags changed since the snapshot it shares with another branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+# old continues from snapshot 2, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+# two tags of main below the fork of dev, inh names snapshot 4 and first names snapshot 2
+statement ok
+CALL ducklake_create_tag('dl', 'inh')
+
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 2)
+
+# dev and plain continue from snapshot 6, plain runs the data statements of dev and no tag call
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'plain', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'plain', DATA_INLINING_ROW_LIMIT 0)
+
+# the first commit of dev ends a tag it inherits, then tag commits stand between its data commits
+statement ok
+CALL ducklake_drop_tag('dev', 'first')
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'p'), (11, 'q')
+
+statement ok
+CALL ducklake_create_tag('dev', 'd1')
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_replace_tag('dev', 'd1', version => 10)
+
+statement ok
+UPDATE dev.t SET v = 'Q' WHERE i = 11
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'd1', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+# one commit inserts a row and creates a tag
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'r')
+
+statement ok
+CALL ducklake_create_tag('dev', 'mix')
+
+statement ok
+COMMIT
+
+# the head of dev is a commit of two tags
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dev', 'z9')
+
+statement ok
+CALL ducklake_create_tag('dev', 'a1')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO plain.t VALUES (10, 'p'), (11, 'q')
+
+statement ok
+DELETE FROM plain.t WHERE i = 2
+
+statement ok
+UPDATE plain.t SET v = 'Q' WHERE i = 11
+
+statement ok
+INSERT INTO plain.t VALUES (12, 'r')
+
+# main writes a row and a tag above the fork and commits until its head stands above the head of dev
+statement ok
+INSERT INTO dl.t VALUES (4, 'd')
+
+statement ok
+CALL ducklake_create_tag('dl', 'above')
+
+loop i 0 8
+
+statement ok
+INSERT INTO dl.t VALUES (100 + {i}, 'm')
+
+endloop
+
+query III
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3)
+----
+18	15	10
+
+# the tag commits of dev move no shared snapshot
+query IIII
+SELECT d.branch_id, d.snapshot_id, p.branch_id, p.snapshot_id
+FROM ducklake_shared_snapshot('dev', 'main') d, ducklake_shared_snapshot('plain', 'main') p
+----
+0	6	0	6
+
+# a tag commit of dev is a step of its side, a moved tag and a new expiry time list alike and names are sorted
+query IIITTTTI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, author, commit_message, commit_extra_info, branch_id
+FROM ducklake_snapshots_since('dev', 'main')
+----
+7	false	1	{tags_dropped=[first]}	NULL	NULL	NULL	2
+8	false	1	{tables_inserted_into=[1]}	NULL	NULL	NULL	2
+9	false	1	{tags_created=[d1]}	NULL	NULL	NULL	2
+10	false	1	{tables_deleted_from=[1]}	NULL	NULL	NULL	2
+11	false	1	{tags_created=[d1], tags_dropped=[d1]}	NULL	NULL	NULL	2
+12	false	1	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL	NULL	2
+13	false	1	{tags_created=[d1], tags_dropped=[d1]}	NULL	NULL	NULL	2
+14	false	1	{tables_inserted_into=[1], tags_created=[mix]}	NULL	NULL	NULL	2
+15	false	1	{tags_created=[a1, z9]}	NULL	NULL	NULL	2
+
+# the twin lists the data commits alone
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('plain', 'main')
+----
+7	{tables_inserted_into=[1]}	3
+8	{tables_deleted_from=[1]}	3
+9	{tables_inserted_into=[1], tables_deleted_from=[1]}	3
+10	{tables_inserted_into=[1]}	3
+
+# the side begins and ends at a tag commit, its rows stand at the data commits and none at a tag commit
+query IIT
+SELECT snapshot_id, * FROM ducklake_table_insertions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+8	10	p
+8	11	q
+12	11	Q
+14	12	r
+
+query IIT
+SELECT snapshot_id, * FROM ducklake_table_deletions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+10	2	b
+12	11	q
+
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+8	insert	10	p
+8	insert	11	q
+10	delete	2	b
+12	update_postimage	11	Q
+12	update_preimage	11	q
+14	insert	12	r
+
+# the twin answers the same rows at its data commits in their order, none is missing or stands twice
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('plain', 'main', 't', 'main') ORDER BY ALL
+----
+7	insert	10	p
+7	insert	11	q
+8	delete	2	b
+9	update_postimage	11	Q
+9	update_preimage	11	q
+10	insert	12	r
+
+# the steps of the side are the rows of ducklake_snapshots of the attach above the shared snapshot
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dev', 'main')
+        EXCEPT SELECT * FROM ducklake_snapshots('dev') WHERE snapshot_id > 6)),
+       (SELECT count(*) FROM (SELECT * FROM ducklake_snapshots('dev') WHERE snapshot_id > 6
+        EXCEPT SELECT * EXCLUDE (branch_id) FROM ducklake_snapshots_since('dev', 'main')))
+----
+0	0
+
+# the rows of the side are those of the feed between its first and its last snapshot, both tag commits
+query II
+SELECT (SELECT count(*) FROM (FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+        EXCEPT ALL FROM ducklake_table_changes('dev', 'main', 't', 7, 15))),
+       (SELECT count(*) FROM (FROM ducklake_table_changes('dev', 'main', 't', 7, 15)
+        EXCEPT ALL FROM ducklake_table_changes_since('dev', 'main', 't', 'main')))
+----
+0	0
+
+# the side of main against dev holds the tag main wrote above the fork and no commit of dev
+query TI
+SELECT list(DISTINCT branch_id), count(*) FROM ducklake_snapshots_since('dl', 'dev')
+----
+[0]	12
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dl', 'dev') WHERE changes::VARCHAR LIKE '%tags_%'
+----
+10	{tags_created=[above]}
+
+# a tag name is no base, of the branch, inherited or of main
+statement error
+FROM ducklake_snapshots_since('dev', 'd1')
+----
+A branch with the name "d1" does not exist
+
+statement error
+FROM ducklake_table_changes_since('dev', 'main', 't', 'inh')
+----
+A branch with the name "inh" does not exist
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'above')
+----
+A branch with the name "above" does not exist
+
+# a tag call the transaction has not committed is no step, the functions answer in front of it and behind it
+statement ok
+BEGIN
+
+query II
+SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dev', 'main')
+----
+9	15
+
+statement ok
+CALL ducklake_create_tag('dev', 'plain', version => 8)
+
+query II
+SELECT count(*), max(snapshot_id) FROM ducklake_snapshots_since('dev', 'main')
+----
+9	15
+
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+----
+6
+
+statement ok
+COMMIT
+
+# the tag has the name of a branch, a read by the name answers the tag and the base stays the branch
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'plain')
+----
+[1, 2, 3, 10, 11]
+
+query II
+FROM ducklake_shared_snapshot('dev', 'plain')
+----
+0	6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots_since('dev', 'plain') WHERE snapshot_id > 15
+----
+16	{tags_created=[plain]}
+
+# main drops the tag dev inherits and the twin is dropped, dev alone still reads the tag
+statement ok
+CALL ducklake_drop_tag('dl', 'inh')
+
+statement ok
+DETACH plain
+
+statement ok
+CALL ducklake_drop_branch('dl', 'plain')
+
+# the tag keeps snapshot 4 of main, the side of dev against old crosses it and is read
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('dev', 'main', 't', 'old')
+WHERE snapshot_id < 8
+----
+4	insert	3	c
+
+# old commits two rows and holds a snapshot 4 of its own, the id of the snapshot of main the expiry takes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.t VALUES (90, 'x')
+
+statement ok
+INSERT INTO old.t VALUES (91, 'y')
+
+# dev drops the tag, no lineage reads it any more and the expiry of main removes the snapshot
+statement ok
+CALL ducklake_drop_tag('dev', 'inh')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4])
+----
+4
+
+# the side lists the expired step without a time beside the tag commits of main and of dev
+query IIITI
+SELECT snapshot_id, snapshot_time IS NULL, schema_version, changes, branch_id
+FROM ducklake_snapshots_since('dev', 'old') WHERE snapshot_id < 8 OR snapshot_id > 15
+----
+3	false	1	{branches_created=[old]}	0
+4	true	NULL	{tables_inserted_into=[1]}	0
+5	false	1	{tags_created=[inh]}	0
+6	false	1	{tags_created=[first]}	0
+7	false	1	{tags_dropped=[first]}	2
+16	false	1	{tags_created=[plain]}	2
+17	false	1	{tags_dropped=[inh]}	2
+
+# the one snapshot 4 that stands is the one of old
+query I
+SELECT branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+----
+1
+
+# its rows are refused, through dev and through main
+statement error
+FROM ducklake_table_changes_since('dev', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 2: snapshot 4 was expired and the rows it changed are not all kept
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'old')
+----
+Cannot read the row changes since snapshot 2: snapshot 4 was expired and the rows it changed are not all kept
+
+# the side of dev against main holds no expired snapshot and is read as before
+query I
+SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+----
+6
+
+# dev commits a row above the snapshot main resets it to, the name continues on a new row
+statement ok
+INSERT INTO dev.t VALUES (13, 's')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 17)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	old	0	2
+2	NULL	0	6
+4	dev	2	17
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (14, 'u')
+
+statement ok
+CALL ducklake_create_tag('dev', 'r1')
+
+# the side crosses the retired row up to the reset snapshot and the new row, no step is expired
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time IS NULL) FROM ducklake_snapshots_since('dev', 'main')
+----
+13	0
+
+query ITI
+SELECT snapshot_id, changes, branch_id FROM ducklake_snapshots_since('dev', 'main') WHERE snapshot_id > 15
+----
+16	{tags_created=[plain]}	2
+17	{tags_dropped=[inh]}	2
+18	{tables_inserted_into=[1]}	4
+19	{tags_created=[r1]}	4
+
+# the row the retired row inserted at its snapshot 18 is in no row
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+WHERE snapshot_id > 14
+----
+18	insert	14	u
+
+# every snapshot of every lineage has its changes row
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+include test/template/branch_write_invariants.test_template

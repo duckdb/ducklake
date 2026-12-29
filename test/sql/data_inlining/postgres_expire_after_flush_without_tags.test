@@ -1,0 +1,114 @@
+# name: test/sql/data_inlining/postgres_expire_after_flush_without_tags.test
+# description: An expiry in a transaction that began before a flush committed succeeds on a 1.1 Postgres catalog
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/expire_after_flush', DATA_INLINING_ROW_LIMIT 1000, DUCKLAKE_VERSION '1.1'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i >= 95
+
+# the deleted row of this table stays inlined
+statement ok
+CREATE TABLE dl.kept (i INTEGER)
+
+statement ok
+INSERT INTO dl.kept VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.kept WHERE i = 2
+
+# the flush commits between the first read of the transaction and its expiry
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+95
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.kept)
+----
+95	1
+
+# the snapshot that the transaction read and the snapshot of the flush
+query I
+SELECT count(*) FROM ducklake_snapshots('dl')
+----
+2
+
+# the commit deleted the row that no snapshot reads after it committed
+query I
+SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2')
+----
+1
+
+statement ok
+INSERT INTO dl.kept VALUES (3)
+
+statement ok
+DELETE FROM dl.kept WHERE i = 3
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'CREATE FUNCTION refuse() RETURNS trigger AS
+	$$ BEGIN RAISE EXCEPTION ''refused''; END $$ LANGUAGE plpgsql')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'CREATE TRIGGER refuse BEFORE DELETE ON ducklake_inlined_data_2_2
+	FOR EACH ROW EXECUTE FUNCTION refuse()')
+
+# the expiry is committed when the delete of the rows fails after it
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl')),
+       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2'))
+----
+1	2
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'DROP TRIGGER refuse ON ducklake_inlined_data_2_2')
+
+statement ok
+INSERT INTO dl.kept VALUES (4)
+
+# the next expiry deletes the row that was left
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT (SELECT count(*) FROM dl.kept),
+       (SELECT count(*) FROM postgres_query('__ducklake_metadata_dl', 'SELECT 1 FROM ducklake_inlined_data_2_2'))
+----
+2	2

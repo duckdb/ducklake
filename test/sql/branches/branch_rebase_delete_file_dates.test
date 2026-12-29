@@ -1,0 +1,320 @@
+# name: test/sql/branches/branch_rebase_delete_file_dates.test
+# description: inside the delete files a rebase writes again the snapshots of main stay and those of the branch move
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of main inlines its small deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# four data files, file k holds the rows from 100k on at the positions 0 to 9
+statement ok
+INSERT INTO dl.t SELECT * FROM range(0, 10)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(100, 110)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(200, 210)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(300, 310)
+
+# file 0 gets a delete file of main with the snapshots 7 and 8, file 1 an inlined deletion, file 2 a file of one commit
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dli.t WHERE i = 100
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+DETACH dli
+
+# the creation is snapshot 11 of main, the branch continues from 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 11 to 14 of the branch delete a row of each data file of main, the last holds no deletion of main
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement ok
+DELETE FROM dev.t WHERE i = 201
+
+statement ok
+DELETE FROM dev.t WHERE i = 300
+
+# 15 a data file of the branch, 16 and 17 two deletes from it
+statement ok
+INSERT INTO dev.t SELECT * FROM range(400, 410)
+
+statement ok
+DELETE FROM dev.t WHERE i = 400
+
+statement ok
+DELETE FROM dev.t WHERE i = 401
+
+# 18 a second delete from file 0
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DETACH dev
+
+# main commits its snapshots 12 and 13 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+# the delete files a branch added
+statement ok
+CREATE MACRO added_delete_files(branch) AS (
+    SELECT list(delete_file_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = branch AND NOT is_delete)
+
+# the path of the delete file in a list that names a data file
+statement ok
+CREATE MACRO delete_file_path(delete_files, file) AS (
+    SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_delete_file
+    WHERE list_contains(delete_files, delete_file_id) AND data_file_id = file)
+
+# the position and the snapshot of every deletion inside the delete file of the branch on a data file
+statement ok
+CREATE TEMP TABLE dates (state VARCHAR, data_file BIGINT, pos BIGINT, snapshot BIGINT)
+
+statement ok
+SET VARIABLE delete_files = added_delete_files(1)
+
+foreach file 0 1 2 11
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), {file})
+
+statement ok
+INSERT INTO dates SELECT 'branch', {file}, pos, _ducklake_internal_snapshot_id
+FROM read_parquet(getvariable('delete_file'))
+
+endloop
+
+# the file on data file 3 holds no snapshot, one commit of the branch wrote it on a file main never deleted from
+statement ok
+SET VARIABLE plain_file = delete_file_path(getvariable('delete_files'), 3)
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet(getvariable('plain_file'))) ORDER BY ALL
+----
+file_path
+pos
+
+query IIIII
+SELECT v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 1 ORDER BY ALL
+----
+11	14	0	4	18
+12	8	1	2	12
+13	9	2	2	13
+14	10	3	1	NULL
+16	13	11	2	17
+
+# the four files that hold snapshots are written again
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+11	14	NULL	1
+12	15	NULL	1
+13	16	NULL	1
+14	17	NULL	0
+15	18	NULL	0
+16	19	NULL	1
+17	20	NULL	0
+18	21	NULL	0
+
+query IIIII
+SELECT v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = 2 ORDER BY ALL
+----
+14	20	0	4	21
+15	17	1	2	15
+16	18	2	2	16
+17	10	3	1	NULL
+19	19	11	2	20
+
+statement ok
+SET VARIABLE delete_files = added_delete_files(2)
+
+foreach file 0 1 2 11
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), {file})
+
+statement ok
+INSERT INTO dates SELECT 'rebased', {file}, pos, _ducklake_internal_snapshot_id
+FROM read_parquet(getvariable('delete_file'))
+
+endloop
+
+# a snapshot up to the old fork 10 is the one main gave the deletion, a snapshot of the branch stands three higher
+query IIII
+SELECT b.data_file, b.pos, b.snapshot, r.snapshot FROM dates b JOIN dates r USING (data_file, pos)
+WHERE b.state = 'branch' AND r.state = 'rebased' ORDER BY ALL
+----
+0	0	7	7
+0	1	8	8
+0	2	11	14
+0	3	18	21
+1	0	9	9
+1	1	12	15
+2	0	10	10
+2	1	13	16
+11	0	16	19
+11	1	17	20
+
+query II
+SELECT count(*) FILTER (WHERE state = 'branch'), count(*) FILTER (WHERE state = 'rebased') FROM dates
+----
+10	10
+
+# the file without snapshots is the file it was
+statement ok
+SET VARIABLE moved_file = delete_file_path(getvariable('delete_files'), 3)
+
+query I
+SELECT getvariable('moved_file') = getvariable('plain_file')
+----
+true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the feed of the branch names every deletion at the snapshot its delete file holds
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 7, 21) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+7	[0]
+8	[1]
+9	[100]
+10	[200]
+14	[2]
+15	[101]
+16	[201]
+17	[300]
+19	[400]
+20	[401]
+21	[3]
+
+# the next delete of the branch from file 0 keeps the four snapshots of the file the rebase wrote and adds its own
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+SET VARIABLE delete_files = added_delete_files(2)
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), 0)
+
+query II
+SELECT pos, _ducklake_internal_snapshot_id FROM read_parquet(getvariable('delete_file')) ORDER BY ALL
+----
+0	7
+1	8
+2	14
+3	21
+4	22
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the merge moves the nine commits one up and writes the four files again
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+14	15	NULL	1
+15	16	NULL	1
+16	17	NULL	1
+17	18	NULL	0
+18	19	NULL	0
+19	20	NULL	1
+20	21	NULL	0
+21	22	NULL	0
+22	23	NULL	0
+
+statement ok
+SET VARIABLE delete_files = added_delete_files(0)
+
+foreach file 0 1 2 11
+
+statement ok
+SET VARIABLE delete_file = delete_file_path(getvariable('delete_files'), {file})
+
+statement ok
+INSERT INTO dates SELECT 'merged', {file}, pos, _ducklake_internal_snapshot_id
+FROM read_parquet(getvariable('delete_file'))
+
+endloop
+
+# main holds the snapshots it gave its own deletions, those of the branch stand one higher than on the rebased branch
+query III
+SELECT data_file, pos, snapshot FROM dates WHERE state = 'merged' ORDER BY ALL
+----
+0	0	7
+0	1	8
+0	2	15
+0	3	22
+0	4	23
+1	0	9
+1	1	16
+2	0	10
+2	1	17
+11	0	20
+11	1	21
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

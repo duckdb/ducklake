@@ -1,0 +1,67 @@
+# name: test/sql/cleanup/scheduled_file_size_dev1.test
+# description: a 2.0-dev1 catalog of an older dev build gets the size of its scheduled files on a migrating attach
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.merged(i INTEGER);
+
+statement ok
+INSERT INTO dl.merged VALUES (1), (2);
+
+statement ok
+INSERT INTO dl.merged VALUES (3), (4);
+
+# an older dev build of 2.0-dev1 made the schedule without the size
+statement ok
+ALTER TABLE meta.ducklake_files_scheduled_for_deletion DROP COLUMN file_size_bytes
+
+statement ok
+DETACH dl
+
+# the catalog without the size is refused without the migration option
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+catalog version is 2.0-dev1, but the catalog lacks the size of the files scheduled for deletion
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+statement ok
+CREATE TABLE merged_sizes AS SELECT data_file_id, file_size_bytes FROM meta.ducklake_data_file
+
+query I
+SELECT COUNT(*) FROM ducklake_merge_adjacent_files('dl') WHERE files_processed = 2
+----
+1
+
+# the merged files are scheduled with the size of their metadata rows
+query II
+SELECT COUNT(*), COUNT(*) FILTER (WHERE s.file_size_bytes = m.file_size_bytes)
+FROM meta.ducklake_files_scheduled_for_deletion s JOIN merged_sizes m USING (data_file_id)
+----
+2	2
+
+query I
+SELECT SUM(i) FROM dl.merged
+----
+10

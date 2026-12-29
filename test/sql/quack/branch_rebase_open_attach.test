@@ -1,0 +1,73 @@
+# name: test/sql/quack/branch_rebase_open_attach.test
+# description: on Quack a statement of a transaction of a branch attach that is open across a rebase is refused
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a statement of a Quack client reads what is committed when it runs, each of the three catalogs is one server session
+statement ok
+SET VARIABLE reader_reads = ['committed']
+
+statement ok
+SET VARIABLE writer_reads = ['committed']
+
+set variable reader_catalog meta_reader
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_open_attach_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_open_attach_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_open_attach_3.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# n inlines and holds two inlined rows of main, a scan of it reads the inlined data tables ahead of its file list
+statement ok
+CREATE TABLE dl.n (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.n VALUES (40), (41)
+
+include test/template/gate_wait.test_template
+
+# the read of the inlined data tables that waits is the first one behind an arming
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+include test/template/quack_inlined_tables_gate.test_template
+
+include test/template/branch_rebase_open_attach_4.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

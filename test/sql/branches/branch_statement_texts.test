@@ -15,6 +15,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
@@ -160,7 +163,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
-    count(*) FILTER (WHERE query LIKE '%SELECT table_id, table_name FROM %ducklake_inlined_data_tables;%'),
+    count(*) FILTER (WHERE query LIKE '%FROM %ducklake_inlined_data_tables WHERE branch_id IN (0, 1);%'),
     count(*) FILTER (WHERE query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -235,9 +238,11 @@ ORDER BY ordinality
 25	ducklake_snapshot_tag
 26	ducklake_inlined_data_visibility
 27	ducklake_schema_versions
-28	ducklake_snapshot
-29	ducklake_branch
-30	ducklake_snapshot_tag_visibility
+28	ducklake_snapshot_remap
+29	ducklake_inlined_data_tables
+30	ducklake_snapshot
+31	ducklake_branch
+32	ducklake_snapshot_tag_visibility
 
 # every delete compares with the id of the dropped branch, the sweep of the tag ends stands behind the last of them
 query III
@@ -246,7 +251,7 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-42	true	false
+44	true	false
 
 # every snapshot of the branch goes, the delete names the branch alone
 query I
@@ -514,10 +519,10 @@ No snapshot tag with the name "nope" exists, nor does a branch
 statement ok
 CALL disable_logging()
 
-# a name that nothing has lists the tags and the branches and reads no head of a branch
+# a name that nothing has lists the tags and the branches and reads no head of a branch, a failing bind may run twice
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
-    count(*) FILTER (WHERE query LIKE
+SELECT count(DISTINCT query) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(DISTINCT query) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE regexp_matches(query,
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
@@ -763,7 +768,10 @@ COMMIT
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # on the attach of a branch the name main lists no branch, the one listing and the one head read are of the transaction
+skipif catalog=quack
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE query LIKE
@@ -773,6 +781,20 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1	1
+
+# where reads show concurrent commits the scan lists the branches once more behind its file list
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2	1
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -794,7 +816,10 @@ COMMIT
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # the name of the attached branch lists the branches once more and reads no head besides the one of the transaction
+skipif catalog=quack
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE query LIKE
@@ -804,6 +829,20 @@ SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	2	1
+
+# where reads show concurrent commits the scan lists them a third time behind its file list
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	3	1
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -819,7 +858,10 @@ SELECT COUNT(*) FROM br.t
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # the head read of a branch attach names no branch table, the one statement of the read that does lists the branches
+skipif catalog=quack
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query,
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = ')
@@ -830,6 +872,21 @@ SELECT count(*) FILTER (WHERE regexp_matches(query,
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1	1
+
+# where reads show concurrent commits a second statement names it, the listing behind the file list
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = ')
+        AND NOT regexp_matches(query, 'ducklake_branch\b')),
+    count(*) FILTER (WHERE query LIKE
+        '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2	2
+
+endloop
 
 # the branches are listed behind the head read, a row found then was there when the head was read
 query I

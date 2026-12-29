@@ -1,0 +1,33 @@
+# name: test/sql/settings/set_option_read_only.test
+# description: A read-only transaction cannot change DuckLake settings on a writable attach
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CALL dl.set_option('parquet_compression', 'uncompressed')
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL dl.set_option('parquet_compression', 'zstd')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+query T
+SELECT value FROM dl.options() WHERE option_name = 'parquet_compression'
+----
+uncompressed

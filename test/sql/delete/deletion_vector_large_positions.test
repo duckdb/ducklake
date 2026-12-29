@@ -1,0 +1,71 @@
+# name: test/sql/delete/deletion_vector_large_positions.test
+# description: Deletion vectors with positions on both sides of 2^32, which roaring keeps in separate bitmaps
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/deletion_vector_large_positions',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, WRITE_DELETION_VECTORS true)
+
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(100) t(i)
+
+statement ok
+DELETE FROM dl.t WHERE id = 0
+
+# only a file of billions of rows has these positions, so they are written to the catalog
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot)
+	SELECT file_id, unnest([65535, 65536, 4294967295]), begin_snapshot
+	FROM meta.ducklake_inlined_delete_1 WHERE row_id = 0
+
+statement ok
+DELETE FROM dl.t WHERE id = 1
+
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot)
+	SELECT file_id, unnest([4294967296, 4294967297, 12884901888]), begin_snapshot
+	FROM meta.ducklake_inlined_delete_1 WHERE row_id = 1
+
+# one deletion vector per snapshot, the first one has no position from 2^32 on
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT format, delete_count FROM meta.ducklake_delete_file
+----
+puffin	8
+
+query II
+SELECT count(id), sum(id) FROM dl.t
+----
+98	4949
+
+query II
+SELECT count(id), sum(id) FROM dl.t AT (VERSION => 2)
+----
+99	4950
+
+# the next flush reads all of them back and adds one
+statement ok
+DELETE FROM dl.t WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT format, delete_count FROM meta.ducklake_delete_file
+----
+puffin	9
+
+query II
+SELECT count(id), sum(id) FROM dl.t
+----
+97	4947

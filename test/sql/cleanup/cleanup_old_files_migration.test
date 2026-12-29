@@ -1,0 +1,83 @@
+# name: test/sql/cleanup/cleanup_old_files_migration.test
+# description: a cleanup of old files reads the view of the transaction that migrated the DuckLake
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.0',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u AS SELECT 2 AS i
+
+statement ok
+SET VARIABLE scheduled = (SELECT data_file FROM ducklake_list_files('dl', 'u'))
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# a row names one of the two scheduled files again
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'v', getvariable('scheduled'))
+
+statement ok
+DETACH dl
+
+# a migration to 1.1 keeps the snapshot table
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok
+ROLLBACK
+
+# a migration to 2.0 rebuilds it
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', AUTOMATIC_MIGRATION TRUE,
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM dl.v
+----
+2

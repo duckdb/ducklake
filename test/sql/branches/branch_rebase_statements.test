@@ -1,0 +1,459 @@
+# name: test/sql/branches/branch_rebase_statements.test
+# description: the commit batch of a rebase beside the batch of a merge of the same state, statement by statement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the logged commit batch that holds a text, by position, masked in its catalog prefix, times, file paths and sizes
+statement ok
+CREATE MACRO commit_batch(marker) AS TABLE
+SELECT ordinality AS position, regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+    trim(regexp_replace(statement, '\s+', ' ', 'g')),
+    '\S+\.("?ducklake)', '\1', 'g'),
+    '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>', 'g'),
+    'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
+    '''[^'']*(ducklake-<uuid>[-a-z]*\.(parquet|puffin))'', (true|false)', '''\1'', <relative>', 'g'),
+    '(''\w+'', \d+), \d+, \d+,', '\1, <size>, <footer>,', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE contains(query, marker)),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# two lakes of one state, main deletes from a data file before the fork and moves with a new column behind it
+foreach side merged rebased
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_{side}' AS dl_{side} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{side}_files',
+    METADATA_CATALOG 'meta_{side}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl_{side}.t (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl_{side}.o (i INTEGER)
+
+statement ok
+INSERT INTO dl_{side}.t SELECT i, 'm' FROM range(1, 9) r(i)
+
+statement ok
+INSERT INTO dl_{side}.o VALUES (1), (2)
+
+statement ok
+DELETE FROM dl_{side}.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl_{side}', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_{side}' AS dev_{side} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{side}_files',
+    METADATA_CATALOG 'meta_{side}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_{side}.t VALUES (100, 'b'), (101, 'b')
+
+statement ok
+UPDATE dev_{side}.t SET s = 'u' WHERE i = 2
+
+statement ok
+DELETE FROM dev_{side}.t WHERE i = 3
+
+statement ok
+DELETE FROM dev_{side}.t WHERE i = 4
+
+statement ok
+DETACH dev_{side}
+
+statement ok
+INSERT INTO dl_{side}.o VALUES (3)
+
+statement ok
+ALTER TABLE dl_{side}.o ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl_{side}.o VALUES (4, 40)
+
+statement ok
+DELETE FROM dl_{side}.o WHERE i = 1
+
+# the fork is 5, the head of main 10, the branch holds the snapshots 6 to 9 and the id counter row stands at 11
+query IIIII
+SELECT b.branch_id, b.parent_branch_snapshot, (SELECT max(snapshot_id) FROM meta_{side}.ducklake_snapshot
+    WHERE branch_id = 0), (SELECT max(snapshot_id) FROM meta_{side}.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT next_file_id FROM meta_{side}.ducklake_id_counter)
+FROM meta_{side}.ducklake_branch b WHERE b.branch_name = 'dev'
+----
+1	5	10	9	11
+
+endloop
+
+# a merge and a rebase return one plan
+query IITTI
+SELECT * FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
+----
+6	11	{tables_inserted_into=[1]}	NULL	0
+7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1
+8	13	{tables_deleted_from=[1]}	NULL	0
+9	14	{tables_deleted_from=[1]}	NULL	0
+
+query IITTI
+SELECT * FROM ducklake_rebase_branch('dl_rebased', 'dev', dry_run => true)
+----
+6	11	{tables_inserted_into=[1]}	NULL	0
+7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1
+8	13	{tables_deleted_from=[1]}	NULL	0
+9	14	{tables_deleted_from=[1]}	NULL	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl_merged', 'dev')
+
+statement ok
+CALL ducklake_rebase_branch('dl_rebased', 'dev')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE merge_batch AS SELECT * FROM commit_batch('merged_branch')
+
+statement ok
+CREATE TEMP TABLE rebase_batch AS SELECT * FROM commit_batch('dropped_branch')
+
+query II
+SELECT (SELECT count(*) FROM merge_batch), (SELECT count(*) FROM rebase_batch)
+----
+88	83
+
+# a statement of the rebase as a merge issues it, main for the new branch and its snapshot for the one of the rebase
+statement ok
+CREATE MACRO as_merged(statement) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(statement,
+    'SET (\w*branch_id) = 2\b', 'SET \1 = 0'),
+    'SELECT 2, 11, branch_id', 'SELECT 0, 15, branch_id'),
+    'commit_extra_info, 2 FROM', 'commit_extra_info, 0 FROM'),
+    'snapshot_id = 11\)', 'snapshot_id = 15)')
+
+# the text of a statement up to its values
+statement ok
+CREATE MACRO head(statement) AS regexp_extract(statement, '^(.*?)( VALUES| SET| SELECT| WHERE|$)', 1)
+
+statement ok
+CREATE TEMP TABLE rebase_classes AS
+SELECT position, statement, CASE
+    WHEN statement IN (SELECT statement FROM merge_batch) THEN 'as the merge issues it'
+    WHEN as_merged(statement) IN (SELECT statement FROM merge_batch) THEN 'the new branch for main'
+    WHEN head(statement) IN (SELECT head(statement) FROM merge_batch) THEN 'written otherwise'
+    ELSE 'added' END AS class
+FROM rebase_batch
+
+query TI
+SELECT class, count(*) FROM rebase_classes GROUP BY ALL ORDER BY ALL
+----
+added	1
+as the merge issues it	37
+the new branch for main	42
+written otherwise	3
+
+query ITT
+SELECT position, class, statement FROM rebase_classes WHERE class IN ('added', 'written otherwise') ORDER BY position
+----
+1	written otherwise	INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (11, <time>, 3, 3, 12, 0)
+9	written otherwise	INSERT INTO ducklake_delete_file_visibility VALUES (1, 1, 11, 7, FALSE)
+81	added	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (2, 'dev', 0, 10)
+83	written otherwise	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (11, 'created_branch:"dev",dropped_branch:"dev"', NULL, NULL, NULL, 0)
+
+# what the merge alone issues, the three statements a rebase writes otherwise as the merge writes them
+statement ok
+CREATE TEMP TABLE merge_alone AS
+SELECT position, statement, head(statement) IN
+    (SELECT head(statement) FROM rebase_classes WHERE class = 'written otherwise') AS written_otherwise
+FROM merge_batch WHERE statement NOT IN (SELECT statement FROM rebase_batch)
+    AND statement NOT IN (SELECT as_merged(statement) FROM rebase_batch)
+
+query IT
+SELECT position, statement FROM merge_alone WHERE written_otherwise ORDER BY position
+----
+1	INSERT INTO ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id) VALUES (15, <time>, 3, 3, 12, 0)
+9	INSERT INTO ducklake_delete_file_visibility VALUES (0, 1, 11, 5, FALSE)
+88	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) VALUES (15, 'merged_branch:"dev"', NULL, NULL, NULL, 0)
+
+# the six a rebase leaves out, the end of the delete file of main, the statistics of main and its table sizes
+query IT
+SELECT position, regexp_extract(statement, '^(\w+ (?:INTO |FROM )?\w+)', 1) FROM merge_alone
+WHERE NOT written_otherwise ORDER BY position
+----
+10	INSERT INTO ducklake_files_scheduled_for_deletion
+11	DELETE FROM ducklake_delete_file
+12	DELETE FROM ducklake_delete_file_visibility
+13	UPDATE ducklake_table_stats
+14	WITH new_values
+86	UPDATE ducklake_table_stats
+
+# the move of the snapshot rows reads the time of the commit from the snapshot of the rebase, a row of main
+query T
+SELECT statement FROM rebase_batch WHERE position = 3
+----
+UPDATE ducklake_snapshot SET branch_id = 2, snapshot_id = snapshot_id + 5, schema_version = schema_version + 1, next_catalog_id = 3, next_file_id = 12, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 11) WHERE branch_id = 1
+
+# behind the merge main holds the delete file of the branch from the date of its own, which is gone
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta_merged.ducklake_delete_file f JOIN meta_merged.ducklake_delete_file_visibility v USING (delete_file_id)
+ORDER BY ALL
+----
+0	5	11	0	4	14
+0	10	10	1	1	NULL
+
+# behind the rebase the successor is an event of the new branch and the delete file of main is as it was
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta_rebased.ducklake_delete_file f JOIN meta_rebased.ducklake_delete_file_visibility v USING (delete_file_id)
+ORDER BY ALL
+----
+0	5	2	0	1	NULL
+0	10	10	1	1	NULL
+2	12	11	0	4	14
+
+# the rebase scheduled the predecessor alone, the merge also the delete file of main
+query TT
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta_merged.ducklake_files_scheduled_for_deletion),
+    (SELECT list(data_file_id ORDER BY data_file_id) FROM meta_rebased.ducklake_files_scheduled_for_deletion)
+----
+[2, 5, 6, 7]	[5, 6, 7]
+
+# the rebase left the statistics of main as its own commits wrote them
+query III
+SELECT table_id, record_count, next_row_id FROM meta_rebased.ducklake_table_stats ORDER BY table_id
+----
+1	8	11
+2	4	4
+
+# the merge behind the rebase leaves main reading what the merge alone left, one snapshot later
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl_rebased', 'dev')
+----
+11	12	NULL	0
+12	13	NULL	1
+13	14	NULL	0
+14	15	NULL	0
+
+loop v 11 16
+
+query I
+SELECT count(*) FROM (
+    (SELECT rowid, i, s FROM dl_merged.t AT (VERSION => {v})
+        EXCEPT SELECT rowid, i, s FROM dl_rebased.t AT (VERSION => {v} + 1))
+    UNION ALL
+    (SELECT rowid, i, s FROM dl_rebased.t AT (VERSION => {v} + 1)
+        EXCEPT SELECT rowid, i, s FROM dl_merged.t AT (VERSION => {v})))
+----
+0
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM dl_merged.table_changes('t', 11, 15)), count(*) FROM (
+    (SELECT snapshot_id, rowid, change_type, i, s FROM dl_merged.table_changes('t', 11, 15)
+        EXCEPT SELECT snapshot_id - 1, rowid, change_type, i, s FROM dl_rebased.table_changes('t', 12, 16))
+    UNION ALL
+    (SELECT snapshot_id - 1, rowid, change_type, i, s FROM dl_rebased.table_changes('t', 12, 16)
+        EXCEPT SELECT snapshot_id, rowid, change_type, i, s FROM dl_merged.table_changes('t', 11, 15)))
+----
+6	0
+
+statement ok
+CREATE TEMP TABLE merged_stats AS SELECT * FROM meta_merged.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE merged_column_stats AS SELECT * FROM meta_merged.ducklake_table_column_stats
+
+statement ok
+CREATE TEMP TABLE rebased_stats AS SELECT * FROM meta_rebased.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE rebased_column_stats AS SELECT * FROM meta_rebased.ducklake_table_column_stats
+
+query II
+SELECT (SELECT count(*) FROM merged_stats) + (SELECT count(*) FROM merged_column_stats),
+    (SELECT count(*) FROM (SELECT * FROM merged_stats EXCEPT SELECT * FROM rebased_stats))
+    + (SELECT count(*) FROM (SELECT * FROM rebased_stats EXCEPT SELECT * FROM merged_stats))
+    + (SELECT count(*) FROM (SELECT * FROM merged_column_stats EXCEPT SELECT * FROM rebased_column_stats))
+    + (SELECT count(*) FROM (SELECT * FROM rebased_column_stats EXCEPT SELECT * FROM merged_column_stats))
+----
+6	0
+
+# the later merge did for the delete file of main what the merge alone did, with every date one up
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta_rebased.ducklake_delete_file f JOIN meta_rebased.ducklake_delete_file_visibility v USING (delete_file_id)
+ORDER BY ALL
+----
+0	5	12	0	4	15
+0	10	10	1	1	NULL
+
+# a branch without a commit of its own, main commits once beside it
+statement ok
+CALL ducklake_create_branch('dl_rebased', 'idle')
+
+statement ok
+INSERT INTO dl_rebased.o VALUES (5, 50)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_rebase_branch('dl_rebased', 'idle')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE idle_batch AS SELECT * FROM commit_batch('dropped_branch')
+
+# its batch holds no statement for a file, the moves touch no row and the old id takes the key behind its fork
+query II
+SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
+    OR statement LIKE '%ducklake_files_scheduled_for_deletion%') FROM idle_batch
+----
+78	0
+
+query IT
+SELECT position, statement FROM idle_batch WHERE position IN (2, 76, 77) ORDER BY position
+----
+2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 4, 19, branch_id, snapshot_id, snapshot_id + 2 FROM ducklake_snapshot WHERE branch_id = 3
+76	INSERT INTO ducklake_branch (branch_id, branch_name, parent_id, parent_branch_snapshot) VALUES (4, 'idle', 0, 18)
+77	INSERT INTO ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (17, 3)
+
+# a branch whose fork is the head of main, which a row by hand alone reaches
+statement ok
+INSERT INTO meta_rebased.ducklake_branch VALUES (9, 'still', 0, 19)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_rebased' AS still (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_rebased_files',
+    METADATA_CATALOG 'meta_rebased', BRANCH 'still', DATA_INLINING_ROW_LIMIT 0)
+
+# its delete file stands in for the delete file of main on the data file
+statement ok
+DELETE FROM still.t WHERE i = 5
+
+statement ok
+DETACH still
+
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta_rebased.ducklake_delete_file f JOIN meta_rebased.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.data_file_id = 0 ORDER BY ALL
+----
+0	5	12	0	4	15
+9	20	15	0	5	20
+
+statement ok
+SET VARIABLE scheduled_before = (SELECT count(*) FROM meta_rebased.ducklake_files_scheduled_for_deletion)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl_rebased', 'still')
+----
+20	20	NULL	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE still_batch AS SELECT * FROM commit_batch('dropped_branch')
+
+# no snapshot moves, so the batch names no file and renumbers no row
+query III
+SELECT count(*), count(*) FILTER (WHERE statement LIKE '%ducklake_delete_file %'
+    OR statement LIKE '%ducklake_files_scheduled_for_deletion%'), count(*) FILTER (WHERE statement LIKE '%CASE WHEN%'
+    AND statement NOT LIKE '%ducklake_id_counter%') FROM still_batch
+----
+78	0	0
+
+# neither the call nor its commit reads the delete files of the branch with what main holds on their data files
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_delete_file_visibility own')
+----
+0
+
+query IT
+SELECT position, statement FROM still_batch WHERE position IN (2, 3, 5, 44) ORDER BY position
+----
+2	INSERT INTO ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id) SELECT 10, 20, branch_id, snapshot_id, snapshot_id + 0 FROM ducklake_snapshot WHERE branch_id = 9
+3	UPDATE ducklake_snapshot SET branch_id = 10, next_catalog_id = 3, next_file_id = 17, snapshot_time = (SELECT snapshot_time FROM ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 20) WHERE branch_id = 9
+5	UPDATE ducklake_file_visibility SET branch_id = 10 WHERE branch_id = 9
+44	INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id) SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, 10 FROM ducklake_snapshot_changes WHERE branch_id = 9 AND snapshot_id <= 20
+
+# the delete file of the branch keeps its id under the new branch, the one of main its row and its event
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, f.delete_file_id, f.data_file_id, f.delete_count, f.partial_max
+FROM meta_rebased.ducklake_delete_file f JOIN meta_rebased.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE f.data_file_id = 0 ORDER BY ALL
+----
+0	5	12	0	4	15
+10	20	15	0	5	20
+
+query II
+SELECT (SELECT count(*) FROM meta_rebased.ducklake_files_scheduled_for_deletion) - getvariable('scheduled_before'),
+    parent_branch_snapshot FROM meta_rebased.ducklake_branch WHERE branch_name = 'still'
+----
+0	19
+
+# on the other lake a merge of such a branch reads the delete files of the branch once, at its commit
+statement ok
+INSERT INTO meta_merged.ducklake_branch VALUES (9, 'still', 0, 15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}_merged' AS still (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_merged_files',
+    METADATA_CATALOG 'meta_merged', BRANCH 'still', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM still.t WHERE i = 5
+
+statement ok
+DETACH still
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl_merged', 'still')
+----
+16	16	NULL	0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_delete_file_visibility own')
+----
+1
+
+statement ok
+DETACH dl_merged
+
+statement ok
+DETACH dl_rebased

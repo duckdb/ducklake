@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_cherry_pick_flush_view.test
+# description: a cherry pick lands whole beside the columns of a view over a flush, whose bind writes no file there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the view is bound here, where its flush finds nothing to write
+statement ok
+CREATE TEMP VIEW flushed AS SELECT * FROM ducklake_flush_inlined_data('lake')
+
+# main writes 64 files of three rows in snapshot 2, the commit of dev is made as a commit of main and relabelled below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE seed.t (id INTEGER)
+
+statement ok
+BEGIN
+
+loop k 0 64
+
+statement ok
+INSERT INTO seed.t VALUES ({k} * 3), ({k} * 3 + 1), ({k} * 3 + 2)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH seed
+
+# main deletes the second row of every file in snapshot 3, an attach that inlines keeps the 64 deletions inline
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.t WHERE id % 3 = 1
+
+statement ok
+DETACH inlining
+
+# snapshot 4 of dev deletes the first row of the last file and writes a delete file for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM seed.t WHERE id = 189
+
+statement ok
+DETACH seed
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1 WHERE snapshot_id > 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+query IIII
+SELECT (SELECT id FROM lake.current_snapshot()), count(*), count(*) FILTER (id % 3 = 1), count(*) FILTER (id = 189)
+FROM lake.t
+----
+3	128	0	1
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+64	64	0
+
+# the listing binds the view over the flush while the pick deletes its row, the flush writes no delete file beside it
+statement ok
+BEGIN
+
+query II
+SELECT p.rows_deleted, (SELECT count(*) FROM pragma_table_info('flushed'))
+FROM ducklake_cherry_pick('lake', 'dev', 4) p
+----
+1	3
+
+statement ok
+COMMIT
+
+# main holds each row once, without the rows it deleted inline and without the row of the pick
+query IIIII
+SELECT (SELECT id FROM lake.current_snapshot()), count(*), count(DISTINCT id), count(*) FILTER (id % 3 = 1),
+    count(*) FILTER (id = 189)
+FROM lake.t
+----
+4	127	127	0	0
+
+# each data file is listed once, the one delete file is that of the pick
+query III
+SELECT count(*), count(DISTINCT data_file), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+64	64	1
+
+# a flush of its own writes the deletions main kept inline, one delete file a data file
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query IIIII
+SELECT (SELECT id FROM lake.current_snapshot()), count(*), count(DISTINCT id), count(*) FILTER (id % 3 = 1),
+    count(*) FILTER (id = 189)
+FROM lake.t
+----
+5	127	127	0	0
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+64	64	64
+
+statement ok
+DETACH lake

@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_reset_concurrent_commit.test
+# description: the commit of a merge of a reset branch plans again above a commit of main that landed behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_reset_concurrent_commit.test_template

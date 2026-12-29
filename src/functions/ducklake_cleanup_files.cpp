@@ -43,11 +43,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
-		if (ducklake_catalog.OnBranch()) {
-			ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
-			                                                                         : "deleting orphaned files");
-		}
+		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
@@ -85,7 +81,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            result->GetFunctionName());
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
+		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

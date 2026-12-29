@@ -16,18 +16,19 @@ class ClientContext;
 //! The lists of files of a scan, as the Arrow tables that the REST API sends them as. Columns whose values are the
 //! default are NULL
 struct RESTArrowFiles {
-	static string Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files);
+	//! The tables files, insertions and deletions of a catalog at a branch end with the columns of its bounds
+	static string Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns);
 	static string Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files);
-	static string Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files);
+	static string Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files, bool branch_columns);
 
 	//! Reads the files of an Arrow IPC stream from a region of the data, the paths are mapped to the paths of the
 	//! client
 	static void Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-	                 vector<DuckLakeFileListEntry> &result);
+	                 vector<DuckLakeFileListEntry> &result, bool branch_columns);
 	static void Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
 	                 vector<DuckLakeFileListExtendedEntry> &result);
 	static void Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-	                 vector<DuckLakeDeleteScanEntry> &result);
+	                 vector<DuckLakeDeleteScanEntry> &result, bool branch_columns);
 };
 
 } // namespace duckdb

@@ -1,0 +1,19 @@
+# name: test/sql/branches/branch_snapshot_tags_reset_open.test
+# description: a tag commit of a branch open across the reset of that branch ends, one that lands first ends the reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_snapshot_tags_reset_open.test_template
+
+include test/template/branch_write_invariants.test_template

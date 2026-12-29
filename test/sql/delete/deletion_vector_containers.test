@@ -1,0 +1,56 @@
+# name: test/sql/delete/deletion_vector_containers.test
+# description: Deletion vectors with every kind of roaring container, builds with assertions compare them with the library
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/deletion_vector_containers', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL dl.set_option('write_deletion_vectors', 'true')
+
+statement ok
+CREATE TABLE dl.t AS SELECT i AS id FROM range(300000) t(i)
+
+# a bitmap, an array, a container without deletes, an array of 4096 and a bitmap of 4097
+query I
+DELETE FROM dl.t WHERE (id < 65536 AND id % 3 = 0) OR (id BETWEEN 65536 AND 131071 AND id % 100 = 7)
+	OR id BETWEEN 196608 AND 196608 + 4095 OR id BETWEEN 262144 AND 262144 + 4096
+----
+30694
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/deletion_vector_containers/**/*-delete.puffin')
+----
+1
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+269306	42323532558
+
+statement ok
+SET VARIABLE first = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+# one deletion vector per snapshot, the second one holds the deletes of the first one and a full container
+query I
+DELETE FROM dl.t WHERE id BETWEEN 131072 AND 196607 OR id % 5 = 1
+----
+106422
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+162884	25255927420
+
+query II
+SELECT count(*), sum(id) FROM dl.t AT (VERSION => getvariable('first'))
+----
+269306	42323532558

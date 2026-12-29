@@ -1,0 +1,41 @@
+# name: test/sql/quack/branch_rebase_held_read.test
+# description: on Quack a rebase lands with every commit of its branch when it commits inside a read of the rebase
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/gate_wait.test_template
+
+# a branch attach commits under a catalog of its own while a read of the lake waits in the server
+set variable writer_catalog meta_writer
+
+include test/template/quack_read_gate.test_template
+
+# an attempt lists the inlined deletion tables behind each of its reads of the inlined data tables, that listing waits
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE MACRO main.duckdb_tables() AS TABLE
+    SELECT * FROM system.main.duckdb_tables() WHERE ' || gated(reader := 'SELECT table_name FROM duckdb_tables() %'))
+
+statement ok
+SET VARIABLE gated_read = '%FROM duckdb_tables()%'
+
+include test/template/branch_rebase_held_read.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

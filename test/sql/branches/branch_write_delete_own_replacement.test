@@ -46,7 +46,7 @@ FROM (SELECT count(*) FILTER (WHERE statement LIKE '%DELETE FROM %') AS deletes,
                                                    || replaced_file || ')%'
                               OR statement LIKE '%DELETE FROM %ducklake_delete_file_visibility WHERE delete_file_id '
                                                 || 'IN (' || replaced_file || ')%'
-                              OR statement LIKE '%INSERT INTO %ducklake_files_scheduled_for_deletion VALUES ('
+                              OR statement LIKE '%INSERT INTO %ducklake_files_scheduled_for_deletion %FROM (VALUES ('
                                                 || replaced_file || ', %') AS replaced,
              count(*) FILTER (WHERE statement LIKE '%INSERT INTO %ducklake_delete_file_visibility SELECT %') AS ends
       FROM (SELECT unnest(string_split(regexp_replace(query, '\s+', ' ', 'g'), ';')) AS statement

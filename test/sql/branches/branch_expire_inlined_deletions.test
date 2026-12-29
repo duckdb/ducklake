@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_expire_inlined_deletions.test
+# description: an expiry on a branch removes a file of the branch and leaves the inlined deletions of main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# main deletes a row of its file at snapshot 2, an inlined deletion
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes a file at its snapshot 3, a delete file on it at 4, a rewrite at 5 ends both, a second file at 6
+statement ok
+INSERT INTO dev.t SELECT range + 1000 FROM range(100)
+
+statement ok
+SET VARIABLE dev_file = (SELECT MAX(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1005
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', delete_threshold => 0)
+
+statement ok
+INSERT INTO dev.t SELECT range + 3000 FROM range(100)
+
+# the deletion an earlier release left on main for a file that an expiry removed
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot) VALUES (1000, 7, 1)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4, 5]) ORDER BY snapshot_id
+----
+3
+4
+5
+
+# the file of dev left the catalog
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('dev_file')
+----
+0
+
+# the expiry of dev deletes the inlined deletions of dev alone, so none of main goes, also none without a listed file
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	5	2	0
+1000	7	1	0
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t)
+----
+99	298

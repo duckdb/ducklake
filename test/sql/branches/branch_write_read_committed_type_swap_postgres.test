@@ -87,6 +87,54 @@ DELETE FROM dev.t WHERE i = 3
 ----
 <REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
 
+# a delete that matches no row stages nothing, its commit sends no batch and is refused as well
+statement error
+DELETE FROM dev.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# in a transaction it returns its count and the commit is refused
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# so are an update that matches no row and an insert of no row
+statement error
+UPDATE dev.t SET i = i + 100 WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+statement error
+INSERT INTO dev.t SELECT i FROM dev.t WHERE i = 99
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# so is a call that removes no data file, in autocommit and at the commit of a transaction
+statement error
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', []::VARCHAR[])
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
 # the refused commits left no file and no snapshot of dev in the lake in Postgres
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
@@ -94,12 +142,100 @@ SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST
 ----
 0	0
 
-# with the twin back as its metadata catalog dev commits again
+# with the lake in Postgres attached again at the default level a delete that matches no row commits
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION} application_name=repeatable' AS meta_twin
+
+query T
+SELECT * FROM postgres_query('meta_twin', 'SELECT current_setting(''transaction_isolation'')')
+----
+repeatable read
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
+
+# the lake in Postgres is attached under READ COMMITTED again
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_twin (ISOLATION_LEVEL 'READ COMMITTED')
+
+# dev of the lake in Postgres gets a row of its own through an attach that reads at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dl', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_dl.t VALUES (100)
+
+statement ok
+DETACH dev_dl
+
+# a writer and a reader of dev read that row before the branch is dropped
+statement ok con_writer
+BEGIN
+
+query IT con_writer
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
+----
+11	[100]
+
+statement ok con_reader
+BEGIN
+
+query IT con_reader
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
+----
+11	[100]
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# behind the drop a statement lists the branches and finds no row of dev, the delete and the scan are refused
+statement error con_writer
+DELETE FROM dev.t WHERE i = 100
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement error con_reader
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok
+SET VARIABLE sent = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+
+# a refused statement ends its transaction, the commit of each rolls back
+statement ok con_writer
+COMMIT
+
+statement ok con_reader
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the delete read the catalog, neither commit sent a statement to it
+query TI
+SELECT getvariable('sent') > 0, count(*) - getvariable('sent')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	0
+
+# with the twin back as its metadata catalog dev commits again, also a delete that matches no row
 statement ok
 ATTACH OR REPLACE '{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS meta_twin
 
 statement ok
 INSERT INTO dev.t VALUES (101)
+
+query I
+DELETE FROM dev.t WHERE i = 99
+----
+0
 
 query IT
 SELECT count(*), list(i ORDER BY i) FILTER (WHERE i >= 100) FROM dev.t

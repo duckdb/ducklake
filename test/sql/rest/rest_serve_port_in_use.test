@@ -1,0 +1,74 @@
+# name: test/sql/rest/rest_serve_port_in_use.test
+# description: A DuckLake REST server does not start on an address that another server listens on
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files')
+
+# another spelling of the host is another server, and the port of the first one is taken
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('other_lake', host := 'LOCALHOST', port := getvariable('rest_port'), prefix := 'rest_lake')
+----
+the address may be in use
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200
+
+# the same for an address in numbers
+statement ok rest_db:rest_server_con
+SET VARIABLE numeric_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', host := '127.0.0.1'))
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('other_lake', host := '127.1', port := regexp_extract(getvariable('numeric_uri'), ':([0-9]+)/', 1)::UBIGINT, prefix := 'rest_lake')
+----
+the address may be in use
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('numeric_uri'), '^(.*://[^/]+)', 1))
+
+# a name that has both loopback addresses where the resolver knows it: a server does not go on to the address that
+# is free. Where the resolver does not know the name there is no first server and nothing to check
+statement maybe rest_db:rest_server_con
+SET VARIABLE named_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', host := 'ducklake.localhost'))
+----
+Failed to start DuckLake REST server
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('other_lake', host := 'DUCKLAKE.LOCALHOST', port := CASE WHEN getvariable('named_uri') IS NULL THEN error('no first server') ELSE regexp_extract(getvariable('named_uri'), ':([0-9]+)/', 1)::UBIGINT END, prefix := 'rest_lake')
+----
+<REGEX>:[^\n]*(the address may be in use|no first server).*
+
+statement maybe rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('named_uri'), '^(.*://[^/]+)', 1))
+----
+the listen URI cannot be NULL
+
+# a server that stopped leaves its port to the next one at once, also when a client was connected
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -39,11 +39,8 @@ unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_
 		names.push_back(stream->schema.children[col_idx]->name);
 	}
 	if (!types.empty() && types.size() != arrow_types.size()) {
-		// LCOV_EXCL_START
-		// the DuckLake server writes the columns of the API
 		throw InvalidInputException("The Arrow stream has %llu columns instead of %llu", arrow_types.size(),
 		                            types.size());
-		// LCOV_EXCL_STOP
 	}
 	auto &result_types = types.empty() ? arrow_types : types;
 	auto result = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), result_types);

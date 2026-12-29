@@ -13,7 +13,7 @@ require ducklake
 require parquet
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH 's3://mybucket')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH 's3://mybucket/delete_metadata')
 
 # Clean up any existing table from previous runs
 statement ok

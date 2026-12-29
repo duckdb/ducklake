@@ -1,0 +1,219 @@
+# Refusals of a rebase with a word of a conflict in their text, needs {DUCKLAKE_CONNECTION} and {DATA_PATH}
+
+# the test reads a delete file as parquet
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+# the files of the lake stand under a path with a word of a conflict
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_1_1
+
+# a commit tries again behind an error of the catalog with conflict, unique, concurrent or primary key in its text
+foreach word conflict unique concurrent primary
+
+statement ok
+CALL ducklake_create_branch('dl', '{word} key branch')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', '{word} key branch')
+
+# main commits behind the call, the first attempt of the rebase loses to that snapshot
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+# by hand the branch holds an inlined row, which the second attempt meets
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+SELECT 1000, 1, 100, branch_id FROM meta.ducklake_branch WHERE branch_name = '{word} key branch'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the refusal stands behind the first line of the error, no advice of a retry limit in between
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot rebase branch "\w+ key branch" yet, it holds inlined rows.*
+
+statement ok
+CALL disable_logging()
+
+# the attempt that met the refusal was the last and listed the branches twice, the first sent its batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	1
+
+# without the row the rebase lands
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0
+
+statement ok
+CALL ducklake_rebase_branch('dl', '{word} key branch')
+
+endloop
+
+# far has the id 9, continues from snapshot 14 of main and writes a data file as its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+DETACH far
+
+# by hand the catalog takes the file for one that holds the snapshots of its rows, a rebase writes such a file again
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = 15
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'far', dry_run => true)
+----
+15	16	1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', 'far')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the text of the refusal holds the path of the file
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot write the data file .*_conflict_files.*parquet again, it holds no snapshot of its rows.*
+
+statement ok
+CALL disable_logging()
+
+# the first attempt met the refusal and was the last
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# main holds a data file of d and an inlined deletion on it, its snapshot 18
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.d SELECT * FROM range(1, 21)
+
+statement ok
+DELETE FROM dl.d WHERE i = 1
+
+# the branch has the id 10 and continues from 18, the delete file of its snapshot 19 folds the deletion of main
+statement ok
+CALL ducklake_create_branch('dl', 'unique del')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS del (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', BRANCH 'unique del', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM del.d WHERE i = 2
+
+statement ok
+DETACH del
+
+# by hand the delete file of the branch is written again without its snapshot ids
+statement ok
+SET VARIABLE branch_file = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files/main/d/' || path
+    FROM meta.ducklake_delete_file WHERE delete_file_id = getvariable('branch_file'))
+
+statement ok
+COPY (SELECT file_path, pos FROM read_parquet(getvariable('old_file')) ORDER BY pos)
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files/main/d/hand-delete.parquet' (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE hand_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_conflict_files/main/d/hand-delete.parquet'))
+
+statement ok
+SET VARIABLE hand_footer = (SELECT footer_size
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_conflict_files/main/d/hand-delete.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = 'hand-delete.parquet', partial_max = NULL,
+    file_size_bytes = getvariable('hand_size'), footer_size = getvariable('hand_footer')
+WHERE delete_file_id = getvariable('branch_file')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('dl', 'unique del')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the text of the refusal holds the name of the branch
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nCannot rebase branch "unique del", its delete file hand-delete.parquet holds no snapshot ids.*
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# nothing of the two refused rebases is written, main stands at the creation of the last branch
+query I
+SELECT id FROM dl.current_snapshot()
+----
+19
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 8
+ORDER BY branch_id
+----
+9	far	0	14
+10	unique del	0	18
+
+statement ok
+DETACH dl

@@ -68,6 +68,8 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
+	// all inlined rows of a table come in one response, whatever their size
+	connection->set_payload_max_length(NumericLimits<size_t>::Maximum());
 	connection->set_read_timeout(300, 0);
 	connection->set_write_timeout(300, 0);
 	return connection;
@@ -81,6 +83,9 @@ void DuckLakeRESTClient::ReturnConnection(unique_ptr<duckdb_httplib::Client> con
 int32_t DuckLakeRESTClient::Send(const string &method, const string &target, const string &body, bool idempotent,
                                  string &response, string &content_type, const string &accept,
                                  const string &request_content_type) {
+	if (method != "GET" && method != "POST") {
+		throw InvalidInputException("Unsupported DuckLake REST request method \"%s\": expected GET or POST", method);
+	}
 	duckdb_httplib::Headers headers;
 	if (!accept.empty()) {
 		headers.emplace("Accept", accept);
@@ -113,18 +118,19 @@ int32_t DuckLakeRESTClient::Send(const string &method, const string &target, con
 }
 
 int32_t DuckLakeRESTClient::SendRaw(const string &method, const string &target, const string &body, string &response,
-                                    string &content_type, const string &accept) {
-	return Send(method, target, body, false, response, content_type, accept, "application/json");
+                                    string &content_type, const string &accept, const string &request_content_type) {
+	return Send(method, target, body, false, response, content_type, accept, request_content_type);
 }
 
 void DuckLakeRESTClient::SetPathMapping(string client_path, string server_path) {
 	path_mapper = make_uniq<RESTPathMapper>(std::move(client_path), std::move(server_path));
 }
 
-void DuckLakeRESTClient::Discover(const string &catalog_name) {
+void DuckLakeRESTClient::Discover(const string &catalog_name, const string &branch_name) {
 	RESTConfigRequest request;
 	// the name in the URL is the name of the catalog if there is none
 	request.catalog_name = catalog_name.empty() ? prefix : catalog_name;
+	request.branch_name = branch_name;
 	auto response = Config(request);
 	defaults = std::move(response.defaults);
 	overrides = std::move(response.overrides);
@@ -133,6 +139,13 @@ void DuckLakeRESTClient::Discover(const string &catalog_name) {
 		endpoints.insert(route);
 	}
 	prefix = GetProperty("prefix", prefix);
+	// a catalog at a branch returns its name, a catalog at main and a server that knows no branches return none
+	if (!StringUtil::CIEquals(response.branch_name, branch_name)) {
+		throw InvalidInputException("The DuckLake REST server does not serve branch \"%s\" under \"%s\": a branch is "
+		                            "served under a prefix of its own",
+		                            branch_name.empty() ? string("main") : branch_name, prefix);
+	}
+	at_branch = !branch_name.empty();
 }
 
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {
@@ -159,6 +172,7 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 	string body;
 	auto target = route.ClientTarget(json, prefix, body);
 	RESTHttpResponse result;
+	result.branch_columns = at_branch;
 	auto &response = result.body;
 	string request_content_type = "application/json";
 	if (!parts.empty()) {

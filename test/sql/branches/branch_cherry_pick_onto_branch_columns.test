@@ -1,0 +1,135 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_columns.test
+# description: once main renames a column or changes its type a branch and main refuse the commits of each other on it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1), (2, 2), (3, 3)
+
+# dev has the id 1 and continues from snapshot 2 of main, it commits its snapshot 3 through its attach
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10, 10)
+
+# snapshot 4 of main inserts, 5 renames a column behind the fork of dev and 6 inserts behind the rename
+statement ok
+INSERT INTO lake.t VALUES (4, 4)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO b
+
+statement ok
+INSERT INTO lake.t VALUES (5, 5)
+
+# dev refuses the commit main made on the table behind the rename
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# and takes the one made ahead of it, as its snapshot 4
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 4)
+----
+main	t	1	0	0
+
+include test/template/branch_write_invariants.test_template
+
+# main refuses the commits of dev on the table, the one made ahead of the rename and the one made behind it
+statement ok
+INSERT INTO dev.t VALUES (11, 11)
+
+foreach version 3 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {version})
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+endloop
+
+# with the name of the fork again main takes both, as its snapshots 8 and 9
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO a
+
+foreach version 3 5
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {version})
+----
+main	t	1	0	0
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# snapshot 10 of main changes the type of a column and 11 inserts, dev refuses the commit made behind the change
+statement ok
+ALTER TABLE lake.t ALTER COLUMN a TYPE BIGINT
+
+statement ok
+INSERT INTO lake.t VALUES (6, 6)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+# main refuses the commits of dev again, the two made ahead of the change and the one made behind it
+statement ok
+INSERT INTO dev.t VALUES (12, 12)
+
+foreach version 3 5 6
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {version})
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+endloop
+
+# no refused call wrote, main holds its commits and its two picks, dev its commits and its pick
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
+----
+0	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+1	[3, 4, 5, 6]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 2, 3, 4, 5, 6, 10, 11]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 3, 4, 10, 11, 12]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

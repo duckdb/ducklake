@@ -1,0 +1,55 @@
+# name: test/sql/branches/sqlite_wal_branch_rebase_open_attach.test
+# description: on a SQLite catalog in WAL mode what attaches of a branch read and write that stay open across a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, the first attempts of the refused commits here end with one
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# in WAL mode a commit runs while another transaction is open on the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction of a branch attach keeps the snapshot of its first read, every attach shares the catalog of main
+statement ok
+SET VARIABLE reader_reads = ['snapshot']
+
+statement ok
+SET VARIABLE writer_reads = ['snapshot']
+
+set variable reader_catalog meta
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_open_attach_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_open_attach_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_open_attach_3.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

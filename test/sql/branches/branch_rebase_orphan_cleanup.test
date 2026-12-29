@@ -1,0 +1,34 @@
+# name: test/sql/branches/branch_rebase_orphan_cleanup.test
+# description: a deletion of orphan files of another connection keeps the delete file a rebase writes again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a call of a Quack client reads what is committed when it runs, a transaction of another catalog holds one snapshot
+statement ok
+SET VARIABLE main_reads = (SELECT CASE WHEN catalog_type = 'quack' THEN ['committed'] ELSE ['snapshot'] END
+    FROM ducklake_settings('dl'))
+
+# the attach of the branch writes through the catalog of main
+set variable writer_catalog meta
+
+include test/template/branch_rebase_orphan_cleanup.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

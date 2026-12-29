@@ -1,0 +1,417 @@
+# Tag commits of a branch beside each other, beside main and behind its drop, the wrapper attaches dl with meta
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev forks from main at its head, the snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# the first commit of dev, its snapshot 3
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# main commits above the head of dev and creates the name of the first case there
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_tag('dl', 'same')
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'created_tag:"same"'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+5	3
+
+# two writers of dev create one name
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'same')
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'same')
+
+statement ok con1
+COMMIT
+
+# the later commit ends with the conflict of the lineage, the name main created is not what it meets
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create tag with name same - but another transaction has created a tag with this name already
+
+# nothing of it is left, dev holds the snapshot and the tag row of the earlier commit
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1
+4	created_tag:"same"
+
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot,
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+FROM meta.ducklake_snapshot_tag WHERE branch_id = 1 ORDER BY begin_snapshot, tag_name
+----
+same	3	1	4	[3, 4]
+
+# the earlier tag reads as written
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev')
+----
+same	3	4
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'same')
+----
+[1, 10]
+
+# main creates the two names of the next case above the head of dev
+statement ok
+CALL ducklake_create_tag('dl', 'a')
+
+statement ok
+CALL ducklake_create_tag('dl', 'b')
+
+query II
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made IN ('created_tag:"a"', 'created_tag:"b"')),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+[6, 7]	4
+
+# two writers of dev create two names, both land
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'a')
+
+statement ok con2
+CALL ducklake_create_tag('dev', 'b')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_tag:"a"
+6	created_tag:"b"
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+a	4	5
+b	4	6
+same	3	4
+
+# main drops its tag same above the head of dev
+statement ok
+CALL ducklake_drop_tag('dl', 'same')
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'dropped_tag:"same"'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+8	6
+
+# two writers of dev drop one tag
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dev', 'same')
+
+statement ok con2
+CALL ducklake_drop_tag('dev', 'same')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop tag with name same - but another transaction has dropped it already
+
+# main drops its tag a above the head of dev
+statement ok
+CALL ducklake_drop_tag('dl', 'a')
+
+query II
+SELECT (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND changes_made = 'dropped_tag:"a"'),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+9	7
+
+# a writer of dev moves a tag that another writer of dev drops
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_drop_tag('dev', 'a')
+
+statement ok con2
+CALL ducklake_replace_tag('dev', 'a', version => 3)
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create tag with name a - but another transaction has dropped a tag with this name
+
+# nothing of the two later commits is left, dev holds the two drops and their ends alone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	dropped_tag:"same"
+8	dropped_tag:"a"
+
+query IIIII
+SELECT t.tag_name, t.snapshot_id, t.begin_snapshot, e.end_snapshot,
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+FROM meta.ducklake_snapshot_tag t
+LEFT JOIN meta.ducklake_snapshot_tag_visibility e
+    ON e.tag_name = t.tag_name AND e.row_branch_id = t.branch_id AND e.row_snapshot = t.begin_snapshot
+    AND e.branch_id = 1
+WHERE t.branch_id = 1 ORDER BY t.begin_snapshot, t.tag_name
+----
+same	3	4	7	[3, 4, 5, 6, 7, 8]
+a	4	5	8	[3, 4, 5, 6, 7, 8]
+b	4	6	NULL	[3, 4, 5, 6, 7, 8]
+
+# a writer of dev and a writer of main create one name, the commit of dev first
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'cross')
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'cross')
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# and the commit of main first
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'back')
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'back')
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+# dev commits up to the last of these commits of main
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query IIII
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 0 AND contains(changes_made, '_tag:')),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot_changes
+        WHERE branch_id = 1 AND contains(changes_made, '_tag:'))
+----
+11	11	11	10
+
+# all four landed, each lineage lists its own rows of the two names
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+b	4	6
+back	9	10
+cross	8	9
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+b	6	7
+back	10	11
+cross	9	10
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'cross')
+----
+[1, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'cross')
+----
+[1, 2]
+
+# every snapshot of every lineage has its changes row
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot s
+JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) GROUP BY ALL ORDER BY ALL
+----
+0	12
+1	9
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE c.snapshot_id IS NULL
+----
+0
+
+# tmp forks from main and commits, a writer of tmp creates a tag in a transaction that stays open while main drops tmp
+statement ok
+CALL ducklake_create_branch('dl', 'tmp')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tmp (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'tmp', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tmp.t VALUES (12)
+
+# tmp tags its snapshot, drops that tag and drops the tag b it inherits, so it holds a tag row and two ends
+statement ok
+CALL ducklake_create_tag('tmp', 'first')
+
+statement ok
+CALL ducklake_drop_tag('tmp', 'first')
+
+statement ok
+CALL ducklake_drop_tag('tmp', 'b')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id > 1 OR snapshot_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id > 1 OR row_branch_id > 1)
+----
+1	2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('tmp', 'late')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tmp')
+
+# its commit ends with the text of a dropped branch
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tmp" that DuckLake "tmp" is attached at was dropped.*
+
+# no tag row, no end and no snapshot of a branch beyond dev is left
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id > 1 OR snapshot_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id > 1 OR row_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id > 1)
+----
+0	0	0
+
+statement ok
+DETACH tmp
+
+# a second tmp tags its snapshot, a writer moves the tag in a transaction that stays open across its drop
+statement ok
+CALL ducklake_create_branch('dl', 'tmp')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tmp (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'tmp', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO tmp.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('tmp', 'own')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_replace_tag('tmp', 'own')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'tmp')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tmp" that DuckLake "tmp" is attached at was dropped.*
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_tag WHERE branch_id > 1 OR snapshot_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility WHERE branch_id > 1 OR row_branch_id > 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id > 1)
+----
+0	0	0
+
+# main and dev list their tags as before the two drops and main reads one by its name
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+b	6	7
+back	10	11
+cross	9	10
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+b	4	6
+back	9	10
+cross	8	9
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'cross')
+----
+[1, 2]

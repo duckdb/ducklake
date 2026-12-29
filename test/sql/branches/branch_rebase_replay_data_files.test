@@ -1,0 +1,458 @@
+# name: test/sql/branches/branch_rebase_replay_data_files.test
+# description: a rebase above commits of main writes a compacted data file of the branch again with its new snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+# 2 the fork
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+# 3 to 8 become the commits of a branch, three inserts, a compaction of their files, two deletes from its file
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'd'), (5, 'e')
+
+query IIII
+SELECT schema_name, table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+main	t	3	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# one data file holds the rows of three snapshots, dated from the first of them
+query III
+SELECT count(*), list(partial_max), list((SELECT snapshot_id FROM meta.ducklake_file_visibility v
+    WHERE v.data_file_id = f.data_file_id)) FROM meta.ducklake_data_file f
+----
+1	[5]	[3]
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows INTEGER[], t_row_ids BIGINT[])
+
+loop v 3 9
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {v})),
+    (SELECT list(rowid ORDER BY i) FROM dl.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id, rowid, change_type, i, s FROM dl.table_changes('t', 3, 8)
+
+query I
+SELECT count(*) FROM want_changes
+----
+7
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot)
+WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits its snapshots 3 and 4, an insert into another table and a branch of its own
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+CREATE TEMP TABLE branch_file AS SELECT data_file_id, path, file_size_bytes FROM meta.ducklake_data_file
+WHERE partial_max IS NOT NULL
+
+statement ok
+CREATE TEMP TABLE branch_delete_file AS SELECT delete_file_id, path, partial_max FROM meta.ducklake_delete_file
+
+statement ok
+SET VARIABLE old_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM branch_file)
+
+# the data file and the delete file that holds two snapshots are written again, each counts where its event stands
+query IIII
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL	1
+4	6	NULL	0
+5	7	NULL	0
+6	8	NULL	0
+7	9	NULL	1
+8	10	NULL	0
+
+# a record under the id the rebase takes for the branch and the first snapshot it moves fails every batch
+statement ok
+INSERT INTO meta.ducklake_snapshot_remap VALUES (3, 99, 99, 1, 5)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement ok
+CREATE TEMP TABLE counter_before AS SELECT * FROM meta.ducklake_id_counter
+
+statement ok
+CREATE TEMP TABLE scheduled_before AS SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call ends with the limit of the retries
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Exceeded the maximum retry count of 1 set by the ducklake_max_retry_count setting.
+
+statement ok
+CALL disable_logging()
+
+# the files each sent batch names
+statement ok
+CREATE TEMP TABLE attempts AS
+SELECT attempt, unnest(regexp_extract_all(query, 'ducklake-[0-9a-f-]{36}[^'' ]*')) AS name
+FROM (SELECT row_number() OVER () AS attempt, query FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+
+# each of the two attempts wrote a data file and a delete file of its own
+query III
+SELECT count(DISTINCT attempt), count(DISTINCT name) FILTER (WHERE NOT contains(name, '-delete')),
+    count(DISTINCT name) FILTER (WHERE contains(name, '-delete'))
+FROM attempts WHERE name NOT IN (SELECT regexp_extract(file, '[^/\\]+$') FROM files_before)
+----
+2	2	2
+
+# none of the four is stored
+query I
+SELECT count(*) FROM attempts WHERE name NOT IN (SELECT regexp_extract(file, '[^/\\]+$') FROM files_before)
+    AND name IN (SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0
+
+# the two attempts left neither a data file nor a delete file
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 99
+
+statement ok
+RESET ducklake_max_retry_count
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+6
+
+# the rebase wrote one data file and one delete file and removed none
+query III
+SELECT count(*) FILTER (WHERE NOT contains(name, '-delete')), count(*) FILTER (WHERE contains(name, '-delete')),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+FROM (SELECT regexp_extract(file, '[^/\\]+$') AS name FROM (
+    SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before))
+----
+1	1	0
+
+# the name stands under the id behind the one of the branch main created and continues from the head of main
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	other	0	3
+3	dev	0	4
+
+# the row of the data file keeps its id and names a new file, dated two snapshots later inside and by its event
+query III
+SELECT f.data_file_id = b.data_file_id, f.path <> b.path, f.partial_max
+FROM meta.ducklake_data_file f, branch_file b WHERE f.partial_max IS NOT NULL
+----
+true	true	7
+
+query II
+SELECT list(branch_id), list(snapshot_id) FROM meta.ducklake_file_visibility
+WHERE data_file_id = (SELECT data_file_id FROM branch_file)
+----
+[3]	[5]
+
+statement ok
+SET VARIABLE new_file = (SELECT '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path FROM meta.ducklake_data_file
+    WHERE partial_max IS NOT NULL)
+
+query II
+SELECT (SELECT list(_ducklake_internal_snapshot_id ORDER BY i) FROM read_parquet(getvariable('old_file'))),
+    (SELECT list(_ducklake_internal_snapshot_id ORDER BY i) FROM read_parquet(getvariable('new_file')))
+----
+[3, 3, 4, 5, 5]	[5, 5, 6, 7, 7]
+
+# the new file holds the columns, the types, the field ids and the rows of the old one
+query II
+SELECT (SELECT count(*) FROM (SELECT name, type, num_children, converted_type, logical_type, field_id
+        FROM parquet_schema(getvariable('old_file')) EXCEPT SELECT name, type, num_children, converted_type,
+        logical_type, field_id FROM parquet_schema(getvariable('new_file')))),
+    (SELECT count(*) FROM (SELECT i, s, _ducklake_internal_row_id FROM read_parquet(getvariable('old_file'))
+        EXCEPT SELECT i, s, _ducklake_internal_row_id FROM read_parquet(getvariable('new_file'))))
+----
+0	0
+
+# the rebase scheduled two files, the old data file under an id of its own
+statement ok
+CREATE TEMP TABLE data_file_ids AS SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
+CREATE TEMP TABLE scheduled AS SELECT data_file_id, path FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
+
+query III
+SELECT (SELECT count(*) FROM scheduled), count(*),
+    count(*) FILTER (WHERE s.data_file_id NOT IN (SELECT data_file_id FROM data_file_ids))
+FROM scheduled s, branch_file b WHERE ends_with('/' || replace(s.path, '\', '/'), '/main/t/' || b.path)
+----
+2	1	1
+
+# the delete file stands under a new id where its predecessor stood, two snapshots up, the old one is scheduled
+statement ok
+CREATE TEMP TABLE delete_file_events AS SELECT delete_file_id, branch_id, snapshot_id
+FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT d.delete_file_id > b.delete_file_id, d.path <> b.path, d.partial_max - b.partial_max, v.branch_id,
+    v.snapshot_id FROM meta.ducklake_delete_file d JOIN delete_file_events v USING (delete_file_id),
+    branch_delete_file b
+----
+true	true	2	3	9
+
+query I
+SELECT count(*) FROM scheduled s, branch_delete_file b
+WHERE ends_with('/' || replace(s.path, '\', '/'), '/main/t/' || b.path) AND s.data_file_id = b.delete_file_id
+----
+1
+
+# the rebase took a file id for the new delete file and one for the scheduled data file
+query II
+SELECT c.next_catalog_id = b.next_catalog_id, c.next_file_id - b.next_file_id
+FROM meta.ducklake_id_counter c, counter_before b
+----
+true	2
+
+# the statistics of main are the rows they were, main reads no row of the branch
+statement ok
+CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_behind AS SELECT * FROM meta.ducklake_table_column_stats
+
+query II
+SELECT (SELECT count(*) FROM stats_before) + (SELECT count(*) FROM column_stats_before),
+    (SELECT count(*) FROM (SELECT * FROM stats_before EXCEPT SELECT * FROM stats_behind))
+    + (SELECT count(*) FROM (SELECT * FROM stats_behind EXCEPT SELECT * FROM stats_before))
+    + (SELECT count(*) FROM (SELECT * FROM column_stats_before EXCEPT SELECT * FROM column_stats_behind))
+    + (SELECT count(*) FROM (SELECT * FROM column_stats_behind EXCEPT SELECT * FROM column_stats_before))
+----
+3	0
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t)
+----
+5	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads at every moved commit the rows and the row ids it read two snapshots earlier
+loop v 3 9
+
+query II
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => {v} + 2)),
+    (SELECT t_row_ids FROM want WHERE v = {v}) = (SELECT list(rowid ORDER BY i) FROM dev.t AT (VERSION => {v} + 2))
+----
+true	true
+
+endloop
+
+query IIII
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT count(*) FROM dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+10	0	[1, 2, 3, 4, 5]	[1, 3, 5]
+
+# the change feed over the moved commits names every change two snapshots later
+query I
+SELECT count(*) FROM ((SELECT snapshot_id + 2, rowid, change_type, i, s FROM want_changes
+    EXCEPT SELECT snapshot_id, rowid, change_type, i, s FROM dev.table_changes('t', 5, 10)) UNION ALL
+    (SELECT snapshot_id, rowid, change_type, i, s FROM dev.table_changes('t', 5, 10)
+    EXCEPT SELECT snapshot_id + 2, rowid, change_type, i, s FROM want_changes))
+----
+0
+
+# the branch main created is as it was, the snapshot of the rebase follows its creation
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 2)
+----
+0	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	created_branch:"other"
+5	created_branch:"dev",dropped_branch:"dev"
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the branch deletes and inserts on top
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+INSERT INTO dev.t VALUES (6, 'f')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10))
+----
+[1, 3, 6]	[1, 3, 5]
+
+statement ok
+DETACH dev
+
+# the old data file is listed under the data path as long as it is scheduled
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, branch_file b
+WHERE ends_with(replace(g.file, '\', '/'), '/main/t/' || b.path)
+----
+1
+
+# the cleanup of main removes the files the rebase and the delete of the branch scheduled, the branch reads the same
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g, branch_file b
+        WHERE ends_with(replace(g.file, '\', '/'), '/main/t/' || b.path))
+----
+0	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop v 3 9
+
+query II
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => {v} + 2)),
+    (SELECT t_row_ids FROM want WHERE v = {v}) = (SELECT list(rowid ORDER BY i) FROM dev.t AT (VERSION => {v} + 2))
+----
+true	true
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 3, 6]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

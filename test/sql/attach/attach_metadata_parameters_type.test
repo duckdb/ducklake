@@ -1,0 +1,139 @@
+# name: test/sql/attach/attach_metadata_parameters_type.test
+# description: METADATA_PARAMETERS of ATTACH as a MAP, as a value that casts to one and as a value that does not
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# a table of the session, an INTERNAL error of an ATTACH would invalidate the database
+statement ok
+CREATE TABLE session_table AS SELECT 42 AS x
+
+# a MAP of parameter names
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_map.ducklake' AS lake_map (DATA_PATH '{TEST_DIR}/metadata_parameters_type_map', METADATA_PARAMETERS MAP {'TYPE': 'duckdb'})
+
+statement ok
+CREATE TABLE lake_map.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake_map
+
+# a STRUCT is cast to a MAP, as in a secret
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_struct.ducklake' AS lake_struct (DATA_PATH '{TEST_DIR}/metadata_parameters_type_struct', METADATA_PARAMETERS {'TYPE': 'duckdb'})
+
+statement ok
+CREATE TABLE lake_struct.t AS SELECT 2 AS i
+
+query I
+SELECT i FROM lake_struct.t
+----
+2
+
+statement ok
+DETACH lake_struct
+
+# its parameters reach the metadata ATTACH, also with fields of different types
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_unknown.ducklake' AS lake_unknown (DATA_PATH '{TEST_DIR}/metadata_parameters_type_unknown', METADATA_PARAMETERS {'TYPE': 'duckdbxx'})
+----
+duckdbxx
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_mixed.ducklake' AS lake_mixed (DATA_PATH '{TEST_DIR}/metadata_parameters_type_mixed', METADATA_PARAMETERS {'TYPE': 'duckdb', 'BLOCK_SIZE': 16384})
+
+statement ok
+DETACH lake_mixed
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_parameters_type_mixed.ducklake' AS metadata_file (READ_ONLY)
+
+query I
+SELECT block_size FROM pragma_database_size() WHERE database_name = 'metadata_file'
+----
+16384
+
+statement ok
+DETACH metadata_file
+
+# a MAP of names is read as it is: a value that is no string reaches the metadata ATTACH with its type
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS MAP {'ENCRYPTION_KEY': 1234})
+----
+A key must be of type VARCHAR
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_typed.ducklake' AS lake_typed (DATA_PATH '{TEST_DIR}/metadata_parameters_type_typed', METADATA_PARAMETERS MAP {'BLOCK_SIZE': 16384})
+
+statement ok
+DETACH lake_typed
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_parameters_type_typed.ducklake' AS metadata_file (READ_ONLY)
+
+query I
+SELECT block_size FROM pragma_database_size() WHERE database_name = 'metadata_file'
+----
+16384
+
+statement ok
+DETACH metadata_file
+
+# an empty MAP and an empty STRUCT
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_empty.ducklake' AS lake_empty (DATA_PATH '{TEST_DIR}/metadata_parameters_type_empty', METADATA_PARAMETERS MAP {})
+
+statement ok
+DETACH lake_empty
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_empty.ducklake' AS lake_empty (DATA_PATH '{TEST_DIR}/metadata_parameters_type_empty', METADATA_PARAMETERS {})
+
+statement ok
+DETACH lake_empty
+
+# values that do not cast to a MAP
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS 'TYPE=duckdb')
+----
+Failed to cast ATTACH option "metadata_parameters" to type 'MAP(VARCHAR, VARCHAR)'
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS ['TYPE', 'duckdb'])
+----
+Failed to cast ATTACH option "metadata_parameters" to type 'MAP(VARCHAR, VARCHAR)'
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS 5)
+----
+Failed to cast ATTACH option "metadata_parameters" to type 'MAP(VARCHAR, VARCHAR)'
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS true)
+----
+Failed to cast ATTACH option "metadata_parameters" to type 'MAP(VARCHAR, VARCHAR)'
+
+# a STRUCT without names: DuckDB refuses the cast before it runs
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS row('TYPE', 'duckdb'))
+----
+Failed to cast ATTACH option "metadata_parameters" to type 'MAP(VARCHAR, VARCHAR)'
+
+# a key that is no string becomes the name of a parameter, which the metadata ATTACH refuses
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_parameters_type_refused.ducklake' AS lake_refused (DATA_PATH '{TEST_DIR}/metadata_parameters_type_refused', METADATA_PARAMETERS MAP {1: 'duckdb'})
+----
+syntax error at or near "1"
+
+# the session is not invalidated and no refused ATTACH left a file
+query I
+SELECT x FROM session_table
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/metadata_parameters_type_refused*')
+----
+0

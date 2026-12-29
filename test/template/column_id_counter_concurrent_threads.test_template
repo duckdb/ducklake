@@ -277,7 +277,7 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
     branch_id) VALUES (getvariable('head').s + 1, 'altered_table:4', NULL, NULL, NULL, {threadid});
 COMMIT;
 ----
-Could not convert string 'Transaction conflict - another commit moved the column id counter of table 4' to INT64
+<REGEX>:.*(Could not convert string 'Transaction conflict - another commit moved the column id counter of table 4' to INT64|invalid input syntax for type bigint: "Transaction conflict - another commit moved the column id counter of table 4").*
 
 onlyif threadid=1
 statement ok

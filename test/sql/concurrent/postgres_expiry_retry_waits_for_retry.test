@@ -1,0 +1,114 @@
+# name: test/sql/concurrent/postgres_expiry_retry_waits_for_retry.test
+# description: The retry of an expiry waits for the retry of an INSERT that began before it
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+include test/template/postgres_wait_for.test_template
+
+# the expiry sends its snapshot first, and that fails once the retry of the INSERT reads
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE snapshots_sent')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE retry_reads')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_attempts() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+    sent bigint := nextval(''snapshots_sent'');
+BEGIN
+    IF sent = 1 THEN
+        PERFORM wait_for(''retry_reads WHERE is_called'');
+    END IF;
+    IF sent <= 2 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_first_attempts BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION fail_first_attempts()')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW expiry_rolled_back AS SELECT WHERE NOT EXISTS (
+    SELECT FROM pg_locks WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''RowExclusiveLock'')')
+
+# the first read of the retry waits until the expiry has rolled back, and leaves it half a second to commit first
+# a stable function runs once per read, also when the read finds nothing
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION hold_retry() RETURNS boolean LANGUAGE plpgsql STABLE AS $f$
+BEGIN
+    IF (SELECT last_value FROM snapshots_sent) = 2 AND NOT (SELECT is_called FROM retry_reads) THEN
+        PERFORM nextval(''retry_reads'');
+        PERFORM wait_for(''expiry_rolled_back'');
+        PERFORM pg_sleep(0.5);
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_snapshot_changes RENAME TO snapshot_changes')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_snapshot_changes AS
+    SELECT * FROM snapshot_changes WHERE hold_retry()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''snapshots_sent WHERE is_called'')', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{inlined_insert=[1]}
+4	{snapshots_expired=[1]}
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION fail_first_attempts(), hold_retry(), wait_for(VARCHAR) CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW expiry_rolled_back')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE snapshots_sent, retry_reads')

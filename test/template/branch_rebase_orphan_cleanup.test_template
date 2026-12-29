@@ -1,0 +1,170 @@
+# An orphan deletion of another connection beside a held rebase, needs dl, meta, main_reads and {writer_catalog}
+
+# the including file says whether a transaction of main holds one snapshot or reads what is committed
+query T
+SELECT getvariable('main_reads') IN (['snapshot'], ['committed'])
+----
+true
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# 3 the fork
+statement ok
+INSERT INTO dl.t SELECT * FROM range(10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 and 5 of the branch, the second writes a delete file that holds the deletion before it
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# a transaction of another connection reads the catalog ahead of the rebase
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+10
+
+# the rebase is called in a transaction and plans above snapshot 5 of main
+statement ok rebase
+BEGIN
+
+query III rebase
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6	1
+5	7	0
+
+# main commits its snapshot 6 behind the call
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a file that no row of the catalog names stands under the data path
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+# the rebase has written no file yet, the deletion of the other connection lists the stray file alone
+query T con1
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+stray.parquet
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit plans again above the commit of main and lands as snapshot 7
+statement ok rebase
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the delete file each attempt wrote, by the batch it sent
+statement ok
+CREATE TEMP TABLE attempts AS
+SELECT regexp_extract(query, 'ducklake_delete_file VALUES \(\d+, \d+, \d+, ''+([^'']+)''', 1) AS name
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+
+foreach reads <variable:main_reads>
+
+# a commit that holds the snapshot of its call plans below the commit of main first and loses that batch to it
+onlyif reads=snapshot
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+2	2
+
+# a commit that reads what is committed plans above the commit of main in its one attempt
+onlyif reads=committed
+query II
+SELECT count(*), count(DISTINCT name) FROM attempts
+----
+1	1
+
+endloop
+
+# the deletion of the transaction that began ahead of the rebase removes the stray file alone
+query T con1
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+stray.parquet
+
+statement ok con1
+COMMIT
+
+# no file of an attempt that lost is left, the file of the one that landed is the one new file under the data path
+query III
+SELECT (SELECT count(*) FROM attempts WHERE name IN (
+        SELECT regexp_extract(file, '[^/\\]+$') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	1	0
+
+# the catalog names the file that stands
+query I
+SELECT count(*) FROM attempts WHERE name IN (SELECT path FROM meta.ducklake_delete_file)
+----
+1
+
+# the rebase gave the branch to a row that continues from the commit of main behind the call
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	6
+
+# a deletion behind it finds no file
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads each deletion from the file the rebase wrote
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM dev.table_changes('t', 4, 8) WHERE change_type = 'delete'
+GROUP BY ALL ORDER BY ALL
+----
+7	[1]
+8	[2]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 3, 4, 5, 6, 7, 8, 9]
+
+statement ok
+DETACH dev

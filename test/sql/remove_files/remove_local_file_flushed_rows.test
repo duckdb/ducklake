@@ -1,0 +1,76 @@
+# name: test/sql/remove_files/remove_local_file_flushed_rows.test
+# description: ducklake_remove_data_files refuses a file of the transaction that holds rows flushed from earlier snapshots
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.h (k INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'h')
+
+statement ok
+INSERT INTO lake.h VALUES (1)
+
+statement ok
+INSERT INTO lake.h VALUES (2)
+
+statement ok
+SET threads = 8
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'h')
+
+statement ok
+SET VARIABLE flushed_file = (SELECT filename FROM lake.h WHERE k = 1)
+
+statement error
+CALL ducklake_remove_data_files('lake', 'h', getvariable('flushed_file'))
+----
+it holds rows flushed from earlier snapshots
+
+statement ok
+ROLLBACK
+
+# two calls of one statement are refused the same way
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'h')
+
+statement ok
+SET VARIABLE flushed_file = (SELECT filename FROM lake.h WHERE k = 1)
+
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 'h', getvariable('flushed_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 'h', getvariable('flushed_file'), schema => 'main'))
+----
+it holds rows flushed from earlier snapshots
+
+statement ok
+ROLLBACK
+
+# the rows are still inlined, the rollbacks removed the flushed files
+query II
+SELECT count(*), sum(k) FROM lake.h
+----
+2	3
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+0

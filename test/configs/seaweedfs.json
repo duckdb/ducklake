@@ -3,7 +3,7 @@
   "on_init": "SET httpfs_client_implementation='httplib'; CREATE SECRET (TYPE S3, KEY_ID 'admin', SECRET 'password', ENDPOINT '127.0.0.1:9000', URL_STYLE 'path', USE_SSL 0);",
   "test_env": [{
       "env_name":  "DATA_PATH",
-      "env_value": "s3://mybucket"
+      "env_value": "s3://mybucket/{TEST_DIR}"
    }],
   "skip_error_messages": ["this_is_not_allowed_to_be_empty"],
   "statically_loaded_extensions": [
@@ -23,6 +23,7 @@
       "reason": "Extension Loading tests, not relevant to remote files.",
       "paths": [
         "test/sql/general/missing_parquet.test",
+        "test/sql/general/scan_without_parquet.test",
         "test/sql/autoloading/autoload_data_path.test",
         "test/sql/add_files/add_files_json_without_extension.test"
       ]
@@ -71,6 +72,12 @@
       "reason": "Writes and reads 9000 small files, which the object store of this job answers with connection errors; the statement texts it pins do not depend on the store.",
       "paths": [
         "test/sql/branches/branchless_file_event_list_texts.test"
+      ]
+    },
+    {
+      "reason": "Closes file access to one schema and then deletes orphan files, whose listing of the data path an object store checks file by file and refuses at a file of that schema; the scenario does not depend on the store.",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_orphan_cleanup.test"
       ]
     }
   ]

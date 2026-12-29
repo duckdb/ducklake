@@ -1,0 +1,12 @@
+# The dry run and the call of a rebase of dev where main holds no changes row, needs the first part
+
+# the dry run and the call are refused, a later merge would read the changes of main above the new fork alone
+statement error
+SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Invalid Input Error: Cannot rebase branch "dev", main holds no changes row for 1 of its 4 snapshots since snapshot 3, which the branch continues from, so what they changed cannot be compared with the branch

@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_rebase_main_maintenance.test
+# description: a rebase above a compaction, a rewrite and a rename of main, and below deletes main makes behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# four tables for the changes main makes between the fork and its head, and behind the rebase
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+INSERT INTO dl.c VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.r SELECT * FROM range(1, 11)
+
+statement ok
+DELETE FROM dl.r WHERE i <= 5
+
+statement ok
+INSERT INTO dl.n SELECT * FROM range(1, 7)
+
+# 9 the fork
+statement ok
+INSERT INTO dl.k SELECT * FROM range(1, 7)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 10 to 14 of the branch, inserts into three tables and two deletes
+statement ok
+INSERT INTO dev.c VALUES (50)
+
+statement ok
+INSERT INTO dev.r VALUES (60)
+
+statement ok
+DELETE FROM dev.n WHERE i = 2
+
+statement ok
+DELETE FROM dev.n WHERE i = 3
+
+statement ok
+INSERT INTO dev.n VALUES (70)
+
+# main inserts three times and merges the three files into one that holds a snapshot per row
+statement ok
+INSERT INTO dl.c VALUES (10)
+
+statement ok
+INSERT INTO dl.c VALUES (11)
+
+statement ok
+INSERT INTO dl.c VALUES (12)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'c')
+
+# main writes the data file again that it deleted from before the fork
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'r', delete_threshold => 0)
+
+# 16 main renames the table the branch deleted from and inserted into
+statement ok
+ALTER TABLE dl.n RENAME TO n2
+
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id > 13 ORDER BY snapshot_id
+----
+14	{merge_adjacent=[1]}
+15	{rewrite_delete=[2]}
+16	{tables_created=[main.n2]}
+
+# the oracle of the three tables, the renamed one under its name at the fork and at the head of main
+statement ok
+CREATE TEMP TABLE expected_tables (tbl VARCHAR, x BIGINT, r BIGINT, i INTEGER)
+
+foreach tbl c r
+
+statement ok
+CREATE TEMP TABLE {tbl}_fork AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 9)
+
+statement ok
+CREATE TEMP TABLE {tbl}_head AS SELECT rowid AS r, i FROM dl.{tbl} AT (VERSION => 16)
+
+endloop
+
+statement ok
+CREATE TEMP TABLE n2_fork AS SELECT rowid AS r, i FROM dl.n AT (VERSION => 9)
+
+statement ok
+CREATE TEMP TABLE n2_head AS SELECT rowid AS r, i FROM dl.n2 AT (VERSION => 16)
+
+loop x 10 15
+
+foreach tbl c r
+
+statement ok
+INSERT INTO expected_tables WITH own AS MATERIALIZED (SELECT rowid AS r, i FROM dev.{tbl} AT (VERSION => {x}))
+SELECT '{tbl}', {x}, * FROM ((SELECT * FROM {tbl}_head EXCEPT (SELECT * FROM {tbl}_fork EXCEPT SELECT * FROM own))
+    UNION (SELECT * FROM own EXCEPT SELECT * FROM {tbl}_fork))
+
+endloop
+
+statement ok
+INSERT INTO expected_tables WITH own AS MATERIALIZED (SELECT rowid AS r, i FROM dev.n AT (VERSION => {x}))
+SELECT 'n2', {x}, * FROM ((SELECT * FROM n2_head EXCEPT (SELECT * FROM n2_fork EXCEPT SELECT * FROM own))
+    UNION (SELECT * FROM own EXCEPT SELECT * FROM n2_fork))
+
+endloop
+
+query TT
+SELECT tbl, list(i ORDER BY i) FROM expected_tables WHERE x = 14 GROUP BY ALL ORDER BY ALL
+----
+c	[1, 2, 3, 10, 11, 12, 50]
+n2	[1, 4, 5, 6, 70]
+r	[6, 7, 8, 9, 10, 60]
+
+statement ok
+CREATE TEMP TABLE feed_main_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dl.table_changes('c', 5, 16)
+
+statement ok
+CREATE TEMP TABLE feed_own_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 10, 14)
+
+query II
+SELECT (SELECT count(*) FROM feed_main_c), (SELECT count(*) FROM feed_own_c)
+----
+6	1
+
+statement ok
+DETACH dev
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+10	17	NULL	0
+11	18	NULL	0
+12	19	NULL	1
+13	20	NULL	0
+14	21	NULL	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the merged file, the rewritten file and the renamed table of main under its own changes
+loop x 10 15
+
+foreach tbl c r n2
+
+query I
+SELECT (SELECT list((r, i) ORDER BY r) FROM expected_tables WHERE tbl = '{tbl}' AND x = {x}) =
+    (SELECT list((rowid, i) ORDER BY rowid) FROM dev.{tbl} AT (VERSION => {x} + 7))
+----
+true
+
+endloop
+
+endloop
+
+# the feed from a snapshot below the old fork holds each insert of main at its own snapshot
+statement ok
+CREATE TEMP TABLE feed_want_c AS SELECT * FROM feed_main_c
+    UNION ALL SELECT snapshot_id + 7, r, change_type, i FROM feed_own_c
+
+statement ok
+CREATE TEMP TABLE feed_got_c AS SELECT snapshot_id, rowid AS r, change_type, i FROM dev.table_changes('c', 5, 21)
+
+query II
+SELECT (SELECT count(*) FROM feed_got_c), count(*) FROM (
+    (SELECT * FROM feed_got_c EXCEPT SELECT * FROM feed_want_c) UNION ALL
+    (SELECT * FROM feed_want_c EXCEPT SELECT * FROM feed_got_c))
+----
+7	0
+
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM feed_got_c GROUP BY ALL ORDER BY ALL
+----
+5	[1, 2, 3]
+11	[10]
+12	[11]
+13	[12]
+17	[50]
+
+# the branch reads its rows under the name of main, the name it wrote the table by is gone
+query I
+SELECT list(i ORDER BY i) FROM dev.n2
+----
+[1, 4, 5, 6, 70]
+
+statement error
+SELECT count(*) FROM dev.n
+----
+Table with name n does not exist
+
+include test/template/branch_write_invariants.test_template
+
+# main deletes twice behind the rebase from a data file the branch reads and does not change
+statement ok
+DELETE FROM dl.k WHERE i = 1
+
+statement ok
+DELETE FROM dl.k WHERE i = 2
+
+# the branch reads the table as it stood at its fork, at its head and at each of its commits
+loop v 17 22
+
+query I
+SELECT list(i ORDER BY i) FROM dev.k AT (VERSION => {v})
+----
+[1, 2, 3, 4, 5, 6]
+
+endloop
+
+loop x 10 15
+
+foreach tbl c r n2
+
+query I
+SELECT (SELECT list((r, i) ORDER BY r) FROM expected_tables WHERE tbl = '{tbl}' AND x = {x}) =
+    (SELECT list((rowid, i) ORDER BY rowid) FROM dev.{tbl} AT (VERSION => {x} + 7))
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+DETACH dev
+
+# the merge lands above the two deletes of main
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+17	20	NULL	0
+18	21	NULL	0
+19	22	NULL	1
+20	23	NULL	0
+21	24	NULL	0
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl.r),
+    (SELECT list(i ORDER BY i) FROM dl.n2), (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 2, 3, 10, 11, 12, 50]	[6, 7, 8, 9, 10, 60]	[1, 4, 5, 6, 70]	[3, 4, 5, 6]
+
+# main reads at its head what the branch read at its head, under the same row ids
+foreach tbl c r n2
+
+query I
+SELECT (SELECT list((r, i) ORDER BY r) FROM expected_tables WHERE tbl = '{tbl}' AND x = 14) =
+    (SELECT list((rowid, i) ORDER BY rowid) FROM dl.{tbl})
+----
+true
+
+endloop
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

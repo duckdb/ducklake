@@ -1,0 +1,231 @@
+# name: test/sql/attach/attach_metadata_catalog_name_taken.test
+# description: a DuckLake whose metadata catalog has the name of another attached database fails to attach
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# an in-memory database
+statement ok
+ATTACH ':memory:' AS work
+
+statement ok
+CREATE TABLE work.orders AS SELECT 1 AS id
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_a.db' AS lake_a (DATA_PATH '{TEST_DIR}/name_taken_a/', METADATA_CATALOG 'work')
+----
+is the name of another attached database
+
+# metadata in memory too, DuckDB would keep the database for it and the DETACH of the DuckLake would take it away
+statement error
+ATTACH 'ducklake::memory:' AS lake_m (DATA_PATH '{TEST_DIR}/name_taken_m/', METADATA_CATALOG 'work')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM work.orders
+----
+1
+
+# a DuckDB file
+statement ok
+ATTACH '{TEST_DIR}/name_taken_sales.db' AS sales
+
+statement ok
+CREATE TABLE sales.t AS SELECT 2 AS id
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_b.db' AS lake_b (DATA_PATH '{TEST_DIR}/name_taken_b/', METADATA_CATALOG 'sales')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM sales.t
+----
+2
+
+# another DuckLake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/name_taken_first.db' AS first_lake (DATA_PATH '{TEST_DIR}/name_taken_first/')
+
+statement ok
+CREATE TABLE first_lake.t AS SELECT 3 AS id
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_second.db' AS second_lake (
+	DATA_PATH '{TEST_DIR}/name_taken_second/', METADATA_CATALOG 'first_lake')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM first_lake.t
+----
+3
+
+# the default name of the metadata catalog
+statement ok
+ATTACH ':memory:' AS __ducklake_metadata_lake_d
+
+statement ok
+CREATE TABLE __ducklake_metadata_lake_d.mine AS SELECT 4 AS id
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_d.db' AS lake_d (DATA_PATH '{TEST_DIR}/name_taken_d/')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM __ducklake_metadata_lake_d.mine
+----
+4
+
+# the system catalog, which DuckDB cannot replace
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_s.db' AS lake_s (DATA_PATH '{TEST_DIR}/name_taken_s/', METADATA_CATALOG 'system')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM work.orders
+----
+1
+
+# the name of the DuckLake itself, it would read its metadata from itself
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_own.db' AS own (DATA_PATH '{TEST_DIR}/name_taken_own/', METADATA_CATALOG 'own')
+----
+has the name of the DuckLake itself
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/name_taken_own.db' AS own (
+	DATA_PATH '{TEST_DIR}/name_taken_own/', METADATA_CATALOG 'own')
+----
+has the name of the DuckLake itself
+
+# a DuckLake whose ATTACH failed stays registered until its transaction ends, the name is not its metadata database
+statement ok con4
+BEGIN
+
+statement error con4
+ATTACH 'ducklake:{TEST_DIR}/name_taken_failed.db' AS failed_lake (
+	DATA_PATH '{TEST_DIR}/name_taken_failed/', METADATA_CATALOG 'work')
+----
+is the name of another attached database
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/name_taken_failed.db' AS other_lake (
+	DATA_PATH '{TEST_DIR}/name_taken_failed/', METADATA_CATALOG 'work')
+----
+is the name of another attached database
+
+statement ok con4
+ROLLBACK
+
+query I
+SELECT id FROM work.orders
+----
+1
+
+# a DuckLake that replaces another one takes its metadata catalog, and a second name shares it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/name_taken_r1.db' AS lake_r (DATA_PATH '{TEST_DIR}/name_taken_r1/')
+
+statement ok
+CREATE TABLE lake_r.t AS SELECT 10 AS id
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/name_taken_r2.db' AS lake_r (DATA_PATH '{TEST_DIR}/name_taken_r2/')
+
+statement ok
+CREATE TABLE lake_r.t AS SELECT 11 AS id
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/name_taken_r2.db' AS lake_r_too (METADATA_CATALOG '__ducklake_metadata_lake_r')
+
+query II
+SELECT (SELECT id FROM lake_r.t), (SELECT id FROM lake_r_too.t)
+----
+11	11
+
+# a database with the file of the metadata catalog is kept, as before, in another spelling of its path
+statement ok
+ATTACH '{TEST_DIR}/name_taken_pre.db' AS pre
+
+statement ok
+CREATE TABLE pre.mine AS SELECT 5 AS id
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/./name_taken_pre.db' AS lake_pre (
+	DATA_PATH '{TEST_DIR}/name_taken_pre/', METADATA_CATALOG 'pre')
+
+statement ok
+CREATE TABLE lake_pre.t AS SELECT 6 AS id
+
+query II
+SELECT (SELECT id FROM pre.mine), (SELECT id FROM lake_pre.t)
+----
+5	6
+
+# and so is a metadata database that stayed attached when its DuckLake was detached
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/name_taken_left.db' AS lake_left (
+	DATA_PATH '{TEST_DIR}/name_taken_left/', METADATA_CATALOG 'left_meta')
+
+statement ok con2
+CREATE TABLE lake_left.t AS SELECT 7 AS id
+
+statement ok con2
+USE left_meta
+
+statement error con2
+DETACH lake_left
+----
+Cannot detach database
+
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/name_taken_left.db' AS lake_left (METADATA_CATALOG 'left_meta')
+
+query I con2
+SELECT id FROM lake_left.t
+----
+7
+
+# DuckDB takes the prefix off the path when the type is empty, so this is the same file too
+statement ok
+ATTACH '{TEST_DIR}/name_taken_prefix.db' AS prefix_meta
+
+statement ok
+ATTACH 'ducklake:duckdb:{TEST_DIR}/name_taken_prefix.db' AS lake_prefix (
+	DATA_PATH '{TEST_DIR}/name_taken_prefix/', METADATA_CATALOG 'prefix_meta', META_TYPE '')
+
+statement ok
+CREATE TABLE lake_prefix.t AS SELECT 8 AS id
+
+query I
+SELECT id FROM lake_prefix.t
+----
+8
+
+# the path is made canonical with the settings of the connection that attaches the metadata database
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok con3
+SET home_directory = '{TEST_DIR}/name_taken_no_home'
+
+statement ok con3
+ATTACH '{TEST_DIR}/name_taken_home.db' AS home_meta
+
+statement ok con3
+ATTACH 'ducklake:~/name_taken_home.db' AS lake_home (
+	DATA_PATH '{TEST_DIR}/name_taken_home/', METADATA_CATALOG 'home_meta')
+
+statement ok con3
+CREATE TABLE lake_home.t AS SELECT 9 AS id
+
+query I con3
+SELECT id FROM lake_home.t
+----
+9

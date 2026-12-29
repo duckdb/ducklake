@@ -1,0 +1,77 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_held_read.test
+# description: a cherry pick whose branch is dropped or reset between the reads of its call ends there or at its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_cherry_pick_held_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_cherry_pick_held_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_cherry_pick_held_rr
+
+# the attach that picks drops and resets the branches itself
+set variable other dl
+
+set variable files {BASE_TEST_NAME}_files
+
+include test/template/branch_cherry_pick_held_read.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_cherry_pick_held_rc CASCADE')
+
+# main is attached at READ COMMITTED too, where a listing of a commit is several statements and a pick is refused
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_cherry_pick_held_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('rc', 'dev1', 8)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the attach that picks opens a metadata catalog of its own at the default level beside it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'branch_cherry_pick_held_rc', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('__ducklake_metadata_rc', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+set variable schema branch_cherry_pick_held_rc
+
+# the attach at READ COMMITTED drops and resets the branches while a read of a call through dl waits
+set variable other rc
+
+set variable files {BASE_TEST_NAME}_read_committed_files
+
+include test/template/branch_cherry_pick_held_read.test_template
+
+statement ok
+DETACH rc
+
+# the schemas of the two rounds hold a view in the place of the changes rows, none is left behind
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_cherry_pick_held_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_cherry_pick_held_rc CASCADE')

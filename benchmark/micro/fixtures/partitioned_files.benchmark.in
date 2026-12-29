@@ -1,0 +1,46 @@
+# name: benchmark/micro/fixtures/partitioned_files.benchmark.in
+# description: Read-only lake with a table of 200000 files in identity partitions, all but 40 of them only in the metadata
+# group: [fixtures]
+
+cache_file partitioned_files_ready.marker
+
+# Shots 0 to 9 have one file per stage; the metadata of these files is repeated for the shots 10 to 49999
+load
+@create partitioned_files
+@attach partitioned_files AS lake (DATA_PATH '${BENCHMARK_DIR}/partitioned_files_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.t (shot BIGINT, stage VARCHAR, x BIGINT);
+ALTER TABLE lake.t SET PARTITIONED BY (shot, stage);
+INSERT INTO lake.t SELECT shot, 's' || stage, r FROM range(10) a(shot), range(4) b(stage), range(100) c(r);
+CREATE TEMP TABLE files AS FROM __ducklake_metadata_lake.ducklake_data_file;
+CREATE TEMP TABLE visibility AS FROM __ducklake_metadata_lake.ducklake_file_visibility;
+CREATE TEMP TABLE partition_values AS FROM __ducklake_metadata_lake.ducklake_file_partition_value;
+CREATE TEMP TABLE column_stats AS FROM __ducklake_metadata_lake.ducklake_file_column_stats;
+INSERT INTO __ducklake_metadata_lake.ducklake_data_file
+SELECT f.* REPLACE (data_file_id + 40 * n AS data_file_id, row_id_start + 4000 * n AS row_id_start)
+FROM files f, range(1, 5000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
+SELECT v.* REPLACE (data_file_id + 40 * n AS data_file_id)
+FROM visibility v, range(1, 5000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_partition_value
+SELECT p.* REPLACE (data_file_id + 40 * n AS data_file_id,
+CASE partition_key_index WHEN 0 THEN (partition_value::BIGINT + 10 * n)::VARCHAR ELSE partition_value END AS partition_value)
+FROM partition_values p, range(1, 5000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_column_stats
+SELECT s.* REPLACE (data_file_id + 40 * n AS data_file_id,
+CASE column_id WHEN 1 THEN (min_value::BIGINT + 10 * n)::VARCHAR ELSE min_value END AS min_value,
+CASE column_id WHEN 1 THEN (max_value::BIGINT + 10 * n)::VARCHAR ELSE max_value END AS max_value)
+FROM column_stats s, range(1, 5000) r(n);
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 200000 WHERE next_file_id = 40;
+DROP TABLE files;
+DROP TABLE visibility;
+DROP TABLE partition_values;
+DROP TABLE column_stats;
+SELECT CASE WHEN (SELECT count(*) <> 200000 FROM ducklake_list_files('lake', 't'))
+THEN error('partitioned_files: expected 200000 files') END;
+DETACH lake;
+@seal partitioned_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/partitioned_files_ready.marker' (FORMAT CSV);
+@attach partitioned_files AS lake (READ_ONLY)
+
+reload
+@attach partitioned_files AS lake (READ_ONLY)

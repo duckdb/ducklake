@@ -1,0 +1,176 @@
+# name: test/sql/quack/branch_create_from_branch_beside_expiry.test
+# description: on Quack a creation under a branch beside an expiry of that branch, also between two reads of an attempt
+# group: [quack]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the creations come from dl, the commits of dev from an attach with a metadata catalog and a server session of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# every insert of dev adds the id of its snapshot, dev holds the snapshots 3 to 8
+loop snapshot 3 9
+
+statement ok
+INSERT INTO at_dev.t VALUES ({snapshot})
+
+endloop
+
+# the statement of an open expiry of dev answers the snapshots it would take and expires nothing yet
+statement ok con_expiry
+BEGIN
+
+query I con_expiry
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', versions => [3, 4])
+----
+[3, 4]
+
+statement ok con_create
+CALL ducklake_create_branch('dl', 'at4', from_branch => 'dev', version => 4)
+
+# the commit selects with the new branch, it keeps snapshot 4 and expires snapshot 3 above the snapshot of the creation
+statement ok con_expiry
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', versions => [5])
+----
+[5]
+
+# on the server the third read of the branch rows from now on answers four seconds late
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.branch_reads')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW main.ducklake_branch AS SELECT r.* FROM
+    main.ducklake_branch_rows r
+    WHERE (SELECT sleep_ms(CASE WHEN nextval(''main.branch_reads'') = 3 THEN 8000 ELSE 0 END) IS NULL)')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the call lists the branch rows twice, the third read is the listing of its attempt behind the newest row of dev
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('dl', 'at6', from_branch => 'dev', version => 6)
+----
+Transaction conflict - attempting to create branch at6 at snapshot 6 - but another transaction has expired the snapshot
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(3000)
+
+# by hand what an expiry of snapshot 6 leaves, an expiry of this process reloads every Quack catalog and ends that read
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN TRANSACTION;
+DELETE FROM main.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 6;
+INSERT INTO main.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 12, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM main.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 11;
+INSERT INTO main.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id) VALUES (12, ''expired_snapshot:6'', NULL, NULL, NULL, 1);
+COMMIT;')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP VIEW main.ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_branch_rows RENAME TO ducklake_branch')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP SEQUENCE main.branch_reads')
+
+statement ok
+SET VARIABLE expired_at = (SELECT snapshot_time FROM at_dev.snapshots() WHERE snapshot_id = 12)
+
+# the attempt read the newest row of dev ahead of those rows and checked the snapshot behind them
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1;%'
+        AND timestamp < getvariable('expired_at')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 6)%'
+        AND timestamp > getvariable('expired_at'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+1	1
+
+# the creation sent no batch, dev holds the rows by hand at its snapshot 12
+query II
+SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot (%'),
+    (SELECT max(snapshot_id) FROM dl.snapshots())
+----
+0	4
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_dev.snapshots() WHERE snapshot_id > 2
+----
+[4, 7, 8, 9, 10, 11, 12]
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	at4	1	4
+
+# typed again the call is refused at once, at a snapshot dev still holds it lands
+statement error
+CALL ducklake_create_branch('dl', 'at6', from_branch => 'dev', version => 6)
+----
+No snapshot found at version 6 of branch "dev"
+
+statement ok
+CALL ducklake_create_branch('dl', 'at7', from_branch => 'dev', version => 7)
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'at7',
+    READ_ONLY)
+
+query II
+SELECT id, (SELECT list(i ORDER BY i) FROM br.t) FROM br.current_snapshot()
+----
+7	[1, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH br

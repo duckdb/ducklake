@@ -108,12 +108,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (BRANC
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
 ----
-501	Serving a branch of a DuckLake through REST is not supported yet
+501	DuckLake "rest_lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
 
 statement error
 FROM ducklake_branches('client')
 ----
-Serving a branch of a DuckLake through REST is not supported yet
+DuckLake "rest_lake" was attached again at another branch than the one it is served at: attach it as it was served, or serve the other branch under a prefix of its own
 
 statement ok rest_db:rest_server_con
 DETACH rest_lake
@@ -127,6 +127,25 @@ FROM ducklake_branches('client')
 0	main	NULL	NULL
 2	other	0	2
 3	late	0	4
+
+# the server creates kid from the snapshot other committed, a client lists kid with other as its parent
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS at_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok rest_db:rest_server_con
+INSERT INTO at_other.t VALUES (43)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'kid', from_branch => 'other')
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	other	0	2
+3	late	0	4
+4	kid	2	3
 
 # a DuckLake before 2.0 has no branches, its server answers an empty list and its client lists no row
 statement ok rest_db:rest_server_con

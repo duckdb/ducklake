@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_since_maintained_branch.test
+# description: what a branch changed since the snapshot it shares with main, across a merge, a rewrite and an expiry of it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 3 to 5 of dev insert, 6 deletes a row of the first file
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+query II
+FROM ducklake_shared_snapshot('dev', 'main')
+----
+0	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+3	2	insert	10
+3	3	insert	11
+4	4	insert	12
+5	5	insert	13
+6	3	delete	11
+
+# snapshot 7 merges the two files without a deletion, 8 rewrites the first
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+t	1	1
+
+# the rows keep their snapshots and row ids, the maintenance adds none
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+3	2	insert	10
+3	3	insert	11
+4	4	insert	12
+5	5	insert	13
+6	3	delete	11
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_insertions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+3	2	10
+3	3	11
+4	4	12
+5	5	13
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+6	3	11
+
+# both steps of the maintenance are in the listing
+query IIT
+SELECT snapshot_id, branch_id, changes FROM ducklake_snapshots_since('dev', 'main') ORDER BY snapshot_id
+----
+3	1	{tables_inserted_into=[1]}
+4	1	{tables_inserted_into=[1]}
+5	1	{tables_inserted_into=[1]}
+6	1	{tables_deleted_from=[1]}
+7	1	{merge_adjacent=[1]}
+8	1	{rewrite_delete=[1]}
+
+# main sees the creation of dev alone
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('lake', 'dev')),
+    (SELECT count(*) FROM ducklake_table_changes_since('lake', 'main', 't', 'dev'))
+----
+1	0
+
+# an expiry through the attach of dev takes a snapshot above the shared one
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
+----
+4
+
+query IIT
+SELECT snapshot_id, snapshot_time IS NULL, changes FROM ducklake_snapshots_since('dev', 'main') ORDER BY snapshot_id
+----
+3	false	{tables_inserted_into=[1]}
+4	true	{tables_inserted_into=[1]}
+5	false	{tables_inserted_into=[1]}
+6	false	{tables_deleted_from=[1]}
+7	false	{merge_adjacent=[1]}
+8	false	{rewrite_delete=[1]}
+9	false	{snapshots_expired=[4]}
+
+statement error
+SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+----
+Cannot read the row changes since snapshot 2: snapshot 4 was expired and the rows it changed are not all kept
+
+# the cleanup of the files the merge replaced changes neither the listing nor the rows
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')
+----
+7
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+1
+2
+10
+12
+13

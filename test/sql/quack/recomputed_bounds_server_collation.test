@@ -21,13 +21,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
 foreach tbl rewritten dropped
 
 statement ok
-CREATE TABLE lake.${tbl} (id INTEGER, s VARCHAR)
+CREATE TABLE lake.{tbl} (id INTEGER, s VARCHAR)
 
 statement ok
-INSERT INTO lake.${tbl} SELECT i, 'Y' FROM range(1, 21) g(i)
+INSERT INTO lake.{tbl} SELECT i, 'Y' FROM range(1, 21) g(i)
 
 statement ok
-INSERT INTO lake.${tbl} VALUES (21, 'Y'), (22, 'a')
+INSERT INTO lake.{tbl} VALUES (21, 'Y'), (22, 'a')
 
 endloop
 
@@ -50,12 +50,12 @@ CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_colla
 foreach tbl rewritten dropped
 
 query I
-SELECT s FROM lake.${tbl} WHERE s > 'Z'
+SELECT s FROM lake.{tbl} WHERE s > 'Z'
 ----
 a
 
 query I
-SELECT max(s) FROM lake.${tbl}
+SELECT max(s) FROM lake.{tbl}
 ----
 a
 

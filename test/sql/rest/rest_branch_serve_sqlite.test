@@ -1,0 +1,88 @@
+# name: test/sql/rest/rest_branch_serve_sqlite.test
+# description: A branch of a DuckLake on a SQLite catalog is served beside main, clients read both and commit on main
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# t holds two files of main, dev continues from the second
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake.t VALUES (43)
+
+# main adds a file behind the fork at its 3, the number that the snapshot of dev gets
+statement ok rest_db:rest_server_con
+INSERT INTO lake.t VALUES (44)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+# the branch is attached with the metadata catalog of main and ends the first file at a snapshot of its own
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+DELETE FROM lake_dev.t WHERE i = 42
+
+# both are served on one port, the branch under a prefix of its own
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+set variable rest_server_dev <variable:rest_server_con:rest_dev_listen_uri>
+
+# a client of each prefix reads what the attachment of the server reads
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake_dev.t)
+----
+[42, 43, 44]	[43]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM main_client.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[42, 43, 44]	[43]
+
+# the client of main inserts a row and deletes the row that the branch reads, the branch stays as it was
+statement ok
+INSERT INTO main_client.t VALUES (45)
+
+statement ok
+DELETE FROM main_client.t WHERE i = 43
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM main_client.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[42, 44, 45]	[43]
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake_dev.t)
+----
+[42, 44, 45]	[43]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH main_client
+
+include test/template/rest_teardown.test_template

@@ -1,0 +1,326 @@
+# name: test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test
+# description: under READ COMMITTED a rebase beside commits and branch functions, and with a statement of its batch held
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own at the default level
+statement ok
+SET VARIABLE main_reads = ['committed']
+
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_concurrent_functions_1.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_rebase_concurrent_functions_2.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_merge_named_files.test_template
+
+# a statement of a commit waits in the server the first time its trigger fires, until its release
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach hold main_key counter old_key
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_{hold}_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE rebase_{hold}_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION rebase_hold_{hold}() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''rebase_{hold}_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM rebase_{hold}_released) THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the statement of the rebase was never released'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+endloop
+
+# the creation is snapshot 32 of main, the branch takes the id 16, continues from 31 and commits its snapshot 32
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+    (SELECT * FROM postgres_query('meta_writer', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+statement ok
+INSERT INTO held.t VALUES (60)
+
+# the snapshot row of main is the first statement of a commit batch
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_main_key BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION rebase_hold_main_key()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SET SESSION ducklake_max_retry_count = 0
+
+# the one attempt of the rebase read the head 32 and waits in front of the snapshot row 33
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'held')
+----
+duplicate key value violates unique constraint "ducklake_snapshot_pkey"
+
+# an insert of main lands meanwhile and takes that key
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM rebase_main_key_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the rebase never wrote its snapshot row'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.o VALUES (8)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_main_key_released''); END $r$')
+
+endloop
+
+# the key holds without a snapshot, the batch left nothing and the trigger fired for the rebase and for the insert
+query IIIT
+SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_main_key_began')),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 16)
+----
+2	33	16	[32]
+
+# the call again lands above the insert
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
+----
+32	34
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# the move of the id counter row is the fourth statement of the batch of a rebase
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_counter BEFORE UPDATE ON ducklake_id_counter
+    FOR EACH STATEMENT EXECUTE FUNCTION rebase_hold_counter()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SET SESSION ducklake_max_retry_count = 0
+
+# the attempt read the id counter row and waits in front of its move, the conflict text of its guard ends the message
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'held')
+----
+<REGEX>:.*Failed to commit DuckLake transaction\..*Transaction conflict - another commit moved the id counter\s*
+
+# an insert of another branch takes a file id meanwhile
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM rebase_counter_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the rebase never moved the id counter row'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO other.o VALUES (71)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_counter_released''); END $r$')
+
+endloop
+
+statement ok
+DETACH other
+
+# the guard answered for the row the statement read behind the insert, the three statements in front of it left nothing
+query IIIT
+SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_counter_began')),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 17)
+----
+2	34	17	[34]
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
+----
+34	35
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH held
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER rebase_hold_old_key BEFORE INSERT ON ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0) EXECUTE FUNCTION rebase_hold_old_key()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SET SESSION ducklake_max_retry_count = 0
+
+# the attempt planned the one commit of the branch and waits in front of its first statement
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'held')
+----
+duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"
+
+# the branch removes its file meanwhile, which takes no id and no key of main
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM rebase_old_key_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the rebase never wrote its snapshot row'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+DELETE FROM held.t WHERE i = 60
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_old_key_released''); END $r$')
+
+endloop
+
+# the batch ended at the key above the head the attempt read, which the changes row of the late commit holds
+query IIITT
+SELECT (SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_old_key_began')),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT max(branch_id) FROM meta.ducklake_snapshot_changes),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 18),
+    (SELECT list(changes_made ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 18)
+----
+1	35	18	[35, 36]	['inserted_into_table:1', 'deleted_from_table:1']
+
+# the call again moves both commits
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'held')
+----
+35	36
+36	37
+
+query ITII
+SELECT c.branch_id, list(c.snapshot_id ORDER BY c.snapshot_id), count(c.changes_made), count(s.snapshot_id)
+FROM meta.ducklake_snapshot_changes c LEFT JOIN meta.ducklake_snapshot s USING (branch_id, snapshot_id)
+WHERE c.branch_id IN (18, 19) GROUP BY ALL ORDER BY ALL
+----
+18	[35, 36, 37]	2	0
+19	[36, 37]	2	2
+
+statement ok
+DETACH held
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer', BRANCH 'held', DATA_INLINING_ROW_LIMIT 0)
+
+query IT
+SELECT (SELECT id FROM held.current_snapshot()), (SELECT list(i ORDER BY i) FROM held.t)
+----
+37	[1, 51, 53]
+
+statement ok
+DETACH held
+
+foreach hold main_key counter old_key
+
+statement ok
+CALL postgres_execute('pg', 'DROP FUNCTION rebase_hold_{hold}() CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SEQUENCE rebase_{hold}_began, rebase_{hold}_released')
+
+endloop
+
+statement ok
+DETACH pg
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

@@ -1,0 +1,442 @@
+# name: test/sql/branches/branch_rebase_replay.test
+# description: a rebase moves every row of a branch to its new branch row, above what main committed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of main inlines its small inserts and deletes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_rebase_replay_commits.test_template
+
+# what the branch reads at the commit its tag names
+statement ok
+CREATE TEMP TABLE want AS
+SELECT 14 AS v, (SELECT list(r ORDER BY r)::VARCHAR FROM (FROM dl.t AT (VERSION => 14)) r) AS t_rows
+
+include test/template/branch_rebase_replay_hand_block.test_template
+
+# every commit of the branch lands three above its number, none meets a conflict and no file is written again
+query IIIIII
+SELECT count(*), min(source_snapshot), max(source_snapshot), count(*) FILTER (WHERE snapshot = source_snapshot + 3),
+    count(conflict), sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+33	9	41	33	0	0
+
+query I
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+33
+
+# the name stands under a new id and continues from the head of main
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	11
+
+# the snapshot of the rebase holds the schema version of main, not the one the schema changes of the branch reach
+query III
+SELECT snapshot_id, schema_version, branch_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	4	0
+10	5	0
+11	5	0
+12	5	0
+
+# the commits of the branch stand at 12 to 44, their schema versions one above the 4 to 29 they held
+query IIII
+SELECT min(snapshot_id), max(snapshot_id), min(schema_version), max(schema_version) FROM meta.ducklake_snapshot
+WHERE branch_id = 2
+----
+12	44	5	30
+
+statement ok
+CREATE TEMP TABLE got_snapshot AS SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id
+FROM meta.ducklake_snapshot
+
+# every snapshot row of the branch stands three snapshots and one schema version up with the next ids of the commit
+statement ok
+CREATE TEMP TABLE want_snapshot AS SELECT * REPLACE (snapshot_id + 3 AS snapshot_id, schema_version + 1
+    AS schema_version, (SELECT next_catalog_id FROM got_snapshot WHERE branch_id = 0 AND snapshot_id = 12)
+    AS next_catalog_id, (SELECT next_file_id FROM got_snapshot WHERE branch_id = 0 AND snapshot_id = 12)
+    AS next_file_id, 2 AS branch_id) FROM before_snapshot WHERE branch_id = 1
+
+query III
+SELECT (SELECT count(*) FROM (SELECT * FROM want_snapshot EXCEPT SELECT * FROM got_snapshot)),
+    (SELECT count(*) FROM (SELECT * FROM got_snapshot WHERE branch_id <> 0 EXCEPT SELECT * FROM want_snapshot)),
+    (SELECT count(*) FROM (SELECT * FROM before_snapshot WHERE branch_id = 0 EXCEPT SELECT * FROM got_snapshot))
+----
+0	0	0
+
+# they carry the time of the snapshot of the rebase
+query I
+SELECT count(*) FROM meta.ducklake_snapshot moved WHERE moved.branch_id = 2 AND moved.snapshot_time =
+    (SELECT snapshot_time FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 12)
+----
+33
+
+# the next ids of the commit are the id counter, which moved by the one file id a commit takes that names no file
+query IIII
+SELECT c.next_catalog_id = b.next_catalog_id, c.next_file_id = b.next_file_id + 1,
+    c.next_catalog_id = s.next_catalog_id, c.next_file_id = s.next_file_id
+FROM meta.ducklake_id_counter c, before_counter b, got_snapshot s WHERE s.branch_id = 0 AND s.snapshot_id = 12
+----
+true	true	true	true
+
+# every file event of the branch stands under the new id three snapshots up, the events of main are as they were
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * REPLACE (CASE WHEN branch_id = 1 THEN snapshot_id + 3 ELSE snapshot_id END
+    AS snapshot_id, CASE WHEN branch_id = 1 THEN 2 ELSE branch_id END AS branch_id) FROM before_{kind}
+
+query IIII
+SELECT (SELECT count(*) FROM (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind})),
+    (SELECT count(*) FROM (SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})),
+    (SELECT count(*) FROM got_{kind}) = (SELECT count(*) FROM before_{kind}),
+    (SELECT count(*) > 0 FROM before_{kind} WHERE branch_id = 1)
+----
+0	0	true	true
+
+endloop
+
+# so does every catalog row of the branch, each kind holds one
+foreach kind schema table view column partition_info sort_info macro tag column_tag view_column_tag
+
+statement ok
+CREATE TEMP TABLE got_{kind} AS SELECT * FROM meta.ducklake_{kind}
+
+statement ok
+CREATE TEMP TABLE want_{kind} AS SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3
+    ELSE begin_snapshot END AS begin_snapshot, CASE WHEN branch_id = 1 THEN 2 ELSE branch_id END AS branch_id)
+FROM before_{kind}
+
+query IIII
+SELECT (SELECT count(*) FROM (SELECT * FROM want_{kind} EXCEPT SELECT * FROM got_{kind})),
+    (SELECT count(*) FROM (SELECT * FROM got_{kind} EXCEPT SELECT * FROM want_{kind})),
+    (SELECT count(*) FROM got_{kind}) = (SELECT count(*) FROM before_{kind}),
+    (SELECT count(*) > 0 FROM before_{kind} WHERE branch_id = 1)
+----
+0	0	true	true
+
+endloop
+
+# and every end, by the branch that wrote it and by the branch its row was born on
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+CREATE TEMP TABLE got_{kind}_visibility AS SELECT * FROM meta.ducklake_{kind}_visibility
+
+statement ok
+CREATE TEMP TABLE want_{kind}_visibility AS SELECT * REPLACE (CASE WHEN branch_id = 1 THEN end_snapshot + 3
+    ELSE end_snapshot END AS end_snapshot, CASE WHEN branch_id = 1 THEN 2 ELSE branch_id END AS branch_id,
+    CASE WHEN row_branch_id = 1 THEN row_snapshot + 3 ELSE row_snapshot END AS row_snapshot,
+    CASE WHEN row_branch_id = 1 THEN 2 ELSE row_branch_id END AS row_branch_id) FROM before_{kind}_visibility
+
+query IIIII
+SELECT (SELECT count(*) FROM (SELECT * FROM want_{kind}_visibility EXCEPT SELECT * FROM got_{kind}_visibility)),
+    (SELECT count(*) FROM (SELECT * FROM got_{kind}_visibility EXCEPT SELECT * FROM want_{kind}_visibility)),
+    (SELECT count(*) FROM got_{kind}_visibility) = (SELECT count(*) FROM before_{kind}_visibility),
+    (SELECT count(*) > 0 FROM before_{kind}_visibility WHERE branch_id = 1),
+    (SELECT count(*) > 0 FROM before_{kind}_visibility WHERE row_branch_id = 1)
+----
+0	0	true	true	true
+
+endloop
+
+# the ends of the branch on rows of its own and on rows of main, a column of each
+query TT
+SELECT (SELECT list((row_branch_id, row_snapshot, end_snapshot) ORDER BY end_snapshot) FROM before_column_visibility
+    WHERE branch_id = 1 AND end_snapshot < 18), (SELECT list((row_branch_id, row_snapshot, end_snapshot)
+    ORDER BY end_snapshot) FROM got_column_visibility WHERE branch_id = 2 AND end_snapshot < 21)
+----
+[(1, 13, 16), (0, 1, 17)]	[(2, 16, 19), (0, 1, 20)]
+
+# the end the branch wrote on an inlined row of main stands under the new id, the end main wrote is as it was
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY end_snapshot
+----
+3	2	0	7	0	8
+3	0	0	7	2	44
+
+# the inlined deletion of the branch stands under the new id, the one main made since the fork is as it was
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_2 ORDER BY begin_snapshot
+----
+2	0	9	0
+1	0	43	2
+
+# the schema versions of the branch moved by the one version main added, behind its snapshot
+statement ok
+CREATE TEMP TABLE got_schema_versions AS SELECT * FROM meta.ducklake_schema_versions
+
+statement ok
+CREATE TEMP TABLE want_schema_versions AS SELECT * REPLACE (CASE WHEN branch_id = 1 THEN begin_snapshot + 3
+    ELSE begin_snapshot END AS begin_snapshot, CASE WHEN branch_id = 1 THEN schema_version + 1 ELSE schema_version END
+    AS schema_version, CASE WHEN branch_id = 1 THEN 2 ELSE branch_id END AS branch_id) FROM before_schema_versions
+
+query IIII
+SELECT (SELECT count(*) FROM (SELECT * FROM want_schema_versions EXCEPT SELECT * FROM got_schema_versions)),
+    (SELECT count(*) FROM (SELECT * FROM got_schema_versions EXCEPT SELECT * FROM want_schema_versions)),
+    (SELECT count(*) FROM got_schema_versions) = (SELECT count(*) FROM before_schema_versions),
+    (SELECT count(*) > 0 FROM before_schema_versions WHERE branch_id = 1)
+----
+0	0	true	true
+
+# the version of the table the branch created follows the one of the table main created since the fork
+query IIII
+SELECT begin_snapshot, schema_version, table_id, branch_id FROM got_schema_versions WHERE begin_snapshot IN (10, 14)
+ORDER BY begin_snapshot
+----
+10	5	16	0
+14	6	4	2
+
+# the tag rows of the branch name the snapshots they named, three above
+statement ok
+CREATE TEMP TABLE got_snapshot_tag AS SELECT * FROM meta.ducklake_snapshot_tag
+
+query II
+SELECT count(*), (SELECT count(*) FROM got_snapshot_tag) FROM (SELECT * REPLACE (begin_snapshot + 3
+    AS begin_snapshot, snapshot_id + 3 AS snapshot_id, 2 AS branch_id, 2 AS snapshot_branch_id) FROM before_snapshot_tag
+    EXCEPT SELECT * FROM got_snapshot_tag)
+----
+0	2
+
+# the new id holds a copy of every change list three snapshots above, the old id keeps its rows and its next key
+statement ok
+CREATE TEMP TABLE got_changes AS SELECT snapshot_id, changes_made, branch_id FROM meta.ducklake_snapshot_changes
+
+query III
+SELECT (SELECT count(*) FROM (SELECT snapshot_id + 3, changes_made, 2 FROM before_changes WHERE branch_id = 1
+        AND snapshot_id <> 12 EXCEPT SELECT * FROM got_changes)),
+    (SELECT count(*) FROM (SELECT * FROM before_changes EXCEPT SELECT * FROM got_changes)),
+    (SELECT count(*) FROM got_changes) - (SELECT count(*) FROM before_changes)
+----
+0	0	35
+
+# the copy names the expired snapshot of the branch by the number it has now, the one of main keeps its number
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 1 AND snapshot_id = 12)
+    OR (branch_id = 2 AND snapshot_id = 15) ORDER BY ALL
+----
+1	12	inserted_into_table:4,expired_snapshot:5,expired_snapshot:10
+2	15	inserted_into_table:4,expired_snapshot:5,expired_snapshot:13
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM got_changes WHERE (branch_id = 0 AND snapshot_id > 8)
+    OR (branch_id = 1 AND snapshot_id > 40) OR (branch_id = 2 AND snapshot_id > 43) ORDER BY ALL
+----
+0	9	inlined_delete:2
+0	10	created_table:"main"."m"
+0	11	inserted_into_table:16
+0	12	created_branch:"dev",dropped_branch:"dev"
+1	41	inlined_delete:3
+1	42	NULL
+2	44	inlined_delete:3
+
+# the record of the rebase names every commit of the branch under the id it had and the id it has
+query IIIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, min(old_snapshot_id), max(old_snapshot_id),
+    count(*) FILTER (WHERE new_snapshot_id = old_snapshot_id + 3) FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+2	12	1	9	41	33
+
+# no row is left under the old id but its changes rows
+foreach kind file_visibility delete_file_visibility schema_versions snapshot_tag inlined_delete_2 snapshot
+
+query I
+SELECT count(*) FROM meta.ducklake_{kind} WHERE branch_id = 1
+----
+0
+
+endloop
+
+# the statistics of main are the rows they were, no file is written or removed and none is scheduled
+statement ok
+CREATE TEMP TABLE got_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE got_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query II
+SELECT (SELECT count(*) FROM before_stats) + (SELECT count(*) FROM before_column_stats),
+    (SELECT count(*) FROM (SELECT * FROM before_stats EXCEPT SELECT * FROM got_stats))
+    + (SELECT count(*) FROM (SELECT * FROM got_stats EXCEPT SELECT * FROM before_stats))
+    + (SELECT count(*) FROM (SELECT * FROM before_column_stats EXCEPT SELECT * FROM got_column_stats))
+    + (SELECT count(*) FROM (SELECT * FROM got_column_stats EXCEPT SELECT * FROM before_column_stats))
+----
+9	0
+
+query III
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+0	0	0
+
+include test/template/branch_rebase_replay_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT id FROM dev.current_snapshot()
+----
+44
+
+# the numbers up to the new fork name the snapshots of main, also where they named a commit of the branch before
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 11)), (SELECT count(*) FROM dev.d AT (VERSION => 8)),
+    (SELECT count(*) FROM dev.d AT (VERSION => 9)), (SELECT count(*) FROM dev.m AT (VERSION => 10))
+----
+[1, 2, 3]	80	79	0
+
+statement error
+SELECT * FROM dev.n AT (VERSION => 11)
+----
+Table with name n does not exist
+
+# the head of the branch holds every entry the branch created and none it dropped
+query TTTT
+SELECT (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'dev'),
+    (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dev'),
+    (SELECT list(view_name ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'dev' AND NOT internal),
+    (SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+        WHERE database_name = 'dev' AND function_type = 'macro')
+----
+[main, s2]	[d, m, n, t, w]	[v]	[plus_one]
+
+query IIII
+SELECT (SELECT list(a) FROM dev.v), dev.plus_one(1), (SELECT list(ii ORDER BY ii) FROM dev.t WHERE kk >= 50),
+    (SELECT count(*) FROM dev.d WHERE i IN (0, 100))
+----
+[7]	2	[5]	0
+
+query TTT
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 'n'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 'n' AND column_name = 'a'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 'v' AND column_name = 'a')
+----
+the table again	the column again	the view column again
+
+# the tag of the branch names the snapshot it named, three above, and main holds no tag
+query TII
+SELECT tag_name, snapshot_id, (SELECT count(*) FROM ducklake_tags('dl')) FROM ducklake_tags('dev')
+----
+mark	17	0
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = 14) = (SELECT list(r ORDER BY r)::VARCHAR
+    FROM (FROM dev.t AT (VERSION => 'mark')) r)
+----
+true
+
+# main reads what it read and stands one snapshot above
+query IIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.d),
+    (SELECT list(i ORDER BY i) FROM dl.w)
+----
+12	[1, 2, 3]	79	[20, 21]
+
+query I
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+[d, m, t, w]
+
+# the branch goes on above the rows and the versions of both
+statement ok
+INSERT INTO dev.t VALUES (6, 60)
+
+statement ok
+INSERT INTO dev.n VALUES (8, 'y')
+
+query III
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(ii ORDER BY ii) FROM dev.t),
+    (SELECT list(a ORDER BY a) FROM dev.v)
+----
+46	[2, 3, 4, 5, 6]	[7, 8]
+
+statement ok
+DETACH dev
+
+include test/template/branch_rebase_replay_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# the merge takes the rebased branch with its schema changes, every commit lands one above the snapshot of the rebase
+query III
+SELECT count(*), count(*) FILTER (WHERE snapshot = source_snapshot + 1), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev')
+----
+35	35	0
+
+query IIIIII
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(ii ORDER BY ii) FROM dl.t),
+    (SELECT list(a ORDER BY a) FROM dl.v), dl.plus_one(1), (SELECT count(*) FROM dl.d),
+    (SELECT list(i ORDER BY i) FROM dl.w)
+----
+48	[2, 3, 4, 5, 6]	[7, 8]	2	78	[21]
+
+# the snapshot of the merge holds the schema version the schema changes of the branch reach
+query III
+SELECT snapshot_id, schema_version, branch_id FROM meta.ducklake_snapshot WHERE snapshot_id IN (12, 13, 48)
+ORDER BY snapshot_id
+----
+12	5	0
+13	5	0
+48	30	0
+
+query TTT
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 'n'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'n' AND column_name = 'a'),
+    (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'v' AND column_name = 'a')
+----
+the table again	the column again	the view column again
+
+# the copy of main names the expired snapshot of the branch one above again
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 16
+----
+16	inserted_into_table:4,expired_snapshot:5,expired_snapshot:14
+
+# the tag is a tag of main and names the commit it named, one above
+query TI
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+mark	18
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = 14) = (SELECT list(r ORDER BY r)::VARCHAR
+    FROM (FROM dl.t AT (VERSION => 'mark')) r)
+----
+true
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

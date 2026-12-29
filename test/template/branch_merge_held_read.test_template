@@ -1,0 +1,131 @@
+# A merge whose branch commits behind the read of its head inside the commit, needs the read gate and {schema}
+
+# t has the id 1 and twenty rows in one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# dev updates five rows as its snapshot 3, a delete file on the data file of main and a data file of its own
+statement ok
+UPDATE at_dev.t SET i = i + 100 WHERE i < 5
+
+# main creates u as its snapshot 4
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# the commit of a merge of dev reads the head of dev, then dev deletes a row of the same data file as its snapshot 4
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the batch of the first attempt fails on a key the commit of dev took, the next attempt replays both snapshots
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM at_dev.t WHERE i = 19
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit read the head of dev twice and sent two batches
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	2
+
+statement ok
+DETACH at_dev
+
+# both snapshots of dev are snapshots of main, the merge has the snapshot behind them
+query III
+SELECT * FROM postgres_query('pg', 'SELECT old_snapshot_id, new_snapshot_id, merge_snapshot_id
+    FROM {schema}.ducklake_snapshot_remap ORDER BY old_snapshot_id')
+----
+3	5	7
+4	6	7
+
+# main reads what dev read at each of its snapshots, no row twice and none lost
+query TTT
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t)
+----
+[18, 19, 100, 101, 102, 103, 104]	[18, 100, 101, 102, 103, 104]	[18, 100, 101, 102, 103, 104]
+
+query III
+SELECT count(*), count(DISTINCT rowid), min(i) FROM dl.t
+----
+19	19	5
+
+statement ok
+DETACH dl

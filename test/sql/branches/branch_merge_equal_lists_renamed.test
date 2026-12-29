@@ -1,0 +1,164 @@
+# name: test/sql/branches/branch_merge_equal_lists_renamed.test
+# description: a rename of main with the change list of an older creation is the commit a drop of a branch meets
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+CREATE VIEW dl.w AS SELECT 1 AS one
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.x VALUES (1), (2), (3)
+
+statement ok
+CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+2
+
+# the snapshots 3 and 4 become the commits of a branch that forks at 2
+statement ok
+DROP TABLE dl.x
+
+statement ok
+DROP VIEW dl.w
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE snapshot_id > 2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 1 WHERE snapshot_id > 2
+
+foreach kind file_visibility delete_file_visibility
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE snapshot_id > 2
+
+endloop
+
+foreach kind schema table view column partition_info sort_info macro tag column_tag view_column_tag schema_versions
+
+statement ok
+UPDATE meta.ducklake_{kind} SET branch_id = 1 WHERE begin_snapshot > 2
+
+endloop
+
+foreach kind schema table view column partition sort macro tag column_tag view_column_tag snapshot_tag
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET branch_id = 1 WHERE end_snapshot > 2
+
+statement ok
+UPDATE meta.ducklake_{kind}_visibility SET row_branch_id = 1 WHERE row_snapshot > 2
+
+endloop
+
+# every branch numbers the rows of a table from its stats row, the counter stays where the branch left it
+statement ok
+CREATE TEMP TABLE head_stats AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_stats SELECT table_id, CASE WHEN f.table_id IS NULL THEN 0 ELSE f.record_count END,
+    coalesce(h.next_row_id, f.next_row_id), coalesce(f.file_size_bytes, 0)
+FROM head_stats h FULL JOIN fork_stats f USING (table_id)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+INSERT INTO meta.ducklake_table_column_stats SELECT * FROM fork_column_stats
+
+# main numbers its next entries and files above those of the branch, as one counter for the catalog does
+statement ok
+UPDATE meta.ducklake_snapshot SET next_catalog_id = (SELECT max(next_catalog_id) FROM meta.ducklake_snapshot),
+    next_file_id = (SELECT max(next_file_id) FROM meta.ducklake_snapshot) WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main creates a table y and drops it, then renames x to y, and does the same with a view z
+statement ok
+CREATE TABLE dl.y (i INTEGER)
+
+statement ok
+DROP TABLE dl.y
+
+statement ok
+ALTER TABLE dl.x RENAME TO y
+
+statement ok
+CREATE VIEW dl.z AS SELECT 2 AS two
+
+statement ok
+DROP VIEW dl.z
+
+statement ok
+ALTER VIEW dl.w RENAME TO z
+
+# the creation and the rename hold one change list
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2
+ORDER BY snapshot_id
+----
+3	created_table:"main"."y"
+4	dropped_table:3
+5	created_table:"main"."y"
+6	created_view:"main"."z"
+7	dropped_view:4
+8	created_view:"main"."z"
+
+# the drops meet the renames and not the creations, the ids of x and w have no fixed order
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	9	snapshot 5 of main - attempting to drop table with index "N" - but another transaction has renamed it
+4	10	snapshot 8 of main - attempting to drop view with index "N" - but another transaction has renamed it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 3 meets snapshot 5 of main - attempting to drop table with index "\d+" - but another transaction has renamed it.*
+
+statement ok
+DETACH dl

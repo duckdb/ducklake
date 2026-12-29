@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_add_files_partitioned.test
+# description: a branch adds hive partitioned files to a partitioned table, a merge carries their partition values
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 100), (2, 200)
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 101), (2, 201), (3, 301)) v(p, i))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hive' (FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# without the values of the directories the files miss the partition column
+statement error
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hive/*/*.parquet',
+    hive_partitioning => false)
+----
+allow_missing
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/hive/*/*.parquet')
+
+query III
+SELECT p, i, rowid FROM dev.t ORDER BY p, i
+----
+1	100	0
+1	101	2
+2	200	1
+2	201	3
+3	301	4
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+# each added file has the partition value of its directory
+query II
+SELECT f.row_id_start, v.partition_value
+FROM meta.ducklake_file_partition_value v JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE f.mapping_id IS NOT NULL ORDER BY 1
+----
+2	1
+3	2
+4	3
+
+query I
+SELECT i FROM dev.t WHERE p = 3
+----
+301
+
+query III
+SELECT source_snapshot, snapshot, changes::VARCHAR FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5	{tables_inserted_into=[1]}
+
+query III
+SELECT p, i, rowid FROM dl.t ORDER BY p, i
+----
+1	100	0
+1	101	2
+2	200	1
+2	201	3
+3	301	4
+
+query I
+SELECT i FROM dl.t WHERE p = 3
+----
+301

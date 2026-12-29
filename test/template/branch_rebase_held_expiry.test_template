@@ -1,0 +1,183 @@
+# The dry run of an expiry held in its selection, needs the held statement lake, arm_selected and began_selected
+
+# a rebase, a reset to the fork, a drop and a merge of the branch land behind the last listing of the selection
+foreach event rebase reset drop merge
+
+statement ok
+CALL ducklake_create_branch('dl', 'dry_{event}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dry_{event}', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch commits its snapshots 4 to 6, an expiry can take those between its fork and its head
+statement ok
+INSERT INTO dry_{event}.t VALUES (10)
+
+statement ok
+INSERT INTO dry_{event}.t VALUES (11)
+
+statement ok
+INSERT INTO dry_{event}.t VALUES (12)
+
+statement ok
+DETACH dry_{event}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dry_{event}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'dry_{event}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the log is on until the held dry run has ended
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the transaction reads its head by a scan, the dry run asks for no snapshot
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT count(*) FROM dry_{event}_reader.t
+
+onlyif threadid=0
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('dry_{event}_reader', dry_run => true, versions => [5])
+----
+[5]
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_dry_{event}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_dry_{event}.csv', 1, {wait})
+
+endloop
+
+# the last listing of the selection returns the row of the branch, the listing behind the selection finds it gone
+onlyif threadid=0
+onlyif event=rebase
+statement error
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('dry_rebase_reader', dry_run => true, versions => [5])
+----
+The branch "dry_rebase" that DuckLake "dry_rebase_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif event=reset
+statement error
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('dry_reset_reader', dry_run => true, versions => [5])
+----
+The branch "dry_reset" that DuckLake "dry_reset_reader" is attached at was reset: detach and attach it again
+
+# a branch that a drop or a merge ended holds no snapshot to expire, as in a new transaction of its attach
+onlyif threadid=0
+skipif event=rebase
+skipif event=reset
+query T
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('dry_{event}_reader', dry_run => true, versions => [5])
+----
+NULL
+
+# the engine ends the statement behind a refused dry run, behind an answered one the transaction goes on
+onlyif threadid=0
+skipif event=drop
+skipif event=merge
+statement error
+SELECT 42
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+skipif event=rebase
+skipif event=reset
+query I
+SELECT 42
+----
+42
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_dry_{event}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+{arm_selected}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_dry_{event}.csv'
+
+# the event commits once the last listing of the selection waits
+onlyif threadid=1
+statement ok
+{began_selected}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'dry_rebase')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'dry_reset', version => 3)
+
+onlyif threadid=1
+onlyif event=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'dry_drop')
+
+onlyif threadid=1
+onlyif event=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'dry_merge')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the last listing of the selection waited, behind it the dry run read the tags and the snapshots and listed again
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%ducklake_snapshot_changes%' THEN 'snapshots' ELSE 'read' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dry_{event}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+[branches, read, snapshots, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH dry_{event}_reader
+
+endloop
+
+# the rebased branch holds its three commits under its new id, the reset one none, the two others have no row
+query TI
+SELECT b.branch_name, count(s.snapshot_id)
+FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
+WHERE b.branch_name LIKE 'dry_%' GROUP BY ALL ORDER BY ALL
+----
+dry_rebase	3
+dry_reset	0

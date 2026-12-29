@@ -24,9 +24,9 @@ SELECT
   printf('%06d', i) AS s
 FROM range(110000) t(i); -- 54 groups of 2048 rows each
 
-# copy the reference table to a lot of small parquet files
+# copy the reference table to a lot of small parquet files, COPY refuses a directory that an earlier run filled
 statement ok
-COPY events_ref TO '{DATA_PATH}/filter_stress_parquet'
+COPY events_ref TO '{DATA_PATH}/filter_stress_parquet_{TEST_UUID}'
   (FORMAT PARQUET, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1);
 
 # create a DuckLake table
@@ -35,7 +35,7 @@ CREATE TABLE ducklake.events(i INTEGER, g INTEGER, maybe_null INTEGER, d DATE, s
 
 # add those small parquet files to the DuckLake table so we can test pruning correctness
 statement ok
-CALL ducklake_add_data_files('ducklake', 'events', '{DATA_PATH}/filter_stress_parquet/*.parquet');
+CALL ducklake_add_data_files('ducklake', 'events', '{DATA_PATH}/filter_stress_parquet_{TEST_UUID}/*.parquet');
 
 # Verify we produced multiple files (exact count depends on thread count during COPY)
 query I

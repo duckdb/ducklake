@@ -62,21 +62,18 @@ unique_ptr<CatalogEntry> DuckLakeViewEntry::AlterEntry(ClientContext &context, A
 unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(ClientContext &context, DuckLakeTransaction &transaction,
                                                   AlterInfo &info) {
 	if (info.type == AlterType::SET_COLUMN_COMMENT) {
-		return Alter(transaction, info.Cast<SetColumnCommentInfo>());
+		return Alter(context, transaction, info.Cast<SetColumnCommentInfo>());
 	}
 	return AlterEntry(context, info);
 }
 
-unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeViewEntry::Alter(ClientContext &context, DuckLakeTransaction &transaction,
+                                                  SetColumnCommentInfo &info) {
 	if (!transaction.GetCatalog().SupportsV1_1Metadata()) {
 		throw InvalidInputException("DuckLake 1.0 does not support COMMENT ON COLUMN for views");
 	}
 
-	auto context = transaction.context.lock();
-	if (!context) {
-		throw InternalException("Alter view column comment: missing client context");
-	}
-	BindView(*context);
+	BindView(context);
 	auto column_name = ResolveColumnName(info.column_name);
 	auto create_info = GetInfo();
 	auto &view_info = create_info->Cast<CreateViewInfo>();
@@ -160,7 +157,11 @@ string DuckLakeViewEntry::GetQuerySQL() const {
 void DuckLakeViewEntry::BindView(ClientContext &context, BindViewAction action) {
 	try {
 		ViewCatalogEntry::BindView(context, action);
-	} catch (...) {
+	} catch (const std::exception &ex) {
+		if (DuckLakeTransaction::IsRefusedBesidePick(ex)) {
+			// the scan or call is refused beside a cherry pick alone, the view keeps its columns
+			throw;
+		}
 		// If binding fails, we reset the view
 		UpdateBinding({}, {});
 	}

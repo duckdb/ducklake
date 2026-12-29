@@ -1,0 +1,70 @@
+# Gates the branch listing of a PostgreSQL catalog, sets arm, began, release and branch_rows, needs pg and {schema}
+
+# a branch listing waits in the server while it is the first one counted behind an arming, and returns its rows
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.listing_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.listing_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_first_listing() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''{schema}.listing_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM {schema}.listing_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the branch listing was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+# no listing waits until one is armed
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.listing_began'')')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_branch RENAME TO ducklake_branch_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW {schema}.ducklake_branch AS
+    SELECT * FROM {schema}.ducklake_branch_rows WHERE {schema}.hold_first_listing()')
+
+statement ok
+SET VARIABLE arm = 'CALL postgres_execute(''pg'', ''SELECT setval(''''{schema}.listing_began'''', 1, false),
+    setval(''''{schema}.listing_released'''', 1, false)'')'
+
+set variable arm <variable:arm>
+
+# the other thread starts once the armed listing waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM {schema}.listing_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no branch listing waited'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''DO $r$
+BEGIN
+    PERFORM nextval(''''{schema}.listing_released'''');
+END $r$'')'
+
+set variable release <variable:release>
+
+statement ok
+SET VARIABLE branch_rows = 'SELECT * FROM postgres_query(''pg'', ''SELECT branch_id, branch_name, parent_id,
+    parent_branch_snapshot FROM {schema}.ducklake_branch_rows ORDER BY branch_id'')'
+
+set variable branch_rows <variable:branch_rows>

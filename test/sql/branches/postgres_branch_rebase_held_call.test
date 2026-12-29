@@ -1,0 +1,492 @@
+# name: test/sql/branches/postgres_branch_rebase_held_call.test
+# description: under READ COMMITTED a refused call of a rebase whose branch left behind its listing is told so first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rebase_held_call_rc CASCADE')
+
+# every statement reads the rows of the moment, the second listing of a refusal shows what happened to the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_held_call_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_rebase_held_call_rc
+
+include test/template/branch_listing_gate.test_template
+
+# the other thread works through an attach of its own, the statement log names the attach of every statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# the listings of the branches, the reads of the head of a branch and the batches of a rebase that dl sent
+statement ok
+CREATE TEMP MACRO rebase_reads(branch) AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = ' || branch || ';')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+# t has the id 1 and u the id 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1, continues from snapshot 3 of main and inserts as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a rebase of dev lists dev, then a drop of dev and an expiry of snapshot 3 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the call misses the snapshot dev continued from and is told the drop
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+attempting to rebase branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [3])
+----
+3
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the refused call lists a second time and queues nothing
+query III
+SELECT * FROM rebase_reads(1)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# far has the id 2, continues from snapshot 6 of main and inserts as its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_far.t VALUES (20)
+
+statement ok
+DETACH at_far
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a rebase of far lists far, then a merge of far and an expiry of snapshot 6 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the row of the id 2 went with the merge, the call is told so
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'far')
+----
+attempting to rebase branch with name far - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('other', 'far')
+----
+7	8
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [6])
+----
+6
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM rebase_reads(2)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# mid has the id 3, continues from snapshot 10 of main and inserts as its snapshot 11
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (METADATA_SCHEMA '{schema}', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_mid.t VALUES (30)
+
+statement ok
+DETACH at_mid
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a rebase of mid lists mid, then a rebase of mid and an expiry of snapshot 10 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the rebase left mid under the id 4, the call is told that the row of the id 3 went
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'mid')
+----
+attempting to rebase branch with name mid - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('other', 'mid')
+----
+11	12
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [10])
+----
+10
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM rebase_reads(3)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+4	mid	0	11
+
+# near has the id 5, continues from snapshot 13 of main and inserts into u as its snapshots 14 and 15
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_near.u VALUES (1)
+
+statement ok
+INSERT INTO at_near.u VALUES (2)
+
+statement ok
+DETACH at_near
+
+# main alters u as its snapshot 15, which the inserts of near meet
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a rebase of near lists near, then a reset of near to its snapshot 14 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# the row of the id 5 keeps its snapshots and lost its name, the call is told the reset ahead of the conflict
+onlyif threadid=0
+statement error
+CALL ducklake_rebase_branch('dl', 'near')
+----
+attempting to rebase branch with name near - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'near', version => 14)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM rebase_reads(5)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+4	mid	0	11
+5	NULL	0	13
+6	near	5	14
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the dry run of a rebase of near lists the row of the id 6, then a drop of near lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a dry run that is refused ahead of its plan for the commits the reset kept is told the drop first
+onlyif threadid=0
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'near', dry_run => true)
+----
+attempting to rebase branch with name near - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'near')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the head of the branch is not read ahead of this refusal
+query III
+SELECT * FROM rebase_reads(6)
+----
+2	0	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+4	mid	0	11
+
+# dry has the id 7, continues from snapshot 17 of main and inserts as its snapshot 18
+statement ok
+CALL ducklake_create_branch('dl', 'dry')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dry (METADATA_SCHEMA '{schema}', BRANCH 'dry', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dry.t VALUES (40)
+
+statement ok
+DETACH at_dry
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the dry run of a rebase of dry lists dry, then a drop of dry and an expiry of snapshot 17 of main land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a dry run that the plan refuses is told the drop as the call is
+onlyif threadid=0
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dry', dry_run => true)
+----
+attempting to rebase branch with name dry - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dry')
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('other', versions => [17])
+----
+17
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM rebase_reads(7)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+4	mid	0	11
+
+# no call left anything, main holds the merge of far and the two moved snapshots are those of the other attach
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 20]
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT
+    (SELECT max(snapshot_id) FROM {schema}.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT count(*) FROM {schema}.ducklake_snapshot_remap)')
+----
+20	2
+
+statement ok
+DETACH other
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_rebase_held_call_rc CASCADE')

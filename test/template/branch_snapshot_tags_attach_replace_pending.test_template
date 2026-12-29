@@ -1,0 +1,67 @@
+# One tag call through the branch attach dev in front of an ATTACH OR REPLACE of the name at other, in two forms
+
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+# the transaction used the name for the call
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_{call}
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+Database name "dev" was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+# the name stands where it stood, the catalog holds its 9 snapshots, its 2 tags and no end
+query II
+SELECT database_oid = getvariable('oid'), options['branch'] FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true	dev
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot), (SELECT count(*) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+9	2	0
+
+# the transaction attached the name itself, its pending tag change alone holds the name
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_{call}
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'other',
+    DATA_INLINING_ROW_LIMIT 0)
+----
+Database name "dev" was already used by a different database in this transaction
+
+statement ok
+COMMIT
+
+# the refused transaction took its attach with it and the catalog is as it was
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'dev'
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot), (SELECT count(*) FROM meta.ducklake_snapshot_tag),
+       (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility)
+----
+9	2	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)

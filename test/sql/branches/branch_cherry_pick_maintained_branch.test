@@ -1,0 +1,353 @@
+# name: test/sql/branches/branch_cherry_pick_maintained_branch.test
+# description: a pick reads the commits of a maintained branch and commits with an expiry of main as one snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev inserts, 4 updates three rows of main, 5 deletes one of them and 6 updates another again
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = upper(v) WHERE i <= 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+# snapshot 7 merges the files of 3 and 6, snapshot 8 rewrites the file of 4 without the rows that 5 and 6 removed
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+t	1	1
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM ducklake_table_changes_since('dev', 'main', 't', 'main') ORDER BY ALL
+----
+3	4	insert	10	x
+4	0	update_postimage	1	A
+4	0	update_preimage	1	a
+4	1	update_postimage	2	B
+4	1	update_preimage	2	b
+4	2	update_postimage	3	C
+4	2	update_preimage	3	c
+5	0	delete	1	A
+6	1	update_postimage	2	BB
+6	1	update_preimage	2	B
+
+# main picks the four commits, each reads the rows its commit wrote and removed
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	3	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	1	0
+
+# the snapshots 4 to 7 of main hold the changes of the four commits, the inserted row under a new row id
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 4, 7) ORDER BY ALL
+----
+4	9	insert	10	x
+5	0	update_postimage	1	A
+5	0	update_preimage	1	a
+5	1	update_postimage	2	B
+5	1	update_preimage	2	b
+5	2	update_postimage	3	C
+5	2	update_preimage	3	c
+6	0	delete	1	A
+7	1	update_postimage	2	BB
+7	1	update_preimage	2	B
+
+query III
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+1	2	BB
+2	3	C
+3	4	d
+9	10	x
+
+# the commits of the merge and of the rewrite are refused by their kind
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+it holds the change merge_adjacent:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+it holds the change rewrite_delete:1, only inserts, updates and deletes of rows are picked
+
+# snapshot 9 of dev inserts a row, 10 deletes it and 11 updates a row main holds, the expiry of 9 is snapshot 12
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+UPDATE dev.t SET v = 'CC' WHERE i = 3
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [9])
+----
+9
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+Cannot cherry pick snapshot 10 of branch "dev": snapshot 9, the snapshot before it, was expired
+
+# the cleanup removes the file of 9, which 10 emptied, the two the merge replaced and two replaced delete files
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+Cannot cherry pick snapshot 10 of branch "dev": snapshot 9, the snapshot before it, was expired
+
+# the commit above the expired snapshot is picked, it reads the row it updates in the file the rewrite wrote
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	1	0
+
+# the commit of the expiry is refused by its kind
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+it holds the change expired_snapshot:9, only inserts, updates and deletes of rows are picked
+
+# a transaction of dev that changes rows and expires commits one snapshot, 13 inserts a row and expires 7
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [7])
+----
+7
+
+statement ok
+COMMIT
+
+# 14 deletes that row and expires 8
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [8])
+----
+8
+
+statement ok
+COMMIT
+
+# 15 updates a row main holds and expires 10, 16 inserts a row and nothing else
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'D' WHERE i = 4
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [10])
+----
+10
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inserted_into_table:1,expired_snapshot:7
+14	deleted_from_table:1,expired_snapshot:8
+15	inserted_into_table:1,deleted_from_table:1,expired_snapshot:10
+16	inserted_into_table:1
+
+# an expiry is a change of the lineage that no pick applies, a commit that holds one is refused with its rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 13 of branch "dev": it holds the change expired_snapshot:7, only inserts, updates and deletes of rows are picked\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 14 of branch "dev": it holds the change expired_snapshot:8, only inserts, updates and deletes of rows are picked\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 15 of branch "dev": it holds the change expired_snapshot:10, only inserts, updates and deletes of rows are picked\n
+
+# the commit above them is picked
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t	1	0	0
+
+query III
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+1	2	BB
+2	3	CC
+3	4	d
+9	10	x
+20	13	w
+
+query III
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+1	2	BB
+2	3	CC
+3	4	D
+4	10	x
+19	13	w
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# snapshots 17 and 18 of dev insert a row each
+statement ok
+INSERT INTO dev.t VALUES (14, 'u')
+
+statement ok
+INSERT INTO dev.t VALUES (15, 't')
+
+# the snapshots of main, its rows of t and the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')) AS snapshots,
+    (SELECT list((i, v) ORDER BY i) FROM lake.t) AS t_rows,
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed
+
+# an expiry of main shares the statement of a pick and its snapshot, the fork of dev and the head of main stay
+query TI
+SELECT p.table_name, e.snapshot_id FROM ducklake_cherry_pick('lake', 'dev', 17) p,
+    ducklake_expire_snapshots('lake', versions => [2, 5, 9]) e
+----
+t	5
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+----
+10	inserted_into_table:1,expired_snapshot:5
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 6, 7, 8, 9, 10]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u)]	0
+
+# and the transaction of a pick, the head stays too, 6 and 7 were the last to read the file 5 wrote and 8 emptied
+statement ok
+BEGIN
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [6, 7, 10])
+----
+[6, 7]
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+----
+11	inserted_into_table:1,expired_snapshot:6,expired_snapshot:7
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 8, 9, 10, 11]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u), (15, t)]	0
+
+# the cleanup removes that file, its delete file and the file the rewrite of dev wrote, main and dev read their rows
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+3
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 8, 9, 10, 11]	[(2, BB), (3, CC), (4, d), (10, x), (13, w), (14, u), (15, t)]	0
+
+query T
+SELECT list((i, v) ORDER BY i) FROM dev.t
+----
+[(2, BB), (3, CC), (4, D), (10, x), (13, w), (14, u), (15, t)]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

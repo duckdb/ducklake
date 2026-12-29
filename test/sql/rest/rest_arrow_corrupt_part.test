@@ -1,0 +1,65 @@
+# name: test/sql/rest/rest_arrow_corrupt_part.test
+# description: A commit whose Arrow part has a corrupt offset or length in its metadata is answered with an input error
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# a commit that inserts rows: the request and the rows as an Arrow IPC stream
+statement ok
+SET VARIABLE commit_start = encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [{"insert_rows": {"table_id": 1}}]}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
+
+statement ok
+SET VARIABLE commit_end = encode(E'\r\n--part--\r\n')
+
+# the first table of the stream has its vtable 2147483647 bytes in front of it
+query ITT
+SELECT status, response->'error'->>'type', response->'error'->>'message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('commit_start') || from_hex('FFFFFFFF0800000004000000FFFFFF7F') || getvariable('commit_end'), content_type := 'multipart/mixed; boundary=part')
+----
+400	Invalid Input	Failed to read the Arrow IPC stream: the metadata is corrupt
+
+# a vtable behind its table is allowed, this one has no fields, so the header of the message is missing
+query ITT
+SELECT status, response->'error'->>'type', response->'error'->>'message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('commit_start') || from_hex('FFFFFFFF0C00000004000000FCFFFFFF04000400') || getvariable('commit_end'), content_type := 'multipart/mixed; boundary=part')
+----
+400	Invalid Input	Failed to read the Arrow IPC stream: a field of the metadata is missing
+
+# the stream of one row with the value 42 as a client writes it, without the eight bytes of the length of its batch
+statement ok
+SET VARIABLE stream_start = 'FFFFFFFF700000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E3000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A0000001400000038000000'
+
+statement ok
+SET VARIABLE stream_end = '000000000200000000000000000000000000000000000000000000000000000004000000000000000000000001000000010000000000000000000000000000002A00000000000000FFFFFFFF00000000'
+
+# a batch with the length -1
+query ITT
+SELECT status, response->'error'->>'type', response->'error'->>'message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('commit_start') || from_hex(getvariable('stream_start') || 'FFFFFFFFFFFFFFFF' || getvariable('stream_end')) || getvariable('commit_end'), content_type := 'multipart/mixed; boundary=part')
+----
+400	Invalid Input	Failed to read the Arrow IPC stream: negative length
+
+# the same stream with the length 1 is committed
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('commit_start') || from_hex(getvariable('stream_start') || '0100000000000000' || getvariable('stream_end')) || getvariable('commit_end'), content_type := 'multipart/mixed; boundary=part')
+----
+200
+
+# the server and the client go on
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+2	43
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

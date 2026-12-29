@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_column_id_counter_relay.test
-# description: a server that relays a commit asks the first server for the next column id when it replays an ALTER
+# description: a relay asks the first server for the next column id of an ALTER and compares the number the alter names
 # group: [rest]
 
 require json
@@ -105,6 +105,78 @@ SELECT k, v, w FROM rest_lake.t ORDER BY k
 ----
 1	x	NULL
 2	y	NULL
+
+# the relay loads the catalog of the head its commit left
+query III relay_db:relay_con
+SELECT k, v, w FROM relay.t ORDER BY k
+----
+1	x	NULL
+2	y	NULL
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a raw alter through the relay that names 4, the number of t before that commit, ends with the alter conflict
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "a", "column_type": {"id": "int32"}}}},
+    "next_column_id": 4}}
+]}')
+----
+409	Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the relay asked the first server for the head and for the number and sent it no commit, it read no row of t
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	0	0
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the same alter with the number the row holds lands
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "a", "column_type": {"id": "int32"}}}},
+    "next_column_id": 5}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the relay asked the first server as often as for the alter without a number
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+2	1	2	1
+
+# the column has the number the alter named and the row stands behind it
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column WHERE branch_id = 0 ORDER BY column_id
+----
+1	k
+2	v
+4	w
+5	a
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	6
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))

@@ -1,0 +1,358 @@
+# name: test/sql/rest/rest_column_id_counter_request.test
+# description: a REST server compares the next column id an alter of a commit by hand names with the row of its table
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_column_id_counter_statements.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS k, 'x' AS v
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	3
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a commit by hand adds a column to t, its alter holds the entry and the change and nothing else
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "w", "column_type": {"id": "int32"}}}}}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server looked up the head, its replay and its commit each read the row of t and the commit moved it
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the column has the number the row held and the row stands behind it
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY column_id
+----
+1	k
+2	v
+3	w
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	4
+
+query III rest_db:rest_server_con
+SELECT k, v, w FROM rest_lake.t
+----
+1	x	NULL
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an alter that names the number the row holds lands
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "a", "column_type": {"id": "int32"}}}},
+    "next_column_id": 4}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server compared the number with the row its replay read, it issued the statements of the alter without one
+query IIII rest_db:rest_server_con
+SELECT * FROM number_statements()
+----
+1	0	2	1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY column_id
+----
+1	k
+2	v
+3	w
+4	a
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	5
+
+# a number below the row or above it ends the commit with the conflict of an alter, nothing of it lands
+foreach number 0 4 6
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "b", "column_type": {"id": "int32"}}}},
+    "next_column_id": {number}}}
+]}')
+----
+409	Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY column_id
+----
+1	k
+2	v
+3	w
+4	a
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	5
+
+endloop
+
+# dev forks main at its head, the snapshot its commit by hand continues
+query IIII rest_db:rest_server_con
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+ORDER BY snapshot_id DESC LIMIT 1
+----
+3	3	2	1
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+# dev adds a column to t by hand on the catalog of the server, it moves the row of t to 6
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot (snapshot_id, snapshot_time, schema_version,
+    next_catalog_id, next_file_id, branch_id) VALUES (4, NOW(), 4, 2, 1, 1);
+UPDATE __ducklake_metadata_rest_lake.ducklake_column_id_counter SET next_column_id = CAST(CASE WHEN next_column_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the column id counter of table 1' END AS BIGINT) WHERE table_id = 1;
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column VALUES (5, 4, 1, 5, 'y', 'int32', NULL, NULL, true, NULL,
+    'literal', 'duckdb', 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (4, 4, 1, 1);
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
+    commit_extra_info, branch_id) VALUES (4, 'altered_table:1', NULL, NULL, NULL, 1);
+COMMIT;
+
+# a rename numbers nothing, with the number the row held in front of the commit of dev it ends with the conflict too
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "u"}}, "next_column_id": 5}}]}')
+----
+409	Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+# with the number the row holds it lands and leaves the row where it is
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "u"}}, "next_column_id": 6}}]}')
+----
+200
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter
+----
+1	6
+
+query IIII rest_db:rest_server_con
+SELECT k, v, w, a FROM rest_lake.u
+----
+1	x	NULL	NULL
+
+statement ok rest_db:rest_server_con
+CREATE VIEW rest_lake.vw AS SELECT 42 AS x
+
+query II rest_db:rest_server_con
+SELECT view_id, view_name FROM __ducklake_metadata_rest_lake.ducklake_view
+----
+2	vw
+
+# the server loads the catalog of the head, so that the commit that follows does not
+query I rest_db:rest_server_con
+SELECT x FROM rest_lake.vw
+----
+42
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a commit by hand creates a table, adds a column to it and sets the comment of the view, its alters name no number
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "made",
+    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"alter": {"entry_id": -1,
+    "alter": {"add_column": {"column": {"column_name": "j", "column_type": {"id": "int32"}}}}}},
+  {"alter": {"entry_id": 2, "alter": {"set_comment": {"entry_type": "VIEW_ENTRY", "comment": "one"}}}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok rest_db:rest_server_con
+SET VARIABLE without_number = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query I rest_db:rest_server_con
+SELECT x FROM rest_lake.vw
+----
+42
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the same with a number in both alters lands, a table of the commit and a view have no row to compare it with
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "made2",
+    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"alter": {"entry_id": -1,
+    "alter": {"add_column": {"column": {"column_name": "j", "column_type": {"id": "int32"}}}}, "next_column_id": 99}},
+  {"alter": {"entry_id": 2, "alter": {"set_comment": {"entry_type": "VIEW_ENTRY", "comment": "two"}},
+    "next_column_id": 99}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server read no row for the number and logged as many statements as for the commit without one
+query IIIII rest_db:rest_server_con
+SELECT *, (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')) = getvariable('without_number')
+FROM number_statements()
+----
+1	0	0	0	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# both created tables have the numbers of a new table and the view has the comment of the second commit
+query III rest_db:rest_server_con
+SELECT table_id, column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id > 1
+ORDER BY table_id, column_id
+----
+3	1	i
+3	2	j
+4	1	i
+4	2	j
+
+query II rest_db:rest_server_con
+SELECT table_id, next_column_id FROM __ducklake_metadata_rest_lake.ducklake_column_id_counter ORDER BY table_id
+----
+1	6
+3	3
+4	3
+
+query I rest_db:rest_server_con
+SELECT comment FROM duckdb_views() WHERE database_name = 'rest_lake' AND view_name = 'vw'
+----
+two
+
+# a catalog below 2.0 has no counter, its server reads no number that an alter names
+foreach version 1.1 1.0
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS k, 'x' AS v
+
+query II rest_db:rest_server_con
+SELECT k, v FROM rest_lake.t
+----
+1	x
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a rename by hand without a number, the server reads no number of the table for it
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"rename_column": {"old_name": "v", "new_name": "v2"}}}}]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok rest_db:rest_server_con
+SET VARIABLE without_number = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II rest_db:rest_server_con
+SELECT k, v2 FROM rest_lake.t
+----
+1	x
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# with a number that is not that of the table it lands as well
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"rename_column": {"old_name": "v2", "new_name": "v3"}}, "next_column_id": 99}}
+]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server logged as many statements as for the rename without a number
+query IIIII rest_db:rest_server_con
+SELECT *, (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')) = getvariable('without_number')
+FROM number_statements()
+----
+1	0	0	0	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# an added column with such a number lands too, the server numbers it behind the columns of the table
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "w", "column_type": {"id": "int32"}}}},
+    "next_column_id": 99}}
+]}')
+----
+200
+
+query II rest_db:rest_server_con
+SELECT column_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column WHERE end_snapshot IS NULL
+ORDER BY column_id
+----
+1	k
+2	v3
+3	w
+
+endloop
+
+include test/template/rest_teardown.test_template
