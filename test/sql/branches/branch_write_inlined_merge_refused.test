@@ -1,0 +1,534 @@
+# name: test/sql/branches/branch_write_inlined_merge_refused.test
+# description: a merge refuses a branch with rows in a table it registered and drops the tables of a branch it ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+# t is table 1, main writes twenty rows of it to a data file and inlines two, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+# each case takes a branch of its own, live and ended continue from below the commits of main that follow
+foreach name live ended
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	live	0	4
+2	ended	0	5
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY table_id
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+# live inlines two rows into a table it registers
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS live (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'live', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO live.t VALUES (40), (41)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	5	1	ducklake_inlined_data_1_3_1	3
+
+include test/template/branch_lake_state.test_template
+
+# the dry run and the call are refused beside the rows main inlined into the same table
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'live', dry_run => true)
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'live')
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+include test/template/branch_lake_state.test_template
+
+# the refusals left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# and the table of live with its two rows
+query I
+{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+----
+1
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+22	5	40	1
+23	5	41	1
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t)
+----
+6	[1, 2]
+
+# ended inlines two rows and deletes both, the rows stay in its table with their ends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ended (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ended', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO ended.t VALUES (50), (51)
+
+statement ok
+DELETE FROM ended.t WHERE i IN (50, 51)
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_2 ORDER BY ALL
+----
+24	6	50	2
+25	6	51	2
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	24	2	6	2	7
+1	25	2	6	2	7
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM ended.t
+----
+[1, 2]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'ended', dry_run => true)
+----
+Cannot merge branch "ended" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'ended')
+----
+Cannot merge branch "ended" yet, it holds inlined rows
+
+# behind a commit of main that does not touch t, its snapshot 7, live is refused again
+statement ok
+INSERT INTO dl.z VALUES (7)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'live', dry_run => true)
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'live')
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+# main inlines a row into t at its snapshot 8
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+include test/template/branch_lake_state.test_template
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'live', dry_run => true)
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'live')
+----
+Cannot merge branch "live" yet, it holds inlined rows
+
+# the refusal stands in front of the plan, the ends of ended would meet the insert of main as a conflict there
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'ended', dry_run => true)
+----
+Cannot merge branch "ended" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'ended')
+----
+Cannot merge branch "ended" yet, it holds inlined rows
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	live
+2	ended
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t)
+----
+8	[1, 2, 3]
+
+# live goes on, a further insert lands in its table
+statement ok
+INSERT INTO live.t VALUES (42)
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM live.t
+----
+[1, 2, 40, 41, 42]
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+----
+22	5	40	1
+23	5	41	1
+27	6	42	1
+
+# the table of ended stands behind its refused merges
+query I
+{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
+----
+1
+
+# the other branches continue from above the insert of main into t
+foreach name again two flushed files
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 2
+ORDER BY branch_id
+----
+3	again	0	8
+4	two	0	9
+5	flushed	0	10
+6	files	0	11
+
+# again inlines a row, flushes it and inlines a row again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'again', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO again.t VALUES (60)
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('again')
+----
+main	t	1
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM again.t
+----
+true	[1, 2, 3, 60]
+
+statement ok
+INSERT INTO again.t VALUES (61)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 3
+----
+3	9	1	ducklake_inlined_data_1_3_3	3
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_3{table_count_end}
+----
+1
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_3
+----
+29	11	61	3
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'again', dry_run => true)
+----
+Cannot merge branch "again" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'again')
+----
+Cannot merge branch "again" yet, it holds inlined rows
+
+# two inlines a row into t and then a row into z, its table of t carries the older schema version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'two', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO two.t VALUES (70)
+
+statement ok
+INSERT INTO two.z VALUES (71)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 4 ORDER BY table_id
+----
+4	10	1	ducklake_inlined_data_1_3_4	3
+4	11	2	ducklake_inlined_data_2_4_4	4
+
+# a flush of z alone empties the newer table, the older one keeps its row
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('two', table_name => 'z')
+----
+main	z	1
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FROM two.z
+----
+true	[7, 71]
+
+query I
+{table_count_begin}ducklake_inlined_data_2_4_4{table_count_end}
+----
+1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_4{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_4), (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_4)
+----
+0	1
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'two', dry_run => true)
+----
+Cannot merge branch "two" yet, it holds inlined rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'two')
+----
+Cannot merge branch "two" yet, it holds inlined rows
+
+# flushed inlines three rows, ends one and flushes, its table stands empty and registered
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO flushed.t VALUES (80), (81), (82)
+
+statement ok
+DELETE FROM flushed.t WHERE i = 81
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('flushed')
+----
+main	t	3
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM flushed.t
+----
+true	[1, 2, 3, 80, 82]
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_5{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5)
+----
+0	1
+
+# a merge above a commit of main takes no flushed branch yet, and the creation of a branch is such a commit
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'flushed', dry_run => true)
+----
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
+
+statement error
+CALL ducklake_merge_branch('dl', 'flushed')
+----
+<REGEX>:.*Cannot merge branch "flushed" yet, main has committed since snapshot 10, which the branch continues from, and snapshot 13 of the branch flushed inlined data\s*
+
+# files writes twenty rows to a data file and registers nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO files.t SELECT range FROM range(200, 220)
+
+statement ok
+DETACH files
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 6
+----
+0
+
+# its plan and its merge pass beside the rows main and the other branches inlined
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'files', dry_run => true)
+----
+12	13	{tables_inserted_into=[1]}	NULL	0
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'files')
+----
+12	13	{tables_inserted_into=[1]}	NULL	0
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), count(*), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
+----
+14	43	[1, 2, 3]
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	live
+2	ended
+3	again
+4	two
+5	flushed
+
+# by hand a branch at the head of main, a state no creation by the function reaches
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'hand', 0, 14)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query ITIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot,
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_branch WHERE branch_name = 'hand'
+----
+9	hand	0	14	14
+
+# hand inlines three rows, ends one and flushes, its table stands empty and registered
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'hand', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO hand.t VALUES (90), (91), (92)
+
+statement ok
+DELETE FROM hand.t WHERE i = 91
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('hand')
+----
+main	t	3
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM hand.t
+----
+true	[1, 2, 3, 90, 92]
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 9
+----
+9	15	1	ducklake_inlined_data_1_3_9	3
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_3_9
+----
+0
+
+statement ok
+DETACH hand
+
+# main has not committed since the fork of hand, so its merge passes with its flush
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'hand')
+ORDER BY source_snapshot
+----
+15	15	{inlined_insert=[1]}	NULL	0
+16	16	{inlined_delete=[1]}	NULL	0
+17	17	{flushed_inlined=[1]}	NULL	0
+
+# the merged branch left no registration and no table
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
+----
+0
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+----
+0
+
+# the table of another branch stands
+query I
+{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+----
+1
+
+# main reads the rows of the merged branch
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), count(*) = count(DISTINCT rowid),
+    list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
+----
+18	true	[1, 2, 3, 90, 92]
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	live
+2	ended
+3	again
+4	two
+5	flushed
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

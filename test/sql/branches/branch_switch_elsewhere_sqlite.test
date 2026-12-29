@@ -1,0 +1,45 @@
+# name: test/sql/branches/branch_switch_elsewhere_sqlite.test
+# description: ducklake_switch_branch knows the SQLite file of its DuckLake under another spelling of the path
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require httpfs
+
+statement ok
+CREATE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db', DATA_PATH 's3://any-bucket/data/')
+
+statement ok
+ATTACH 'ducklake:s' AS lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CREATE OR REPLACE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/./{BASE_TEST_NAME}.db')
+
+# SQLite opens its file without the file systems of DuckDB
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement error
+CALL ducklake_switch_branch('lake', 'nope')
+----
+No branch with the name "nope" exists
+
+query I
+SELECT count(*) FROM ducklake_branches('lake')
+----
+2
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+query II
+FROM ducklake_current_branch('lake')
+----
+1	dev

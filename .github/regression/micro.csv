@@ -7,6 +7,7 @@ benchmark/micro/compaction/rewrite_data_files_deletes.benchmark
 benchmark/micro/compaction/rewrite_data_files_partial.benchmark
 benchmark/micro/compaction/merge_adjacent_sorted.benchmark
 benchmark/micro/maintenance/expire_rewritten_inlined_deletes.benchmark
+benchmark/micro/maintenance/flush_removed_file_deletions.benchmark
 benchmark/micro/maintenance/expire_snapshots.benchmark
 benchmark/micro/maintenance/flush_inlined_data.benchmark
 benchmark/micro/maintenance/delete_orphaned_files.benchmark
@@ -101,6 +102,7 @@ benchmark/micro/read/current_snapshot_many_snapshots.benchmark
 benchmark/micro/read/current_snapshot_of_branch.benchmark
 benchmark/micro/write/create_tags_many_snapshots.benchmark
 benchmark/micro/read/count_star_cached.benchmark
+benchmark/micro/read/count_star_filtered_commits.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
 benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
 benchmark/micro/write/add_column_many_files.benchmark
@@ -116,3 +118,4 @@ benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
 benchmark/micro/write/delete_deletion_vector.benchmark
 benchmark/micro/write/delete_deletion_vector_history.benchmark
+benchmark/micro/read/inlined_schema_versions.benchmark

@@ -179,6 +179,28 @@ struct DuckLakePartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
+static bool FiltersRejectBound(const FilterPushdownInfo &filter_info, const DuckLakeTableStats &table_stats) {
+	for (auto &filter_entry : filter_info.column_filters) {
+		auto &column_filter = filter_entry.second;
+		auto stats_entry = table_stats.column_stats.find(FieldIndex(column_filter.column_field_index));
+		if (stats_entry == table_stats.column_stats.end()) {
+			continue;
+		}
+		auto &column_stats = stats_entry->second;
+		if (!column_stats.has_min || !column_stats.has_max) {
+			continue;
+		}
+		for (auto bound : {&column_stats.min, &column_stats.max}) {
+			auto value = TryCastStatsBound(*bound, column_filter.column_type);
+			if (value && column_filter.table_filter->CheckStatistics(BaseStatistics::FromConstant(*value)) ==
+			                 FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, GetPartitionStatsInput &input) {
 	vector<PartitionStatistics> result;
 
@@ -212,6 +234,13 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 		return result;
 	}
 
+	auto table_stats = table.GetTableStats(*transaction);
+	auto filter_info = file_list.GetFilterInfo();
+	if (filter_info && table_stats && FiltersRejectBound(*filter_info, *table_stats)) {
+		// the optimizer only uses the row count when every row passes the filters
+		return result;
+	}
+
 	auto row_count = transaction->GetCatalog().GetTableNetRowCount(*transaction, table);
 	if (!row_count.IsValid()) {
 		return result;
@@ -223,7 +252,6 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 	// or compaction - so they are exact for the live data iff no row has ever been deleted, i.e. the gross
 	// record_count (total ever inserted) equals the net (delete-adjusted) row count. count(*) is unaffected
 	// either way: it does not consult MinMaxIsExact and subtracts delete counts independently.
-	auto table_stats = table.GetTableStats(*transaction);
 	bool min_max_exact = table_stats && !table_stats->record_count_unknown && table_stats->record_count == net_count;
 
 	// Return single partition with total count
@@ -279,7 +307,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 }
 
 void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
-	// late materialization joins two listings of the table, a flush of main between them moves rows the branch reads
+	// late materialization joins two listings of the table, a flush between them moves rows the branch reads
 	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) {
 		function.late_materialization = false;
 	}

@@ -1,0 +1,146 @@
+# Pairs of commits of dev on con1 and of main on con2 in both commit orders, needs the parts in front of it
+
+# the eight commits of the two branches changed no row of main
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+loop pair 0 4
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# pairs 0 and 2, dev and main each inline a row into t
+onlyif pair=0
+statement ok con1
+INSERT INTO dev.t VALUES (110)
+
+onlyif pair=0
+statement ok con2
+INSERT INTO dl.t VALUES (10)
+
+onlyif pair=2
+statement ok con1
+INSERT INTO dev.t VALUES (112)
+
+onlyif pair=2
+statement ok con2
+INSERT INTO dl.t VALUES (12)
+
+# pairs 1 and 3, dev and main each end the row they inlined in the pair before
+onlyif pair=1
+statement ok con1
+DELETE FROM dev.t WHERE i = 110
+
+onlyif pair=1
+statement ok con2
+DELETE FROM dl.t WHERE i = 10
+
+onlyif pair=3
+statement ok con1
+DELETE FROM dev.t WHERE i = 112
+
+onlyif pair=3
+statement ok con2
+DELETE FROM dl.t WHERE i = 12
+
+# in the pairs 0 and 1 dev commits first, in the pairs 2 and 3 it commits later
+onlyif pair<2
+statement ok con1
+COMMIT
+
+onlyif pair>1
+statement ok con2
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif pair<2
+statement ok con2
+COMMIT
+
+onlyif pair>1
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+onlyif pair<2
+statement ok
+INSERT INTO attempts SELECT 'main', {pair}, * FROM commit_log('dl', 0)
+
+onlyif pair>1
+statement ok
+INSERT INTO attempts SELECT 'main', {pair}, * FROM commit_log('dev', 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# a later commit of main behind a commit of a branch is sent again as a later commit of a branch is
+query II
+SELECT pair, CASE WHEN {main_counted} THEN conflict_reads = {insert_retries} AND other_reads = 0
+                                           AND id_reads = 1 + {insert_retries} AND batches = 1 + {insert_retries}
+                  ELSE true END
+FROM attempts WHERE part = 'main' AND pair = 0
+----
+0	true
+
+query IIIIII
+SELECT pair, conflict_reads = {insert_retries}, other_reads, id_reads = 1 + {insert_retries},
+       row_counter_reads = 1 + {insert_retries}, batches = 1 + {insert_retries}
+FROM attempts WHERE part = 'main' AND pair = 2
+----
+2	true	0	true	true	true
+
+# the ends take no id and meet nothing but the lock of a catalog file
+query II
+SELECT pair, CASE WHEN {main_counted} THEN conflict_reads = {end_retries} AND other_reads = 0 AND id_reads = 0
+                                           AND batches = 1 + {end_retries}
+                  ELSE true END
+FROM attempts WHERE part = 'main' AND pair = 1
+----
+1	true
+
+query IIIIII
+SELECT pair, conflict_reads = {end_retries}, other_reads, id_reads, row_counter_reads, batches = 1 + {end_retries}
+FROM attempts WHERE part = 'main' AND pair = 3
+----
+3	true	0	0	0	true
+
+# every commit landed, each lineage reads its own rows
+foreach lake dl dev dev2
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t
+----
+[1, 2, 3]
+
+endloop
+
+query IIII
+SELECT * FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot > 6 ORDER BY ALL
+----
+7	7	110	1
+10	9	112	1
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_1
+WHERE i > 3 ORDER BY ALL
+----
+8	5	10	0
+9	7	12	0
+
+# the id counter row and the row counter of t behind the four inserts of this part
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	9	11

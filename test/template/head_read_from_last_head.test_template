@@ -226,4 +226,5 @@ SELECT DISTINCT * FROM reads ORDER BY ALL
 kid	conflict	5	[2, 3]
 kid	head	0	[0, 2, 3]
 kid	head	5	[2, 3]
+kid	head	6	[3]
 kid	head	7	[3]
