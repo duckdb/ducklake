@@ -273,7 +273,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 INSERT INTO dl.o VALUES (4)
 
-# a snapshot the branch expired is named by the id it would have on main, one main held before the fork keeps its id
+# the copy main gets leaves out a snapshot the branch expired, one main held before the fork stays
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2,expired_snapshot:3,expired_snapshot:7'
 WHERE branch_id = 3 AND snapshot_id = 7
@@ -288,7 +288,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 7	inserted_into_table:2
-8	inserted_into_table:2,expired_snapshot:3,expired_snapshot:8
+8	inserted_into_table:2,expired_snapshot:3
 9	merged_branch:"ins"
 
 query III
