@@ -56,6 +56,8 @@ private:
 	static void GetColumnToRead(const DuckLakeFunctionInfo &read_info, DuckLakeMetadataManager &metadata_manager,
 	                            const DuckLakeInlinedColNames &col_names, const MultiFileColumnDefinition &col,
 	                            string &column, LogicalType &type);
+	//! Extract the field that was pushed into this column from the scanned column
+	void ExtractField(ClientContext &context, idx_t column_idx, Vector &source, Vector &result, idx_t count);
 	bool HasPushdownExtract() const;
 	//! Whether the field extracted into this column is computed after filtering, only for the rows that pass
 	bool IsDeferredExtract(idx_t column_idx) const;

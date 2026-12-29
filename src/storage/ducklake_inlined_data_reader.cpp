@@ -164,6 +164,15 @@ static void ExtractPushdownField(ClientContext &context, const ColumnIndex &inde
 	CastOrReference(context, entry, result, count);
 }
 
+void DuckLakeInlinedDataReader::ExtractField(ClientContext &context, idx_t column_idx, Vector &source, Vector &result,
+                                             idx_t count) {
+	auto &column_index = column_indexes[column_idx];
+	// rows that this transaction inserted before a type change still have the old type
+	Vector current(columns[column_index.GetPrimaryIndex()].type, count);
+	CastOrReference(context, source, current, count);
+	ExtractPushdownField(context, column_index, current, result, count);
+}
+
 bool DuckLakeInlinedDataReader::HasPushdownExtract() const {
 	for (auto &column_index : column_indexes) {
 		if (column_index.IsPushdownExtract()) {
@@ -205,9 +214,8 @@ void DuckLakeInlinedDataReader::ComputeDeferredExtract(ClientContext &context, i
 	Vector source(scan_chunk.data[scan_column].GetType());
 	source.Reference(scan_chunk.data[scan_column]);
 	source.Flatten();
-	auto &column_index = column_indexes[column_idx];
-	Vector extracted(column_index.GetScanType(), count);
-	ExtractPushdownField(context, column_index, source, extracted, count);
+	Vector extracted(column_indexes[column_idx].GetScanType(), count);
+	ExtractField(context, column_idx, source, extracted, count);
 	Vector result(chunk.data[column_idx].GetType(), count);
 	if (!TryEvaluateExpression(context, column_idx, extracted, extracted.GetType(), result)) {
 		CastOrReference(context, extracted, result, count);
@@ -394,7 +402,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 				if (column_indexes[c].IsPushdownExtract()) {
 					// extracted as the reader produces it, which the mapping expression or cast takes as its input
 					extracted = make_uniq<Vector>(column_indexes[c].GetScanType(), scan_chunk.size());
-					ExtractPushdownField(context, column_indexes[c], source, *extracted, scan_chunk.size());
+					ExtractField(context, c, source, *extracted, scan_chunk.size());
 					source = *extracted;
 				}
 				if (TryEvaluateExpression(context, c, source, source.get().GetType(), chunk.data[c])) {
