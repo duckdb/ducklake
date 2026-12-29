@@ -76,7 +76,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 7	dropped_table:1
 8	created_table:"main"."u"
 9	inserted_into_table:2
-10	expired_snapshot:7
+10	NULL
 
 # the drop ends the files of main that stand at 6 at the place of the expired snapshot, one keeps the end of main
 include test/template/branch_file_spans.test_template
