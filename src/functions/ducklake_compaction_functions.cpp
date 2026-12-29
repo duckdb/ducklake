@@ -318,6 +318,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return entry->second;
 	};
 	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
+		if (catalog.OnBranch()) {
+			// a branch changes no schema and compacts only files it wrote, so each of them has the latest table
+			return true;
+		}
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;

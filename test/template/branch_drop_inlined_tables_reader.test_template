@@ -1,0 +1,169 @@
+# A drop of a branch beside an open transaction that read an inlined data table of that branch
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_reader
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_drop
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_table <variable:dev_table>
+
+# the first snapshot of dev continues from this fork
+query I
+SELECT {fork}
+----
+2
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	1
+
+# the first commit of dev inlines a row into t through an attach of its own, it registers and creates the table of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev_writer.t VALUES (40)
+
+statement ok
+DETACH dev_writer
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+{dev}	3	1	{dev_table}	2
+
+query IIII
+SELECT * FROM meta."{dev_table}"
+----
+3	3	40	{dev}
+
+# the table of dev holds no row of another branch and no row born at or below the fork of dev
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {fork}
+----
+0
+
+# a table is counted by its name on the server, the listing of a client keeps a table that a batch dropped
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# on Postgres a drop waits for a transaction of its own thread that read a table of the dropped branch
+foreach catalog <variable:catalog_type>
+
+skipif catalog=postgres
+statement ok con_reader
+BEGIN
+
+skipif catalog=postgres
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 40]
+
+skipif catalog=postgres
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'dev')
+
+# where a transaction keeps one snapshot it reads the rows it read before, the table of dev among them
+skipif catalog=postgres
+skipif catalog=quack
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 40]
+
+# where reads show concurrent commits its read is refused as its next transaction is
+onlyif catalog=quack
+statement error con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+skipif catalog=postgres
+statement ok con_reader
+COMMIT
+
+# its next transaction ends at its head read
+skipif catalog=postgres
+statement error con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+statement ok
+DETACH dev
+
+# the drop took the table of dev and its registration
+skipif catalog=postgres
+query I
+{table_count_begin}{dev_table}{table_count_end}
+----
+0
+
+skipif catalog=postgres
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+endloop

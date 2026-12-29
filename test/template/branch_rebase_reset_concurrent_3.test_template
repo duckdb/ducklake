@@ -8,7 +8,7 @@ CALL ducklake_create_branch('dl', '{name}')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM {name}.t WHERE i = 1
@@ -102,7 +102,7 @@ foreach name own gone
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
 

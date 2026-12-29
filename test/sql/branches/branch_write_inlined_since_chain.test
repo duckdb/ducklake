@@ -1,0 +1,339 @@
+# name: test/sql/branches/branch_write_inlined_since_chain.test
+# description: the since functions over inlined rows of a child, behind a reset and behind an added column of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+# twenty rows are above the inlining limit, they are written to a file
+statement ok
+INSERT INTO dl.t SELECT i, 'm' FROM range(20) r(i)
+
+# main inlines a row in front of an added column and one behind it, into two inlined data tables
+statement ok
+INSERT INTO dl.t VALUES (50, 'mi')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.t VALUES (51, 'mi', 8)
+
+query IT
+SELECT schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1
+2	ducklake_inlined_data_1_2
+
+# dev is branch 1 and continues from snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+# dev inlines two rows at 6 and a deletion of a row of the file of main at 7
+statement ok
+INSERT INTO dev.t VALUES (100, 'a', 1), (101, 'b', 2)
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+# kid continues from snapshot 7 of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 7)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	5
+2	kid	1	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# dev updates an own row at its snapshot 8, kid inlines a row at its snapshot 8
+statement ok
+UPDATE dev.t SET c = 99 WHERE i = 100
+
+statement ok
+INSERT INTO kid.t VALUES (200, 'k', 3)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+2	8	1	ducklake_inlined_data_1_2_2	2
+
+# the side of kid since main crosses dev up to the fork of kid, the update of dev at 8 is no step of it
+query II
+FROM ducklake_shared_snapshot('kid', 'main')
+----
+0	5
+
+query IITI
+SELECT snapshot_id, schema_version, changes, branch_id FROM ducklake_snapshots_since('kid', 'main')
+ORDER BY snapshot_id
+----
+6	3	{inlined_insert=[1]}	1
+7	3	{inlined_delete=[1]}	1
+8	4	{inlined_insert=[1]}	2
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('kid', 'main', 't', 'main')
+ORDER BY ALL
+----
+6	22	insert	100	a	1
+6	23	insert	101	b	2
+7	5	delete	5	m	7
+8	24	insert	200	k	3
+
+# kid and dev share snapshot 7 of dev, each side holds its own snapshot 8
+query II
+FROM ducklake_shared_snapshot('kid', 'dev')
+----
+1	7
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('kid', 'main', 't', 'dev')
+ORDER BY ALL
+----
+8	24	insert	200	k	3
+
+query II
+FROM ducklake_shared_snapshot('dev', 'kid')
+----
+1	7
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('dev', 'main', 't', 'kid')
+ORDER BY ALL
+----
+8	22	update_postimage	100	a	99
+8	22	update_preimage	100	a	1
+
+# the rows at the shared snapshot with the insertions and without the deletions are the rows at the head
+foreach attach dev kid
+
+query I
+SELECT count(*) FROM (SELECT rowid, i, v, c FROM (
+    SELECT rowid, i, v, c, 1 AS d FROM {attach}.t AT (VERSION => 5)
+    UNION ALL SELECT rowid, i, v, c, 1 FROM ducklake_table_insertions_since('{attach}', 'main', 't', 'main')
+    UNION ALL SELECT rowid, i, v, c, -1 FROM ducklake_table_deletions_since('{attach}', 'main', 't', 'main')
+    UNION ALL SELECT rowid, i, v, c, -1 FROM {attach}.t) GROUP BY ALL HAVING sum(d) <> 0)
+----
+0
+
+endloop
+
+# a reset of dev to its own snapshot 7, the row of dev is retired since kid continues from it
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 7)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	5
+2	kid	1	7
+3	dev	1	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the name inlines a row at its snapshot 8, beside the snapshot 8 the retired row holds above the reset snapshot
+statement ok
+INSERT INTO dev.t VALUES (110, 'n', 4)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+2	8	1	ducklake_inlined_data_1_2_2	2
+3	8	1	ducklake_inlined_data_1_2_3	2
+
+# the side of the name holds the retired row up to the reset snapshot and its new row, not the update at the old 8
+query IITI
+SELECT snapshot_id, schema_version, changes, branch_id FROM ducklake_snapshots_since('dev', 'main')
+ORDER BY snapshot_id
+----
+6	3	{inlined_insert=[1]}	1
+7	3	{inlined_delete=[1]}	1
+8	4	{inlined_insert=[1]}	3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+ORDER BY ALL
+----
+6	22	insert	100	a	1
+6	23	insert	101	b	2
+7	5	delete	5	m	7
+8	25	insert	110	n	4
+
+statement ok
+CALL disable_logging()
+
+# the call read the table of the retired row and the table of the new row, and no table of kid
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_2_1%') > 0,
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_2_3%') > 0,
+       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_2_2%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM (SELECT rowid, i, v, c FROM (
+    SELECT rowid, i, v, c, 1 AS d FROM dev.t AT (VERSION => 5)
+    UNION ALL SELECT rowid, i, v, c, 1 FROM ducklake_table_insertions_since('dev', 'main', 't', 'main')
+    UNION ALL SELECT rowid, i, v, c, -1 FROM ducklake_table_deletions_since('dev', 'main', 't', 'main')
+    UNION ALL SELECT rowid, i, v, c, -1 FROM dev.t) GROUP BY ALL HAVING sum(d) <> 0)
+----
+0
+
+# through main the reset is one step of main, main inlines a row at its snapshot 8
+statement ok
+INSERT INTO dl.t VALUES (500, 'main', 5)
+
+query IITI
+SELECT snapshot_id, schema_version, changes, branch_id FROM ducklake_snapshots_since('dl', 'dev')
+ORDER BY snapshot_id
+----
+6	2	{branches_created=[dev]}	0
+7	2	{branches_created=[dev], branches_dropped=[dev]}	0
+8	2	{inlined_insert=[1]}	0
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
+ORDER BY ALL
+----
+8	26	insert	500	main	5
+
+# a reset of dev to its fork deletes its new row with its table, the retired row stays for kid
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	5
+2	kid	1	7
+4	dev	0	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# at its fork the name holds no step and no row since main
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots_since('dev', 'main')),
+       (SELECT count(*) FROM ducklake_table_changes_since('dev', 'main', 't', 'main'))
+----
+0	0
+
+statement ok
+INSERT INTO dev.t VALUES (120, 'z', 6)
+
+query IITI
+SELECT snapshot_id, schema_version, changes, branch_id FROM ducklake_snapshots_since('dev', 'main')
+ORDER BY snapshot_id
+----
+6	3	{inlined_insert=[1]}	4
+
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('dev', 'main', 't', 'main')
+ORDER BY ALL
+----
+6	27	insert	120	z	6
+
+# kid reads on through the retired row
+query IITITI
+SELECT snapshot_id, rowid, change_type, i, v, c FROM ducklake_table_changes_since('kid', 'main', 't', 'main')
+ORDER BY ALL
+----
+6	22	insert	100	a	1
+6	23	insert	101	b	2
+7	5	delete	5	m	7
+8	24	insert	200	k	3
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+2	8	1	ducklake_inlined_data_1_2_2	2
+4	6	1	ducklake_inlined_data_1_2_4	2
+
+# the tables of the rows that stand are there, the table of the deleted row is gone
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_2{table_count_end}
+----
+1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_3{table_count_end}
+----
+0
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_4{table_count_end}
+----
+1
+
+foreach attach dl dev kid
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template
