@@ -197,3 +197,10 @@ statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS beside_native
 ----
 Unique file handle conflict
+
+# a DuckLake in memory has no file to look at, it is attached where files are out of reach
+statement ok
+SET enable_external_access = false
+
+statement ok
+ATTACH 'ducklake::memory:' AS in_memory (DATA_PATH '{TEST_DIR}/attach_second_alias_memory')

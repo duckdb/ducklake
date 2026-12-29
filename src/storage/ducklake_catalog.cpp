@@ -2073,13 +2073,12 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 			continue;
 		}
 		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
-		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
-		if (!(same_name || (options.hide_metadata_catalog && !database->IsReadOnly())) ||
+		if (!(same_name || options.hide_metadata_catalog) ||
 		    !(switches_branch || DuckLakeInitializer::IsMetadataDatabase(*this, *database))) {
 			continue;
 		}
 		if (options.hide_metadata_catalog && (!same_name || other.options.takes_metadata_catalog)) {
-			// shared unasked only while the path leads to the file that a DuckLake opened
+			// an ATTACH that does not name it shares it only while the path leads to the file that a DuckLake opened
 			if (!other.metadata_file.second.IsValid() || GetFileIdentity(*database) != other.metadata_file) {
 				continue;
 			}
@@ -2123,6 +2122,7 @@ void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool
 	if (metadata_catalog.IsDuckCatalog() && !metadata_catalog.InMemory() &&
 	    metadata_database.lock().get() != &database) {
 		metadata_database = database.shared_from_this();
+		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
 		if (opened && !database.IsReadOnly()) {
 			metadata_file = GetFileIdentity(database);
 		}
