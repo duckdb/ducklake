@@ -1,0 +1,31 @@
+# name: benchmark/micro/read/count_star_filtered_commits.benchmark
+# description: Count the rows of a 1000-file table that pass a filter, after each of 50 commits to another table
+# group: [read]
+
+name Count Star Filtered Commits
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work count_filtered_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+CREATE TABLE lake.other (i INTEGER);
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'other');
+@for i in range(50)
+INSERT INTO lake.other VALUES (@{i});
+SELECT count(*) FROM lake.frag WHERE id < 100;
+@end
+
+# A missed reset fails the CREATE TABLE because the table already exists
+result_query II
+SELECT (SELECT count(*) FROM lake.other), (SELECT count(*) FROM lake.frag WHERE id < 100)
+----
+50	100
