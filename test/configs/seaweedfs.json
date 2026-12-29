@@ -45,7 +45,8 @@
     {
       "reason": "Tests a local file system path spelling that object store keys keep literally.",
       "paths": [
-        "test/sql/remove_orphans/non_canonical_data_path.test"
+        "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/settings/set_option_data_path_added_spelling.test"
       ]
     },
     {
