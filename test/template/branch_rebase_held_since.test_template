@@ -787,6 +787,12 @@ SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE', branch => 
 ----
 30	5
 
+# where another branch is described the name stands for that row as the base too
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base', branch => 'main')
+----
+0	3
+
 # each transaction goes on and commits
 query I own_steps
 SELECT 42
@@ -935,8 +941,8 @@ INSERT INTO side.t VALUES (20)
 statement ok
 DETACH side
 
-# a call with the branch option waits across a move of the branch of its attach, or across a rebase and a drop of side
-foreach scene own listed other moved base merged gone
+# a call with the branch option waits across a move of the branch of its attach, of its base or of the one it describes
+foreach scene own listed other moved base kept merged gone
 
 statement ok
 CALL ducklake_create_branch('dl', 'named_{scene}', version => 3)
@@ -954,6 +960,11 @@ DETACH named_{scene}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named_{scene}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'named_{scene}')
+
+# a branch that continues from the commit of named_base keeps its row across a reset, without the name
+onlyif scene=kept
+statement ok
+CALL ducklake_create_branch('dl', 'named_base_child', from_branch => 'named_base')
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -1022,6 +1033,15 @@ SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_base_
 ----
 Branch "side" was reset by another connection: call the function again
 
+# main is described by the head behind the reset of its base, whose old row stands without the name
+onlyif threadid=0
+onlyif scene=kept
+statement error
+SELECT count(*), count(snapshot_time)
+FROM ducklake_snapshots_since('named_kept_reader', 'named_base', branch => 'main')
+----
+Branch "named_base" was reset by another connection: call the function again
+
 # the commits a merge of the base gave main are not answered as those main made beside it
 onlyif threadid=0
 onlyif scene=merged
@@ -1079,6 +1099,7 @@ statement ok
 onlyif threadid=1
 skipif scene=moved
 skipif scene=base
+skipif scene=kept
 skipif scene=merged
 skipif scene=gone
 statement ok
@@ -1093,6 +1114,11 @@ onlyif threadid=1
 onlyif scene=base
 statement ok
 CALL ducklake_rebase_branch('dl', 'side')
+
+onlyif threadid=1
+onlyif scene=kept
+statement ok
+CALL ducklake_reset_branch('dl', 'named_base', version => 2)
 
 onlyif threadid=1
 onlyif scene=merged

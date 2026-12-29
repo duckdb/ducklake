@@ -580,4 +580,16 @@ SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch
 ----
 0	2
 
+# main is branch 0 with no name in its row too
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev', branch => 'main')
+----
+0	2
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
+
 include test/template/branch_write_invariants.test_template

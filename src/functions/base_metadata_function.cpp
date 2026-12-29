@@ -229,9 +229,11 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 	return branch->branch_id;
 }
 
-//! Refuses a branch whose row is gone from the listing
+//! Refuses a branch whose row is gone from the listing or holds no name any more
 static void VerifyBranchRow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id, const string &name) {
-	if (DuckLakeBranchChain::FindBranch(branches, branch_id)) {
+	auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
+	// a reset leaves the row without its name while another branch continues from it, main needs no name
+	if (branch && (branch_id == 0 || !branch->name.empty())) {
 		return;
 	}
 	// a rebase or a reset leaves the name under another id, a drop leaves no row of the name
@@ -293,7 +295,9 @@ void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLak
 	VerifyBranchRow(branches, side.chain.BranchId(), GetStringOption(input, "branch"));
 	// a merge of the base ahead of the read of the described head gives its commits to the described branch
 	if (side.base_id == catalog.AttachedBranchId()) {
+		// the name of the attach stands for its row while that row stands
 		transaction.VerifyAttachedBranchRowIn(branches);
+		return;
 	}
 	VerifyBranchRow(branches, side.base_id, NameFromInput(input.inputs[1], "Branch"));
 }
