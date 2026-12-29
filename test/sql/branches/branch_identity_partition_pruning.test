@@ -71,3 +71,47 @@ SELECT x FROM dl.t WHERE k = 7 ORDER BY x
 71
 72
 2000
+
+# the inlined rows and deletions of the branch are read beside the files that the partition values find
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO devi.t VALUES (7, 3000)
+
+statement ok
+DELETE FROM devi.t WHERE x = 72
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+EXPLAIN ANALYZE SELECT * FROM devi.t WHERE k = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*Inlined Tables Read: 1[^0-9].*
+
+query I
+SELECT x FROM devi.t WHERE k = 7 ORDER BY x
+----
+1000
+3000
+
+statement ok
+CALL ducklake_flush_inlined_data('devi')
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT x FROM devi.t WHERE k = 7 ORDER BY x
+----
+1000
+3000
+
+query I
+SELECT x FROM dl.t WHERE k = 7 ORDER BY x
+----
+71
+72
+2000

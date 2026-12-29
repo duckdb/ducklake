@@ -187,7 +187,7 @@ ORDER BY column_index
 table_id	BIGINT
 next_column_id	BIGINT
 
-# the four statements of the step stand behind the id counter step and in front of the version update
+# the four statements of the step stand between the id counter step and the version update
 query I
 SELECT regexp_matches(query, 'ALTER TABLE \S+ducklake_id_counter_pending RENAME TO ducklake_id_counter;\s+' ||
     'DROP TABLE IF EXISTS \S+ducklake_column_id_counter_pending;\s+' ||

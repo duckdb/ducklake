@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_write_rebase_file_into_limited_table.test
+# description: a rebase of a branch that wrote a file into a table with a row limit of its own, refused once it inlines
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# n inlines a change of up to ten rows whatever an attach names, two rows of main are inlined
+statement ok
+CREATE TABLE dl.n (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.n VALUES (40), (41)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev, eleven rows are above the limit of the table and the branch writes them as a file
+statement ok
+INSERT INTO dev.n SELECT * FROM range(50, 61)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+0	1
+
+# snapshot 4 of main inlines a third row into the table, which holds no file of main
+statement ok
+INSERT INTO dl.n VALUES (42)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'n')
+----
+0
+
+# the row ids the branch reads ahead of the rebase
+statement ok
+CREATE TEMP TABLE dev_rows AS SELECT rowid AS r, i FROM dev.n
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT r) FROM dev_rows
+----
+[40, 41, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]	13	13
+
+# the rebase is snapshot 5 of main, its plan moves the commit of the branch from 3 to 5
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	4
+
+statement error
+SELECT count(*) FROM dev.n
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the rebased branch reads the three inlined rows of main and its file, every row once under a row id of its own
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dev.n
+----
+[40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]	14	14
+
+# the rows it read before hold their row ids, the row of main is the one it gained
+query III
+SELECT count(*) FILTER (WHERE w.r IS NOT NULL AND g.r IS NOT NULL), count(*) FILTER (WHERE w.r IS NULL),
+    count(*) FILTER (WHERE g.r IS NULL)
+FROM (SELECT rowid AS r, i FROM dev.n) g FULL JOIN dev_rows w USING (r, i)
+----
+13	1	0
+
+# main reads its rows and no row of the branch
+query T
+SELECT list(i ORDER BY i) FROM dl.n
+----
+[40, 41, 42]
+
+include test/template/branch_write_invariants.test_template
+
+# snapshot 6 of dev, one row is within the limit of the table and is inlined though the attach names a limit of 0
+statement ok
+INSERT INTO dev.n VALUES (70)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+----
+1	1
+
+# snapshot 6 of main
+statement ok
+INSERT INTO dl.n VALUES (43)
+
+# the second rebase is refused where it is called and nothing of it lands
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, it holds inlined rows
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	4
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dev.n
+----
+[40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 70]	15	15
+
+query T
+SELECT list(i ORDER BY i) FROM dl.n
+----
+[40, 41, 42, 43]
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+statement ok
+DETACH dl

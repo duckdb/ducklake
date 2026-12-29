@@ -1,0 +1,49 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_retry.test
+# description: on a SQLite catalog in WAL mode the later of two commits of a branch, inlined or a flush, meets the lock
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 10)
+
+# the first write of a commit that read before another commit meets the lock of the catalog file
+statement ok
+SET VARIABLE own_key_text = 'database is locked'
+
+include test/template/table_count_by_name.test_template
+
+set variable own_key_text <variable:own_key_text>
+
+include test/template/branch_write_inlined_retry_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_retry_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_retry_3.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_retry_4.test_template
+
+include test/template/branch_write_inlined_retry_5.test_template
+
+include test/template/branch_write_inlined_retry_6.test_template
+
+include test/template/branch_write_invariants.test_template
