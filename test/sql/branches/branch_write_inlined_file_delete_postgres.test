@@ -1,0 +1,224 @@
+# name: test/sql/branches/branch_write_inlined_file_delete_postgres.test
+# description: on Postgres a commit is sent again for a lost creation of a deletion table only where its batch failed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# x is table 1 with one data file of twenty rows, no lineage inlined a deletion on it
+statement ok
+CREATE TABLE dl.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.x SELECT range FROM range(20)
+
+# dev is branch 1 and continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the next four attempts meet a type of the name of the deletion table of x, as a creation that lost a race does
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE creation_attempts;
+CREATE FUNCTION lose_creation() RETURNS trigger AS $$
+BEGIN
+	IF nextval(''creation_attempts'') < 5 THEN
+		CREATE TYPE ducklake_inlined_delete_1 AS ENUM (''a'');
+		CREATE TYPE ducklake_inlined_delete_1 AS ENUM (''a'');
+	END IF;
+	RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER lose_creation BEFORE INSERT ON ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION lose_creation()', prepare = false)
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+# the commit is sent again until its retries are spent, the advice of the retry stands in front of the server text
+statement error
+DELETE FROM dev.x WHERE i = 3
+----
+<REGEX>:.*Exceeded the maximum retry count of 2 .*: ERROR:\s+type "ducklake_inlined_delete_1" already exists.*
+
+query I
+SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM creation_attempts')
+----
+3
+
+# the commit left no snapshot, no changes row and no table, dev reads the row
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+       (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+0	0
+
+query I
+SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+    WHERE schemaname = current_schema() AND tablename = ''ducklake_inlined_delete_1''')
+----
+0
+
+query I
+SELECT count(*) FROM dev.x WHERE i = 3
+----
+1
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the fourth attempt fails as the three before it, the commit sent again creates the table and lands
+statement ok
+DELETE FROM dev.x WHERE i = 3
+
+query I
+SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM creation_attempts')
+----
+5
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1"
+----
+0	3	3	1
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 AND begin_snapshot <= 2
+----
+0
+
+query I
+SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+    WHERE schemaname = current_schema() AND tablename = ''ducklake_inlined_delete_1''')
+----
+1
+
+# the next attempt meets a table of that name, the other answer of the server to a creation that lost a race
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE creation_attempts RESTART;
+CREATE OR REPLACE FUNCTION lose_creation() RETURNS trigger AS $$
+BEGIN
+	IF nextval(''creation_attempts'') = 1 THEN
+		CREATE TABLE ducklake_inlined_delete_1 (i INTEGER);
+	END IF;
+	RETURN NEW;
+END $$ LANGUAGE plpgsql', prepare = false)
+
+# a commit of main that inlines its first deletion on x is sent again and lands as well
+statement ok
+DELETE FROM dl.x WHERE i = 4
+
+query I
+SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM creation_attempts')
+----
+2
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER lose_creation ON ducklake_snapshot;
+DROP FUNCTION lose_creation();
+DROP SEQUENCE creation_attempts', prepare = false)
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	3	3	1
+0	4	4	0
+
+# each lineage reads its own deletion and no other
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dev.x
+----
+19	true	[0, 1, 2, 4, 5]
+
+query III
+SELECT count(*), count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.x
+----
+19	true	[0, 1, 2, 3, 5]
+
+statement ok
+SET ducklake_max_retry_count = 3
+
+# two transactions of main create one table named with the prefix of a deletion table and the words already exists
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl."ducklake_inlined_delete_ already exists" (i INTEGER)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dl."ducklake_inlined_delete_ already exists" (i INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to create table "ducklake_inlined_delete_ already exists".*
+
+statement ok
+CALL disable_logging()
+
+# the later commit is not sent again for its conflict text, it reads the changes of main once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_snapshot_changes c WHERE%'
+----
+1
+
+# a failed batch whose server text names a deletion table without the words of a lost creation is not sent again
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE named_attempts;
+CREATE FUNCTION name_deletion_table() RETURNS trigger AS $$
+BEGIN
+	PERFORM nextval(''named_attempts'');
+	RAISE EXCEPTION ''ducklake_inlined_delete_1 is busy'';
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER name_deletion_table BEFORE INSERT ON ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION name_deletion_table()', prepare = false)
+
+statement error
+DELETE FROM dev.x WHERE i = 5
+----
+<REGEX>:.*ducklake_inlined_delete_1 is busy.*
+
+query I
+SELECT last_value FROM postgres_query('meta', 'SELECT last_value FROM named_attempts')
+----
+1
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER name_deletion_table ON ducklake_snapshot;
+DROP FUNCTION name_deletion_table();
+DROP SEQUENCE named_attempts', prepare = false)
+
+include test/template/branch_write_invariants.test_template

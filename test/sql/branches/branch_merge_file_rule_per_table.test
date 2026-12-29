@@ -73,10 +73,14 @@ ORDER BY snapshot_id
 13	rewrite_delete:3
 14	deleted_from_table:1
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
 # one commit of the first branch deletes from the flushed file of u and from the second file of t
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS apart (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'apart')
+    METADATA_CATALOG 'meta', BRANCH 'apart', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -94,8 +98,15 @@ statement ok
 DETACH apart
 
 statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
+statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'shared')
+    METADATA_CATALOG 'meta', BRANCH 'shared', DATA_INLINING_ROW_LIMIT 0)
 
 # the first commit of the second branch deletes from the first file of t and from the file of w that main rewrote
 statement ok
@@ -125,6 +136,9 @@ COMMIT
 
 statement ok
 DETACH shared
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
@@ -196,10 +210,14 @@ CALL ducklake_flush_inlined_data('dl', table_name => 'u')
 statement ok
 DELETE FROM dl.t WHERE i = 2
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
 # one commit of the third branch deletes every row the new file of u still holds and a row of the second file of t
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ended (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'ended')
+    METADATA_CATALOG 'meta', BRANCH 'ended', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -215,6 +233,9 @@ COMMIT
 
 statement ok
 DETACH ended
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
 
 # the branch ended the file of u and wrote a delete file on the file of t
 query T
@@ -293,10 +314,18 @@ ORDER BY snapshot_id
 32	rewrite_delete:3
 33	inline_flush:4
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name u v
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
 # one commit of the fourth branch deletes from the flushed file of v, from a file of u and from the first file of w
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'beside')
+    METADATA_CATALOG 'meta', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -315,6 +344,13 @@ COMMIT
 
 statement ok
 DETACH beside
+
+foreach name u v
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
 
 # an inlined deletion of main in u and a rewrite of another file of w do not count for the file of v
 query IIT

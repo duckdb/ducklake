@@ -38,7 +38,7 @@ struct DuckLakeOverwrittenDeleteFile {
 	string path;
 	//! The branch that wrote the file, main where a listing names no branch
 	idx_t branch_id = 0;
-	//! The snapshot of the add event of the file, only set by the scan of a branch
+	//! The snapshot of the add event of the file, only set by the scan and the flush of a branch
 	optional_idx begin_snapshot;
 };
 
