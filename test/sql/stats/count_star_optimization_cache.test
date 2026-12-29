@@ -41,3 +41,33 @@ query I
 SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SUM(record_count)%';
 ----
 2
+
+statement ok
+CREATE TABLE ducklake.v AS SELECT i, 'v' || i AS s FROM range(20) t(i);
+
+# the maximum or the minimum fails these filters, so the row count is not computed
+query I
+SELECT COUNT(*) FROM ducklake.v WHERE i < 5;
+----
+5
+
+query I
+SELECT COUNT(*) FROM ducklake.v WHERE i >= 15;
+----
+5
+
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SUM(record_count)%';
+----
+2
+
+# every row passes these filters
+query I
+SELECT COUNT(*) FROM ducklake.v WHERE i >= 0 AND s >= 'v';
+----
+20
+
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SUM(record_count)%';
+----
+3
