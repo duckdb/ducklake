@@ -159,4 +159,8 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 ----
 [1, 2, 3, 10, 11, 20, 21, 22, 23]
 
+# the schema version written by hand goes back, as no inlined data table was registered for it
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 1 WHERE branch_id <> 0
+
 include test/template/branch_write_invariants.test_template
