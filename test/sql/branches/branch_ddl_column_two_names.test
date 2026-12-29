@@ -39,17 +39,36 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta'
 statement error
 ALTER TABLE dev.t DROP COLUMN c
 ----
-Cannot alter table "t" because it shows one column as "b" and as "c", rename the column first
+rename the column in a transaction of its own first
 
 statement error
 ALTER TABLE dev.t ALTER b TYPE BIGINT
 ----
-Cannot alter table "t" because it shows one column as "b" and as "c", rename the column first
+rename the column in a transaction of its own first
 
 statement error
 ALTER TABLE dev.t ALTER c SET DEFAULT 5
 ----
-Cannot alter table "t" because it shows one column as "b" and as "c", rename the column first
+rename the column in a transaction of its own first
+
+statement error
+COMMENT ON COLUMN dev.t.c IS 'renamed'
+----
+rename the column in a transaction of its own first
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO e
+
+statement error
+ALTER TABLE dev.t DROP COLUMN e
+----
+rename the column in a transaction of its own first
+
+statement ok
+ROLLBACK
 
 statement ok
 ALTER TABLE dev.t RENAME COLUMN c TO e
