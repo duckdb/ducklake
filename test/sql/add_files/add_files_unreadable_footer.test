@@ -1,0 +1,28 @@
+# name: test/sql/add_files/add_files_unreadable_footer.test
+# description: Adding files fails when a later file of the glob has no Parquet footer
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_unreadable_footer/')
+
+statement ok
+CREATE TABLE ducklake.test (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/add_files_unreadable_footer_1.parquet'
+
+statement ok
+COPY (SELECT 'no footer') TO '{DATA_PATH}/add_files_unreadable_footer_2.parquet' (FORMAT csv)
+
+statement error
+CALL ducklake_add_data_files('ducklake', 'test', '{DATA_PATH}/add_files_unreadable_footer_*.parquet')
+----
+Failed to add data files to DuckLake
