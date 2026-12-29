@@ -1,0 +1,192 @@
+# name: test/sql/quack/branch_flush_between_scan_reads.test
+# description: a scan of a branch through Quack lists again behind a flush of the branch and reads each row once
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the settings of a thread file
+statement ok
+SET ducklake_max_retry_count = 200
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1.0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 1
+
+# flush_0 is table 1, flush_1 table 2 with one data file of main
+statement ok
+CREATE TABLE dl.flush_0 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.flush_1 (i INTEGER)
+
+statement ok
+INSERT INTO dl.flush_1 SELECT range FROM range(1000)
+
+# dev continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows into each table in front of the loop, the two of flush_1 hold one value
+statement ok
+INSERT INTO dev.flush_0 VALUES (-1), (-2)
+
+statement ok
+INSERT INTO dev.flush_1 VALUES (-3), (-3)
+
+statement ok
+SET VARIABLE dev_0 = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+    WHERE branch_id = 1 AND table_id = 1)
+
+statement ok
+SET VARIABLE dev_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+    WHERE branch_id = 1 AND table_id = 2)
+
+set variable dev_0 <variable:dev_0>
+
+set variable dev_t <variable:dev_t>
+
+# none of the two rows in each table of dev carries another branch or is born at or below the fork of dev
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 1 OR _ducklake_begin_snapshot <= 3) FROM meta."{dev_0}"
+----
+2	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 1 OR _ducklake_begin_snapshot <= 3) FROM meta."{dev_t}"
+----
+2	0
+
+# the scan plans at once, its join waits 5000 ms, then the value of the join filters its files and the scan lists again
+statement ok
+CREATE VIEW step_0 AS SELECT count(*) AS c, count(DISTINCT f.rowid) AS ids FROM dev.flush_1 f
+SEMI JOIN (SELECT -3 AS v WHERE sleep_ms(5000) IS NULL) s ON f.i = s.v
+
+# the reads of the table of dev by a scan before and behind the batch of the flush of flush_1, its listings behind it
+statement ok
+CREATE MACRO reads_around_flush() AS TABLE
+SELECT count(*) FILTER (WHERE row_read AND timestamp < batch) AS rows_before,
+       count(*) FILTER (WHERE row_read AND timestamp > batch) AS rows_behind,
+       count(*) FILTER (WHERE listing AND timestamp > batch) AS listings_behind
+FROM (SELECT timestamp,
+             query LIKE '%(SELECT next_file_id FROM %' AND query LIKE '% FROM %{dev_t}% inlined_data %' AS row_read,
+             query LIKE '%del.begin_segment, del.delete_file_id%' AND query LIKE '% WHERE f.table_id = 2) data %'
+                 AS listing
+      FROM (SELECT timestamp, regexp_replace(query, '\s+', ' ', 'g') AS query
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')),
+     (SELECT max(timestamp) AS batch FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'dev' AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%inline_flush:2%COMMIT;%')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# both connections use the attach of dev alone, the attach of main issues no statement inside the loop
+concurrentloop t 0 2
+
+onlyif t=0
+statement ok
+SELECT CASE WHEN c = 2 AND ids = 2 THEN true ELSE error('scan read ' || c || ' rows with ' || ids || ' row ids') END
+FROM step_0
+
+# the flush of flush_1 is held open for 2000 ms, its batch lands behind the plan of the scan while its join waits
+onlyif t=1
+statement ok
+BEGIN
+
+onlyif t=1
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'flush_1')
+
+onlyif t=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif t=1
+statement ok
+COMMIT
+
+# behind its scan the first connection flushes the rows of flush_0
+onlyif t=0
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'flush_0')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the scan read the table of dev in front of the batch of the flush, behind it the scan read it and listed again
+query III
+SELECT rows_before, rows_behind, listings_behind FROM reads_around_flush()
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# every row is read once behind the flushes, the two rows of dev stand in a file of dev
+query III
+SELECT count(*), count(*) FILTER (WHERE i < 0), count(DISTINCT rowid) FROM dev.flush_1
+----
+1002	2	1002
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.flush_0
+----
+2	2
+
+# the two tables of dev are empty and registered
+query I
+SELECT count(*) FROM meta."{dev_0}"
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1
+----
+2
+
+query III
+SELECT v.branch_id, f.table_id, f.record_count FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.branch_id = 1 ORDER BY ALL
+----
+1	1	2
+1	2	2
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

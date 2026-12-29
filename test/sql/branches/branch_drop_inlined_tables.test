@@ -1,0 +1,978 @@
+# name: test/sql/branches/branch_drop_inlined_tables.test
+# description: a drop of a branch drops the inlined data tables it registered alone and schedules the files it flushed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main holds the tables 1 and 2 with inlined rows
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.u VALUES (10)
+
+# the function gives dev the id 1, sib the id 2 and twice the id 3, each continues from snapshot 4
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+statement ok
+CALL ducklake_create_branch('dl', 'twice')
+
+statement ok
+COMMIT
+
+query IIII
+SELECT c.next_catalog_id, c.next_file_id, (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats),
+       (SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables)
+FROM meta.ducklake_id_counter c
+----
+3	2	[2, 1]	[ducklake_inlined_data_1_1, ducklake_inlined_data_2_2]
+
+# each table of a branch is made by hand, with the columns of a table of main
+foreach table 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+
+statement ok
+CREATE TABLE meta."ducklake_inlined_data_{table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT,
+    "i" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+endloop
+
+# the first commit of dev inlines a row into t and into u, it takes two file ids and raises the schema version
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+VALUES (5, NOW(), 3, 3, 4, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 4
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = next_row_id + 1
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_3_1" VALUES (2, 5, 30, 1)
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_2_3_1" VALUES (1, 5, 31, 1)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_insert:2', NULL, NULL, NULL, 1)
+
+# its second commit ends that row of t and inlines a row into a second table for t, a state of a later layout of t
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+VALUES (6, NOW(), 4, 3, 5, 1)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 5
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 4 WHERE table_id = 1
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_4_1" VALUES (3, 6, 32, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+    (table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot)
+VALUES (1, 2, 1, 5, 1, 6)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:1,inlined_delete:1', NULL, NULL, NULL, 1)
+
+# the registrations of dev stand in descending table id and number, the drop sorts the names it reads
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, 'ducklake_inlined_data_2_3_1', 3, 5, 1),
+    (1, 'ducklake_inlined_data_1_4_1', 4, 6, 1), (1, 'ducklake_inlined_data_1_3_1', 3, 5, 1)
+
+# kid continues from the first snapshot of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'kid', 1, 5)
+
+# kid, sib and twice each inline one row into t in a first commit
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+VALUES (6, NOW(), 4, 3, 6, 4), (5, NOW(), 3, 3, 7, 2), (5, NOW(), 3, 3, 8, 3)
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 8
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = 7 WHERE table_id = 1
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_4_4" VALUES (4, 6, 33, 4)
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_3_2" VALUES (5, 5, 34, 2)
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_3_3" VALUES (6, 5, 35, 3)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_4_4', 4, 6, 4),
+    (1, 'ducklake_inlined_data_1_3_2', 3, 5, 2), (1, 'ducklake_inlined_data_1_3_3', 3, 5, 3)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:1', NULL, NULL, NULL, 4),
+    (5, 'inlined_insert:1', NULL, NULL, NULL, 2), (5, 'inlined_insert:1', NULL, NULL, NULL, 3)
+
+# a table of a branch holds rows of its branch alone, none born at or below the fork of the branch
+foreach table 1_3_1 2_3_1 1_4_1
+
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 1), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
+FROM meta."ducklake_inlined_data_{table}"
+----
+1	0	0
+
+endloop
+
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 4), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 5)
+FROM meta."ducklake_inlined_data_1_4_4"
+----
+1	0	0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 2), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
+FROM meta."ducklake_inlined_data_1_3_2"
+----
+1	0	0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 3), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
+FROM meta."ducklake_inlined_data_1_3_3"
+----
+1	0	0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/table_count_by_name.test_template
+
+# the rows of a table by its name, and the registrations of main and of each branch, under the stage of the test
+statement ok
+CREATE TEMP TABLE kept (stage VARCHAR, name VARCHAR, n BIGINT, rows VARCHAR)
+
+statement ok
+CREATE MACRO changed(earlier, later) AS TABLE
+SELECT count(*) AS compared, count(*) FILTER (WHERE a.n <> b.n OR a.rows <> b.rows) AS changed
+FROM (SELECT * FROM kept WHERE stage = earlier) a JOIN (SELECT * FROM kept WHERE stage = later) b USING (name)
+
+statement ok
+SET VARIABLE stage = 'fixture'
+
+foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+include test/template/branch_lake_state.test_template
+
+# a branch that another branch continues from is not dropped, the refusal leaves every table and every row
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "kid" continues from it
+
+statement ok
+SET VARIABLE stage = 'parent refused'
+
+foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT * FROM changed('fixture', 'parent refused')
+----
+13	0
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the drop of the child takes the table and the registration of the child
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query I
+{table_count_begin}ducklake_inlined_data_1_4_4{table_count_end}
+----
+0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE branch_id = 4) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+5	0
+
+# it leaves everything of dev, of the other branches and of main
+statement ok
+SET VARIABLE stage = 'child dropped'
+
+foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_3_2 1_3_3
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+query II
+SELECT * FROM changed('fixture', 'child dropped')
+----
+11	0
+
+# the rows that name dev in a branch column, its two snapshots with their changes, its three tables and its end
+statement ok
+CREATE TEMP TABLE dev_rows (stage VARCHAR, table_name VARCHAR, n BIGINT)
+
+include test/template/branch_drop_written_rows.test_template
+
+query TI
+SELECT table_name, n FROM dev_rows WHERE stage = 'child dropped' AND n > 0 ORDER BY table_name
+----
+ducklake_branch	1
+ducklake_inlined_data_tables	3
+ducklake_inlined_data_visibility	1
+ducklake_snapshot	2
+ducklake_snapshot_changes	2
+
+include test/template/branch_lake_state.test_template
+
+# a registration of dev under the name of the table main holds for t refuses the drop of dev
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_1 is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
+WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_1'
+
+# so does the name of a table of the catalog
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_snapshot'
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Corrupt DuckLake - inlined data table ducklake_snapshot is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
+WHERE branch_id = 1 AND table_name = 'ducklake_snapshot'
+
+# and the name of the table of sib, a branch that stays
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_2'
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_2 is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
+WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_3_2'
+
+# a registration of dev without a table and a schema version names neither
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_id = NULL, schema_version = NULL
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_1 is registered by branch 1 for table 18446744073709551615 and schema version 18446744073709551615, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_id = 1, schema_version = 3
+WHERE table_name = 'ducklake_inlined_data_1_3_1'
+
+# the four refused drops changed nothing, main holds no snapshot more
+statement ok
+SET VARIABLE stage = 'refused'
+
+foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_3_2 1_3_3
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT * FROM changed('child dropped', 'refused')
+----
+11	0
+
+query III
+SELECT count(*), count(DISTINCT (meta, files)),
+       (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM (SELECT * FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1	6
+
+include test/template/branch_write_invariants.test_template
+
+# a statement log is compared where the catalog is a DuckDB file, SQLite, Postgres or Quack
+statement ok
+CREATE MACRO counted() AS
+    (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
+
+# the statements of the log without the lock timeout that Postgres sets around the drops of a branch
+statement ok
+CREATE VIEW sent AS
+SELECT regexp_replace(query, 'SET LOCAL lock_timeout\b[^;]*;\s*', '', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the reads of an attempt of a drop by kind, each with the branches it names, and its batch
+statement ok
+CREATE MACRO drop_statements() AS (
+SELECT list(kind ORDER BY timestamp) FROM (
+	SELECT timestamp,
+	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
+	                THEN 'head ' || regexp_extract(query, 'ducklake_snapshot WHERE branch_id = (\d+);', 1)
+	            WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+	                                       '\S+ducklake_inlined_data_tables WHERE branch_id IN ')
+	                THEN 'registrations ' ||
+	                     replace(regexp_extract(query, '_tables WHERE branch_id IN \(([\d, ]+)\);', 1), ',', '')
+	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
+	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
+	            WHEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') THEN 'batch'
+	            END AS kind
+	FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE kind IS NOT NULL)
+
+# dev and sib go in one transaction, the calls stand in descending branch id
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'sib')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the heads are read in the order of the calls, then the registrations of main and of both, then the files are listed
+query T
+SELECT CASE WHEN counted() THEN drop_statements()
+            ELSE ['head 2', 'head 1', 'registrations 0 1 2', 'data files', 'delete files', 'batch'] END
+----
+[head 2, head 1, registrations 0 1 2, data files, delete files, batch]
+
+# the batch drops the tables of dev in the order of their names and then the table of sib
+query T
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_3_1', 'ducklake_inlined_data_1_4_1', 'ducklake_inlined_data_2_3_1',
+                  'ducklake_inlined_data_1_3_2'] END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_3_1, ducklake_inlined_data_1_4_1, ducklake_inlined_data_2_3_1, ducklake_inlined_data_1_3_2]
+
+# the snapshots and the tables of a branch lead its block, dev behind the snapshot of main, sib behind the block of dev
+query TT
+SELECT CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_3_1";\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_4_1";\s*DROP TABLE IF EXISTS \S+_2_3_1";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;\s*DROP TABLE IF EXISTS \S+_1_3_2";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 2;') ELSE true END
+FROM sent
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+true	true
+
+# the registrations of a branch go behind its schema versions and its merge records, in front of its snapshots
+query TT
+SELECT CASE WHEN counted() THEN regexp_matches(query,
+           'DELETE FROM \S+ducklake_schema_versions WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot_remap WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query,
+           'DELETE FROM \S+ducklake_schema_versions WHERE branch_id = 2;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot_remap WHERE branch_id = 2;\s*' ||
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 2;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;') ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+true	true
+
+# the keys of the two branches end the batch in front of the changes row of main
+query T
+SELECT CASE WHEN counted() THEN regexp_matches(query,
+           'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(7, 1\);\s*INSERT INTO ' ||
+           '\S+ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(6, 2\);\s*INSERT INTO ' ||
+           '\S+ducklake_snapshot_changes \(snapshot_id, changes_made') ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+true
+
+# no table and no registration of dev and of sib is left
+foreach table 1_3_1 2_3_1 1_4_1 1_3_2
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE branch_id <> 3) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1	0
+
+# no row names dev but its changes rows, those of its two commits and the key of the drop
+statement ok
+SET VARIABLE stage = 'dropped'
+
+include test/template/branch_drop_written_rows.test_template
+
+query TI
+SELECT table_name, n FROM dev_rows WHERE stage = 'dropped' AND n > 0 ORDER BY table_name
+----
+ducklake_snapshot_changes	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id IN (1, 2)
+ORDER BY branch_id, snapshot_id
+----
+5	inlined_insert:1,inlined_insert:2
+6	inlined_insert:1,inlined_delete:1
+7	NULL
+5	inlined_insert:1
+6	NULL
+
+# the table and the registration of twice and the tables of main are as they were
+foreach table 1_1 2_2 1_3_3
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+query II
+SELECT * FROM changed('fixture', 'dropped')
+----
+5	0
+
+include test/template/branch_write_invariants.test_template
+
+# a registration written twice names one table, the drop of its branch passes and leaves no table and no row
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_3', 3, 5, 3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'twice')
+
+statement ok
+CALL disable_logging()
+
+# the batch names the table once for each of its rows
+query T
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_3_3', 'ducklake_inlined_data_1_3_3'] END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_3_3, ducklake_inlined_data_1_3_3]
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_3{table_count_end}
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id <> 0)
+----
+0	0
+
+# main reads its rows and its tables are as they were
+statement ok
+SET VARIABLE stage = 'end'
+
+foreach table 1_1 2_2
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+query II
+SELECT * FROM changed('fixture', 'end')
+----
+3	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2]	[10]
+
+include test/template/branch_write_invariants.test_template
+
+# real and stay continue from the head of main, each inlines rows through its attach and real ends an own row
+statement ok
+CALL ducklake_create_branch('dl', 'real')
+
+statement ok
+CALL ducklake_create_branch('dl', 'stay')
+
+statement ok
+SET VARIABLE real = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'real')
+
+statement ok
+SET VARIABLE stay = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'stay')
+
+statement ok
+SET VARIABLE real_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'real')
+
+statement ok
+SET VARIABLE stay_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'stay')
+
+set variable real <variable:real>
+
+set variable stay <variable:stay>
+
+set variable real_fork <variable:real_fork>
+
+set variable stay_fork <variable:stay_fork>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS real (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'real', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO real.t VALUES (70), (71)
+
+statement ok
+INSERT INTO real.u VALUES (80)
+
+statement ok
+INSERT INTO stay.t VALUES (90)
+
+query I
+DELETE FROM real.t WHERE i = 70
+----
+1
+
+# the names of the tables the commits registered, each carries its table, its schema version and its branch
+statement ok
+SET VARIABLE real_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+                       WHERE branch_id = {real} AND table_id = 1)
+
+statement ok
+SET VARIABLE real_u = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+                       WHERE branch_id = {real} AND table_id = 2)
+
+statement ok
+SET VARIABLE stay_t = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+                       WHERE branch_id = {stay} AND table_id = 1)
+
+set variable real_t <variable:real_t>
+
+set variable real_u <variable:real_u>
+
+set variable stay_t <variable:stay_t>
+
+query III
+SELECT count(*), count(*) FILTER (WHERE table_name = 'ducklake_inlined_data_' || table_id || '_' || schema_version
+                                                     || '_' || branch_id), count(DISTINCT table_name)
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+3	3	3
+
+# the tables of real hold its rows and no other, the end of real names its own version
+query IIII
+SELECT count(*), list(i ORDER BY i), count(*) FILTER (WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_branch_id = {real})
+FROM meta."{real_t}"
+----
+2	[70, 71]	0	1
+
+# no row of a table of real or of stay names another branch or a snapshot at or below the fork of its branch
+query IIIIII
+SELECT (SELECT count(*) FROM meta."{real_t}" WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_t}" WHERE _ducklake_begin_snapshot <= {real_fork}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_branch_id <> {real}),
+       (SELECT count(*) FROM meta."{real_u}" WHERE _ducklake_begin_snapshot <= {real_fork}),
+       (SELECT count(*) FROM meta."{stay_t}" WHERE _ducklake_branch_id <> {stay}),
+       (SELECT count(*) FROM meta."{stay_t}" WHERE _ducklake_begin_snapshot <= {stay_fork})
+----
+0	0	0	0	0	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE row_branch_id = {real}) FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = {real}
+----
+1	1
+
+query I
+{table_count_begin}{real_t}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{real_u}{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM real.t), (SELECT list(i ORDER BY i) FROM real.u)
+----
+[1, 2, 71]	[10, 80]
+
+statement ok
+DETACH real
+
+statement ok
+SET VARIABLE stage = 'real'
+
+foreach table 1_1 2_2
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'table of stay', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."{stay_t}" t
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+# the drop of real takes its two tables, its two registrations and its end
+statement ok
+CALL ducklake_drop_branch('dl', 'real')
+
+query I
+{table_count_begin}{real_t}{table_count_end}
+----
+0
+
+query I
+{table_count_begin}{real_u}{table_count_end}
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {real}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = {real}),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = {real})
+----
+0	0	0
+
+# the table and the registration of stay and the tables of main are as they were
+statement ok
+SET VARIABLE stage = 'real dropped'
+
+foreach table 1_1 2_2
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."ducklake_inlined_data_{table}" t
+
+endloop
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'table of stay', count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta."{stay_t}" t
+
+statement ok
+INSERT INTO kept SELECT getvariable('stage'), 'registrations of ' || branch_id, count(*),
+    md5(string_agg(t::VARCHAR, chr(10) ORDER BY t::VARCHAR))
+FROM meta.ducklake_inlined_data_tables t GROUP BY branch_id
+
+query II
+SELECT * FROM changed('real', 'real dropped')
+----
+5	0
+
+query I
+{table_count_begin}{stay_t}{table_count_end}
+----
+1
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM stay.t), (SELECT list(i ORDER BY i) FROM stay.u)
+----
+[1, 2, 90]	[10]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2]	[10]
+
+statement ok
+DETACH stay
+
+include test/template/branch_write_invariants.test_template
+
+# f is a table of main with a data file, flushed continues from the head of main and flushes what it inlined
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+SET VARIABLE flushed = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'flushed')
+
+statement ok
+SET VARIABLE flushed_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'flushed')
+
+statement ok
+SET VARIABLE f_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'f')
+
+set variable flushed <variable:flushed>
+
+set variable flushed_fork <variable:flushed_fork>
+
+set variable f_id <variable:f_id>
+
+query III
+SELECT {flushed}, {flushed_fork}, {f_id}
+----
+7	13	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'flushed', DATA_INLINING_ROW_LIMIT 10)
+
+# it inlines two rows into f, ends one of them and inlines a deletion on the data file of main
+statement ok
+INSERT INTO flushed.f VALUES (100), (101)
+
+query I
+DELETE FROM flushed.f WHERE i = 100
+----
+1
+
+query I
+DELETE FROM flushed.f WHERE i = 0
+----
+1
+
+statement ok
+SET VARIABLE flushed_f = (SELECT table_name FROM meta.ducklake_inlined_data_tables
+                          WHERE branch_id = {flushed})
+
+set variable flushed_f <variable:flushed_f>
+
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {flushed}),
+       count(*) FILTER (WHERE _ducklake_begin_snapshot <= {flushed_fork})
+FROM meta."{flushed_f}"
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}"
+WHERE branch_id = {flushed} AND begin_snapshot <= {flushed_fork}
+----
+0
+
+query TTI
+CALL ducklake_flush_inlined_data('flushed')
+----
+main	f	2
+
+# the flush wrote a data file, the delete file of that file and a delete file on the data file of main
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = {flushed})
+----
+1	2
+
+query II
+SELECT (SELECT count(*) FROM meta."{flushed_f}"),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}" WHERE branch_id = {flushed})
+----
+0	0
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i < 3 OR i > 19) FROM flushed.f
+----
+true	[1, 2, 101]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH flushed
+
+statement ok
+SET VARIABLE scheduled = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+# the drop takes the table and the registration of flushed and schedules the three files of its flush
+statement ok
+CALL ducklake_drop_branch('dl', 'flushed')
+
+query I
+{table_count_begin}{flushed_f}{table_count_end}
+----
+0
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_{f_id}" WHERE branch_id = {flushed})
+----
+0	0	0	0
+
+# no file row and no event names the dropped branch
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = {flushed}),
+       (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = {f_id})
+----
+0	0	1
+
+query I
+SELECT count(*) - getvariable('scheduled') FROM meta.ducklake_files_scheduled_for_deletion
+----
+3
+
+# main and stay read their tables as before
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2]	[10]
+
+query II
+SELECT count(*), sum(i) FROM dl.f
+----
+20	190
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stay (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stay', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM stay.t), (SELECT list(i ORDER BY i) FROM stay.u)
+----
+[1, 2, 90]	[10]
+
+statement ok
+DETACH stay
+
+include test/template/branch_write_invariants.test_template
