@@ -4,6 +4,7 @@
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -672,6 +673,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		file_entry.row_count = 0;
 		file_entry.row_id_start = 0;
 		file_entry.data_type = DuckLakeDataType::INLINED_DATA;
+		file_entry.registrar_branch_id = table.branch_id;
 		result.push_back(std::move(file_entry));
 	}
 	if (transaction_local_data) {
@@ -752,10 +754,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, GetProjection());
-		// without inlined rows a flush cannot move any of them, and a file of a branch is not one main wrote since
+		// without inlined rows a flush cannot move any, main checks its own files and a branch every listed file
+		bool on_branch = transaction.GetCatalog().OnBranch();
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
-			                     return entry.file_id.IsValid() && entry.snapshot_branch_id == 0 &&
+			                     return entry.file_id.IsValid() && (on_branch || entry.snapshot_branch_id == 0) &&
 			                            entry.file_id.index >= next_file_id.GetIndex();
 		                     });
 		if (!written_since) {

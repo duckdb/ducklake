@@ -1,0 +1,155 @@
+# name: test/sql/quack/branch_flush_beside_expiry.test
+# description: a flush of a branch on Quack brings back no row whose end is deleted behind the start of its read
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev is branch 1 and continues from snapshot 1
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines 40 and 50 at 2, updates 40 to 41 at 3, deletes 50 at 4 and inlines 60 at 5
+statement ok
+INSERT INTO dev.t VALUES (40), (50)
+
+statement ok
+UPDATE dev.t SET i = 41 WHERE i = 40
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+INSERT INTO dev.t VALUES (60)
+
+query III
+SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT _ducklake_row_id, _ducklake_begin_snapshot, i
+    FROM main.ducklake_inlined_data_1_2_1 ORDER BY ALL')
+----
+0	2	40
+0	3	41
+1	2	50
+2	5	60
+
+query III
+SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT row_id, row_snapshot, end_snapshot
+    FROM main.ducklake_inlined_data_visibility WHERE branch_id = 1 AND row_branch_id = 1 ORDER BY ALL')
+----
+0	2	3
+1	2	4
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY ALL
+----
+0	41
+2	60
+
+# the server counts the reads of the table of dev and their release
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_began')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
+
+# a view in the place of the table, a read of it is counted and waits up to a minute for the release
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN;
+    ALTER TABLE main.ducklake_inlined_data_1_2_1 RENAME TO ducklake_inlined_data_1_2_1_rows;
+    CREATE VIEW main.ducklake_inlined_data_1_2_1 AS SELECT * FROM main.ducklake_inlined_data_1_2_1_rows
+    WHERE (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.read_began'') < 0
+        UNION ALL
+        SELECT w.i + 1, COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_released'' AND w.i >= 0), 0) > 0
+        FROM w WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN true ELSE error(''the read was never released'') END FROM w); COMMIT')
+
+concurrentloop threadid 0 2
+
+# the read of the rows waits in the server and answers what stood when it began
+onlyif threadid=0
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# one statement that waits in the server until the read of the rows waits
+onlyif threadid=1
+statement ok
+SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}', 'WITH RECURSIVE w(i, paused) AS (
+        SELECT 0, false
+        UNION ALL
+        SELECT w.i + 1, COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''read_began'' AND w.i >= 0), 0) > 0
+        FROM w WHERE NOT w.paused AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(paused) THEN max(i) ELSE error(''no read waited'') END AS waited FROM w')
+
+# the table stands in its place again, the read that waits holds the view it bound
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_inlined_data_1_2_1;
+    ALTER TABLE main.ducklake_inlined_data_1_2_1_rows RENAME TO ducklake_inlined_data_1_2_1; COMMIT')
+
+# what an expiry of 2 and 3 in another process deletes, in this process it would end the read that waits
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_1_2_1
+    WHERE _ducklake_begin_snapshot = 2')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_visibility WHERE branch_id = 1')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released'')')
+
+endloop
+
+query IT
+SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT snapshot_id, changes_made FROM main.ducklake_snapshot_changes
+    WHERE branch_id = 1 AND snapshot_id > 5 ORDER BY snapshot_id')
+----
+6	inline_flush:1
+
+# the file of the flush holds the four versions it read, its delete file the two dead ones
+query II
+SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT (SELECT sum(record_count) FROM main.ducklake_data_file),
+    (SELECT sum(delete_count) FROM main.ducklake_delete_file)')
+----
+4	2
+
+# no deleted row is back
+query II
+SELECT rowid, i FROM dev.t ORDER BY ALL
+----
+0	41
+2	60
+
+foreach attach dev dl
+
+statement ok
+DETACH {attach}
+
+endloop

@@ -1,0 +1,182 @@
+# A flush of dev held open behind an inlined insert of dev into another table, needs the parts in front of it
+
+statement ok con2
+RESET SESSION ducklake_max_retry_count
+
+# the snapshots of main in front of the rounds
+statement ok
+SET VARIABLE main_rows = (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# in round 1 the flush has no retry
+loop round 0 2
+
+# dev inlines two rows into e, which the flush of the round moves
+statement ok
+INSERT INTO dev.e VALUES (900 + {round}), (910 + {round})
+
+onlyif round=1
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# the first writer inlines a row into c, which writes no file row, the second flushes e and holds its commit
+statement ok con1
+INSERT INTO dev.c VALUES (950 + {round})
+
+# the flush of round 0 moves the two rows and the row e held, the flush of round 1 the two rows
+onlyif round=0
+query TTI con2
+CALL ducklake_flush_inlined_data('dev', table_name => 'e')
+----
+main	e	3
+
+onlyif round=1
+query TTI con2
+CALL ducklake_flush_inlined_data('dev', table_name => 'e')
+----
+main	e	2
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'e ' || t::VARCHAR FROM meta."{dev_e}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the flush is sent again behind the key of its snapshot and lands with the file it wrote
+onlyif round=0
+statement ok con2
+COMMIT
+
+# without a retry it meets its own key
+onlyif round=1
+statement error con2
+COMMIT
+----
+{own_key_text}
+
+statement ok
+CALL disable_logging()
+
+# the two attempts read the id counter row and the row counter of e twice, a SQLite catalog logs one batch
+onlyif round=0
+query IIIIT
+SELECT conflict_reads, id_reads, row_counter_reads, lookups,
+       batches = CASE (SELECT catalog_type FROM ducklake_settings('dl')) WHEN 'sqlite' THEN 1 ELSE 2 END
+FROM commit_log()
+----
+1	2	2	0	true
+
+# without a retry the flush read each once and the changes of dev behind the key, a SQLite catalog logs no batch
+onlyif round=1
+query IIIIT
+SELECT conflict_reads, id_reads, row_counter_reads, lookups,
+       batches = CASE (SELECT catalog_type FROM ducklake_settings('dl')) WHEN 'sqlite' THEN 0 ELSE 1 END
+FROM commit_log()
+----
+1	1	1	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'e ' || t::VARCHAR FROM meta."{dev_e}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# the flush that landed kept the file it wrote in front of its first attempt
+onlyif round=0
+query II
+SELECT count(DISTINCT checksum), arg_max(files, rowid) - arg_min(files, rowid)
+FROM (SELECT rowid, * FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+2	0
+
+# the flush that failed left no snapshot, no moved counter, the rows of e where they were and no file
+onlyif round=1
+query II
+SELECT count(DISTINCT checksum), arg_max(files, rowid) - arg_min(files, rowid)
+FROM (SELECT rowid, * FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+1	-1
+
+endloop
+
+# the flush of round 0 took a new file id for its file, its snapshot row stores the pair its second attempt ended at
+query IIIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE s.branch_id = 1 AND c.changes_made LIKE '%inline_flush%' ORDER BY s.snapshot_id
+----
+24	8	5	16	inline_flush:4
+
+query II
+SELECT f.data_file_id = s.next_file_id - 1, f.record_count
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_snapshot s ON s.branch_id = v.branch_id
+JOIN meta.ducklake_snapshot_changes c ON c.branch_id = s.branch_id AND c.snapshot_id = s.snapshot_id
+WHERE f.partial_max IS NOT NULL AND v.branch_id = 1 AND c.changes_made LIKE '%inline_flush%'
+----
+true	3
+
+# the rows of round 1 stay inlined in the table of dev for e, dev reads the rows of both rounds once
+query I
+SELECT list(i ORDER BY i) FROM meta."{dev_e}"
+----
+[901, 911]
+
+query TT
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i >= 900) FROM dev.e
+----
+true	[900, 901, 910, 911]
+
+query TT
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i >= 950) FROM dev.c
+----
+true	[950, 951]
+
+# no row of the tables of dev for e and for c carries another branch or is born at or below the fork
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_e}"
+----
+0	0
+
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_c}"
+----
+0	0
+
+# main wrote no snapshot in the rounds
+query I
+SELECT count(*) - getvariable('main_rows') FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+0

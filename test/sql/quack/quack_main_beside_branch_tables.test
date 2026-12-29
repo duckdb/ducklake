@@ -1,0 +1,198 @@
+# name: test/sql/quack/quack_main_beside_branch_tables.test
+# description: the staged commits of main on a quack catalog read and write the inlined data tables of main alone
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# two data files and an inlined row that holds the largest value of t
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+# dev continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_table <variable:dev_table>
+
+# the snapshot by hand below continues from this fork
+query I
+SELECT {fork}
+----
+4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7]
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	3
+
+# the first commit of dev by hand inlines a row into t, its table carries a number above the table of main
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+VALUES ({fork} + 1, NOW(), 2, 2, 4, {dev})
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 3 THEN '2'
+    ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 4
+
+statement ok
+UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 7 THEN '8'
+    ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 2, {fork} + 1, {dev})
+
+statement ok
+CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
+    "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."{dev_table}" VALUES (7, {fork} + 1, 70, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES ({fork} + 1, 'inlined_insert:1', NULL, NULL, NULL, {dev})
+
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_begin_snapshot <= {fork}
+----
+0
+
+# the table of dev and its registration in front of the commits of main
+query IIII
+SELECT * FROM meta."{dev_table}"
+----
+7	5	70	{dev}
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+{dev}	5	1	true	2
+
+include test/template/branch_write_invariants.test_template
+
+# the query log of the server shows the statements of the commits it runs
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# an inlined insert
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+# a delete of every row of the first data file, the second file carries no delete and no inlined row is ended
+query I
+DELETE FROM dl.t WHERE i <= 3
+----
+3
+
+# the stats the server recomputed hold the inlined rows of main, the largest value of t among them
+query III
+SELECT s.record_count, c.min_value, c.max_value
+FROM meta.ducklake_table_stats s JOIN meta.ducklake_table_column_stats c USING (table_id)
+----
+5	4	8
+
+# a delete of an inlined row
+query I
+DELETE FROM dl.t WHERE i = 7
+----
+1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+# the client staged each of the three commits
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND query LIKE '%ducklake_commit(%'
+----
+3
+
+# the server listed the inlined data tables of t once and looked its latest table up once, both among those of main
+query II
+SELECT * FROM quack_query_by_name('meta', '
+SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "main".ducklake_inlined_data_tables '' ||
+           ''WHERE table_id = 1 AND branch_id = 0''),
+       count(*) FILTER (WHERE statement = ''SELECT table_name, schema_version FROM '' ||
+           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 AND schema_version = ( '' ||
+           ''SELECT MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1 AND '' ||
+           ''branch_id = 0);'')
+FROM (SELECT trim(regexp_replace(message, ''\s+'', '' '', ''g'')) AS statement
+      FROM duckdb_logs WHERE type = ''QueryLog'')')
+----
+1	1
+
+# every statement of the server over the registrations names main, none names the table of dev
+query I
+SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_logs WHERE type = ''QueryLog''
+    AND ((message LIKE ''%ducklake_inlined_data_tables%'' AND message NOT LIKE ''%branch_id = 0%'')
+         OR message LIKE ''%{dev_table}%'')')
+----
+0
+
+# main reads what its three commits give
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[4, 5, 6, 8]
+
+# the table of dev and its registration behind them
+query IIII
+SELECT * FROM meta."{dev_table}"
+----
+7	5	70	{dev}
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+{dev}	5	1	true	2

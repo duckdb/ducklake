@@ -42,7 +42,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # main adds two files, inlines a deletion on file 1 and writes a delete file on file 2
 statement ok
