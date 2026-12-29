@@ -3752,7 +3752,7 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			new_inlined_data.table_id = table_id;
 			new_inlined_data.row_id_start = new_stats.next_row_id;
 
-			// each writer decides how the buffered FLOAT values of a retyped column are stored as DOUBLE
+			// bounds collected before a FLOAT column became DOUBLE are left unknown
 			bool retyped = commit_state.WidensFloatColumns(table_id);
 			map<FieldIndex, DuckLakeColumnStats> retyped_stats;
 			if (retyped) {

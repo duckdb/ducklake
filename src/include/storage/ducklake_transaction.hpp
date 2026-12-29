@@ -170,6 +170,8 @@ public:
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
+	//! Cast the inlined rows of the transaction to the column types of the altered table
+	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
 	//! Recompute the inlined column stats that deletes left outdated
 	void RecomputeOutdatedStats(ClientContext &context);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
@@ -344,6 +346,7 @@ public:
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
+	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,

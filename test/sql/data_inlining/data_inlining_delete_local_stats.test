@@ -177,7 +177,7 @@ SELECT min(id), max(id), min(v), max(v) FROM d
 ----
 6	6	9	9
 
-# type changes after the delete, which leave the inlined rows in their old types
+# type changes after the delete
 statement ok
 CREATE TABLE s (id INTEGER, c STRUCT(a INTEGER, b INTEGER))
 
