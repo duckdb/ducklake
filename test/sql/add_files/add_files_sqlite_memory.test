@@ -1,0 +1,29 @@
+# name: test/sql/add_files/add_files_sqlite_memory.test
+# description: Files are added to a SQLite catalog in memory, which takes one transaction at a time
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite::memory:' AS dl (DATA_PATH '{TEST_DIR}/add_files_sqlite_memory_data')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/add_files_sqlite_memory.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/add_files_sqlite_memory.parquet')
+
+query I
+FROM dl.t
+----
+1
