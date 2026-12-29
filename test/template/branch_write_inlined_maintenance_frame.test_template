@@ -1,0 +1,1035 @@
+# An inlined write or a flush of dev beside a maintenance call of main on dl and meta, with either commit in flight
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 1 with three data files, two inlined rows and an inlined deletion on its second file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 21)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(101, 121)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(201, 221)
+
+statement ok
+INSERT INTO dl.t VALUES (901), (902)
+
+statement ok
+DELETE FROM dl.t WHERE i = 101
+
+# gone is table 2 with an inlined row
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.gone VALUES (1)
+
+# dev continues from snapshot 8 of main, where the schema version is 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_gone = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable dev_t <variable:dev_t>
+
+set variable dev_gone <variable:dev_gone>
+
+# dev is branch 1, the names and the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# main drops gone past the fork
+statement ok
+DROP TABLE dl.gone
+
+# dev inlines eight rows of its own into t, its commit creates the table of dev for t
+statement ok
+INSERT INTO dev.t VALUES (41), (42), (43), (44), (45), (46), (47), (48)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	9	1	{dev_t}	3
+
+# what an attach logged, its reads of the id counter row, its conflict reads and those that name the given branch
+statement ok
+CREATE MACRO commit_log(attach, branch) AS TABLE
+SELECT count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
+       count(*) FILTER (WHERE conflict_read) AS conflict_reads,
+       count(*) FILTER (WHERE conflict_read AND q LIKE '%c.snapshot_id > % AND c.branch_id = ' || branch || ' %')
+           AS own_reads
+FROM (SELECT q, q LIKE '%ducklake_snapshot_changes c WHERE%' AS conflict_read
+      FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach))
+
+# what the later commit of each frame logged, one row per frame
+statement ok
+CREATE TEMP TABLE frame_log (frame VARCHAR, attach VARCHAR, id_reads BIGINT, conflict_reads BIGINT, own_reads BIGINT)
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+69	8688
+
+foreach catalog <variable:catalog_type>
+
+# the calls of main in turn, an expiry, a cleanup, an alter and a flush
+loop call 0 4
+
+# beside an inlined insert of dev and beside an end of dev on an own row
+loop kind 0 2
+
+# with the transaction of dev open across the call, then with the call held open while dev commits
+loop order 0 2
+
+# main inlines a row, which gives its expiry a snapshot and its flush a row
+statement ok
+INSERT INTO dl.t (i) VALUES (1000 + {call} * 4 + {kind} * 2 + {order})
+
+# a data file of a table main drops, which an expiry schedules, gives the cleanup a file to remove
+onlyif call=1
+statement ok
+CREATE TABLE dl.scratch AS SELECT range AS i FROM range(20)
+
+onlyif call=1
+statement ok
+DROP TABLE dl.scratch
+
+onlyif call=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif call=1
+query I
+SELECT count(*) > 0 FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif order=0
+statement ok con_dev
+BEGIN
+
+onlyif order=0&&kind=0
+statement ok con_dev
+INSERT INTO dev.t VALUES (500 + {call} * 2 + {order})
+
+onlyif order=0&&kind=1
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 41 + {call} * 2 + {order}
+
+# a SQLite catalog holds no expiry and no cleanup open, each holds the lock of the catalog file once it wrote
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+BEGIN
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+BEGIN
+
+onlyif order=0&&call=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif order=0&&call=1
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=0&&call=2
+statement ok
+ALTER TABLE dl.t ADD COLUMN c{kind} INTEGER
+
+onlyif order=0&&call=3
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+skipif catalog=sqlite
+onlyif order=1&&call=0
+statement ok con_main
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+skipif catalog=sqlite
+onlyif order=1&&call=1
+statement ok con_main
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=1&&call=2
+statement ok con_main
+ALTER TABLE dl.t ADD COLUMN d{kind} INTEGER
+
+onlyif order=1&&call=3
+statement ok con_main
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif order=1&&kind=0
+statement ok
+INSERT INTO dev.t VALUES (500 + {call} * 2 + {order})
+
+onlyif order=1&&kind=1
+statement ok
+DELETE FROM dev.t WHERE i = 41 + {call} * 2 + {order}
+
+onlyif order=0
+statement ok con_dev
+COMMIT
+
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+COMMIT
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+onlyif order=0
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush'][{call} + 1] || ' beside ' || ['insert', 'end'][{kind} + 1] ||
+       ', dev later', 'dev', *
+FROM commit_log('dev', 1)
+
+onlyif order=1
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush'][{call} + 1] || ' beside ' || ['insert', 'end'][{kind} + 1] ||
+       ', main later', 'dl', *
+FROM commit_log('dl', 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+endloop
+
+endloop
+
+# every commit landed, dev reads its eight inserts and none of the rows it ended, main reads its sixteen rows
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+69	12360
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 41 AND 48 OR i BETWEEN 500 AND 599) FROM dev.t
+----
+[500, 501, 502, 503, 504, 505, 506, 507]
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+77	24452
+
+# main ends a whole data file of t while another of its files carries deletes, it takes no id and writes the stats row
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+INSERT INTO dev.t VALUES (600)
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 1 AND 20
+
+statement ok con_dev
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO frame_log SELECT 'whole file beside insert, dev later', 'dev', * FROM commit_log('dev', 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con_main
+BEGIN
+
+statement ok con_main
+DELETE FROM dl.t WHERE i BETWEEN 201 AND 220
+
+statement ok
+INSERT INTO dev.t VALUES (601)
+
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO frame_log SELECT 'whole file beside insert, main later', 'dl', * FROM commit_log('dl', 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# in either order the stats row of t ends with the count main stored and the row counter behind the rows of dev
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+38	96
+
+query II
+SELECT rowid, i FROM dev.t WHERE i BETWEEN 600 AND 699 ORDER BY i
+----
+94	600
+95	601
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+37	20032
+
+# dev inlines into the table main dropped beside an expiry and a cleanup of main, its transaction open across the call
+statement ok
+INSERT INTO dl.t (i) VALUES (1100)
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+INSERT INTO dev.gone VALUES (50)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok con_dev
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50]
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+INSERT INTO dev.gone VALUES (51)
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok con_dev
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50, 51]
+
+# then with the call held open while dev commits, a SQLite catalog runs the call behind the commit of dev
+statement ok
+INSERT INTO dl.t (i) VALUES (1101)
+
+skipif catalog=sqlite
+statement ok con_main
+BEGIN
+
+skipif catalog=sqlite
+statement ok con_main
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+INSERT INTO dev.gone VALUES (52)
+
+skipif catalog=sqlite
+statement ok con_main
+COMMIT
+
+onlyif catalog=sqlite
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50, 51, 52]
+
+skipif catalog=sqlite
+statement ok con_main
+BEGIN
+
+skipif catalog=sqlite
+statement ok con_main
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+INSERT INTO dev.gone VALUES (53)
+
+skipif catalog=sqlite
+statement ok con_main
+COMMIT
+
+onlyif catalog=sqlite
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the table of dev for gone, its registration and its rows stay, dev reads the row it inherits beside them
+query I
+SELECT list(i ORDER BY i) FROM dev.gone
+----
+[1, 50, 51, 52, 53]
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id = 2
+----
+1	28	2	{dev_gone}	4
+
+query I
+{table_count_begin}{dev_gone}{table_count_end}
+----
+1
+
+query III
+SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_gone}" ORDER BY ALL
+----
+1	50	1
+2	51	1
+3	52	1
+4	53	1
+
+# no row of a table of dev names another branch or a snapshot at or below the fork
+query IIII
+SELECT (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."{dev_gone}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_gone}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0	0	0
+
+# dev and main read what they read without the other
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) = count(*) FROM dev.t
+----
+71	13561	true
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+39	22233	true
+
+# with no retry left the commit of dev behind a flush of main that took a file id ends with the text of its catalog
+statement ok
+INSERT INTO dl.t (i) VALUES (1200)
+
+statement ok con_dev
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+INSERT INTO dev.t VALUES (700)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif catalog=duckdb
+statement error con_dev
+COMMIT
+----
+Conflict on update!
+
+onlyif catalog=sqlite
+statement error con_dev
+COMMIT
+----
+database is locked
+
+onlyif catalog=postgres
+statement error con_dev
+COMMIT
+----
+could not serialize access due to concurrent update
+
+# on Quack the attempt reads the id counter row as the flush left it and lands
+onlyif catalog=quack
+statement ok con_dev
+COMMIT
+
+statement ok con_dev
+RESET SESSION ducklake_max_retry_count
+
+# the commit that failed left no row of dev, the one that landed its row
+skipif catalog=quack
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 700) FROM dev.t
+----
+71	0
+
+onlyif catalog=quack
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 700) FROM dev.t
+----
+72	1
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+40	23433
+
+# a deletion row of dev on the second file of main beside each call of main, also a merge and a rewrite of its files
+loop call 0 6
+
+# with the transaction of dev open across the call, then with the call held open while dev commits
+loop order 0 2
+
+# main inlines a row, which gives its expiry a snapshot and its flush a row
+statement ok
+INSERT INTO dl.t (i) VALUES (2000 + {call} * 2 + {order})
+
+onlyif call=1
+statement ok
+CREATE TABLE dl.scratch AS SELECT range AS i FROM range(20)
+
+onlyif call=1
+statement ok
+DROP TABLE dl.scratch
+
+onlyif call=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif call=1
+query I
+SELECT count(*) > 0 FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+# two young files of main, which its merge takes
+onlyif call=4
+statement ok
+INSERT INTO dl.t (i) SELECT 3000 + {order} * 100 + range FROM range(11)
+
+onlyif call=4
+statement ok
+INSERT INTO dl.t (i) SELECT 3050 + {order} * 100 + range FROM range(11)
+
+# main deletes another row of the file dev deletes from, which its rewrite then takes
+onlyif call=5
+statement ok
+DELETE FROM dl.t WHERE i = 120 - {order}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif order=0
+statement ok con_dev
+BEGIN
+
+onlyif order=0
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 102 + {call} * 2 + {order}
+
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+BEGIN
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+BEGIN
+
+onlyif order=0&&call=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif order=0&&call=1
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=0&&call=2
+statement ok
+ALTER TABLE dl.t ADD COLUMN e0 INTEGER
+
+onlyif order=0&&call=3
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif order=0&&call=4
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+onlyif order=0&&call=5
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+skipif catalog=sqlite
+onlyif order=1&&call=0
+statement ok con_main
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+skipif catalog=sqlite
+onlyif order=1&&call=1
+statement ok con_main
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=1&&call=2
+statement ok con_main
+ALTER TABLE dl.t ADD COLUMN e1 INTEGER
+
+onlyif order=1&&call=3
+statement ok con_main
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif order=1&&call=4
+statement ok con_main
+CALL ducklake_merge_adjacent_files('dl')
+
+onlyif order=1&&call=5
+statement ok con_main
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+onlyif order=1
+statement ok
+DELETE FROM dev.t WHERE i = 102 + {call} * 2 + {order}
+
+onlyif order=0
+statement ok con_dev
+COMMIT
+
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+COMMIT
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+onlyif order=0
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush', 'merge', 'rewrite'][{call} + 1] || ' beside deletion row, dev later',
+       'dev', *
+FROM commit_log('dev', 1)
+
+onlyif order=1
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush', 'merge', 'rewrite'][{call} + 1] || ' beside deletion row, main later',
+       'dl', *
+FROM commit_log('dl', 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SET VARIABLE dev_head = (SELECT id FROM dev.current_snapshot())
+
+# dev reads the row at the version in front of its delete and not from its delete on
+query III
+SELECT (SELECT count(*) FROM dev.t WHERE i = 102 + {call} * 2 + {order}),
+       (SELECT count(*) FROM dev.t AT (VERSION => getvariable('dev_head')) WHERE i = 102 + {call} * 2 + {order}),
+       (SELECT count(*) FROM dev.t AT (VERSION => getvariable('dev_head') - 1) WHERE i = 102 + {call} * 2 + {order})
+----
+0	0	1
+
+# main keeps reading it
+query I
+SELECT count(*) FROM dl.t WHERE i = 102 + {call} * 2 + {order}
+----
+1
+
+endloop
+
+endloop
+
+# a checkpoint of main behind a deletion row of dev, in front of one and with the transaction of dev open across it
+statement ok
+DELETE FROM dev.t WHERE i = 114
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+DELETE FROM dev.t WHERE i = 115
+
+statement ok con_dev
+BEGIN
+
+statement ok con_dev
+DELETE FROM dev.t WHERE i = 116
+
+statement ok
+CHECKPOINT dl
+
+statement ok con_dev
+COMMIT
+
+# dev reads none of the fifteen rows it deleted from the file, main reads every row it keeps of it
+query II
+SELECT count(*), list(i ORDER BY i) FROM dev.t WHERE i BETWEEN 101 AND 120
+----
+4	[117, 118, 119, 120]
+
+query II
+SELECT count(*), min(i) FROM dl.t WHERE i BETWEEN 101 AND 120
+----
+17	102
+
+query I
+SELECT count(*) FROM dl.t WHERE i + random() * 0 BETWEEN 102 AND 116
+----
+15
+
+# the fifteen deletion rows of dev stand in the table main created, none is dated at or below the fork
+query III
+SELECT count(*), count(DISTINCT begin_snapshot), count(*) FILTER (WHERE begin_snapshot <= {fork})
+FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+15	15	0
+
+# dev wrote no delete file, it reads each row id once
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = {dev}
+----
+0
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+# a flush of dev in a transaction of its own beside each call of main, the expiry, the cleanup, the alter and the flush
+loop call 0 4
+
+# with the transaction of dev open across the call, then with the call held open while dev commits
+loop order 0 2
+
+# main inlines a row, which gives its expiry a snapshot and its flush a row
+statement ok
+INSERT INTO dl.t (i) VALUES (4000 + {call} * 2 + {order})
+
+onlyif call=1
+statement ok
+CREATE TABLE dl.scratch AS SELECT range AS i FROM range(20)
+
+onlyif call=1
+statement ok
+DROP TABLE dl.scratch
+
+onlyif call=1
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif call=1
+query I
+SELECT count(*) > 0 FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+# dev inlines a row and a deletion on the third file of main, which its flush moves
+statement ok
+INSERT INTO dev.t VALUES (800 + {call} * 2 + {order})
+
+statement ok
+DELETE FROM dev.t WHERE i = 201 + {call} * 2 + {order}
+
+# no row of the table of dev carries another branch or is born at or below the fork, no deletion row is dated there
+query II
+SELECT count(*) FILTER (WHERE _ducklake_branch_id <> {dev}), count(*) FILTER (WHERE _ducklake_begin_snapshot <= {fork})
+FROM meta."{dev_t}"
+----
+0	0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev} AND begin_snapshot <= {fork}
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif order=0
+statement ok con_dev
+BEGIN
+
+onlyif order=0
+statement ok con_dev
+CALL ducklake_flush_inlined_data('dev')
+
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+BEGIN
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+BEGIN
+
+onlyif order=0&&call=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif order=0&&call=1
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=0&&call=2
+statement ok
+ALTER TABLE dl.t ADD COLUMN f0 INTEGER
+
+onlyif order=0&&call=3
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+skipif catalog=sqlite
+onlyif order=1&&call=0
+statement ok con_main
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+skipif catalog=sqlite
+onlyif order=1&&call=1
+statement ok con_main
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif order=1&&call=2
+statement ok con_main
+ALTER TABLE dl.t ADD COLUMN f1 INTEGER
+
+onlyif order=1&&call=3
+statement ok con_main
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif order=1
+statement ok con_dev
+BEGIN
+
+onlyif order=1
+statement ok con_dev
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok con_dev
+COMMIT
+
+skipif catalog=sqlite
+onlyif order=1
+statement ok con_main
+COMMIT
+
+onlyif catalog=sqlite
+onlyif order=1&&call>1
+statement ok con_main
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+onlyif order=0
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush'][{call} + 1] || ' beside flush of dev, dev later', 'dev', *
+FROM commit_log('dev', 1)
+
+onlyif order=1
+statement ok
+INSERT INTO frame_log
+SELECT ['expiry', 'cleanup', 'alter', 'flush'][{call} + 1] || ' beside flush of dev, main later', 'dl', *
+FROM commit_log('dl', 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dev reads its row and not the row it deleted
+query II
+SELECT count(*) FILTER (WHERE i = 800 + {call} * 2 + {order}), count(*) FILTER (WHERE i = 201 + {call} * 2 + {order})
+FROM dev.t
+----
+1	0
+
+# main reads its row and not the row of dev
+query II
+SELECT count(*) FILTER (WHERE i = 4000 + {call} * 2 + {order}), count(*) FILTER (WHERE i = 800 + {call} * 2 + {order})
+FROM dl.t
+----
+1	0
+
+endloop
+
+endloop
+
+# every commit landed, dev reads the eight rows it inlined and none of the eight it deleted from the third file
+query TI
+SELECT list(i ORDER BY i) FILTER (WHERE i BETWEEN 800 AND 899), count(*) FILTER (WHERE i BETWEEN 201 AND 208)
+FROM dev.t
+----
+[800, 801, 802, 803, 804, 805, 806, 807]	0
+
+# the row 700 stands in dev on Quack alone, where its commit without a retry landed
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dev.t WHERE i <> 700
+----
+56	16718	56
+
+query III
+SELECT count(*), sum(i), count(DISTINCT rowid) FROM dl.t
+----
+102	214808	102
+
+# the flushes left no deletion row of dev and no row in its two tables, which stay registered
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = {dev}
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_t}"
+----
+0
+
+query I
+SELECT count(*) FROM meta."{dev_gone}"
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev}
+----
+2
+
+# dev holds a delete file on each of the two files of main it deleted from and on the first file its flush wrote
+query II
+SELECT CASE WHEN d.data_file_id < 3 THEN d.data_file_id END AS file_of_main, d.delete_count
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE v.branch_id = {dev} AND NOT v.is_delete ORDER BY ALL
+----
+1	16
+2	8
+NULL	8
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+# a commit that was sent again holds one conflict read, which names its branch, the others read the id counter row once
+query III
+SELECT count(*), count(*) FILTER (WHERE conflict_reads = 0 AND id_reads > 1),
+       count(*) FILTER (WHERE own_reads <> conflict_reads OR conflict_reads > 1)
+FROM frame_log
+----
+38	0	0
+
+# the later commit is sent again beside a flush with an insert or a flush of dev and beside a delete of a whole file
+onlyif catalog=duckdb
+query TTIII
+SELECT * FROM frame_log WHERE conflict_reads > 0 ORDER BY rowid
+----
+flush beside insert, dev later	dev	2	1	1
+flush beside insert, main later	dl	2	1	1
+whole file beside insert, dev later	dev	2	1	1
+whole file beside insert, main later	dl	0	1	1
+flush beside flush of dev, dev later	dev	2	1	1
+flush beside flush of dev, main later	dl	2	1	1
+
+onlyif catalog=postgres
+query TTIII
+SELECT * FROM frame_log WHERE conflict_reads > 0 ORDER BY rowid
+----
+flush beside insert, dev later	dev	2	1	1
+flush beside insert, main later	dl	2	1	1
+whole file beside insert, dev later	dev	2	1	1
+whole file beside insert, main later	dl	0	1	1
+flush beside flush of dev, dev later	dev	2	1	1
+flush beside flush of dev, main later	dl	2	1	1
+
+# on a SQLite catalog the later commit is sent again behind every commit that wrote, on the lock of the catalog file
+onlyif catalog=sqlite
+query TTIII
+SELECT * FROM frame_log WHERE conflict_reads > 0 ORDER BY rowid
+----
+expiry beside insert, dev later	dev	2	1	1
+expiry beside end, dev later	dev	0	1	1
+cleanup beside insert, dev later	dev	2	1	1
+cleanup beside end, dev later	dev	0	1	1
+alter beside insert, dev later	dev	2	1	1
+alter beside insert, main later	dl	0	1	1
+alter beside end, dev later	dev	0	1	1
+alter beside end, main later	dl	0	1	1
+flush beside insert, dev later	dev	2	1	1
+flush beside insert, main later	dl	2	1	1
+flush beside end, dev later	dev	0	1	1
+flush beside end, main later	dl	2	1	1
+whole file beside insert, dev later	dev	2	1	1
+whole file beside insert, main later	dl	0	1	1
+expiry beside deletion row, dev later	dev	0	1	1
+cleanup beside deletion row, dev later	dev	0	1	1
+alter beside deletion row, dev later	dev	0	1	1
+alter beside deletion row, main later	dl	0	1	1
+flush beside deletion row, dev later	dev	0	1	1
+flush beside deletion row, main later	dl	2	1	1
+merge beside deletion row, dev later	dev	0	1	1
+merge beside deletion row, main later	dl	2	1	1
+rewrite beside deletion row, dev later	dev	0	1	1
+rewrite beside deletion row, main later	dl	2	1	1
+expiry beside flush of dev, dev later	dev	2	1	1
+cleanup beside flush of dev, dev later	dev	2	1	1
+alter beside flush of dev, dev later	dev	2	1	1
+alter beside flush of dev, main later	dl	0	1	1
+flush beside flush of dev, dev later	dev	2	1	1
+flush beside flush of dev, main later	dl	2	1	1
+
+# on Quack an attempt reads the rows as the other commit left them and no commit is sent again
+onlyif catalog=quack
+query I
+SELECT count(*) FROM frame_log WHERE conflict_reads > 0
+----
+0
+
+endloop

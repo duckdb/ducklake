@@ -52,6 +52,10 @@ DELETE FROM dl.t WHERE i = 1
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS apart (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'apart', DATA_INLINING_ROW_LIMIT 0)
@@ -70,6 +74,9 @@ COMMIT
 
 statement ok
 DETACH apart
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6
@@ -104,6 +111,10 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 2	apart	0	9
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS apart (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'apart', DATA_INLINING_ROW_LIMIT 0)
@@ -117,6 +128,9 @@ SELECT (SELECT list(i ORDER BY i) FROM apart.u), (SELECT list(i ORDER BY i) FROM
 
 statement ok
 DETACH apart
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
 
 query III
 SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.t),

@@ -35,6 +35,7 @@
       "paths": [
         "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test"
       ]
     },

@@ -39,7 +39,7 @@ CALL ducklake_create_branch('dl', 'calm')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # one transaction of dev writes an order and its line, the next writes stock
 statement ok
@@ -62,7 +62,7 @@ DETACH dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'late')
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO late.stock VALUES (8)
@@ -72,7 +72,7 @@ DETACH late
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'calm')
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO calm.stock VALUES (9)

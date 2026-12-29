@@ -42,9 +42,13 @@ CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'k')
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'k')
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # one snapshot inserts into a and deletes from b and c
 statement ok
@@ -96,6 +100,9 @@ A DuckLake attached at a branch does not support merging branches yet: merge bra
 
 statement ok
 DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'k')
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id

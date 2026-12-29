@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_inlined_shared_version_number.test
-# description: a payload main inlines at a version number a branch minted too is placed by the version row of main
+# description: a payload main inlines at a version number a branch minted too is placed by its registration
 # group: [branches]
 
 require ducklake

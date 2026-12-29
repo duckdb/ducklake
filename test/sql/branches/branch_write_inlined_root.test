@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_write_inlined_root.test
+# description: a branch without a parent reads and flushes the rows it inlined, it has no fork to read its table at
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# inlining is off when t is created, so the payload of main is registered without a version row of its number
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT idt.schema_version, sv.schema_version FROM meta.ducklake_inlined_data_tables idt,
+    meta.ducklake_schema_versions sv
+----
+2	1
+
+# s is table 2 and gets its column b behind its creation at 3, both version rows begin with the creation
+statement ok
+CREATE TABLE dl.s (a INTEGER)
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 3 WHERE table_id = 2
+
+# island is a root, a row by hand without a parent that holds the catalog rows of main under its id
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'island', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, 4
+    FROM meta.ducklake_snapshot WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_schema (schema_id, schema_uuid, begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, branch_id) SELECT 100, uuid(), begin_snapshot, schema_name, path, path_is_relative,
+    parent_schema_id, 4 FROM meta.ducklake_schema WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_uuid, begin_snapshot, schema_id, table_name, path, path_is_relative,
+    branch_id) SELECT table_id, table_uuid, begin_snapshot, 100, table_name, path, path_is_relative, 4
+    FROM meta.ducklake_table WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type,
+    initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, branch_id)
+    SELECT column_id, begin_snapshot, table_id, column_order, column_name, column_type, initial_default, default_value,
+    nulls_allowed, parent_column, default_value_type, default_value_dialect, 4 FROM meta.ducklake_column
+    WHERE branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions SELECT begin_snapshot, schema_version, table_id, 4
+FROM meta.ducklake_schema_versions WHERE branch_id = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', DATA_INLINING_ROW_LIMIT 10)
+
+# more rows than the limit go to a file, their read opens the payload of main that holds no row of the root
+statement ok
+INSERT INTO island.t FROM range(11)
+
+query I
+SELECT sum(i) FROM island.t
+----
+55
+
+statement ok
+INSERT INTO island.t VALUES (30)
+
+query I
+SELECT branch_id FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+4
+
+query I
+SELECT sum(i) FROM island.t
+----
+85
+
+# a later attach reads a row of s with the added column, and the flush keeps it
+statement ok
+INSERT INTO island.s VALUES (1, 10)
+
+statement ok
+DETACH island
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS island (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'island', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM island.s
+----
+1	10
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('island') ORDER BY ALL
+----
+s	1
+t	1
+
+query I
+SELECT sum(i) FROM island.t
+----
+85
+
+query II
+SELECT a, b FROM island.s
+----
+1	10
+
+query I
+FROM dl.t
+----
+1

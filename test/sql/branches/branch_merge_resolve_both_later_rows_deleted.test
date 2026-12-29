@@ -57,7 +57,7 @@ SELECT table_id, data_file_id, record_count, partial_max FROM meta.ducklake_data
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 SET VARIABLE file_of_t = (SELECT data_file FROM ducklake_list_files('dl', 't'))
