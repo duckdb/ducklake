@@ -739,8 +739,10 @@
         "test/sql/settings/set_option_data_path_added_files.test",
         "test/sql/settings/set_option_data_path_added_spelling.test",
         "test/sql/settings/set_option_data_path_deletes.test",
+        "test/sql/settings/set_option_data_path_dot_parts.test",
         "test/sql/settings/set_option_data_path_double_slash.test",
         "test/sql/settings/set_option_data_path_moved_files.test",
+        "test/sql/settings/set_option_data_path_other_file.test",
         "test/sql/settings/set_option_data_path_other_store.test",
         "test/sql/settings/set_option_data_path_rollback.test"
       ]

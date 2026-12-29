@@ -265,6 +265,8 @@
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
         "test/sql/settings/set_option_data_path_absolute_folder.test",
         "test/sql/settings/set_option_data_path_added_spelling.test",
+        "test/sql/settings/set_option_data_path_dot_parts.test",
+        "test/sql/settings/set_option_data_path_other_file.test",
         "test/sql/settings/set_option_data_path_other_store.test",
         "test/sql/stats/json_bounds_other_type.test",
         "test/sql/stats/nan_column_stats_missing_max.test",
