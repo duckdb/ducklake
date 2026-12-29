@@ -125,8 +125,8 @@ struct SnapshotChangeInformation {
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry of a change list that is not picked, the inlined kinds are picked with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
-	//! The change list without created branches, every expired snapshot above the given one moved
-	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! The change list without created branches and without the expired snapshots above the given one
+	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 };
 
 } // namespace duckdb
