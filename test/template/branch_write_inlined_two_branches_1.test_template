@@ -1,0 +1,83 @@
+# Setup of the inlined two branches test on dl and meta, a table of main, the branches dev and dev2 and the log macro
+
+statement ok
+SET immediate_transaction_mode=true
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1, main inlines three rows into it
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2 of main and dev2 from the creation of dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE dev2 = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev2')
+
+statement ok
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev2_t = 'ducklake_inlined_data_1_2_' || getvariable('dev2')
+
+set variable dev <variable:dev>
+
+set variable dev2 <variable:dev2>
+
+set variable dev_t <variable:dev_t>
+
+set variable dev2_t <variable:dev2_t>
+
+# dev is branch 1 and dev2 branch 2, the names and the pins below carry their ids
+query IIII
+SELECT {dev}, {dev2}, (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'),
+       (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev2')
+----
+1	2	2	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 10)
+
+# what the commits of an attach logged, by kind, and the conflict reads that name another branch than the given one
+statement ok
+CREATE MACRO commit_log(attach, branch) AS TABLE
+SELECT count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%') AS conflict_reads,
+       count(*) FILTER (WHERE q LIKE '%ducklake_snapshot_changes c WHERE%'
+                        AND q NOT LIKE '%c.snapshot_id > % AND c.branch_id = ' || branch || ' %') AS other_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
+       count(*) FILTER (WHERE q LIKE '%SELECT table_id, next_row_id FROM %') AS row_counter_reads,
+       count(*) FILTER (WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches
+FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach)
+
+# the log of the later commit of each pair
+statement ok
+CREATE TEMP TABLE attempts (part VARCHAR, pair BIGINT, conflict_reads BIGINT, other_reads BIGINT, id_reads BIGINT,
+    row_counter_reads BIGINT, batches BIGINT)
+
+# a checksum of the rows a commit writes or moves, one row per capture
+statement ok
+CREATE TEMP TABLE kept (checksum VARCHAR, files BIGINT)
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+2	1	3

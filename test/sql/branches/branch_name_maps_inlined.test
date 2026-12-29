@@ -1,0 +1,222 @@
+# name: test/sql/branches/branch_name_maps_inlined.test
+# description: a branch attach scans files with name maps beside its inlined rows and flushes without a name map load
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id BIGINT, code INTEGER)
+
+# three files of main without field ids, each named by a name map
+loop i 0 3
+
+statement ok
+COPY (SELECT ({i} * 100 + range)::BIGINT AS id, (range % 7)::INTEGER AS code FROM range(100))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_f{i}.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_f{i}.parquet')
+
+endloop
+
+# two inlined rows of main below the fork
+statement ok
+INSERT INTO dl.t VALUES (1000, 1), (1001, 2)
+
+# dev is branch 1 and continues from snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	5
+
+# behind the fork main adds a fourth file, which dev does not read
+statement ok
+COPY (SELECT (300 + range)::BIGINT AS id, (range % 7)::INTEGER AS code FROM range(100))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_f3.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_f3.parquet')
+
+# dev inlines two rows into a table of its own and a deletion of a row of a file with a name map
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (2000, 3), (2001, 4)
+
+statement ok
+DELETE FROM dev.t WHERE id = 5
+
+statement ok
+DETACH dev
+
+# every data file carries a name map
+query II
+SELECT count(*), count(mapping_id) FROM meta.ducklake_data_file
+----
+4	4
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+ORDER BY ALL
+----
+1	6	1	ducklake_inlined_data_1_2_1	2
+
+query III
+SELECT file_id, row_id, branch_id FROM meta.ducklake_inlined_delete_1
+----
+1	5	1
+
+# a statement log is compared where the catalog is a DuckDB file, SQLite, Postgres or Quack
+statement ok
+CREATE MACRO counted() AS
+    (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a fresh attach of dev has no name map cached, its first scan reads three mapped files beside its inlined rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT count(*), sum(id), sum(code) FROM dev.t
+----
+303	50847	890
+
+statement ok
+CALL disable_logging()
+
+# the scan loaded the name maps with one statement, behind the listing of the files
+query T
+SELECT CASE WHEN counted() THEN (SELECT list(kind ORDER BY timestamp) FROM (
+           SELECT timestamp, CASE WHEN query LIKE '%ducklake_name_mapping USING (mapping_id)%' THEN 'name maps'
+                                  WHEN query LIKE '%del.begin_segment, del.delete_file_id%' THEN 'files' END AS kind
+           FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev') WHERE kind IS NOT NULL)
+       ELSE ['files', 'name maps'] END
+----
+[files, name maps]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a second scan of that attach loads no name map again
+query III
+SELECT count(*), sum(id), sum(code) FROM dev.t WHERE id < 250
+----
+249	31120	732
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_name_mapping%') ELSE 0 END,
+       CASE WHEN counted() THEN count(*) > 0 ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+0	true
+
+statement ok
+DETACH dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the flush is the first statement of a second fresh attach of dev, which has no name map cached
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+statement ok
+CALL disable_logging()
+
+# the flush sent statements and no name map load among them
+query II
+SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_name_mapping%') ELSE 0 END,
+       CASE WHEN counted() THEN count(*) > 0 ELSE true END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first scan of that attach loads the name maps once, so the flush had none cached
+query III
+SELECT count(*), sum(id), sum(code) FROM dev.t
+----
+303	50847	890
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_name_mapping%') ELSE 1 END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the file of the flush carries no name map
+query II
+SELECT count(*), count(mapping_id) FROM meta.ducklake_data_file
+----
+5	4
+
+# main reads its four files and its two inlined rows
+query III
+SELECT count(*), sum(id), sum(code) FROM dl.t
+----
+402	81801	1183
+
+# behind the flush every attach reads each row id once, the table of dev stands
+foreach attach dl dev
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {attach}.t
+----
+true
+
+endloop
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+include test/template/branch_write_invariants.test_template

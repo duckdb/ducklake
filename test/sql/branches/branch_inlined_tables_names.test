@@ -1,0 +1,501 @@
+# name: test/sql/branches/branch_inlined_tables_names.test
+# description: an inlined data table whose name does not carry its registration is refused by main and by a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 100, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# two data files, the first keeps two deleted rows and the second loses half of its rows
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 1300)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(2000, 2300)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (1000, 1001)
+
+statement ok
+DELETE FROM dl.t WHERE i >= 2150
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+DETACH dl
+
+# the inlined data table of t takes the name of a table of branch 7 by hand, in the table and in its registration
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1_7' WHERE table_id=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+# a read of main refuses the name
+statement error
+SELECT list(i ORDER BY i) FROM dl.t
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+# the state of the catalog in front of the insert
+include test/template/branch_lake_state.test_template
+
+# a small insert passes its statement and is refused with the same text at its commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement error
+COMMIT
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# and the table of that name with its two rows
+query III
+SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
+----
+2	1	2
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables
+----
+1	ducklake_inlined_data_1_1_7
+
+# a rewrite that leaves the deleted rows of the first file counts the inlined rows at its commit and is refused
+statement error
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.3)
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+include test/template/branch_lake_state.test_template
+
+# the refused rewrite left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+3	1
+
+# and the table of that name with its two rows
+query III
+SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
+----
+2	1	2
+
+# an added column passes, an insert of a data file behind it is refused at its commit
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+include test/template/branch_lake_state.test_template
+
+statement error
+INSERT INTO dl.t SELECT range, range FROM range(3000, 3300)
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+include test/template/branch_lake_state.test_template
+
+# the refused insert left the catalog and the data path as the added column left them
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+5	2
+
+# and the table of that name with its two rows
+query III
+SELECT count(*), min(i), max(i) FROM meta.ducklake_inlined_data_1_1_7
+----
+2	1	2
+
+statement ok
+DETACH dl
+
+# the registry put right reads and inserts again
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1_7 RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE schema_version=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10
+----
+[1, 2, 3]
+
+# a name of main with a third part 0 is no name of this build, the check passes it and the read refuses it
+statement ok
+DETACH dl
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_0
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1_0' WHERE schema_version=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+statement error
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 10
+----
+inlined data table ducklake_inlined_data_1_1_0 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1_0 RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name='ducklake_inlined_data_1_1' WHERE schema_version=1
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+# dev continues from the head of main, a first commit of dev would stand one snapshot above it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE own = (SELECT parent_branch_snapshot + 1 FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE other = getvariable('dev') + 1
+
+set variable dev <variable:dev>
+
+set variable own <variable:own>
+
+set variable other <variable:other>
+
+# a registration of dev whose name has no branch part refuses a read of dev
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3', 3, {own}, {dev})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3 is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+# so does a name whose branch part is another branch
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_{other}', 3, {own}, {dev})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_{other} is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+# and a name that carries another table
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_2_3_{dev}', 3, {own}, {dev})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_2_3_{dev} is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+# and a name that carries another schema version
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_4_{dev}', 3, {own}, {dev})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_4_{dev} is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+# and a name whose branch part is no number of 64 bits
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables
+VALUES (1, 'ducklake_inlined_data_1_3_18446744073709551616', 3, {own}, {dev})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_18446744073709551616 is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+# a registration of main whose name carries a branch part refuses a read of dev with the text of main
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_7'
+WHERE table_name = 'ducklake_inlined_data_1_1'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+inlined data table ducklake_inlined_data_1_1_7 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+statement ok
+DETACH dev
+
+# so does one whose name has a part behind the branch part
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_7_8'
+WHERE table_name = 'ducklake_inlined_data_1_1_7'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+inlined data table ducklake_inlined_data_1_1_7_8 is not named like DuckDB's, this build reads ducklake_inlined_data_<table>_<version> only
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
+WHERE table_name = 'ducklake_inlined_data_1_1_7_8'
+
+# with every registration put right dev reads the rows of its fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i < 10
+----
+[1, 2, 3]
+
+statement ok
+DETACH dev
+
+# a registration of dev whose name carries another branch, with a table of that name and a row, each by hand
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_{other}', 3, {own}, {dev})
+
+statement ok
+CREATE TABLE meta."ducklake_inlined_data_1_3_{other}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT,
+    "i" INTEGER, "j" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta."ducklake_inlined_data_1_3_{other}" VALUES (900, {own}, 9, 9, {other})
+
+# through this attach dev inlines its small inserts
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 100)
+
+include test/template/branch_lake_state.test_template
+
+# a small insert of dev scans nothing and passes its statement, the lookup of its commit refuses the name
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4, 4)
+
+statement error
+COMMIT
+----
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_{other} is registered by branch {dev} for table 1 and schema version 3, which its name does not carry
+
+include test/template/branch_lake_state.test_template
+
+# the refused commit left the metadata catalog and the data path as they were
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+2	1
+
+# and the table of that name with its row
+query IIIII
+SELECT * FROM meta."ducklake_inlined_data_1_3_{other}"
+----
+900	{own}	9	9	{other}
+
+statement ok
+DETACH dev
+
+# the registration by hand and its table go, no row of a branch is left in a table of a name by hand
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+
+statement ok
+DROP TABLE meta."ducklake_inlined_data_1_3_{other}"
+
+statement ok
+DETACH dl
+
+# s is created through an attach of main at the limit 0, so main registers no inlined data table for it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.s (k INTEGER)
+
+statement ok
+SET VARIABLE s = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 's')
+
+statement ok
+SET VARIABLE s_version = (SELECT max(schema_version) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+set variable s <variable:s>
+
+set variable s_version <variable:s_version>
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = {s}
+----
+0
+
+# by hand a registration of main for s whose name carries a branch part, with a table of that name
+statement ok
+CREATE TABLE meta."ducklake_inlined_data_{s}_{s_version}_9"("_ducklake_row_id" BIGINT,
+    "_ducklake_begin_snapshot" BIGINT, "k" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables
+VALUES ({s}, 'ducklake_inlined_data_{s}_{s_version}_9', {s_version}, 10, 0)
+
+# files takes the id 2 and continues from snapshot 10, the head of main in front of its creation
+statement ok
+CALL ducklake_create_branch('dl', 'files')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_name = 'files'
+----
+2	files	0	10
+
+# files writes a data file of two rows into s
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (METADATA_CATALOG 'meta', BRANCH 'files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO files.s VALUES (1), (2)
+
+statement ok
+DETACH files
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = {s}
+----
+0
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'files')
+----
+1	0
+
+# the name with a branch part counts for no table of main, the merge writes the bounds of the file of the branch
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = {s}
+----
+1	1	2
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = {s}
+----
+2	2
