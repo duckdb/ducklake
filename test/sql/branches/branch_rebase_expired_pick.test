@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_rebase_expired_pick.test
+# description: a pick takes the rows of the copy a rebase made of a commit that also expired a snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# snapshot 5 of dev inserts a row and expires snapshot 3 of dev in one commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3])
+----
+3
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 5
+----
+5	inserted_into_table:1,expired_snapshot:3
+
+# a pick does not take a commit that holds an expiry
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 5)
+----
+it holds the change expired_snapshot:3, only inserts, updates and deletes of rows are picked
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4
+4	5
+5	6
+
+# the copy of the commit under the new row of the branch names no expired snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	inserted_into_table:1
+
+# so a pick takes its row
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 6)
+----
+main	t	1	0	0
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+12
+
+# the copy behind the expired snapshot stays refused
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 5)
+----
+snapshot 4, the snapshot before it, was expired
