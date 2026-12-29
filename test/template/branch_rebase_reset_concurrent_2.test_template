@@ -6,7 +6,7 @@ CALL ducklake_create_branch('dl', 'near')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO near.t VALUES (25)
@@ -47,7 +47,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM near.current_snapshot()), (SELECT list(i ORDER BY i) FROM near.t)
@@ -94,7 +94,7 @@ ORDER BY ALL
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'near')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM near.current_snapshot()), (SELECT list(i ORDER BY i) FROM near.t)
@@ -110,7 +110,7 @@ CALL ducklake_create_branch('dl', 'wip')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS wip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'wip')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'wip', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO wip.t VALUES (30)

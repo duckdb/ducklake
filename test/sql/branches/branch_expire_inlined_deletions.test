@@ -61,7 +61,7 @@ SELECT count(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('d
 ----
 0
 
-# a branch writes delete files, so the expiry of dev deletes no inlined deletion, also none without a listed file
+# the expiry of dev deletes the inlined deletions of dev alone, so none of main goes, also none without a listed file
 query IIII
 SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
 ----
