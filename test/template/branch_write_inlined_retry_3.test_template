@@ -1,0 +1,108 @@
+# Two writers of dev that inline into one table and that end own rows of two tables, needs the parts in front of it
+
+# the four commits of the two creators changed no row of main
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+# both writers inline a row into a, whose table of dev exists
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO dev.a VALUES (43)
+
+statement ok con2
+INSERT INTO dev.a VALUES (44)
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the later commit is sent again, its second attempt reads the id counter row, the row counter and the lookup again
+query IIIIII
+SELECT conflict_reads, id_reads, row_counter_reads, lookups, batches, last_creates FROM commit_log()
+----
+1	2	2	2	2	false
+
+query I
+SELECT row_statements('{dev_a}', 11, '(5, 11, 44, 1)')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the row ids follow one another, the row of the later commit is born at the snapshot of its second attempt
+query IIII
+SELECT * FROM meta."{dev_a}" WHERE _ducklake_begin_snapshot > 9 ORDER BY ALL
+----
+4	10	43	1
+5	11	44	1
+
+# the writers end own rows of two tables
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+query I con1
+DELETE FROM dev.a WHERE i = 41
+----
+1
+
+query I con2
+DELETE FROM dev.b WHERE i = 51
+----
+1
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the later commit is sent again on its own key, an end takes no id and its attempts read no counter and no registration
+query IIIII
+SELECT conflict_reads, id_reads, row_counter_reads, lookups, batches FROM commit_log()
+----
+1	0	0	0	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	2	1	6	1	12
+2	0	1	8	1	13
+
+# the snapshots of dev follow one another, those of the ends store the counters of the snapshot they continue
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 AND snapshot_id > 9 ORDER BY snapshot_id
+----
+10	7	5	8
+11	7	5	9
+12	7	5	9
+13	7	5	9

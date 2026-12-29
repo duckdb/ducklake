@@ -30,7 +30,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (9)
@@ -185,7 +185,7 @@ ROLLBACK
 # a branch is merged on an attach of main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement error
 SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
@@ -207,7 +207,7 @@ CALL ducklake_create_branch('dl', 'calm')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'calm')
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO calm.t VALUES (10)

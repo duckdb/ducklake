@@ -1,0 +1,697 @@
+# name: test/sql/branches/branch_write_inlined_defining.test
+# description: main and a branch inline into one data table, each into a table of its own, the branch flushes its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main creates t at snapshot 1 and inlines three rows at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation of dev is snapshot 3 of main, dev forks at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query III
+SELECT branch_id, branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	dev	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inserts 40 at its snapshot 3, main inserts 10 at its snapshot 4, dev updates 40 to 41 at its snapshot 4
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+query I
+UPDATE dev.t SET i = 41 WHERE i = 40
+----
+1
+
+include test/template/branch_lake_state.test_template
+
+# every table and every read, once with main attached first and once with dev attached first
+foreach first main dev
+
+onlyif first=dev
+statement ok
+DETACH dev
+
+onlyif first=dev
+statement ok
+DETACH dl
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots of main are its own commits, the two of dev store the schema version dev raised to and the ids it took
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY ALL
+----
+0	0	0	1	0
+0	1	1	2	0
+0	2	1	2	1
+0	3	1	2	1
+0	4	1	2	3
+1	3	2	2	2
+1	4	2	2	4
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY ALL
+----
+0	0	created_schema:"main"
+0	1	created_table:"main"."t"
+0	2	inlined_insert:1
+0	3	created_branch:"dev"
+0	4	inlined_insert:1
+1	3	inlined_insert:1
+1	4	inlined_insert:1,inlined_delete:1
+
+# the id counter row and the row counter of t as the two commits of main and the two of dev left them
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	4
+
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats
+----
+1	4	5	0
+
+# main registered one table for t and dev one, each holds the rows of its lineage
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+1	ducklake_inlined_data_1_1	1
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+0	2	1	0
+1	2	2	0
+2	2	3	0
+4	4	10	0
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+3	3	40	1
+3	4	41	1
+
+# the update ended the first version of the row of dev
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	4
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+0	0
+
+# each lineage reads its own rows, the row of main behind the fork and the row of dev share no row id
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+4	10
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	41
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+# dev at its fork and at each of its snapshots, main at each of its snapshots
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)), (SELECT count(*) FROM dev.t AT (VERSION => 1))
+----
+[1, 2, 3]	[1, 2, 3, 40]	[1, 2, 3, 41]	0
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 1)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 2)),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4))
+----
+0	[1, 2, 3]	[1, 2, 3]	[1, 2, 3, 10]
+
+# the feed of dev holds its insert and its update, the feed of main its insert behind the fork
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 4) ORDER BY ALL
+----
+3	3	insert	40
+4	3	update_postimage	41
+4	3	update_preimage	40
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 3, 4) ORDER BY ALL
+----
+4	4	insert	10
+
+# a filter above the rows main inlined before the fork returns the row of dev, as the read behind an expression does
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i > 3
+----
+[41]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i + random() * 0 > 3
+----
+[41]
+
+# main lists five snapshots, each with the change main made
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM dl.snapshots() ORDER BY snapshot_id
+----
+0	{schemas_created=[main]}
+1	{tables_created=[main.t]}
+2	{inlined_insert=[1]}
+3	{branches_created=[dev]}
+4	{inlined_insert=[1]}
+
+# a delete of dev on a row main inlined before the fork is refused with the way out, in either attach order
+statement error
+DELETE FROM dev.t WHERE i = 2
+----
+inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+include test/template/branch_lake_state.test_template
+
+endloop
+
+# the two refusals and the reads left no row and no file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+3	1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_branch_id <> 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_begin_snapshot <= 2)
+----
+0	0
+
+# main flushes its four rows into data file 4 at its snapshot 5
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl')
+----
+t	4
+
+# dev deletes the row 2 of that file at its snapshot 5, the commit is logged alone
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 2
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit takes no id, it issues no statement on the id counter row
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_id_counter%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# every table and every read behind the delete, once with main attached first and once with dev attached first
+foreach first main dev
+
+onlyif first=dev
+statement ok
+DETACH dev
+
+onlyif first=dev
+statement ok
+DETACH dl
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshot row of the delete stores the pair of the snapshot it continues, the flush of main took one file id
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot ORDER BY ALL
+----
+0	0	0	1	0
+0	1	1	2	0
+0	2	1	2	1
+0	3	1	2	1
+0	4	1	2	3
+0	5	1	2	5
+1	3	2	2	2
+1	4	2	2	4
+1	5	2	2	4
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY ALL
+----
+0	0	created_schema:"main"
+0	1	created_table:"main"."t"
+0	2	inlined_insert:1
+0	3	created_branch:"dev"
+0	4	inlined_insert:1
+0	5	inline_flush:1
+1	3	inlined_insert:1
+1	4	inlined_insert:1,inlined_delete:1
+1	5	inlined_delete:1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	5
+
+# the statistics of t hold the four rows of main in file 4
+query IIII
+SELECT s.table_id, s.record_count, s.next_row_id, s.file_size_bytes = f.file_size_bytes
+FROM meta.ducklake_table_stats s, meta.ducklake_data_file f
+----
+1	4	5	true
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+1	ducklake_inlined_data_1_1	1
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# the table of main is empty, the table of dev holds its two versions and the one end
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+3	3	40	1
+3	4	41	1
+
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	4
+
+# the commit of dev created the deletion table of t, its one row names the file, the position, the snapshot and dev
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+4	1	5	1
+
+# the file of the flush is dated back to the rows it holds, no delete file stands
+query IIIII
+SELECT branch_id, table_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+----
+0	1	4	2	false
+
+query IIIII
+SELECT data_file_id, record_count, row_id_start, partial_max, (SELECT count(*) FROM meta.ducklake_delete_file)
+FROM meta.ducklake_data_file
+----
+4	4	0	4	0
+
+# main reads the row dev deleted, dev reads neither it nor the row main inlined behind the fork
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+4	10
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+0	1
+2	3
+3	41
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4))
+----
+[1, 3, 41]	[1, 2, 3, 41]
+
+# main at its snapshots 4 and 5, each scan in a statement of its own
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)
+----
+[1, 2, 3, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)
+----
+[1, 2, 3, 10]
+
+# the feed of dev holds the delete of the file row at 5
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	3	insert	40
+4	3	update_postimage	41
+4	3	update_preimage	40
+5	1	delete	2
+
+# main lists six snapshots, each with the change main made
+query IT
+SELECT snapshot_id, changes::VARCHAR FROM dl.snapshots() ORDER BY snapshot_id
+----
+0	{schemas_created=[main]}
+1	{tables_created=[main.t]}
+2	{inlined_insert=[1]}
+3	{branches_created=[dev]}
+4	{inlined_insert=[1]}
+5	{flushed_inlined=[1]}
+
+endloop
+
+# no deletion row of dev is dated at or below its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1 AND begin_snapshot <= 2
+----
+0
+
+include test/template/branch_lake_state.test_template
+
+# the flush on dev is its snapshot 6, it stands in a transaction of its own and its commit is logged alone
+statement ok
+BEGIN
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# the commit reads the row of the id counter once and writes no row of main
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table_stats SET%' OR query LIKE '%idt2.schema_version%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	0
+
+query IIII
+SELECT count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT row_counters), count(DISTINCT id_counter)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
+----
+1	1	1	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# what dev reads at each of its versions
+statement ok
+CREATE TEMP TABLE dev_at (first VARCHAR, version BIGINT, value VARCHAR)
+
+# every table and every read behind the flush, once with main attached first and once with dev attached first
+foreach first main dev
+
+onlyif first=dev
+statement ok
+DETACH dev
+
+onlyif first=dev
+statement ok
+DETACH dl
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif first=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the commit took three file ids from the row (2, 5), its snapshot row stores the pair it ended at
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 AND snapshot_id = 6
+----
+1	6	2	2	8
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 6
+----
+1	6	deleted_from_table:1,inline_flush:1
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	8
+
+# file 5 holds the two versions of dev and begins at 3, the smallest begin among them
+query IIII
+SELECT data_file_id, record_count, row_id_start, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+4	4	0	4
+5	2	3	4
+
+query IIIII
+SELECT branch_id, table_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+ORDER BY ALL
+----
+0	1	4	2	false
+1	1	5	3	false
+
+# delete file 6 holds the deletion row on file 4 and begins at 5, delete file 7 the end at 4 and begins there
+query III
+SELECT delete_file_id, data_file_id, delete_count FROM meta.ducklake_delete_file ORDER BY ALL
+----
+6	4	1
+7	5	1
+
+query IIIII
+SELECT branch_id, table_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+ORDER BY ALL
+----
+1	1	6	5	false
+1	1	7	4	false
+
+# the table of dev, the companion and the deletion table hold no row, the table of dev stays registered
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1"
+----
+0
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# every read returns the rows it returned in front of the flush
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10]
+
+query II
+SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY rowid) FROM dev.t
+----
+true	[1, 3, 41]
+
+query I
+SELECT list(rowid ORDER BY rowid) FROM dev.t
+----
+[0, 2, 3]
+
+loop v 2 7
+
+statement ok
+INSERT INTO dev_at SELECT '{first}', {v}, list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})
+
+endloop
+
+query IT
+SELECT version, value FROM dev_at WHERE first = '{first}' ORDER BY ALL
+----
+2	[1, 2, 3]
+3	[1, 2, 3, 40]
+4	[1, 2, 3, 41]
+5	[1, 3, 41]
+6	[1, 3, 41]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 6) ORDER BY ALL
+----
+3	3	insert	40
+4	3	update_postimage	41
+4	3	update_preimage	40
+5	1	delete	2
+
+# dev lists two data files with a delete file each, main one data file without
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dev', 't')
+----
+2	2
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	0
+
+endloop
+
+# an insert of main behind the flush is its snapshot 6, it reads the row (2, 8), takes the row id 5 and stores (2, 9)
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+query II
+SELECT rowid, i FROM dl.t WHERE i = 11
+----
+5	11
+
+query IIII
+SELECT snapshot_id, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 6
+----
+6	2	9	0
+
+# the stats row of main counts the rows of main alone, the file dev flushed is not in it
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+5	6
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/table_count_by_name.test_template
+
+statement ok
+DETACH dev
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+1
+
+# the drop of dev drops its table, deletes its registration and removes the rows of the files 5, 6 and 7
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query IIII
+SELECT data_file_id, record_count, row_id_start, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+4	4	0	4
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion ORDER BY ALL
+----
+5
+6
+7
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 11]
+
+include test/template/branch_write_invariants.test_template

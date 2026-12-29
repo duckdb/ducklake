@@ -1,0 +1,414 @@
+# name: test/sql/branches/branch_write_flush_file_deletions_moved.test
+# description: a merge and a rebase move the delete files a flush of a branch wrote, parquet files and deletion vectors
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines up to ten rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# each table names the format of its delete files, the tables 1 and 2 are those of the branch that is merged alone
+statement ok
+CREATE TABLE dl.pa (i INTEGER) WITH (write_deletion_vectors = false)
+
+statement ok
+CREATE TABLE dl.va (i INTEGER) WITH (write_deletion_vectors = true)
+
+# the tables 3 to 5 are those of the branch that is rebased first
+statement ok
+CREATE TABLE dl.pr (i INTEGER) WITH (write_deletion_vectors = false)
+
+statement ok
+CREATE TABLE dl.vr (i INTEGER) WITH (write_deletion_vectors = true)
+
+statement ok
+CREATE TABLE dl.qr (i INTEGER) WITH (write_deletion_vectors = true)
+
+# the snapshots 6 to 9, twenty rows in one data file of each of the first four tables
+foreach tbl pa va pr vr
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(20)
+
+endloop
+
+# qr holds the inlined rows of the snapshots 10 and 11, the flush of main at 12 writes them to a data file with dates
+statement ok
+INSERT INTO dl.qr VALUES (0), (1)
+
+statement ok
+INSERT INTO dl.qr VALUES (2)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# solo continues from snapshot 12, its creation is snapshot 13 of main
+statement ok
+CALL ducklake_create_branch('dl', 'solo')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS solo (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'solo', DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots 13 and 14 of solo hold a deletion row each, its flush at 15 writes each to a delete file
+statement ok
+DELETE FROM solo.va WHERE i = 1
+
+statement ok
+DELETE FROM solo.pa WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('solo')
+
+statement ok
+DETACH solo
+
+# a file that holds snapshot ids names the newest on its row, a deletion vector of one snapshot has no date
+query ITITIII
+SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete ORDER BY ALL
+----
+1	parquet	1	false	14	1	14
+2	puffin	1	true	NULL	1	13
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT delete_file_id, path FROM meta.ducklake_delete_file
+
+# the plan of the merge and the merge count the file that holds snapshot ids, for the commit of its deletion
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'solo', dry_run => true)
+----
+13	14	NULL	0
+14	15	NULL	1
+15	16	NULL	0
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'solo')
+----
+13	14	NULL	0
+14	15	NULL	1
+15	16	NULL	0
+
+# the vector stands on main as the file it was, the parquet file is written again and dated at the merged commit
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a ORDER BY ALL
+----
+1	parquet	1	false	15	0	15	0
+2	puffin	1	true	NULL	0	14	1
+
+# main reads each row up to the merged commit of its deletion and dates the deletion there
+query IIII
+SELECT (SELECT count(*) FROM dl.va AT (VERSION => 13)), (SELECT count(*) FROM dl.va AT (VERSION => 14)),
+       (SELECT count(*) FROM dl.pa AT (VERSION => 14)), (SELECT count(*) FROM dl.pa AT (VERSION => 15))
+----
+20	19	20	19
+
+query II
+SELECT (SELECT count(*) FROM dl.va), (SELECT count(*) FROM dl.pa)
+----
+19	19
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('va', 13, 16) ORDER BY ALL
+----
+14	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('pa', 13, 16) ORDER BY ALL
+----
+15	1	delete	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# dev continues from snapshot 17, the snapshot of the merge, its creation is snapshot 18 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first commit of dev deletes from the vector table, a date left behind by a rebase would stand on the new fork
+statement ok
+DELETE FROM dev.vr WHERE i = 1
+
+statement ok
+DELETE FROM dev.pr WHERE i = 1
+
+statement ok
+DELETE FROM dev.qr WHERE i = 1
+
+# the flush is snapshot 21 of dev
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+query ITITIII
+SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete AND f.table_id > 2 ORDER BY ALL
+----
+3	parquet	1	false	19	2	19
+4	puffin	1	true	NULL	2	18
+5	puffin	1	true	NULL	2	20
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT delete_file_id, path FROM meta.ducklake_delete_file
+
+include test/template/branch_write_invariants.test_template
+
+# the rebase is snapshot 19 of main, its plan and the rebase count the parquet file alone
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+18	19	NULL	0
+19	20	NULL	1
+20	21	NULL	0
+21	22	NULL	0
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+18	19	NULL	0
+19	20	NULL	1
+20	21	NULL	0
+21	22	NULL	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	18
+
+# each event stands one snapshot up under the new id of the branch, the vectors are the files they were
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a WHERE table_id > 2 ORDER BY ALL
+----
+3	parquet	1	false	20	3	20	0
+4	puffin	1	true	NULL	3	19	1
+5	puffin	1	true	NULL	3	21	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the rebased branch reads each row up to the moved commit of its deletion
+query IIIIII
+SELECT (SELECT count(*) FROM dev.vr AT (VERSION => 18)), (SELECT count(*) FROM dev.vr AT (VERSION => 19)),
+       (SELECT count(*) FROM dev.pr AT (VERSION => 19)), (SELECT count(*) FROM dev.pr AT (VERSION => 20)),
+       (SELECT count(*) FROM dev.qr AT (VERSION => 20)), (SELECT count(*) FROM dev.qr AT (VERSION => 21))
+----
+20	19	20	19	3	2
+
+# its feed dates each deletion at the moved commit, the range begins below the delete files
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('vr', 18, 22) ORDER BY ALL
+----
+19	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('pr', 18, 22) ORDER BY ALL
+----
+20	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('qr', 18, 22) ORDER BY ALL
+----
+21	1	delete	1
+
+# a range above a vector holds no row, the data file of qr holds dates, so its vector is listed and drops out
+query II
+SELECT (SELECT count(*) FROM dev.table_changes('vr', 20, 22)), (SELECT count(*) FROM dev.table_changes('qr', 22, 22))
+----
+0	0
+
+# a range that begins at the moved event of a vector holds its deletion
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('vr', 19, 19)
+----
+19	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('qr', 21, 21)
+----
+21	1	delete	1
+
+# a second deletion row on the data file of vr at 23, the flush at 24 dates the first at the moved event
+statement ok
+DELETE FROM dev.vr WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query ITITIII
+SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete AND f.table_id > 2 ORDER BY ALL
+----
+3	parquet	1	false	20	3	20
+4	puffin	2	false	23	3	19
+5	puffin	1	true	NULL	3	21
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('vr', 18, 24) ORDER BY ALL
+----
+19	1	delete	1
+23	2	delete	2
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT delete_file_id, path FROM meta.ducklake_delete_file
+
+# the merge lands the six commits of dev as the snapshots 20 to 25 of main and writes the two dated files again
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+19	20	NULL	1
+20	21	NULL	1
+21	22	NULL	0
+22	23	NULL	0
+23	24	NULL	0
+24	25	NULL	0
+
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+19	20	NULL	1
+20	21	NULL	1
+21	22	NULL	0
+22	23	NULL	0
+23	24	NULL	0
+24	25	NULL	0
+
+# the vector of one snapshot stands on main as the file it was, the two other files are written again and dated there
+statement ok
+CREATE OR REPLACE TEMP TABLE files_after AS
+SELECT f.delete_file_id, f.path, f.table_id, f.format, f.delete_count, f.footer_size, f.partial_max, e.branch_id,
+       e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete
+
+query ITITIIII
+SELECT table_id, format, delete_count, footer_size = 0, partial_max, branch_id, snapshot_id,
+       (SELECT count(*) FROM files_before b WHERE b.delete_file_id = a.delete_file_id AND b.path = a.path)
+FROM files_after a WHERE table_id > 2 ORDER BY ALL
+----
+3	parquet	1	false	21	0	21	0
+4	puffin	2	false	24	0	20	0
+5	puffin	1	true	NULL	0	22	1
+
+# main reads each row up to the merged commit of its deletion
+query IIIIIII
+SELECT (SELECT count(*) FROM dl.vr AT (VERSION => 19)), (SELECT count(*) FROM dl.vr AT (VERSION => 20)),
+       (SELECT count(*) FROM dl.vr AT (VERSION => 24)), (SELECT count(*) FROM dl.pr AT (VERSION => 20)),
+       (SELECT count(*) FROM dl.pr AT (VERSION => 21)), (SELECT count(*) FROM dl.qr AT (VERSION => 21)),
+       (SELECT count(*) FROM dl.qr AT (VERSION => 22))
+----
+20	19	18	20	19	3	2
+
+query III
+SELECT (SELECT count(*) FROM dl.vr), (SELECT count(*) FROM dl.pr), (SELECT count(*) FROM dl.qr)
+----
+18	19	2
+
+# its feed dates each deletion at the merged commit
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('vr', 19, 25) ORDER BY ALL
+----
+20	1	delete	1
+24	2	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('pr', 19, 25) ORDER BY ALL
+----
+21	1	delete	1
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('qr', 19, 25) ORDER BY ALL
+----
+22	1	delete	1
+
+# a range above the vector of qr holds no row on main either
+query I
+SELECT count(*) FROM dl.table_changes('qr', 23, 25)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+# a deletion row of main on the data file of va at 27, its flush at 28 dates the merged deletion at its event
+statement ok
+DELETE FROM dl.va WHERE i = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'va')
+
+query ITITIII
+SELECT f.table_id, f.format, f.delete_count, f.footer_size = 0, f.partial_max, e.branch_id, e.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE NOT e.is_delete AND f.table_id = 2
+----
+2	puffin	2	false	27	0	14
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('va', 13, 28) ORDER BY ALL
+----
+14	1	delete	1
+27	2	delete	2
+
+# the cleanup removes the files the merges, the rebase and the flushes replaced, each named file stays
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+include test/template/branch_stored_files.test_template
+
+query III
+SELECT (SELECT count(*) FROM dl.va), (SELECT count(*) FROM dl.vr), (SELECT count(*) FROM dl.pr)
+----
+18	18	19

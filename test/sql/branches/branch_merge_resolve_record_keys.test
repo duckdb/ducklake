@@ -40,7 +40,7 @@ endloop
 # the snapshots 18 to 22 of dev insert into one table each
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 foreach name t2 t9 t10 t11 t12
 
@@ -54,7 +54,7 @@ DETACH dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'late')
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO late.t1 VALUES (8)
@@ -64,7 +64,7 @@ DETACH late
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'calm')
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO calm.t3 VALUES (9)

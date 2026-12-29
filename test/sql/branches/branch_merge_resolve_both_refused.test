@@ -53,9 +53,17 @@ CALL ducklake_create_branch('dl', 'dev')
 statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 'h')
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch inserts into d, o twice and t and deletes from a data file of the other tables, each in its own snapshot
 statement ok
@@ -79,6 +87,13 @@ INSERT INTO dev.t VALUES (9)
 
 statement ok
 DETACH dev
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
 
 # main drops d and alters a
 statement ok
@@ -305,9 +320,17 @@ endloop
 statement ok
 CALL ducklake_create_branch('dl', 'dev2')
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 BEGIN
@@ -323,6 +346,13 @@ COMMIT
 
 statement ok
 DETACH dev2
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
 
 statement ok
 DELETE FROM dl.f WHERE i = 3
@@ -340,16 +370,31 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_table
 ----
 46	49	{tables_inserted_into=[3, 5]}	NULL	0	{both=[3, 5]}
 
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
 # the branch inserts into n and main deletes inlined from its data file: both is an answer, the branch deleted nothing
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev2.n VALUES (20)
 
 statement ok
 DETACH dev2
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
 
 statement ok
 DELETE FROM dl.n WHERE i = 3

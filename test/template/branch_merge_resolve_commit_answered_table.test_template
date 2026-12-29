@@ -54,7 +54,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # its snapshot 14 inserts into t and g, its snapshot 15 into u
 statement ok
@@ -128,7 +128,7 @@ CALL ducklake_create_branch('dl', 'dev2')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev2')
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev2.a VALUES (10)
@@ -185,7 +185,7 @@ CALL ducklake_create_branch('dl', 'dev3')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev3')
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev3.b VALUES (10)
@@ -246,7 +246,7 @@ CALL ducklake_create_branch('dl', 'dev4')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev4')
+    METADATA_CATALOG 'meta', BRANCH 'dev4', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev4.c VALUES (10)
@@ -315,7 +315,7 @@ CALL ducklake_create_branch('dl', 'dev5')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev5')
+    METADATA_CATALOG 'meta', BRANCH 'dev5', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev5.d VALUES (10)

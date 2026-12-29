@@ -1,0 +1,23 @@
+# name: test/sql/branches/sqlite_wal_branch_write_inlined_attach_replace_written.test
+# description: on a SQLite catalog in WAL mode inlined writes through an alias that ATTACH OR REPLACE moves
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips a file that meets an error about a lock, here such an error fails the file
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_write_inlined_attach_replace_written.test_template
