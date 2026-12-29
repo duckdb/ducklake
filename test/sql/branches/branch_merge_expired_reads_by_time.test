@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_merge_expired_reads_by_time.test
+# description: a merge of a branch that expired a snapshot of its own leaves main its reads by time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET VARIABLE t2 = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 2)
+
+# the creation is snapshot 4 of main, dev continues from 3 and expires its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5
+5	6
+6	7
+7	8
+
+# main never held snapshot 6, so its copy of the record of the expiry names no snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1
+7	inserted_into_table:1
+8	NULL
+9	merged_branch:"dev"
+
+# the row of the branch keeps the record
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 7
+----
+expired_snapshot:5
+
+# main reads by a time before the merge as it did before it, and by the time of the merge its head
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
+
+statement ok
+SET VARIABLE merged = (SELECT snapshot_time FROM dl.snapshots() WHERE snapshot_id = 9)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('merged'))
+----
+[1, 2, 10, 11, 12]
+
+# a branch by hand continues from the head of main, its snapshot 12 records the expiry of its snapshot 11
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'fast', 0, 9)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 10, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 9 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 12, NOW(), schema_version, next_catalog_id, next_file_id, 2 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 9 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (10, NULL, NULL, NULL, NULL, 2), (11, NULL, NULL, NULL, NULL, 2),
+    (12, 'expired_snapshot:11', NULL, NULL, NULL, 2)
+
+# main has not committed since, the snapshots keep their ids and the copy of the record names none either
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'fast')
+----
+10	10
+11	11
+12	12
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	NULL
+11	NULL
+12	NULL
+13	merged_branch:"fast"
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
+
+statement ok
+DETACH dl
