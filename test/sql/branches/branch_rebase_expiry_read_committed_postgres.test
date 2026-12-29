@@ -136,7 +136,7 @@ DETACH pg
 # a new attach reads the three commits of the branch above the new fork
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta_writer', BRANCH 'dev')
+    METADATA_CATALOG 'meta_writer', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query IT
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)

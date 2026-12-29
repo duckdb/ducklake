@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_write_inlined_cherry_pick_source.test
+# description: a pick refuses a commit of a branch that inlined and takes a commit that wrote files beside it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main writes files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 3 to 5 of dev inline a row, a deletion and flush both
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# each is refused as the source of a pick by the name of its entry
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 3)
+----
+Cannot cherry pick snapshot 3 of branch "dev": it holds the change inlined_insert:1
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it holds the change inlined_delete:1
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it holds the change inline_flush:1
+
+# 6 of dev deletes a row of the file whose delete file the flush wrote, through an attach that writes files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev_files.t WHERE i = 1
+
+# its delete file holds the position of the flush and its own
+query II
+SELECT delete_count, partial_max FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+WHERE branch_id = 1 AND NOT is_delete
+----
+2	6
+
+# the pick takes the one row of that commit
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 6)
+----
+main	t	0	0	1
+
+query T
+SELECT list(i ORDER BY i)::VARCHAR FROM dl.t
+----
+[2, 3, 4]
+
+# 7 of dev writes a file and inlines a deletion in one commit and is refused by the entry that inlined
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT range, 'bulk' FROM range(100, 111)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+COMMIT
+
+query T
+SELECT changes::VARCHAR FROM ducklake_snapshots('dev') WHERE snapshot_id = 7
+----
+{tables_inserted_into=[1], inlined_delete=[1]}
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 7)
+----
+Cannot cherry pick snapshot 7 of branch "dev": it holds the change inlined_delete:1
+
+# 8 of dev inlines a row and 9 writes a file beside it, the pick takes 9 and refuses 8
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+INSERT INTO dev_files.t VALUES (20, 'z')
+
+query TTIII
+CALL ducklake_cherry_pick('dl', 'dev', 9)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 8)
+----
+Cannot cherry pick snapshot 8 of branch "dev": it holds the change inlined_insert:1
+
+query T
+SELECT list(i ORDER BY i)::VARCHAR FROM dl.t
+----
+[2, 3, 4, 20]
+
+# dev reads its own rows as before
+query T
+SELECT list(i ORDER BY i)::VARCHAR FROM dev.t
+----
+[3, 10, 11, 20, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110]

@@ -1,0 +1,86 @@
+# name: test/sql/branches/branch_inlined_shared_begin_changed.test
+# description: a branch that changed a table reads the inlined rows of main whole where its version rows share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t gets its column b behind its creation and both its version rows begin with the creation
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1
+
+# main inlines a row at snapshot 3 and dev continues from it
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+set variable dev <variable:dev>
+
+# dev renames b to c at its snapshot 4 by hand
+statement ok
+INSERT INTO meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
+SELECT 4, NOW(), schema_version + 1, next_catalog_id, next_file_id, {dev}
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'altered_table:1', NULL, NULL, NULL, {dev})
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility SELECT {dev}, table_id, column_id, branch_id, begin_snapshot, 4
+FROM meta.ducklake_column WHERE column_name = 'b'
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT column_id, 4, table_id, column_order, 'c', column_type, initial_default,
+    default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, {dev}
+FROM meta.ducklake_column WHERE column_name = 'b'
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (4, 3, 1, {dev})
+
+query III
+SELECT begin_snapshot, schema_version, branch_id FROM meta.ducklake_schema_versions ORDER BY schema_version
+----
+1	1	0
+1	2	0
+4	3	1
+
+# the row of main has its column b under the new name on dev, and under its own at the fork and on main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+query II
+SELECT a, c FROM dev.t
+----
+1	10
+
+query II
+SELECT a, b FROM dev.t AT (VERSION => 3)
+----
+1	10
+
+query II
+SELECT a, b FROM dl.t
+----
+1	10
