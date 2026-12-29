@@ -1,0 +1,19 @@
+# name: test/sql/branches/branch_write_inlined_merge_commit_probe.test
+# description: a merge refuses at its commit a branch that inlined a row behind the call of the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_write_inlined_merge_commit_probe.test_template
+
+# no id stands twice, no counter lies below an id in use and no registration is misnamed behind the refused merges
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

@@ -1,0 +1,491 @@
+# name: test/sql/branches/branch_write_inlined_tables.test
+# description: each lineage registers one inlined data table of its own for a data table and inserts into no other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a is table 1 and b table 2, main inlines two rows into a and never writes b
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+# dev continues from snapshot 3, where the schema version is 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+# kid is a child of dev, its id follows the id the function gave out
+statement ok
+SET VARIABLE kid = getvariable('dev') + 1
+
+statement ok
+SET VARIABLE dev_a = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+
+statement ok
+SET VARIABLE dev_b = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+
+statement ok
+SET VARIABLE kid_a = 'ducklake_inlined_data_1_5_' || getvariable('kid')
+
+set variable dev <variable:dev>
+
+set variable fork <variable:fork>
+
+set variable kid <variable:kid>
+
+set variable dev_a <variable:dev_a>
+
+set variable dev_b <variable:dev_b>
+
+set variable kid_a <variable:kid_a>
+
+# dev is branch 1, the names and the pins below carry its id
+query II
+SELECT {dev}, {fork}
+----
+1	3
+
+include test/template/table_count_by_name.test_template
+
+# the tables of the server whose name has three parts, the form of a table of a branch
+statement ok
+SET VARIABLE branch_tables = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename ~ ''^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$''')$t$
+    WHEN 'quack' THEN $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables()
+        WHERE regexp_matches(table_name, ''^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$'')')$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta'
+        AND regexp_matches(table_name, '^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$')$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable branch_tables <variable:branch_tables>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT c.next_catalog_id, c.next_file_id, s.next_row_id
+FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+3	1	2
+
+# the first inlined rows of dev in two data tables in one transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.a VALUES (40)
+
+statement ok
+INSERT INTO dev.b VALUES (50)
+
+statement ok
+COMMIT
+
+# the commit registers a table for each data table, each under a schema version of its own
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
+----
+1	4	1	{dev_a}	3
+1	4	2	{dev_b}	4
+
+# its snapshot stores the schema version raised twice and the file counter moved once for each table
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+4	4	3	3
+
+query IIII
+SELECT * FROM meta."{dev_a}"
+----
+2	4	40	1
+
+query IIII
+SELECT * FROM meta."{dev_b}"
+----
+0	4	50	1
+
+include test/template/branch_write_invariants.test_template
+
+# main inlines a row into a behind the fork, then dev commits once more
+statement ok
+INSERT INTO dl.a VALUES (3)
+
+statement ok
+INSERT INTO dev.a VALUES (41)
+
+# each lineage reads the rows of its own table beside the rows main inlined up to the fork
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM dev.current_snapshot()) FROM dev.a
+----
+[1, 2, 40, 41]	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.a
+----
+[1, 2, 3]
+
+# the two tables for a hold the rows of their lineage, the registrations of main name the tables of main alone
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+0	3	1	0
+1	3	2	0
+3	5	3	0
+
+query IIII
+SELECT * FROM meta."{dev_a}" ORDER BY ALL
+----
+2	4	40	1
+4	5	41	1
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+ORDER BY table_id
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+include test/template/branch_write_invariants.test_template
+
+# kid continues from snapshot 5 of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES ({kid}, 'kid', {dev}, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row behind the fork of kid, then kid inlines its first row
+statement ok
+INSERT INTO dev.a VALUES (42)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+INSERT INTO kid.a VALUES (60)
+
+# kid registers a table of its own under the schema version it raised to, the table of dev holds no row of kid
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {kid}
+----
+2	6	1	{kid_a}	5
+
+query IIII
+SELECT * FROM meta."{kid_a}"
+----
+6	6	60	2
+
+query IIII
+SELECT * FROM meta."{dev_a}" ORDER BY ALL
+----
+2	4	40	1
+4	5	41	1
+5	6	42	1
+
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = {kid}
+----
+6	5	3	7
+
+# kid stands at its snapshot 6, it reads the rows of dev up to its fork and no row main or dev inlined behind a fork
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM kid.current_snapshot()) FROM kid.a
+----
+[1, 2, 40, 41, 60]	6
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[1, 2, 40, 41, 42]
+
+query II
+SELECT (SELECT count(*) FROM meta."{kid_a}" WHERE _ducklake_branch_id <> {kid}),
+       (SELECT count(*) FROM meta."{kid_a}" WHERE _ducklake_begin_snapshot <= 5)
+----
+0	0
+
+include test/template/branch_write_invariants.test_template
+
+# main alters a twice behind the fork, its version rows reach the schema version of the table of dev and pass it
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN k INTEGER
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 1 ORDER BY ALL
+----
+1	1
+6	3
+7	4
+
+# both sides keep inlining, main into a table of the new layout and dev into the table it has
+statement ok
+INSERT INTO dl.a VALUES (4, 400, 4000)
+
+statement ok
+INSERT INTO dev.a VALUES (43)
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND table_id = 1 AND schema_version IN (1, 4) ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+1	ducklake_inlined_data_1_4	4
+
+query III
+SELECT i, j, k FROM dl.a ORDER BY i
+----
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	400	4000
+
+query I
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[1, 2, 40, 41, 42, 43]
+
+include test/template/branch_write_invariants.test_template
+
+# a fresh attach of dev stands at snapshot 7, at or above both alters of main, and holds no version rows of a yet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT id FROM dev_fresh.current_snapshot()
+----
+7
+
+# its update of an own row reads the version rows of a up to the fork alone, so dev still holds one table for a
+query I
+UPDATE dev_fresh.a SET i = 400 WHERE i = 40
+----
+1
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} ORDER BY table_id
+----
+1	4	1	{dev_a}	3
+1	4	2	{dev_b}	4
+
+query IIII
+SELECT * FROM meta."{dev_a}" ORDER BY ALL
+----
+2	4	40	1
+2	8	400	1
+4	5	41	1
+5	6	42	1
+8	7	43	1
+
+include test/template/branch_write_invariants.test_template
+
+# late forks from main behind the two alters and the insert, at snapshot 8 where the schema version is 4
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+SET VARIABLE late = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late')
+
+statement ok
+SET VARIABLE late_a = 'ducklake_inlined_data_1_4_' || getvariable('late')
+
+set variable late <variable:late>
+
+set variable late_a <variable:late_a>
+
+query II
+SELECT {late}, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late'
+----
+3	8
+
+query I
+SELECT schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 8
+----
+4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO late.a VALUES (5, 500, 5000)
+
+# its table carries the schema version of the last alter beside the table of main of that number, the commit raised once
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id = {late}
+----
+3	9	1	{late_a}	4
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = {late}
+----
+9	5
+
+# the table of late has the altered layout, late reads its row beside the rows of main in that layout
+query IIIIII
+SELECT * FROM meta."{late_a}"
+----
+9	9	5	500	5000	3
+
+query III
+SELECT i, j, k FROM late.a ORDER BY i
+----
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	400	4000
+5	500	5000
+
+query II
+SELECT (SELECT count(*) FROM meta."{late_a}" WHERE _ducklake_branch_id <> {late}),
+       (SELECT count(*) FROM meta."{late_a}" WHERE _ducklake_begin_snapshot <= 8)
+----
+0	0
+
+include test/template/branch_write_invariants.test_template
+
+# every registration names a table that exists and no table of three parts stands without a registration
+query I
+{table_count_begin}{dev_a}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{dev_b}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{kid_a}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{late_a}{table_count_end}
+----
+1
+
+query I
+{branch_tables}
+----
+4
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+4	4
+
+# no table of a branch holds a row of another branch or a row born at or below the fork of its branch
+query IIII
+SELECT (SELECT count(*) FROM meta."{dev_a}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_a}" WHERE _ducklake_begin_snapshot <= {fork}),
+       (SELECT count(*) FROM meta."{dev_b}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_b}" WHERE _ducklake_begin_snapshot <= {fork})
+----
+0	0	0	0
+
+# each row of each attach has a row id of its own
+foreach lake dl dev kid late
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.a
+----
+true
+
+endloop
+
+query II
+SELECT c.next_file_id, s.next_row_id FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s WHERE s.table_id = 1
+----
+11	10
+
+# a flush on dev moves the rows of its two tables, behind it dev still holds one table for each data table
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
+----
+main	a	5
+main	b	1
+
+query II
+SELECT (SELECT count(*) FROM meta."{dev_a}"), (SELECT count(*) FROM meta."{dev_b}")
+----
+0	0
+
+query I
+{table_count_begin}{dev_a}{table_count_end}
+----
+1
+
+query I
+{table_count_begin}{dev_b}{table_count_end}
+----
+1
+
+query I
+{branch_tables}
+----
+4
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+4	4
+
+# the next inlined insert of dev goes into its emptied table, it registers nothing and creates no table
+statement ok
+INSERT INTO dev.a VALUES (44)
+
+query II
+SELECT i, _ducklake_branch_id FROM meta."{dev_a}"
+----
+44	1
+
+query I
+{branch_tables}
+----
+4
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+4	4
+
+foreach lake dl dev kid late
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.a
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template

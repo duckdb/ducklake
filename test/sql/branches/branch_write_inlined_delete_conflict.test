@@ -1,0 +1,35 @@
+# name: test/sql/branches/branch_write_inlined_delete_conflict.test
+# description: two commits of a branch that end inlined rows of one table conflict, a flush of main beside one lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_write_inlined_delete_conflict_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_delete_conflict_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_delete_conflict_3.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_delete_conflict_4.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_delete_conflict_5.test_template
+
+include test/template/branch_write_invariants.test_template

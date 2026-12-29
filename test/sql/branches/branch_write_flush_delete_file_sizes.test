@@ -1,0 +1,435 @@
+# name: test/sql/branches/branch_write_flush_delete_file_sizes.test
+# description: a flush on a branch records the size and the footer size of the delete files it writes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# what a step leaves, a row per fact, a fact whose name begins with store is one of the storage of a twin
+statement ok
+CREATE TEMP TABLE facts (step VARCHAR, twin VARCHAR, fact VARCHAR, value VARCHAR)
+
+# twin i is the lake of the configuration and its branch inlines, twin f is a DuckDB file and its branch writes files
+set variable lake_f ducklake:{TEST_DIR}/{BASE_TEST_NAME}_f.db
+
+# p is table 1 and v table 2 of each twin
+foreach twin i f
+
+onlyif twin=i
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dli (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+    METADATA_CATALOG 'metai', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif twin=f
+statement ok
+ATTACH '{lake_f}' AS dlf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_f_files', METADATA_CATALOG 'metaf',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# each table names the format of its delete files
+statement ok
+CREATE TABLE dl{twin}.p (i INTEGER) WITH (write_deletion_vectors = false)
+
+statement ok
+CREATE TABLE dl{twin}.v (i INTEGER) WITH (write_deletion_vectors = true)
+
+statement ok
+INSERT INTO dl{twin}.p SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl{twin}.v SELECT range FROM range(100)
+
+# main writes a delete file on each data file and replaces it once below the fork
+statement ok
+DELETE FROM dl{twin}.p WHERE i < 20
+
+statement ok
+DELETE FROM dl{twin}.v WHERE i < 20
+
+statement ok
+DELETE FROM dl{twin}.p WHERE i IN (20, 21)
+
+statement ok
+DELETE FROM dl{twin}.v WHERE i IN (20, 21)
+
+statement ok
+CALL ducklake_create_branch('dl{twin}', 'dev')
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl{twin}') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	8
+
+# and once more behind the fork
+statement ok
+DELETE FROM dl{twin}.p WHERE i = 99
+
+statement ok
+DELETE FROM dl{twin}.v WHERE i = 99
+
+# a second attach of main inlines its deletions
+onlyif twin=i
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mqi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+    METADATA_CATALOG 'metai', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif twin=f
+statement ok
+ATTACH '{lake_f}' AS mqf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_f_files', METADATA_CATALOG 'metaf',
+    DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS devi (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_i_files',
+    METADATA_CATALOG 'metai', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH '{lake_f}' AS devf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_f_files',
+    METADATA_CATALOG 'metaf', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL disable_logging()
+
+# d is a delete of dev, f a flush of dev, 5d also a delete of main, 6m a flush of main, 8z the size 0 by hand
+foreach step 1d 2f 3d 4f 5d 6m 7f 8z 9f
+
+foreach twin i f
+
+onlyif step=1d
+statement ok
+DELETE FROM dev{twin}.p WHERE i IN (30, 31, 32)
+
+onlyif step=1d
+statement ok
+DELETE FROM dev{twin}.v WHERE i IN (30, 31, 32)
+
+onlyif step=3d
+statement ok
+DELETE FROM dev{twin}.p WHERE i IN (40, 41)
+
+onlyif step=3d
+statement ok
+DELETE FROM dev{twin}.v WHERE i IN (40, 41)
+
+onlyif step=5d
+statement ok
+DELETE FROM dev{twin}.p WHERE i = 50
+
+onlyif step=5d
+statement ok
+DELETE FROM mq{twin}.p WHERE i = 98
+
+onlyif step=8z
+statement ok
+UPDATE meta{twin}.ducklake_delete_file SET file_size_bytes = 0
+
+onlyif step=8z
+statement ok
+DELETE FROM dev{twin}.p WHERE i = 60
+
+onlyif step=8z
+statement ok
+DELETE FROM dev{twin}.v WHERE i = 60
+
+# what dev reads of its delete files in front of a flush, the reads of the flush itself
+statement ok
+CREATE OR REPLACE TEMP TABLE listed AS
+SELECT 'p' AS tbl, parse_filename(delete_file) AS name, delete_file_size_bytes AS size,
+       delete_file_footer_size AS footer FROM ducklake_list_files('dev{twin}', 'p')
+UNION ALL
+SELECT 'v', parse_filename(delete_file), delete_file_size_bytes, delete_file_footer_size
+FROM ducklake_list_files('dev{twin}', 'v')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_files AS SELECT * FROM meta{twin}.ducklake_delete_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE disk AS
+SELECT parse_filename(filename) AS name, size, content
+FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_{twin}_files/**/*-delete.*')
+
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'store in front of the flush, the delete file dev reads of ' || l.tbl,
+       d.format || ' ' || d.delete_count || ', listed with the size ' ||
+       CASE WHEN l.size = k.size THEN 'of the disk' WHEN l.size = 0 THEN '0' ELSE 'of nothing' END ||
+       CASE WHEN l.size = d.file_size_bytes AND l.footer IS NOT DISTINCT FROM d.footer_size
+            THEN ', size and footer size as the catalog holds them' ELSE ', not as the catalog holds them' END
+FROM listed l LEFT JOIN delete_files d ON d.path = l.name LEFT JOIN disk k ON k.name = l.name
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+skipif step=1d
+skipif step=3d
+skipif step=5d
+skipif step=6m
+skipif step=8z
+statement ok
+CALL ducklake_flush_inlined_data('dev{twin}')
+
+onlyif step=6m
+statement ok
+CALL ducklake_flush_inlined_data('mq{twin}')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'store statements of the flush',
+       {'dev_with_main_text': count(*) FILTER (
+            WHERE catalog = 'dev{twin}' AND contains(query, 'existing_del.footer_size as del_footer_size')),
+        'dev_branch_listings': count(*) FILTER (WHERE catalog = 'dev{twin}'
+                                                AND contains(query, 'del.begin_segment, del.delete_file_id')),
+        'main_with_main_text': count(*) FILTER (
+            WHERE catalog = 'mq{twin}' AND contains(query, 'existing_del.footer_size as del_footer_size'))}::VARCHAR
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the rows dev and main read
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'rows of dev p',
+       {'n': count(*), 's': sum(i), 'ids': count(DISTINCT rowid), 'lo': min(i), 'hi': max(i)}::VARCHAR
+FROM dev{twin}.p
+
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'rows of dev v',
+       {'n': count(*), 's': sum(i), 'ids': count(DISTINCT rowid), 'lo': min(i), 'hi': max(i)}::VARCHAR
+FROM dev{twin}.v
+
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'rows of main p',
+       {'n': count(*), 's': sum(i), 'ids': count(DISTINCT rowid), 'lo': min(i), 'hi': max(i)}::VARCHAR
+FROM dl{twin}.p
+
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'rows of main v',
+       {'n': count(*), 's': sum(i), 'ids': count(DISTINCT rowid), 'lo': min(i), 'hi': max(i)}::VARCHAR
+FROM dl{twin}.v
+
+# the catalog and the disk behind the step
+statement ok
+CREATE OR REPLACE TEMP TABLE listed AS
+SELECT 'p' AS tbl, parse_filename(delete_file) AS name, delete_file_size_bytes AS size,
+       delete_file_footer_size AS footer FROM ducklake_list_files('dev{twin}', 'p')
+UNION ALL
+SELECT 'v', parse_filename(delete_file), delete_file_size_bytes, delete_file_footer_size
+FROM ducklake_list_files('dev{twin}', 'v')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_files AS SELECT * FROM meta{twin}.ducklake_delete_file
+
+statement ok
+CREATE OR REPLACE TEMP TABLE disk AS
+SELECT parse_filename(filename) AS name, size, content
+FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_{twin}_files/**/*-delete.*')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE footers AS
+SELECT parse_filename(file_name) AS name, num_rows, footer_size
+FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_{twin}_files/**/*-delete.parquet')
+
+# the delete file of the view of dev on each data file, behind a flush it is a fact of both twins
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}',
+       CASE WHEN '{step}' IN ('2f', '4f', '7f', '9f') THEN '' ELSE 'store ' END || 'delete file of dev on ' || l.tbl,
+       d.format || ' ' || d.delete_count || ', in the file ' || coalesce(f.num_rows::VARCHAR, 'not read') ||
+       ', sizes as on the disk ' || (l.size = k.size AND d.file_size_bytes = k.size) ||
+       ', footer sizes as on the disk ' || (l.footer IS NOT DISTINCT FROM d.footer_size AND
+           CASE WHEN d.format = 'parquet' THEN d.footer_size = f.footer_size
+                WHEN k.content[1:4] = 'PFA1'::BLOB
+                THEN k.content[k.size - d.footer_size + 1:k.size - d.footer_size + 4] = 'PFA1'::BLOB
+                ELSE d.footer_size = 0 END)
+FROM listed l LEFT JOIN delete_files d ON d.path = l.name LEFT JOIN disk k ON k.name = l.name
+LEFT JOIN footers f ON f.name = l.name
+
+# the delete file rows of the catalog against the files
+statement ok
+INSERT INTO facts
+SELECT '{step}', '{twin}', 'store catalog against the disk',
+       count(*) || ' delete files, ' || count(*) FILTER (WHERE d.file_size_bytes = k.size) ||
+       ' with the size of the disk, ' || count(*) FILTER (WHERE d.format = 'parquet') || ' parquet, ' ||
+       count(*) FILTER (WHERE d.format = 'parquet' AND d.footer_size = f.footer_size) ||
+       ' with the footer size of the disk, ' || count(*) FILTER (WHERE k.name IS NULL) || ' without a file'
+FROM delete_files d LEFT JOIN disk k ON k.name = d.path LEFT JOIN footers f ON f.name = d.path
+
+# the deletion rows of dev and of main that are not flushed, twin f holds no deletion table before step 5d
+onlyif twin=i
+statement ok
+INSERT INTO facts
+SELECT '{step}', 'i', 'store deletion rows',
+       {'dev_p': (SELECT count(*) FROM metai.ducklake_inlined_delete_1 WHERE branch_id <> 0),
+        'main_p': (SELECT count(*) FROM metai.ducklake_inlined_delete_1 WHERE branch_id = 0),
+        'dev_v': (SELECT count(*) FROM metai.ducklake_inlined_delete_2 WHERE branch_id <> 0)}::VARCHAR
+
+endloop
+
+endloop
+
+# every fact that is not one of the storage is the same on both twins
+query I
+SELECT count(*) FROM (
+    (SELECT step, fact, value FROM facts WHERE twin = 'i' AND fact NOT LIKE 'store%'
+     EXCEPT SELECT step, fact, value FROM facts WHERE twin = 'f' AND fact NOT LIKE 'store%')
+    UNION ALL
+    (SELECT step, fact, value FROM facts WHERE twin = 'f' AND fact NOT LIKE 'store%'
+     EXCEPT SELECT step, fact, value FROM facts WHERE twin = 'i' AND fact NOT LIKE 'store%'))
+----
+0
+
+# four reads a step and the two delete files of dev behind each of its four flushes
+query II
+SELECT twin, count(*) FROM facts WHERE fact NOT LIKE 'store%' GROUP BY twin ORDER BY twin
+----
+f	44
+i	44
+
+# only the flush of main sends its statement that reads the footer size, once for each deletion table, two on twin i
+query TII
+SELECT twin, sum(CAST(regexp_extract(value, 'dev_with_main_text'': ([0-9]+)', 1) AS INTEGER)),
+       sum(CAST(regexp_extract(value, 'main_with_main_text'': ([0-9]+)', 1) AS INTEGER))
+FROM facts WHERE fact = 'store statements of the flush' GROUP BY twin ORDER BY twin
+----
+f	0	1
+i	0	2
+
+# the facts of both twins
+query TTT
+SELECT step, fact, value FROM facts WHERE twin = 'i' AND fact NOT LIKE 'store%' ORDER BY ALL
+----
+1d	rows of dev p	{'n': 75, 's': 4626, 'ids': 75, 'lo': 22, 'hi': 99}
+1d	rows of dev v	{'n': 75, 's': 4626, 'ids': 75, 'lo': 22, 'hi': 99}
+1d	rows of main p	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+1d	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+2f	delete file of dev on p	parquet 25, in the file 25, sizes as on the disk true, footer sizes as on the disk true
+2f	delete file of dev on v	puffin 25, in the file not read, sizes as on the disk true, footer sizes as on the disk true
+2f	rows of dev p	{'n': 75, 's': 4626, 'ids': 75, 'lo': 22, 'hi': 99}
+2f	rows of dev v	{'n': 75, 's': 4626, 'ids': 75, 'lo': 22, 'hi': 99}
+2f	rows of main p	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+2f	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+3d	rows of dev p	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+3d	rows of dev v	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+3d	rows of main p	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+3d	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+4f	delete file of dev on p	parquet 27, in the file 27, sizes as on the disk true, footer sizes as on the disk true
+4f	delete file of dev on v	puffin 27, in the file not read, sizes as on the disk true, footer sizes as on the disk true
+4f	rows of dev p	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+4f	rows of dev v	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+4f	rows of main p	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+4f	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+5d	rows of dev p	{'n': 72, 's': 4495, 'ids': 72, 'lo': 22, 'hi': 99}
+5d	rows of dev v	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+5d	rows of main p	{'n': 76, 's': 4522, 'ids': 76, 'lo': 22, 'hi': 97}
+5d	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+6m	rows of dev p	{'n': 72, 's': 4495, 'ids': 72, 'lo': 22, 'hi': 99}
+6m	rows of dev v	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+6m	rows of main p	{'n': 76, 's': 4522, 'ids': 76, 'lo': 22, 'hi': 97}
+6m	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+7f	delete file of dev on p	parquet 28, in the file 28, sizes as on the disk true, footer sizes as on the disk true
+7f	delete file of dev on v	puffin 27, in the file not read, sizes as on the disk true, footer sizes as on the disk true
+7f	rows of dev p	{'n': 72, 's': 4495, 'ids': 72, 'lo': 22, 'hi': 99}
+7f	rows of dev v	{'n': 73, 's': 4545, 'ids': 73, 'lo': 22, 'hi': 99}
+7f	rows of main p	{'n': 76, 's': 4522, 'ids': 76, 'lo': 22, 'hi': 97}
+7f	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+8z	rows of dev p	{'n': 71, 's': 4435, 'ids': 71, 'lo': 22, 'hi': 99}
+8z	rows of dev v	{'n': 72, 's': 4485, 'ids': 72, 'lo': 22, 'hi': 99}
+8z	rows of main p	{'n': 76, 's': 4522, 'ids': 76, 'lo': 22, 'hi': 97}
+8z	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+9f	delete file of dev on p	parquet 29, in the file 29, sizes as on the disk true, footer sizes as on the disk true
+9f	delete file of dev on v	puffin 28, in the file not read, sizes as on the disk true, footer sizes as on the disk true
+9f	rows of dev p	{'n': 71, 's': 4435, 'ids': 71, 'lo': 22, 'hi': 99}
+9f	rows of dev v	{'n': 72, 's': 4485, 'ids': 72, 'lo': 22, 'hi': 99}
+9f	rows of main p	{'n': 76, 's': 4522, 'ids': 76, 'lo': 22, 'hi': 97}
+9f	rows of main v	{'n': 77, 's': 4620, 'ids': 77, 'lo': 22, 'hi': 98}
+
+# what dev lists of the delete file a flush reads, in front of each of its flushes
+query TTTT
+SELECT step, twin, replace(fact, 'store in front of the flush, the delete file dev reads of ', ''), value
+FROM facts WHERE fact LIKE 'store in front of the flush%' AND step IN ('2f', '4f', '7f', '9f') ORDER BY ALL
+----
+2f	f	p	parquet 25, listed with the size of the disk, size and footer size as the catalog holds them
+2f	f	v	puffin 25, listed with the size of the disk, size and footer size as the catalog holds them
+2f	i	p	parquet 23, listed with the size of the disk, size and footer size as the catalog holds them
+2f	i	v	puffin 23, listed with the size of the disk, size and footer size as the catalog holds them
+4f	f	p	parquet 27, listed with the size of the disk, size and footer size as the catalog holds them
+4f	f	v	puffin 27, listed with the size of the disk, size and footer size as the catalog holds them
+4f	i	p	parquet 25, listed with the size of the disk, size and footer size as the catalog holds them
+4f	i	v	puffin 25, listed with the size of the disk, size and footer size as the catalog holds them
+7f	f	p	parquet 28, listed with the size of the disk, size and footer size as the catalog holds them
+7f	f	v	puffin 27, listed with the size of the disk, size and footer size as the catalog holds them
+7f	i	p	parquet 27, listed with the size of the disk, size and footer size as the catalog holds them
+7f	i	v	puffin 27, listed with the size of the disk, size and footer size as the catalog holds them
+9f	f	p	parquet 29, listed with the size of the disk, size and footer size as the catalog holds them
+9f	f	v	puffin 28, listed with the size of the disk, size and footer size as the catalog holds them
+9f	i	p	parquet 28, listed with the size 0, size and footer size as the catalog holds them
+9f	i	v	puffin 27, listed with the size 0, size and footer size as the catalog holds them
+
+# the statements of each flush
+query TTT
+SELECT step, twin, value FROM facts
+WHERE fact = 'store statements of the flush' AND step IN ('2f', '4f', '6m', '7f', '9f') ORDER BY ALL
+----
+2f	f	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+2f	i	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+4f	f	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+4f	i	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+6m	f	{'dev_with_main_text': 0, 'dev_branch_listings': 0, 'main_with_main_text': 1}
+6m	i	{'dev_with_main_text': 0, 'dev_branch_listings': 0, 'main_with_main_text': 2}
+7f	f	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+7f	i	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+9f	f	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+9f	i	{'dev_with_main_text': 0, 'dev_branch_listings': 2, 'main_with_main_text': 0}
+
+# the delete file rows of the catalog against the files
+query TTT
+SELECT step, twin, value FROM facts WHERE fact = 'store catalog against the disk' ORDER BY ALL
+----
+1d	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+1d	i	2 delete files, 2 with the size of the disk, 1 parquet, 1 with the footer size of the disk, 0 without a file
+2f	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+2f	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+3d	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+3d	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+4f	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+4f	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+5d	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+5d	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+6m	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+6m	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+7f	f	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+7f	i	4 delete files, 4 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+8z	f	4 delete files, 2 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+8z	i	4 delete files, 0 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+9f	f	4 delete files, 2 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+9f	i	4 delete files, 2 with the size of the disk, 2 parquet, 2 with the footer size of the disk, 0 without a file
+
+# the deletion rows twin i holds behind each step
+query TT
+SELECT step, value FROM facts WHERE fact = 'store deletion rows' ORDER BY ALL
+----
+1d	{'dev_p': 3, 'main_p': 0, 'dev_v': 3}
+2f	{'dev_p': 0, 'main_p': 0, 'dev_v': 0}
+3d	{'dev_p': 2, 'main_p': 0, 'dev_v': 2}
+4f	{'dev_p': 0, 'main_p': 0, 'dev_v': 0}
+5d	{'dev_p': 1, 'main_p': 1, 'dev_v': 0}
+6m	{'dev_p': 1, 'main_p': 0, 'dev_v': 0}
+7f	{'dev_p': 0, 'main_p': 0, 'dev_v': 0}
+8z	{'dev_p': 1, 'main_p': 0, 'dev_v': 1}
+9f	{'dev_p': 0, 'main_p': 0, 'dev_v': 0}

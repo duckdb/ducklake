@@ -1,0 +1,78 @@
+# name: test/sql/branches/postgres_branch_flush_held_statement_read_committed.test
+# description: under READ COMMITTED a flush is refused in its plan across a reset to the fork, drop, rebase or merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# n inlines a change of up to ten rows and holds two inlined rows of main
+statement ok
+CREATE TABLE dl.n (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.n VALUES (40), (41)
+
+# every branch of this test continues from snapshot 2
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+2
+
+# an attach of a branch that shares the catalog of main reads at its level and does not write, its flush is refused
+statement ok
+CALL ducklake_create_branch('dl', 'b_shared', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b_shared')
+
+statement error
+SELECT * FROM ducklake_flush_inlined_data('shared')
+----
+Cannot write to "shared", which is attached in read-only mode
+
+statement ok
+DETACH shared
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# the read of the inlined data tables that waits is the first one behind an arming
+set variable read 1
+
+include test/template/inlined_tables_gate.test_template
+
+# the held attach opens a catalog of its own, which the template attaches again under READ COMMITTED
+statement ok
+SET VARIABLE held_reads = ['postgres']
+
+include test/template/branch_flush_held_statement.test_template
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

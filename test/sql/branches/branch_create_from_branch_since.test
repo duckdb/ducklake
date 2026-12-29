@@ -212,6 +212,22 @@ FROM ducklake_table_changes_since('at_gk', 'main', 't', 'main') ORDER BY ALL
 7	0	update_preimage	1
 8	6	insert	30
 
+# the table counts the snapshots of the side alone, kid against dev, dev against kid and gk across three branches
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_kid', 'dev')
+----
+t	2	1	2
+
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_dev', 'kid')
+----
+t	1	1	2
+
+query IIII
+SELECT table_name, inserted_into, deleted_from, snapshots FROM ducklake_tables_changed_since('at_gk', 'main')
+----
+t	4	1	4
+
 # kid and gk are read through the row of dev in the transaction that resets dev
 statement ok
 BEGIN

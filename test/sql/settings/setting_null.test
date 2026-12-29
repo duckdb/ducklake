@@ -20,7 +20,7 @@ SELECT current_setting('ducklake_max_retry_count')
 3
 
 # before the ATTACH
-foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error
+foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error ducklake_debug_commit_reply_error
 
 statement error
 SET {setting} = NULL
@@ -86,6 +86,11 @@ SET ducklake_debug_internal_commit_error = NULL
 ----
 ducklake_debug_internal_commit_error setting cannot be NULL
 
+statement error
+SET ducklake_debug_commit_reply_error = NULL
+----
+ducklake_debug_commit_reply_error setting cannot be NULL
+
 # a NULL of the type of the setting, and a NULL that an expression returns
 statement error
 SET ducklake_retry_wait_ms = NULL::UBIGINT
@@ -114,23 +119,23 @@ SELECT current_setting('ducklake_max_retry_count'), current_setting('ducklake_re
 ----
 3	100	1.5
 
-query IIIII
-SELECT current_setting('ducklake_default_data_inlining_row_limit') IS NULL, current_setting('ducklake_write_deletion_vectors') IS NULL, current_setting('ducklake_rest_group_commit') IS NULL, current_setting('ducklake_debug_rest_commit_hold') IS NULL, current_setting('ducklake_debug_internal_commit_error') IS NULL
+query IIIIII
+SELECT current_setting('ducklake_default_data_inlining_row_limit') IS NULL, current_setting('ducklake_write_deletion_vectors') IS NULL, current_setting('ducklake_rest_group_commit') IS NULL, current_setting('ducklake_debug_rest_commit_hold') IS NULL, current_setting('ducklake_debug_internal_commit_error') IS NULL, current_setting('ducklake_debug_commit_reply_error') IS NULL
 ----
-false	false	false	false	false
+false	false	false	false	false	false
 
 # RESET gives the default value
-foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error
+foreach setting ducklake_max_retry_count ducklake_retry_wait_ms ducklake_retry_backoff ducklake_default_data_inlining_row_limit ducklake_write_deletion_vectors ducklake_rest_group_commit ducklake_debug_rest_commit_hold ducklake_debug_internal_commit_error ducklake_debug_commit_reply_error
 
 statement ok
 RESET {setting}
 
 endloop
 
-query IIIIIIII
-SELECT current_setting('ducklake_max_retry_count'), current_setting('ducklake_retry_wait_ms'), current_setting('ducklake_retry_backoff'), current_setting('ducklake_default_data_inlining_row_limit'), current_setting('ducklake_write_deletion_vectors'), current_setting('ducklake_rest_group_commit'), current_setting('ducklake_debug_rest_commit_hold'), current_setting('ducklake_debug_internal_commit_error')
+query IIIIIIIII
+SELECT current_setting('ducklake_max_retry_count'), current_setting('ducklake_retry_wait_ms'), current_setting('ducklake_retry_backoff'), current_setting('ducklake_default_data_inlining_row_limit'), current_setting('ducklake_write_deletion_vectors'), current_setting('ducklake_rest_group_commit'), current_setting('ducklake_debug_rest_commit_hold'), current_setting('ducklake_debug_internal_commit_error'), current_setting('ducklake_debug_commit_reply_error')
 ----
-10	100	1.5	10	false	false	0	false
+10	100	1.5	10	false	false	0	false	(empty)
 
 # NULL is the default of these two settings
 statement ok

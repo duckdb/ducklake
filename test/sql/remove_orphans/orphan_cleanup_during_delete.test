@@ -1,0 +1,47 @@
+# name: test/sql/remove_orphans/orphan_cleanup_during_delete.test
+# description: An orphan cleanup keeps the delete files that a DELETE of the same DuckDB instance is writing
+# group: [remove_orphans]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/orphan_cleanup_during_delete', DATA_INLINING_ROW_LIMIT 0)
+
+# every partition is one data file, the delete files are written one after another
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 100 FROM range(20000) r(i)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+DELETE FROM lake.t WHERE i < 10000
+
+loop cleanup 0 10
+
+onlyif threadid=1
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), min(i) FROM lake.t
+----
+10000	10000

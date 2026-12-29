@@ -66,6 +66,15 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
+class DuckLakeSwitchBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_switch_branch";
+	explicit DuckLakeSwitchBranchState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -73,6 +82,13 @@ struct FlushedInlinedTableInfo {
 	bool wrote_files = true;
 	//! The ends of other branches on the moved versions, rehomed as deletion rows of the written files
 	vector<DuckLakeRehomedEnd> rehomed_ends;
+};
+
+//! The inlined file deletions of a table that a flush moved to delete files
+struct FlushedInlinedFileDeletions {
+	idx_t flush_snapshot_id;
+	//! The data files a flush on a branch wrote a delete file for, a flush of main names none
+	set<DataFileIndex> data_files;
 };
 
 struct DroppedDataFileStats {
@@ -142,7 +158,7 @@ public:
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
-	void GetWrittenFiles(vector<string> &result) const;
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
@@ -184,11 +200,16 @@ public:
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool HasDatedNewDeletes() const;
+	//! Whether a delete file of the changes was written by a delete
+	bool HasRegularDeleteFiles() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	static void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
 	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
+	//! Whether the predicate holds for a delete file of the changes
+	bool HasDeleteFile(const std::function<bool(const DuckLakeDeleteFile &)> &predicate) const;
+
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
 
@@ -247,6 +268,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! Opens another metadata connection without starting a metadata transaction or reporting through DuckLakeMetadata
+	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
@@ -362,9 +385,19 @@ public:
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
-	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
-	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
+	//! Marks the inlined file deletions of the table flushed up to the snapshot, on a branch those of the data files
+	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
+	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
+	void MarkBranchFlush(ClientContext &context);
+	bool HoldsBranchFlush();
+	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
+	void MarkBranchListing();
+	//! Refuses what a transaction that flushes on a branch holds beside its flush
+	[[noreturn]] void ThrowBranchFlushNotAlone() const;
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -484,7 +517,7 @@ public:
 	const set<TableIndex> &GetTablesDeletedFrom() const;
 	const set<TableIndex> &GetTablesDeleteAttempted() const;
 	const vector<FlushedInlinedTableInfo> &GetFlushedInlinedTables() const;
-	const map<TableIndex, idx_t> &GetFlushedInlinedFileDeletions() const;
+	const map<TableIndex, FlushedInlinedFileDeletions> &GetFlushedInlinedFileDeletions() const;
 	const DuckLakeNameMapSet &GetNewNameMaps() const {
 		return new_name_maps;
 	}
@@ -531,7 +564,6 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
-	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
@@ -638,7 +670,9 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The base client of the starting connection, if it has one
+	weak_ptr<ClientContext> base_context;
+	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;

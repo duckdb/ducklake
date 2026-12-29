@@ -23,7 +23,7 @@ defaults:
 jobs:
   regression:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Regression benchmarks (${{ matrix.catalog }} ${{ matrix.shard }})
+    name: Regression benchmarks (${{ matrix.catalog }} ${{ matrix.shard }}/${{ matrix.catalog == 'postgres' && 4 || 3 }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # External catalog results are informational until their Linux comparisons are calibrated
@@ -32,9 +32,14 @@ jobs:
       fail-fast: false
       matrix:
         catalog: [duckdb, postgres, sqlite]
-        shard: [1/3, 2/3, 3/3]
-        # The benchmarks with SQLite do not run on pull requests
+        shard: [1, 2, 3, 4]
         exclude:
+          # Only the benchmarks with PostgreSQL are slow enough for a fourth shard
+          - catalog: duckdb
+            shard: 4
+          - catalog: sqlite
+            shard: 4
+          # The benchmarks with SQLite do not run on pull requests
           - catalog: ${{ github.event_name == 'pull_request' && 'sqlite' }}
     env:
       VCPKG_TARGET_TRIPLET: x64-linux
@@ -112,8 +117,23 @@ jobs:
           key: regression-${{ matrix.catalog }}
           restore-keys: regression
           save: >-
-            ${{ matrix.shard == '1/3' && (github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake') }}
+            ${{ matrix.shard == 1 && (github.ref == 'refs/heads/main' || github.repository != 'duckdb/ducklake') }}
           evict-old-files: job
+
+      # A new runner image can have another compiler, which vcpkg builds the packages again for
+      - name: Get the runner image
+        id: image
+        run: |
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the vcpkg packages
+        uses: actions/cache@v5
+        with:
+          path: vcpkg-cache
+          key: >-
+            vcpkg-regression-${{ matrix.catalog }}-${{ steps.image.outputs.version }}-${{ hashFiles('pr/vcpkg.json',
+            'pr/.github/duckdb-version', 'pr/extension_config.cmake', 'pr/.github/config/extensions/*',
+            'pr/.github/workflows/Regression.yml') }}
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11.1
@@ -138,7 +158,7 @@ jobs:
         run: |
           python3 .github/regression/run.py \
             --catalog ${{ matrix.catalog }} \
-            --shard ${{ matrix.shard }} \
+            --shard ${{ matrix.shard }}/${{ matrix.catalog == 'postgres' && 4 || 3 }} \
             --old ../base/build/release/benchmark/benchmark_runner \
             --new build/release/benchmark/benchmark_runner \
             --benchmarks .github/regression/micro.csv \

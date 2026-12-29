@@ -1,0 +1,47 @@
+# name: test/sql/branches/branch_attached_branch_old_catalog.test
+# description: ducklake_current_branch answers a row of NULLs on a catalog before 2.0, which has no branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lakes are DuckDB files of their version in every configuration
+foreach version 1.1 1.0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS old (DUCKLAKE_VERSION '{version}',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files')
+
+statement ok
+CREATE TABLE old.t (i INTEGER)
+
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('old')
+----
+NULL	NULL
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO old.t VALUES (1)
+
+# a transaction with a pending insert gets the same answer and commits
+query II
+SELECT branch_id, branch_name FROM ducklake_current_branch('old')
+----
+NULL	NULL
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM old.t
+----
+1
+
+statement ok
+DETACH old
+
+endloop

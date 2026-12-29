@@ -1,0 +1,56 @@
+# name: test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test
+# description: on Postgres at READ COMMITTED a transaction begun by a filter query reads its rows behind a flush
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+statement ok reader
+BEGIN
+
+# the filter query runs on a connection of its own, which is gone behind the statement
+query I reader
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, id::BIGINT, NULL::BIT FROM dl.current_snapshot()'}])
+----
+2
+
+statement ok reader
+DESCRIBE dl.t
+
+# the alter supersedes the inlined table that the transaction loaded, the flush drops it
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I reader
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok reader
+ROLLBACK

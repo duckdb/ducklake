@@ -86,6 +86,43 @@ SELECT b, u, h, uh, tz, j, l, v::VARCHAR FROM dl.x ORDER BY b NULLS LAST
 true	5c8b7b8e-9a2f-4f1a-8b0e-3f5a7e1d2c4b	170141183460469231731687303715884105727	340282366920938463463374607431768211455	12:34:56+02	{"a": [1, 2]}	[1, 2]	42
 NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
+# the stream of a row of NULLs holds a validity word and a zero value for the end snapshot and each column
+statement ok
+CREATE TABLE dl.n(i INTEGER, u UUID, d INTERVAL, b BOOLEAN)
+
+statement ok
+INSERT INTO dl.n VALUES (NULL, NULL, NULL, NULL)
+
+statement ok
+SET VARIABLE n_id = (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 'n')
+
+query I
+SELECT right(split_part(hex(response), 'FFFFFFFF000000000D0A2D2D', 1), 192)
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/' || getvariable('n_id') || '/scan', '{}', accept := 'multipart/mixed')
+----
+FE000000000000000000000000000000FE000000000000000000000000000000FE0000000000000000000000000000000000000000000000FE0000000000000000000000000000000000000000000000FE000000000000000000000000000000
+
+# two scans of the same rows answer the same stream
+query II
+SELECT count(DISTINCT split_part(split_part(hex(response), 'FFFFFFFF000000000D0A2D2D', 1), '0D0A0D0A', -1)),
+  count(*) FILTER (status = 200 AND content_type LIKE 'multipart/mixed; boundary=%')
+FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/' || getvariable('n_id') || '/scan', '{}', accept := 'multipart/mixed')
+  UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/' || getvariable('n_id') || '/scan', '{}', accept := 'multipart/mixed'))
+----
+1	2
+
+# and the same list of files
+statement ok
+SET VARIABLE f_id = (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 'f')
+
+query II
+SELECT count(DISTINCT split_part(split_part(hex(response), 'FFFFFFFF000000000D0A2D2D', 1), '0D0A0D0A', -1)),
+  count(*) FILTER (status = 200 AND content_type LIKE 'multipart/mixed; boundary=%')
+FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/' || getvariable('f_id') || '/scan', '{}', accept := 'multipart/mixed')
+  UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/' || getvariable('f_id') || '/scan', '{}', accept := 'multipart/mixed'))
+----
+1	2
+
 statement ok
 DETACH dl
 

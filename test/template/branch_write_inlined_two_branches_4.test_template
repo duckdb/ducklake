@@ -1,0 +1,207 @@
+# Pairs of commits of two lineages where the later one has no retry, needs the parts in front of it
+
+# each lineage inlines two rows of its own for the ends of this part
+statement ok
+INSERT INTO dev.t VALUES (130), (131)
+
+statement ok
+INSERT INTO dev2.t VALUES (230), (231)
+
+statement ok
+INSERT INTO dl.t VALUES (30), (31)
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+loop pair 0 4
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# pair 0, an inlined insert of main behind one of dev
+onlyif pair=0
+statement ok con1
+INSERT INTO dev.t VALUES (120)
+
+onlyif pair=0
+statement ok con2
+INSERT INTO dl.t VALUES (12)
+
+# pair 1, an end of dev2 behind an end of dev
+onlyif pair=1
+statement ok con1
+DELETE FROM dev.t WHERE i = 130
+
+onlyif pair=1
+statement ok con2
+DELETE FROM dev2.t WHERE i = 230
+
+# pair 2, an inlined insert of dev behind one of dev2
+onlyif pair=2
+statement ok con1
+INSERT INTO dev.t VALUES (121)
+
+onlyif pair=2
+statement ok con2
+INSERT INTO dev2.t VALUES (220)
+
+# pair 3, an end of dev behind an inlined delete of main
+onlyif pair=3
+statement ok con1
+DELETE FROM dev.t WHERE i = 131
+
+onlyif pair=3
+statement ok con2
+DELETE FROM dl.t WHERE i = 30
+
+onlyif pair<2
+statement ok con1
+COMMIT
+
+onlyif pair>1
+statement ok con2
+COMMIT
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
+      UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'main ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_1 t
+      UNION ALL SELECT 'dev ' || t::VARCHAR FROM meta."{dev_t}" t
+      UNION ALL SELECT 'dev2 ' || t::VARCHAR FROM meta."{dev2_t}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# a later commit that takes an id meets the text of the id counter row, one that takes none the lock of a catalog file
+onlyif pair<2
+statement maybe con2
+COMMIT
+----
+{row_text}
+
+onlyif pair>1
+statement maybe con1
+COMMIT
+----
+{row_text}
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
+      UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'main ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_1 t
+      UNION ALL SELECT 'dev ' || t::VARCHAR FROM meta."{dev_t}" t
+      UNION ALL SELECT 'dev2 ' || t::VARCHAR FROM meta."{dev2_t}" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# a later inlined insert fails where its transaction keeps one snapshot and leaves nothing, elsewhere it lands
+onlyif pair=0
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {later_fails})::INTEGER, count(DISTINCT files)
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+true	1
+
+onlyif pair=2
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {later_fails})::INTEGER, count(DISTINCT files)
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+true	1
+
+# a later end lands, but where the lock of the catalog file answers it
+onlyif pair=1
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {no_id_fails})::INTEGER, count(DISTINCT files)
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+true	1
+
+onlyif pair=3
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {no_id_fails})::INTEGER, count(DISTINCT files)
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+true	1
+
+endloop
+
+# each lineage reads the rows of the commits that landed
+query I
+SELECT list(i ORDER BY i) = list_filter([1, 2, 3, 120, 121, 131], lambda x: (x <> 121 OR NOT {later_fails})
+                                                                             AND (x <> 131 OR {no_id_fails}))
+FROM dev.t
+----
+true
+
+query I
+SELECT list(i ORDER BY i) = list_filter([1, 2, 3, 220, 230, 231], lambda x: x <> 230 OR {no_id_fails}) FROM dev2.t
+----
+true
+
+query I
+SELECT list(i ORDER BY i) = list_filter([1, 2, 3, 12, 31], lambda x: x <> 12 OR NOT {later_fails}) FROM dl.t
+----
+true
+
+# no row of one branch stands in the table of the other, none is born at or below the fork of its branch
+query IIII
+SELECT (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_branch_id <> {dev}),
+       (SELECT count(*) FROM meta."{dev_t}" WHERE _ducklake_begin_snapshot <= 2),
+       (SELECT count(*) FROM meta."{dev2_t}" WHERE _ducklake_branch_id <> {dev2}),
+       (SELECT count(*) FROM meta."{dev2_t}" WHERE _ducklake_begin_snapshot <= 3)
+----
+0	0	0	0
+
+# the row ids of t over the three lineages are disjoint and lie below the row counter
+query II
+SELECT count(*) = count(DISTINCT row_id), max(row_id) < (SELECT next_row_id FROM meta.ducklake_table_stats)
+FROM (SELECT _ducklake_row_id AS row_id FROM meta.ducklake_inlined_data_1_1
+      UNION ALL SELECT _ducklake_row_id FROM meta."{dev_t}"
+      UNION ALL SELECT _ducklake_row_id FROM meta."{dev2_t}")
+----
+true	true
+
+# every snapshot has its changes row, each commit that inlined rows stored a file counter of its own
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c
+            USING (branch_id, snapshot_id) WHERE c.snapshot_id IS NULL),
+       (SELECT count(*) = count(DISTINCT s.next_file_id) FROM meta.ducklake_snapshot s
+        JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+        WHERE c.changes_made LIKE 'inlined_insert%')
+----
+0	true
+
+# main holds a snapshot for each of its commits that landed and no other
+query I
+SELECT count(*) = if({later_fails}, 11, 12) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+true
+
+foreach lake dl dev dev2
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

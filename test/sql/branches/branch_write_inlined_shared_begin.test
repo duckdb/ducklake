@@ -1,0 +1,250 @@
+# name: test/sql/branches/branch_write_inlined_shared_begin.test
+# description: the rows a branch inlines keep every column of their table where its version rows share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# s is table 1 and c table 2, each gets its column b behind its creation, r is table 3 and renames its column
+statement ok
+CREATE TABLE dl.s (a INTEGER)
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER
+
+statement ok
+CREATE TABLE dl.c (a INTEGER)
+
+statement ok
+ALTER TABLE dl.c ADD COLUMN b INTEGER
+
+statement ok
+CREATE TABLE dl.r (x INTEGER)
+
+statement ok
+ALTER TABLE dl.r RENAME COLUMN x TO y
+
+# the version row of the added column of s shares its begin with the creation of s
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1 AND schema_version = 2
+
+# c is the control and keeps the begins of its version rows, as r does
+query IIII
+SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1	0
+1	2	1	0
+3	3	2	0
+4	4	2	0
+5	5	3	0
+6	6	3	0
+
+# main holds an empty inlined data table of s under the number of that row, an attach of dev binds it too
+query T
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1 AND schema_version = 2
+----
+ducklake_inlined_data_1_2
+
+# dev is branch 1 and continues from snapshot 6, where the schema version is 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl s c
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (1, 10), (2, 20)
+
+endloop
+
+statement ok
+INSERT INTO dev.r VALUES (7)
+
+# each table of dev carries the schema version of the last change of its data table, each commit raises once
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
+----
+1	7	1	ducklake_inlined_data_1_2_1	2
+1	8	2	ducklake_inlined_data_2_4_1	4
+1	9	3	ducklake_inlined_data_3_6_1	6
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id
+----
+7	7
+8	8
+9	9
+
+# the attach that wrote reads both columns of s as it does of c, none of its snapshots carried the schema version 2
+foreach tbl s c
+
+query II
+SELECT a, b FROM dev.{tbl} ORDER BY a
+----
+1	10
+2	20
+
+endloop
+
+# a fresh attach reads them too and finds a row by the added column
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl s c
+
+query II
+SELECT a, b FROM fresh.{tbl} ORDER BY a
+----
+1	10
+2	20
+
+query II
+SELECT a, b FROM fresh.{tbl} WHERE b = 20
+----
+2	20
+
+endloop
+
+# r reads its row under the new name of its column
+query I
+SELECT y FROM fresh.r
+----
+7
+
+# an attach of dev pinned below the rename binds the table of dev for r at the fork and reads no row of it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', SNAPSHOT_VERSION 5)
+
+query I
+SELECT count(x) FROM pin.r
+----
+0
+
+statement ok
+DETACH pin
+
+# kid continues from snapshot 9 of dev, by hand as ducklake_create_branch commits on main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (2, 'kid', 1, 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# it reads the rows of the tables its parent registered with both columns
+foreach tbl s c
+
+query II
+SELECT a, b FROM kid.{tbl} ORDER BY a
+----
+1	10
+2	20
+
+endloop
+
+# a flush through the fresh attach moves the two rows of s, the file it wrote holds both columns
+query TTI
+CALL ducklake_flush_inlined_data('fresh', table_name => 's')
+----
+main	s	2
+
+statement ok
+SET VARIABLE s_files = (SELECT list(data_file) FROM ducklake_list_files('fresh', 's'))
+
+query IIII
+SELECT * FROM read_parquet(getvariable('s_files')) ORDER BY ALL
+----
+1	10	0	7
+2	20	1	7
+
+# the flush of c answers and writes the same
+query TTI
+CALL ducklake_flush_inlined_data('fresh', table_name => 'c')
+----
+main	c	2
+
+statement ok
+SET VARIABLE c_files = (SELECT list(data_file) FROM ducklake_list_files('fresh', 'c'))
+
+query IIII
+SELECT * FROM read_parquet(getvariable('c_files')) ORDER BY ALL
+----
+1	10	0	8
+2	20	1	8
+
+foreach tbl s c
+
+query II
+SELECT a, b FROM fresh.{tbl} ORDER BY a
+----
+1	10
+2	20
+
+endloop
+
+# dev inlines two more rows into each of its emptied tables and stands at snapshot 13
+foreach tbl s c
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (3, 30), (4, 40)
+
+endloop
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+13
+
+# an update and a delete through the fresh attach find their inlined row by the added column
+foreach tbl s c
+
+query I
+UPDATE fresh.{tbl} SET a = 300 WHERE b = 30
+----
+1
+
+query I
+DELETE FROM fresh.{tbl} WHERE b = 40
+----
+1
+
+# the new version of the updated row keeps the value of the added column
+query II
+SELECT a, b FROM fresh.{tbl} ORDER BY a
+----
+1	10
+2	20
+300	30
+
+# snapshot 13 reads the two versions that ended since with both columns
+query II
+SELECT a, b FROM fresh.{tbl} AT (VERSION => 13) ORDER BY a
+----
+1	10
+2	20
+3	30
+4	40
+
+endloop
+
+include test/template/branch_write_invariants.test_template

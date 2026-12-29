@@ -66,6 +66,9 @@ INSERT INTO dl.{tbl} SELECT range FROM range(1, 21)
 statement ok
 DELETE FROM dl.{tbl} WHERE i = 1
 
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{tbl}')
+
 endloop
 
 # each branch writes through a metadata catalog of its own, which reads at the default level
