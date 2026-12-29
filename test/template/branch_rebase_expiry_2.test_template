@@ -127,7 +127,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch reads at its head, at each of its commits and at its fork, a version that is gone answers so
 query ITTTT

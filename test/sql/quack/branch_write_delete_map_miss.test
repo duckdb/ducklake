@@ -73,16 +73,20 @@ FROM (SELECT *, query LIKE '%del.begin_segment, del.delete_file_id%' AS scan,
       WHERE catalog = 'dl' AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%')
 
 statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+CALL enable_logging(['DuckLakeMetadata', ''], storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# main waits 3000 ms for the delete to end its plan, the stall of 8000 ms holds the scans until main has flushed
-# the filter on t.i has the scan of the target list its files again when it starts
+# main waits 3000 ms for the delete to end its plan, the stall of 8000 ms holds its target until main has flushed
+# the join on t.i has the scan of the target list its files again when it starts
+# the rows of the range make src the probe side of the last join, its scan still has files to read when the delete
+# meets a new file, and logs each row
 onlyif threadid=0
 statement ok
-DELETE FROM dev.t USING (SELECT hash(j) AS h, file_row_number AS frn FROM dev.t) src
-WHERE hash(t.j) = src.h AND src.frn >= 0 AND t.i >= 0 AND t.i IN (SELECT 1000 WHERE sleep_ms(8000) IS NULL)
+DELETE FROM dev.t USING (SELECT 1000 AS k, 0 AS zero WHERE sleep_ms(8000) IS NULL) late,
+    (SELECT hash(write_log(concat('src read ', i), return_value := j)) AS h, file_row_number AS frn FROM dev.t
+     UNION ALL SELECT range::UBIGINT, range FROM range(1000)) src
+WHERE t.i = late.k AND hash(t.j + late.zero) = src.h AND src.frn >= 0
 
 # main flushes its inlined rows into a data file while the delete stalls
 onlyif threadid=1
@@ -103,6 +107,15 @@ query IIII
 SELECT * FROM listings_around_flush()
 ----
 2	1	2	2
+
+# src read the inlined rows, which follow the superseded table in its list, behind the last listing of the delete map
+query I
+SELECT count(*) FROM duckdb_logs() WHERE message IN ('src read 1000', 'src read 1001', 'src read 1002')
+AND timestamp > (SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+    AND lower(regexp_replace(query, '\s+', '', 'g'))
+        LIKE '%selectdata.data_file_id,del.delete_file_id,data.record_count,%')
+----
+3
 
 # the flush dropped the superseded inlined data table
 query IT
