@@ -78,6 +78,24 @@ FROM dl.t2
 ----
 1
 
+# created without inlining, the next schema change brings the inlined data table
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN j INTEGER
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE table_id = 3
+----
+ducklake_inlined_data_3_6	6
+
 statement ok
 DETACH dl
 

@@ -608,8 +608,8 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	}
 	auto find_cached = [&]() {
 		auto entry = GetCachedSchema(snapshot.schema_version);
-		// a newer transaction can see other inlined data tables, commits create them and flushes drop them
-		if (entry && entry->loaded_snapshot.snapshot_id > snapshot.snapshot_id &&
+		// a newer transaction can see other inlined data tables, a read on a branch lists them itself
+		if (entry && !OnBranch() && entry->loaded_snapshot.snapshot_id > snapshot.snapshot_id &&
 		    entry->loaded_snapshot.snapshot_id > transaction.GetMetadataSnapshot().snapshot_id) {
 			entry.reset();
 		}
