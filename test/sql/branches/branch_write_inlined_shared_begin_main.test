@@ -1,0 +1,270 @@
+# name: test/sql/branches/branch_write_inlined_shared_begin_main.test
+# description: a branch that inlines reads the rows of main whole where the version rows of a table share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 and gets its column b behind its creation, both version rows begin with the creation
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
+
+# main inlines two rows at snapshot 3 under the last version of t, which is the schema version of the lake
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first inlined row of dev raises its schema version above the one main inlined under
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+4	3
+
+# a later attach reads the rows of main with the added column, at the head and at the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM fresh.t ORDER BY a
+----
+1	10
+2	20
+3	30
+
+query II
+SELECT a, b FROM fresh.t WHERE b = 20
+----
+2	20
+
+query II
+SELECT * FROM fresh.t AT (VERSION => 3) ORDER BY a
+----
+1	10
+2	20
+
+# s is table 2 and holds twenty rows in a data file at snapshot 7, the table u raises the lake to version 5
+statement ok
+CREATE TABLE dl.s (a INTEGER)
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.s SELECT range, range * 10 FROM range(100, 120)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# s has a version row for each version of the lake since its creation and all of them begin with it
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 5 WHERE table_id = 2
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (5, 5, 2, 0)
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE table_id = 2 ORDER BY ALL
+----
+5	3	2
+5	4	2
+5	5	2
+
+# an attach that has not read them inlines a row of main under the last one
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.s VALUES (1, 10)
+
+query I
+SELECT max(schema_version) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+----
+5
+
+# low continues from snapshot 7 at schema version 4, below that row
+statement ok
+CALL ducklake_create_branch('dl', 'low', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT count(*), sum(b) FROM low.s
+----
+20	21900
+
+# its first inlined row raises it to the number of the version main inlined under
+statement ok
+INSERT INTO low.s VALUES (9, 90)
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 2
+----
+8	5
+
+query IITI
+SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 2
+----
+2	8	ducklake_inlined_data_2_4_2	4
+
+query II
+SELECT * FROM low.s WHERE a = 9
+----
+9	90
+
+query II
+SELECT count(*), sum(b) FROM low.s
+----
+21	21990
+
+# an update through the same attach keeps the added column of every row
+statement ok
+UPDATE low.s SET a = a + 1000
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low_fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT count(*), count(b), sum(b) FROM low_fresh.s
+----
+21	21	21990
+
+# k is table 4 and renames b to z behind snapshot 13, its version rows begin with its creation at 11
+statement ok
+CREATE TABLE dl.k (a INTEGER)
+
+statement ok
+ALTER TABLE dl.k ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.k VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.k RENAME COLUMN b TO z
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 11 WHERE table_id = 4
+
+# main inlines a row under the new name
+statement ok
+INSERT INTO dl.k VALUES (2, 20)
+
+# below continues from snapshot 13 and reads k under the old name, also behind a row of its own
+statement ok
+CALL ducklake_create_branch('dl', 'below', version => 13)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM below.k
+----
+1	10
+
+statement ok
+INSERT INTO below.k VALUES (3, 30)
+
+query II
+SELECT a, b FROM below.k ORDER BY a
+----
+1	10
+3	30
+
+# so does a later attach, the rename of main above the fork is none of below
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS below_later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'below', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM below_later.k ORDER BY a
+----
+1	10
+3	30
+
+# above continues from the row under the new name, an attach of it at snapshot 13 reads k as of then
+statement ok
+CALL ducklake_create_branch('dl', 'above')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS above (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'above', SNAPSHOT_VERSION 13)
+
+query II
+SELECT a, b FROM above.k
+----
+1	10
+
+# p is table 5, both its version rows begin with its creation at 18, and q raises the lake behind its column b
+statement ok
+CREATE TABLE dl.p (a INTEGER)
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN b INTEGER
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 18 WHERE table_id = 5
+
+statement ok
+CREATE TABLE dl.q (i INTEGER)
+
+# main inlines a row of p at 21 and changes p at 22, below the fork of last
+statement ok
+INSERT INTO dl.p VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN c INTEGER
+
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 5 ORDER BY ALL
+----
+18	10
+18	11
+22	13
+
+# an attach of last at snapshot 21, where the lake is at version 12, reads the row with the column b
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', SNAPSHOT_VERSION 21)
+
+query II
+SELECT a, b FROM last.p
+----
+1	10
+
+include test/template/branch_write_invariants.test_template

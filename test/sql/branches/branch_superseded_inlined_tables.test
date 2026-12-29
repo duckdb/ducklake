@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_superseded_inlined_tables.test
+# description: a flush of main drops its empty inlined tables and keeps the one of a branch at the same schema version
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a flush of a table with rows and one of a table without a row, which commits no snapshot
+foreach flushed filled empty
+
+statement ok
+CREATE TABLE dl.t_{flushed} (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u_{flushed} (i INTEGER)
+
+onlyif flushed=filled
+statement ok
+INSERT INTO dl.u_filled VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', '{flushed}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{flushed}', DATA_INLINING_ROW_LIMIT 10)
+
+# the insert of the branch and the first ALTER of main register a table at the same schema version
+statement ok
+INSERT INTO dev.t_{flushed} VALUES (20)
+
+statement ok
+ALTER TABLE dl.t_{flushed} ADD COLUMN j INTEGER
+
+# the insert of main registers one at the version of its second ALTER, so the one before it stays empty
+statement ok
+ALTER TABLE dl.t_{flushed} ALTER i SET DEFAULT 0
+
+statement ok
+INSERT INTO dl.t_{flushed} VALUES (10, 10)
+
+statement ok
+SET VARIABLE own_id = (SELECT branch_id FROM meta.ducklake_branch WHERE branch_name = '{flushed}')
+
+statement ok
+SET VARIABLE own_version = (SELECT schema_version FROM meta.ducklake_inlined_data_tables
+    WHERE branch_id = getvariable('own_id'))
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = getvariable('own_id'))
+FROM meta.ducklake_inlined_data_tables WHERE schema_version = getvariable('own_version')
+----
+1	1
+
+# the branch registers one of the other table at a later version than main
+statement ok
+INSERT INTO dev.u_{flushed} VALUES (30)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u_{flushed}')
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = getvariable('own_id'))
+FROM meta.ducklake_inlined_data_tables WHERE schema_version = getvariable('own_version')
+----
+0	1
+
+# main keeps its one table there, a later version of a branch does not supersede it
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'u_{flushed}')
+----
+1
+
+query III
+SELECT (SELECT i FROM dev.t_{flushed}), * FROM dl.t_{flushed}
+----
+20	10	10
+
+# a flush of the branch empties its table, a flush of main leaves that table there for the next row
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+INSERT INTO dev.t_{flushed} VALUES (21)
+
+query I
+SELECT i FROM dev.t_{flushed} ORDER BY i
+----
+20
+21
+
+statement ok
+DETACH dev
+
+endloop
+
+include test/template/branch_write_invariants.test_template

@@ -21,7 +21,7 @@ CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'held_{held}', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch commits a file as its snapshot 4 and a tag on it as its snapshot 5
 statement ok
@@ -36,7 +36,8 @@ DETACH held_{held}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_{held}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}')
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'held_{held}',
+    DATA_INLINING_ROW_LIMIT 0)
 
 # the log is on while the statement first runs
 statement ok

@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_write_inlined_types.test
+# description: a branch inlines, changes and flushes nested, quoted and binary columns as main does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the statements on t run through dev, the same on its twin w through main
+foreach tbl t w
+
+statement ok
+CREATE TABLE dl.{tbl} ("a b" INTEGER NOT NULL, "select" VARCHAR DEFAULT 'it''s', s STRUCT(p INTEGER, "q r" VARCHAR),
+    l INTEGER[], m MAP(VARCHAR, INTEGER), b BLOB, d DATE, n DECIMAL(10, 2), f DOUBLE, row_id INTEGER,
+    branch_id INTEGER, end_snapshot INTEGER)
+
+statement ok
+ALTER TABLE dl.{tbl} ADD COLUMN e INTEGER DEFAULT 7
+
+endloop
+
+foreach tbl vt vw
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, v VARIANT)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl dev.t dl.w
+
+statement ok
+INSERT INTO {tbl} VALUES (1, 'x;y{SNAPSHOT_ID}', {'p': 1, 'q r': 'it''s'}, [1, NULL, 3], MAP {'k': 1, 'l': NULL},
+    '\x00\xFF'::BLOB, DATE '1582-10-15', 12.50, 'NaN'::DOUBLE, 10, 20, 30, 40)
+
+statement ok
+INSERT INTO {tbl} ("a b", row_id) VALUES (2, 5), (3, NULL)
+
+statement error
+INSERT INTO {tbl} ("a b") VALUES (NULL)
+----
+NOT NULL constraint failed
+
+endloop
+
+# each attach is read in a statement of its own
+statement ok
+SET VARIABLE dev_rows = (SELECT list(t::VARCHAR ORDER BY "a b") FROM dev.t t)
+
+query II
+SELECT count(*), list(w::VARCHAR ORDER BY "a b") = getvariable('dev_rows') FROM dl.w w
+----
+3	true
+
+query IT
+SELECT "a b", "select" FROM dev.t ORDER BY "a b"
+----
+1	x;y{SNAPSHOT_ID}
+2	it's
+3	it's
+
+# an update, a delete and a merge end inlined rows and inline their new versions
+foreach tbl dev.t dl.w
+
+statement ok
+UPDATE {tbl} SET s = {'p': 11, 'q r': NULL}, l = [9], m = MAP {'z': 26}, "select" = 'new' WHERE "a b" = 1
+
+statement ok
+DELETE FROM {tbl} WHERE row_id = 5
+
+statement ok
+MERGE INTO {tbl} AS o USING (SELECT unnest([3, 4]) AS k) src ON o."a b" = src.k
+    WHEN MATCHED THEN UPDATE SET e = 70 WHEN NOT MATCHED THEN INSERT ("a b", e) VALUES (src.k, 44)
+
+endloop
+
+statement ok
+SET VARIABLE dev_rows = (SELECT list(t::VARCHAR ORDER BY "a b") FROM dev.t t)
+
+query II
+SELECT count(*), list(w::VARCHAR ORDER BY "a b") = getvariable('dev_rows') FROM dl.w w
+----
+3	true
+
+foreach tbl dev.vt dl.vw
+
+statement ok
+INSERT INTO {tbl} VALUES (1, 42), (2, 'hello'), (3, {'a': 42, 'b': NULL}), (4, [1, 2]), (5, NULL)
+
+statement ok
+UPDATE {tbl} SET v = {'z': [7, 8]} WHERE i = 2
+
+statement ok
+DELETE FROM {tbl} WHERE i = 1
+
+endloop
+
+statement ok
+SET VARIABLE dev_rows = (SELECT list((i, v::VARCHAR, variant_typeof(v)) ORDER BY i) FROM dev.vt)
+
+query II
+SELECT count(*), list((i, v::VARCHAR, variant_typeof(v)) ORDER BY i) = getvariable('dev_rows') FROM dl.vw
+----
+4	true
+
+# the files a flush writes hold the same values
+foreach lake dev dl
+
+statement ok
+CALL ducklake_flush_inlined_data('{lake}')
+
+endloop
+
+statement ok
+SET VARIABLE dev_rows = (SELECT list(t::VARCHAR ORDER BY "a b") FROM dev.t t)
+
+query II
+SELECT count(*), list(w::VARCHAR ORDER BY "a b") = getvariable('dev_rows') FROM dl.w w
+----
+3	true
+
+statement ok
+SET VARIABLE dev_rows = (SELECT list((i, v::VARCHAR, variant_typeof(v)) ORDER BY i) FROM dev.vt)
+
+query II
+SELECT count(*), list((i, v::VARCHAR, variant_typeof(v)) ORDER BY i) = getvariable('dev_rows') FROM dl.vw
+----
+4	true
+
+# dev kept its rows apart, main holds none in the tables of dev
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.vt)
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't')
+----
+1
+
+include test/template/branch_write_invariants.test_template
