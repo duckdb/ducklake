@@ -1383,8 +1383,8 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 	// the open brackets of a call that takes the ids of snapshots, and those of an expression among its arguments
 	idx_t call_depth = 0;
 	idx_t expression_depth = 0;
-	// the first argument of such a call is the name of a table or of a catalog
-	bool is_name = false;
+	// a string right behind the bracket of such a call is the name of a table or of a catalog
+	idx_t name_idx = 0;
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
 		bool is_string = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
@@ -1396,14 +1396,12 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			}
 		} else if (word == "(" && word_idx > 0 && TakesSnapshotIds(words[word_idx - 1])) {
 			call_depth++;
-			is_name = true;
-		} else if (word == "," && call_depth == 1 && expression_depth == 0) {
-			is_name = false;
+			name_idx = word_idx + 1;
 		} else if (word == ")" && expression_depth > 0) {
 			expression_depth--;
 		} else if (word == ")" && call_depth > 0) {
 			call_depth--;
-		} else if (call_depth > 0 && expression_depth == 0 && !is_name) {
+		} else if (call_depth > 0 && expression_depth == 0 && (!is_string || word_idx != name_idx)) {
 			// every other argument that reads as an integer counts as an id, a number as well as a string
 			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(is_string ? StringConstantContent(word) : word));
 			if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
