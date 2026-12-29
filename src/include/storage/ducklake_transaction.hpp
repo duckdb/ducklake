@@ -256,6 +256,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! Opens another metadata connection without starting a metadata transaction or reporting through DuckLakeMetadata
+	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
@@ -542,7 +544,6 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
-	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
