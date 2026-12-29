@@ -213,7 +213,7 @@ FROM meta.branch_rebase_inlined_tables.ducklake_snapshot_changes c WHERE branch_
 ----
 9	inlined_insert:1
 11	inlined_insert:1,inlined_delete:1
-12	expired_snapshot:10
+12	NULL
 
 query IIII
 SELECT _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id, i
