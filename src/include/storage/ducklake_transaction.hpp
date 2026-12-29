@@ -158,6 +158,8 @@ public:
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
+	//! Lists a file that the transaction stores a new path for, an orphan cleanup keeps it like an added file
+	void AddMovedFile(const string &path);
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
@@ -199,6 +201,8 @@ public:
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
+	//! Whether the transaction wrote a delete file for the data file
+	bool HasDeleteFileFor(const string &data_file_path) const;
 	bool HasDatedNewDeletes() const;
 	//! Whether a delete file of the changes was written by a delete
 	bool HasRegularDeleteFiles() const;
@@ -218,6 +222,8 @@ private:
 	map<TableIndex, LocalTableDataChanges> changes;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
+	//! The files whose rows get a new path
+	vector<string> moved_files;
 };
 
 struct SnapshotAndStats {
@@ -322,6 +328,7 @@ public:
 	optional_ptr<CatalogEntry> GetTransactionLocalEntry(CatalogType catalog_type, SchemaIndex schema_id,
 	                                                    const Identifier &entry_name);
 	void AddPendingFile(const string &path);
+	void AddMovedFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;

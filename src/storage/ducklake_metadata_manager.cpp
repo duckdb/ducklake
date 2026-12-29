@@ -12063,9 +12063,98 @@ WHERE key = %s AND %s
 	return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
 }
 
+//! The metadata tables whose rows store a path, with the column that names the row
+static constexpr const char *PATH_TABLES[][2] = {{"ducklake_schema", "schema_id"},
+                                                 {"ducklake_table", "table_id"},
+                                                 {"ducklake_data_file", "data_file_id"},
+                                                 {"ducklake_delete_file", "delete_file_id"},
+                                                 {"ducklake_files_scheduled_for_deletion", "data_file_id"}};
+//! The first tables store the path of a folder, the others the path of a file
+static constexpr idx_t FOLDER_PATH_TABLES = 2;
+
+void DuckLakeMetadataManager::UpdateMovedFilePaths() {
+	vector<string> absolute_paths;
+	for (auto &table : PATH_TABLES) {
+		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path "
+		                                            "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
+		                                            absolute_paths.size(), table[1], table[0]));
+	}
+	auto new_path = StorePath(transaction.GetCatalog().DataPath());
+	// a server can compare text under another default collation
+	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
+	auto query = StringUtil::Format(R"(
+SELECT table_index, row_id, path, old_path FROM (%s) paths
+JOIN (SELECT %s AS old_path FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL) stored
+ON starts_with(path, old_path)
+WHERE old_path <> %s
+)",
+	                                StringUtil::Join(absolute_paths, " UNION ALL "), stored_path, SQLString(new_path));
+	auto rows = Query(query);
+	rows->ThrowIfError("Failed to read the absolute paths below the data path from DuckLake: ");
+	// a backslash can be a letter of a local name, remote names are compared as the orphan cleanup compares them
+	auto file_key = [&](const string &path) {
+		return DuckLakeUtil::IsRemotePath(path) ? CanonicalFilePath(path) : GetFileSystem().CanonicalizePath(path);
+	};
+	string old_path;
+	// the table and id of each row, by the path that its file has if it moved
+	unordered_map<string, vector<pair<idx_t, idx_t>>> rows_by_file;
+	for (auto &row : *rows) {
+		auto table_index = row.GetValue<idx_t>(0);
+		auto path = row.GetValue<string>(2);
+		if (table_index < FOLDER_PATH_TABLES) {
+			throw NotImplementedException("The data_path option cannot be set while a schema or table has an absolute "
+			                              "path below the stored data path, got \"%s\"",
+			                              path);
+		}
+		if (transaction.GetLocalChanges().HasDeleteFileFor(LoadPath(path))) {
+			// the transaction finds its deletes by the path of the file
+			throw InvalidInputException(
+			    "The data_path option cannot be set in a transaction that deleted rows from the "
+			    "added file \"%s\". Commit the deletes first",
+			    path);
+		}
+		old_path = row.GetValue<string>(3);
+		auto moved_path = LoadPath(new_path + path.substr(old_path.size()));
+		// a cleanup of another transaction still reads the old path
+		transaction.AddMovedFile(moved_path);
+		rows_by_file[file_key(moved_path)].emplace_back(table_index, row.GetValue<idx_t>(1));
+	}
+	if (rows_by_file.empty()) {
+		return;
+	}
+	map<idx_t, vector<idx_t>> moved_rows;
+	auto files = GetFileSystem().GlobFiles(transaction.GetCatalog().DataPath() + "**", FileGlobOptions::ALLOW_EMPTY);
+	for (auto &file : files) {
+		auto entry = rows_by_file.find(file_key(file.path));
+		if (entry == rows_by_file.end()) {
+			continue;
+		}
+		for (auto &moved_row : entry->second) {
+			moved_rows[moved_row.first].push_back(moved_row.second);
+		}
+	}
+	if (moved_rows.empty()) {
+		return;
+	}
+	string updates;
+	for (auto &entry : moved_rows) {
+		auto &table = PATH_TABLES[entry.first];
+		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET path = %s || substr(path, length(%s) + 1) "
+		                              "WHERE NOT path_is_relative AND starts_with(path, %s) AND %s IN (%s);\n",
+		                              table[0], SQLString(new_path), SQLString(old_path), SQLString(old_path), table[1],
+		                              GenerateIDList(entry.second));
+	}
+	// with a snapshot Postgres runs the batch on the server
+	Execute(DuckLakeSnapshot(), updates)->ThrowIfError("Failed to store the paths of moved files in DuckLake: ");
+}
+
 idx_t DuckLakeMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
 	auto &option_key = option.option.key;
 	auto &option_value = option.option.value;
+	if (option_key == "data_path") {
+		// before the option, whose row still holds the path that the files moved from
+		UpdateMovedFilePaths();
+	}
 	string scope;
 	string scope_id;
 	string scope_filter;

@@ -102,6 +102,7 @@ void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
 	pending_files.clear();
+	moved_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -147,12 +148,20 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 	pending_files.push_back(path);
 }
 
+void LocalTableChanges::AddMovedFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	moved_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
+	if (include_added_files) {
+		result.insert(result.end(), moved_files.begin(), moved_files.end());
+	}
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -809,6 +818,10 @@ bool LocalTableChanges::HasDeleteFile(const std::function<bool(const DuckLakeDel
 		ForEachDeleteFile(entry.second, [&](const DuckLakeDeleteFile &file) { result = result || predicate(file); });
 	}
 	return result;
+}
+
+bool LocalTableChanges::HasDeleteFileFor(const string &data_file_path) const {
+	return HasDeleteFile([&](const DuckLakeDeleteFile &file) { return file.data_file_path == data_file_path; });
 }
 
 bool LocalTableChanges::HasDatedNewDeletes() const {
@@ -3671,6 +3684,10 @@ bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 
 void DuckLakeTransaction::AddPendingFile(const string &path) {
 	state->local_changes.AddPendingFile(path);
+}
+
+void DuckLakeTransaction::AddMovedFile(const string &path) {
+	state->local_changes.AddMovedFile(path);
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
