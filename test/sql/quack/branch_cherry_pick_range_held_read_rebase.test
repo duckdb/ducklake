@@ -128,7 +128,7 @@ CREATE MACRO kind_of(query) AS CASE
     WHEN contains(query, 'SELECT table_id, next_row_id') THEN 'row ids'
     WHEN regexp_matches(query, 'SELECT\s+snapshot_id,\s+schema_version,') THEN 'head'
     WHEN contains(query, '''ROLLBACK;''') THEN 'rollback'
-    WHEN contains(query, 'FROM duckdb_tables()') THEN 'table names' ELSE 'unknown' END
+    WHEN regexp_matches(query, 'FROM duckdb_tables\(\)|SELECT DISTINCT table_name') THEN 'table names' ELSE 'unknown' END
 
 # the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
 statement ok

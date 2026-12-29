@@ -1,0 +1,258 @@
+# Pairs of commits of two lineages that inline deletions on one data file, needs the parts in front of it
+
+statement ok con1
+RESET SESSION ducklake_max_retry_count
+
+statement ok con2
+RESET SESSION ducklake_max_retry_count
+
+# main flushes its rows of t into a data file, each branch reads the rows 1, 2 and 3 from it
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# main inlines a deletion on that file, the deletion table of t exists from here on
+statement ok
+DELETE FROM dl.t WHERE i = 31
+
+query IIII
+SELECT count(*), min(branch_id), max(branch_id), min(begin_snapshot) > 3 FROM meta."ducklake_inlined_delete_1"
+----
+1	0	0	true
+
+foreach lake dev dev2
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 4) FROM {lake}.t
+----
+[1, 2, 3]
+
+endloop
+
+# the id counter row in front of the pairs
+statement ok
+SET VARIABLE counter_before = (SELECT (next_catalog_id, next_file_id)::VARCHAR FROM meta.ducklake_id_counter)
+
+# in the pairs 2 and 3 the later writer has no retry
+loop pair 0 4
+
+onlyif pair=2
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+onlyif pair=2
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+# pair 0, dev and dev2 each delete the row 1, dev2 commits later
+onlyif pair=0
+statement ok con1
+DELETE FROM dev.t WHERE i = 1
+
+onlyif pair=0
+statement ok con2
+DELETE FROM dev2.t WHERE i = 1
+
+# pair 1, dev deletes the row 2 and main the row 1, dev commits later
+onlyif pair=1
+statement ok con1
+DELETE FROM dev.t WHERE i = 2
+
+onlyif pair=1
+statement ok con2
+DELETE FROM dl.t WHERE i = 1
+
+# pair 2, dev deletes the row 3 and dev2 the row 2, dev commits later
+onlyif pair=2
+statement ok con1
+DELETE FROM dev.t WHERE i = 3
+
+onlyif pair=2
+statement ok con2
+DELETE FROM dev2.t WHERE i = 2
+
+# pair 3, dev2 deletes the row 3 and main the row 2, main commits later
+onlyif pair=3
+statement ok con1
+DELETE FROM dev2.t WHERE i = 3
+
+onlyif pair=3
+statement ok con2
+DELETE FROM dl.t WHERE i = 2
+
+onlyif pair=0
+statement ok con1
+COMMIT
+
+onlyif pair=1
+statement ok con2
+COMMIT
+
+onlyif pair=2
+statement ok con2
+COMMIT
+
+onlyif pair=3
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'deletion row ' || t::VARCHAR FROM meta."ducklake_inlined_delete_1" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif pair=0
+statement ok con2
+COMMIT
+
+onlyif pair=1
+statement ok con1
+COMMIT
+
+# without a retry a later deletion row lands, but where the lock of a catalog file answers it
+onlyif pair=2
+statement maybe con1
+COMMIT
+----
+{row_text}
+
+onlyif pair=3
+statement maybe con2
+COMMIT
+----
+{row_text}
+
+statement ok
+CALL disable_logging()
+
+onlyif pair=0
+statement ok
+INSERT INTO attempts SELECT 'deletions', {pair}, * FROM commit_log('dev2', 2)
+
+onlyif pair>0&&pair<3
+statement ok
+INSERT INTO attempts SELECT 'deletions', {pair}, * FROM commit_log('dev', 1)
+
+onlyif pair=3
+statement ok
+INSERT INTO attempts SELECT 'deletions', {pair}, * FROM commit_log('dl', 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO kept (checksum)
+SELECT md5(string_agg(r, chr(10) ORDER BY r))
+FROM (SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t
+      UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t
+      UNION ALL SELECT 'delete file ' || t::VARCHAR FROM meta.ducklake_delete_file_visibility t
+      UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t
+      UNION ALL SELECT 'table stats ' || t::VARCHAR FROM meta.ducklake_table_stats t
+      UNION ALL SELECT 'id counter ' || t::VARCHAR FROM meta.ducklake_id_counter t
+      UNION ALL SELECT 'deletion row ' || t::VARCHAR FROM meta."ducklake_inlined_delete_1" t)
+
+statement ok
+UPDATE kept SET files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) WHERE files IS NULL
+
+# the later commit left a snapshot and a deletion row where it landed and nothing where it failed, and no file
+onlyif pair>1
+query II
+SELECT count(DISTINCT checksum) = 1 + (NOT {no_id_fails})::INTEGER, count(DISTINCT files)
+FROM (FROM kept ORDER BY rowid DESC LIMIT 2)
+----
+true	1
+
+endloop
+
+# a later deletion row takes no id, it lands in its first attempt but where the lock of the catalog file answers it
+query IIIIII
+SELECT pair, conflict_reads = {end_retries}, other_reads, id_reads, row_counter_reads, batches = 1 + {end_retries}
+FROM attempts WHERE part = 'deletions' AND pair < 2 ORDER BY pair
+----
+0	true	0	0	0	true
+1	true	0	0	0	true
+
+# without a retry it sends one batch and reads the changes of no other branch
+query IIII
+SELECT pair, other_reads, id_reads + row_counter_reads, batches FROM attempts WHERE part = 'deletions' AND pair = 2
+----
+2	0	0	1
+
+query II
+SELECT pair, CASE WHEN {main_counted} THEN other_reads = 0 AND id_reads = 0 AND batches = 1 ELSE true END
+FROM attempts WHERE part = 'deletions' AND pair = 3
+----
+3	true
+
+# the deletion table of t holds the positions of the commits that landed, each with its branch, on the one file
+query IIIII
+SELECT (SELECT list(row_id ORDER BY row_id) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0 AND row_id < 3)
+           = if({no_id_fails}, [0], [0, 1]),
+       (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 0 AND row_id > 2),
+       (SELECT list(row_id ORDER BY row_id) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1)
+           = if({no_id_fails}, [0, 1], [0, 1, 2]),
+       (SELECT list(row_id ORDER BY row_id) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 2),
+       (SELECT count(DISTINCT file_id) FROM meta."ducklake_inlined_delete_1")
+----
+true	1	true	[0, 1, 2]	1
+
+# no deletion row of a branch is dated at or below its fork
+query I
+SELECT count(*) FROM meta."ducklake_inlined_delete_1" d JOIN meta.ducklake_branch b USING (branch_id)
+WHERE d.begin_snapshot <= b.parent_branch_snapshot
+----
+0
+
+# each lineage reads the file rows it did not delete
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 4) IS NOT DISTINCT FROM if({no_id_fails}, [3], NULL) FROM dev.t
+----
+true
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 4) FROM dev2.t
+----
+NULL
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE i < 4) = if({no_id_fails}, [2, 3], [3]) FROM dl.t
+----
+true
+
+# every snapshot has its changes row, the pairs took no id
+query I
+SELECT count(*) FROM meta.ducklake_snapshot s LEFT JOIN meta.ducklake_snapshot_changes c
+    USING (branch_id, snapshot_id) WHERE c.snapshot_id IS NULL
+----
+0
+
+query I
+SELECT (next_catalog_id, next_file_id)::VARCHAR = getvariable('counter_before') FROM meta.ducklake_id_counter
+----
+true
+
+foreach lake dl dev dev2
+
+query I
+SELECT count(DISTINCT rowid) = count(*) FROM {lake}.t
+----
+true
+
+endloop

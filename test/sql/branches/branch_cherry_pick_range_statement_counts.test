@@ -230,7 +230,7 @@ SELECT statements - server_tables - branch_rows, deletion_listings, earlier_dele
     server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-45	6	0	7	13	true	true
+48	6	0	7	13	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -261,7 +261,7 @@ SELECT statements - server_tables - branch_rows, deletion_listings, earlier_dele
     server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-32	6	0	7	0	true	true
+35	6	0	7	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()

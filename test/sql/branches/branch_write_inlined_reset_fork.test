@@ -1,0 +1,604 @@
+# name: test/sql/branches/branch_write_inlined_reset_fork.test
+# description: a reset, a drop or a creation that deletes branch rows drops the inlined tables of every row it deletes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the id 1 inlines 10 at its snapshot 3 and 11 at 4 and ends 10 at 5
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+DETACH dev
+
+include test/template/table_count_by_name.test_template
+
+# a statement log is compared where the catalog is a DuckDB file, SQLite, Postgres or Quack
+statement ok
+CREATE MACRO counted() AS
+    (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 'sqlite', 'postgres', 'quack')
+
+# the statements of the log without the lock timeout that Postgres sets around the drops of a branch
+statement ok
+CREATE VIEW sent AS
+SELECT regexp_replace(query, 'SET LOCAL lock_timeout\b[^;]*;\s*', '', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the reads of an attempt that changes branch rows by kind, each with the branches it names, and its batch
+statement ok
+CREATE MACRO branch_statements() AS (
+SELECT list(kind ORDER BY timestamp) FROM (
+    SELECT timestamp,
+           CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
+                    THEN 'head ' || regexp_extract(query, 'ducklake_snapshot WHERE branch_id = (\d+);', 1)
+                WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
+                                           '\S+ducklake_inlined_data_tables WHERE branch_id IN ')
+                    THEN 'registrations ' ||
+                         replace(regexp_extract(query, '_tables WHERE branch_id IN \(([\d, ]+)\);', 1), ',', '')
+                WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
+                WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
+                WHEN regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(') THEN 'batch'
+                END AS kind
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE kind IS NOT NULL)
+
+# the first reset goes to snapshot 4 of the id 1, the name stands under the id 2
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the id 2 inlines 20 at its snapshot 5, ends it at 6 and inlines 21 at 7
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+DELETE FROM dev.t WHERE i = 20
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+statement ok
+DETACH dev
+
+# the second reset goes to snapshot 6 of the id 2, the name stands under the id 3
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the id 3 inlines 30 at its snapshot 7 and ends it at 8
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+# at its head 8 the name reads the id 1 to snapshot 4 and the id 2 to snapshot 6, each row id once
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	10
+4	11
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	NULL	1	4
+3	dev	2	6
+
+# each of the three rows holds a registration, a table and an end
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+2	5	1	ducklake_inlined_data_1_3_2	3
+3	7	1	ducklake_inlined_data_1_4_3	4
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility ORDER BY ALL
+----
+1	3	1	3	1	5
+1	5	2	5	2	6
+1	7	3	7	3	8
+
+foreach table 1_2_1 1_3_2 1_4_3
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+1
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the third reset goes to snapshot 2 of main, no named branch continues from any of the three rows
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement ok
+CALL disable_logging()
+
+# its attempt reads the registrations of each row it deletes
+query T
+SELECT CASE WHEN counted() THEN branch_statements()
+            ELSE ['head 3', 'registrations 0 1 2 3', 'data files', 'delete files', 'batch'] END
+----
+[head 3, registrations 0 1 2 3, data files, delete files, batch]
+
+# the batch drops the table of each id behind the snapshots of that id at the head of its block and updates no row
+query TIIII
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_2_1', 'ducklake_inlined_data_1_3_2', 'ducklake_inlined_data_1_4_3'] END,
+       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_2_1";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, 'ducklake_branch WHERE branch_id = 1;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;\s*DROP TABLE IF EXISTS \S+_1_3_2";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 2;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, 'ducklake_branch WHERE branch_id = 2;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 3;\s*DROP TABLE IF EXISTS \S+_1_4_3";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 3;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, '\bUPDATE\b') ELSE false END
+FROM sent
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_2_1, ducklake_inlined_data_1_3_2, ducklake_inlined_data_1_4_3]	true	true	true	false
+
+# it deletes the registrations of each id, gives the name the id 4 and takes the key of the id 3 alone behind them
+query IIT
+SELECT CASE WHEN counted() THEN len(regexp_extract_all(query,
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = \d+;')) ELSE 3 END,
+       CASE WHEN counted() THEN regexp_matches(query, 'ducklake_branch WHERE branch_id = 3;.*' ||
+           'VALUES \(4, ''+dev''+, 0, 2\);.*VALUES \(9, 3\);', 's') ELSE true END,
+       CASE WHEN counted() THEN regexp_extract_all(query,
+           'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, (\d+)\)', 1) ELSE ['3'] END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+3	true	[3]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	2
+
+# no registration, no end, no snapshot and no table of the three ids is left
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+0	0	0
+
+foreach table 1_2_1 1_3_2 1_4_3
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+# the changes rows of the three ids stay, each id with the key above its head
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+GROUP BY ALL ORDER BY ALL
+----
+1	[3, 4, 5, 6]
+2	[5, 6, 7, 8]
+3	[7, 8, 9]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the name reads snapshot 2 of main, the id 4 inlines 40 at its snapshot 3 and 41 at 4
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+2	[1, 2, 3]
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dev.t VALUES (41)
+
+# its table carries the id 4, its rows follow every row id the deleted rows gave out
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+4	3	1	ducklake_inlined_data_1_2_4	2
+
+query II
+SELECT rowid, i FROM dev.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+8	40
+9	41
+
+statement ok
+DETACH dev
+
+# the fourth reset goes to snapshot 3 of the id 4, the name stands under the id 5
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the id 5 inlines 50 and 51 at its snapshot 4 and ends 50 at 5
+statement ok
+INSERT INTO dev.t VALUES (50), (51)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+5	[1, 2, 3, 40, 51]
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+4	3	1	ducklake_inlined_data_1_2_4	2
+5	4	1	ducklake_inlined_data_1_3_5	3
+
+# the drop of the name deletes the row of the id 5 and sweeps the row of the id 4 in one commit
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+query T
+SELECT CASE WHEN counted() THEN branch_statements()
+            ELSE ['head 5', 'registrations 0 4 5', 'data files', 'delete files', 'batch'] END
+----
+[head 5, registrations 0 4 5, data files, delete files, batch]
+
+# the snapshots and the table of the swept id lead its block, those of the id 5 follow it, the one key stands behind both
+query TIIT
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_2_4', 'ducklake_inlined_data_1_3_5'] END,
+       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 4;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_2_4";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 4;') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, 'ducklake_branch WHERE branch_id = 4;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 5;\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_3_5";.*ducklake_branch WHERE branch_id = 5;.*VALUES \(6, 5\);', 's')
+            ELSE true END,
+       CASE WHEN counted() THEN regexp_extract_all(query,
+           'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, (\d+)\)', 1) ELSE ['5'] END
+FROM sent
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_2_4, ducklake_inlined_data_1_3_5]	true	true	[5]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT (SELECT list(branch_id) FROM meta.ducklake_branch),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id <> 0)
+----
+[0]	0	0	0
+
+foreach table 1_2_4 1_3_5
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# keep is branch 6 and continues from snapshot 8, gone is branch 7 and continues from snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'keep')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone', DATA_INLINING_ROW_LIMIT 10)
+
+# keep inlines 60 at its snapshot 9 and 61 at 10, gone inlines 70 at its snapshot 10 and ends it at 11
+statement ok
+INSERT INTO keep.t VALUES (60)
+
+statement ok
+INSERT INTO keep.t VALUES (61)
+
+statement ok
+INSERT INTO gone.t VALUES (70)
+
+statement ok
+DELETE FROM gone.t WHERE i = 70
+
+statement ok
+DETACH keep
+
+statement ok
+DETACH gone
+
+# one commit resets keep to its own snapshot 9 and drops gone
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'keep', version => 9)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# its attempt reads the registrations of the id it deletes and none of the id it retires
+query T
+SELECT CASE WHEN counted() THEN branch_statements()
+            ELSE ['head 6', 'head 7', 'registrations 0 7', 'data files', 'delete files', 'batch'] END
+----
+[head 6, head 7, registrations 0 7, data files, delete files, batch]
+
+# the update of the retired row stands in front of the id whose snapshots and table go, both ids take their key
+query TIIT
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_2_7'] END,
+       CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*' ||
+           'UPDATE \S+ducklake_branch SET branch_name = NULL WHERE branch_id = 6;\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 7;\s*DROP TABLE IF EXISTS \S+_1_2_7";') ELSE true END,
+       CASE WHEN counted() THEN regexp_matches(query, 'VALUES \(8, ''+keep''+, 6, 9\);.*' ||
+           'VALUES \(11, 6\);.*VALUES \(12, 7\);', 's') ELSE true END,
+       CASE WHEN counted() THEN regexp_extract_all(query,
+           'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, (\d+)\)', 1) ELSE ['6', '7'] END
+FROM sent
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_2_7]	true	true	[6, 7]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	8
+8	keep	6	9
+
+# the retired row keeps its registration and its table, nothing of the dropped row is left
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+6	9	1	ducklake_inlined_data_1_2_6	2
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7)
+----
+0	0
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_6{table_count_end}
+----
+1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_7{table_count_end}
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT id FROM keep.current_snapshot()), (SELECT list(i ORDER BY i) FROM keep.t)
+----
+9	[1, 2, 3, 60]
+
+statement ok
+DETACH keep
+
+include test/template/branch_write_invariants.test_template
+
+# lost is branch 9 and continues from snapshot 11, it inlines 90 at its snapshot 12 and ends it at 13
+statement ok
+CALL ducklake_create_branch('dl', 'lost')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lost (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lost', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO lost.t VALUES (90)
+
+statement ok
+DELETE FROM lost.t WHERE i = 90
+
+statement ok
+DETACH lost
+
+# the id 9 holds a registration, a table, an end and two snapshots
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+6	9	1	ducklake_inlined_data_1_2_6	2
+9	12	1	ducklake_inlined_data_1_2_9	2
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9)
+----
+1	2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_9{table_count_end}
+----
+1
+
+# the row loses its name by hand, the functions sweep a row in the commit that takes its last named branch from it
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 9
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	8
+8	keep	6	9
+9	NULL	0	11
+
+# the creation of fresh sweeps the row without a name that no named branch continues from
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh')
+
+statement ok
+CALL disable_logging()
+
+# its attempt reads the registrations of the id it sweeps and none of the retired row keep continues from
+query T
+SELECT CASE WHEN counted() THEN branch_statements()
+            ELSE ['registrations 0 9', 'data files', 'delete files', 'batch'] END
+----
+[registrations 0 9, data files, delete files, batch]
+
+# the batch drops the table of that id, deletes its registration and takes no key for it
+query TIIT
+SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
+            ELSE ['ducklake_inlined_data_1_2_9'] END,
+       CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_1_2_9";\s*' ||
+           'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 9;') ELSE true END,
+       CASE WHEN counted() THEN len(regexp_extract_all(query,
+           'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 9;')) ELSE 1 END,
+       CASE WHEN counted() THEN regexp_extract_all(query,
+           'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(\d+, (\d+)\)', 1) ELSE [] END
+FROM sent
+WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
+----
+[ducklake_inlined_data_1_2_9]	true	1	[]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	NULL	0	8
+8	keep	6	9
+10	fresh	0	12
+
+# no registration, no end, no snapshot and no table of the swept id is left, its changes rows stay
+query IIIT
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 9),
+       (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 9),
+       (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot_changes WHERE branch_id = 9)
+----
+0	0	0	[12, 13]
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_9{table_count_end}
+----
+0
+
+# the retired row that keep continues from holds its registration and its table
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+6	9	1	ducklake_inlined_data_1_2_6	2
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_6{table_count_end}
+----
+1
+
+include test/template/branch_write_invariants.test_template
