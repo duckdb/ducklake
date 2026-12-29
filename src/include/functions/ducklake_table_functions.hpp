@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -254,6 +255,11 @@ public:
 class DuckLakeRebaseBranchFunction : public TableFunction {
 public:
 	DuckLakeRebaseBranchFunction();
+};
+
+class DuckLakeSwitchBranchFunction : public TableFunction {
+public:
+	DuckLakeSwitchBranchFunction();
 };
 
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {

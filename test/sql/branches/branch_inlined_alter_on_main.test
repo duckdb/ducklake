@@ -1,0 +1,75 @@
+# name: test/sql/branches/branch_inlined_alter_on_main.test
+# description: a column that main adds leaves the inlined data tables of a branch where they are
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines a row into t and none into u
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl t u
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (2)
+
+endloop
+
+# no inlined data table holds a row when main adds the columns
+foreach attach dl dev
+
+statement ok
+CALL ducklake_flush_inlined_data('{attach}')
+
+endloop
+
+foreach tbl t u
+
+statement ok
+ALTER TABLE dl.{tbl} ADD COLUMN j INTEGER
+
+endloop
+
+# main has a new table of t, whose empty one stays on Postgres and Quack, and needs none for u
+query II
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables
+WHERE table_name <> 'ducklake_inlined_data_1_1' ORDER BY ALL
+----
+0	ducklake_inlined_data_1_4
+1	ducklake_inlined_data_1_1_1
+1	ducklake_inlined_data_2_2_1
+
+foreach tbl t u
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (3)
+
+endloop
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.u)
+----
+[1, 2, 3]	[2, 3]

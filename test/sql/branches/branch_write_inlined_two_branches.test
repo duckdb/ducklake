@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_write_inlined_two_branches.test
+# description: two lineages inline into one data table, each into its own table, a later commit that takes an id retries
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a DuckDB file fails the update of a row a later commit changed, Postgres under repeatable read reports the same
+statement ok
+SET VARIABLE row_text = (SELECT CASE WHEN type = 'postgres'
+    THEN 'could not serialize access due to concurrent update' ELSE 'Conflict on update!' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+# an attempt on a Quack catalog reads the id counter row as the other commit left it and lands without a retry
+statement ok
+SET VARIABLE later_fails = (SELECT type <> 'quack' FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE insert_retries = (SELECT (type <> 'quack')::INTEGER FROM duckdb_databases() WHERE database_name = 'meta')
+
+# a commit of main on a Quack catalog is staged, the client logs none of its reads
+statement ok
+SET VARIABLE main_counted = (SELECT type <> 'quack' FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable row_text <variable:row_text>
+
+set variable later_fails <variable:later_fails>
+
+set variable insert_retries <variable:insert_retries>
+
+set variable main_counted <variable:main_counted>
+
+# a commit that takes no id shares no row with a commit of another lineage
+set variable end_retries 0
+
+set variable no_id_fails false
+
+include test/template/branch_write_inlined_two_branches_1.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_two_branches_2.test_template
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_inlined_two_branches_3.test_template
+
+include test/template/branch_write_inlined_two_branches_4.test_template
+
+include test/template/branch_write_inlined_two_branches_5.test_template
+
+include test/template/branch_write_invariants.test_template
