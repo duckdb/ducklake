@@ -9965,19 +9965,28 @@ ORDER BY c.snapshot_id ASC;)",
 }
 
 map<idx_t, SnapshotChangeInformation>
-DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakeBranchChain &chain, idx_t last_snapshot_id) {
+DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
 	auto result = Query(StringUtil::Format(R"(
-SELECT snapshot_id, changes_made
-FROM {METADATA_CATALOG}.ducklake_snapshot_changes
-WHERE snapshot_id <= %llu%s
-	AND (changes_made LIKE '%%reverted_snapshot:%%' OR changes_made LIKE '%%compacted_table:%%'
-		OR changes_made LIKE '%%flushed_inlined:%%');)",
-	                                       last_snapshot_id, BranchLineageFilter(chain)));
+SELECT snapshot_id, changes_made, previous_id
+FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
+	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
+WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
+	OR changes_made LIKE '%%compacted_table:%%' OR changes_made LIKE '%%flushed_inlined:%%';)",
+	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
 	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
 	map<idx_t, SnapshotChangeInformation> changes;
 	for (auto &row : *result) {
+		auto other_id = row.GetValue<idx_t>(0);
+		if (other_id > snapshot_id && row.GetValue<idx_t>(2) + 1 != other_id) {
+			// an expiry ahead of version 2.0 removed the changes of its snapshot
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit,
+			    StringUtil::Format("the changes of snapshot %d are gone with its expiry, it can have compacted a table",
+			                       other_id - 1));
+		}
 		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
-		changes.emplace(row.GetValue<idx_t>(0), SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1)));
+		changes.emplace(other_id, SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1)));
 	}
 	return changes;
 }

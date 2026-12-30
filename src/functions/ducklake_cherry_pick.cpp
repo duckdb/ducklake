@@ -866,10 +866,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
 		CheckRowsKnown(*commit, table, commit->compacted_tables, "compacted");
-		if (changes.tables_deleted_inlined.count(table_id) > 0) {
-			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
-		}
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
+			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
 			CheckInlinedDataTables(transaction, *commit, table);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,

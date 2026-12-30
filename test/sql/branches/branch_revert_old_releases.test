@@ -1,12 +1,12 @@
 # name: test/sql/branches/branch_revert_old_releases.test
-# description: a revert is refused where DuckDB 1.4 compacted the table behind the commit or flushed rows it had deleted
+# description: a revert is refused where DuckDB 1.4 compacted the table behind the commit or flushed its inlined rows
 # group: [branches]
 
 require ducklake
 
 require parquet
 
-# written by DuckDB 1.4.4, which kept no record of the commits whose deletes a rewrite applied or a flush left out
+# written by DuckDB 1.4.4, whose rewrite and flush keep no record of the deletes they applied or left out
 unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
 
 # the reverts inline the few rows they write
@@ -30,17 +30,25 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 10	flushed_inlined:3
 11	deleted_from_table:1
 
-# snapshot 2 deleted a row of r
+# snapshot 2 deleted a row of r, the refusal names the first of two compactions behind it
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',compacted_table:1' WHERE snapshot_id = 10
+
 statement error
 CALL ducklake_revert('lake', 2)
 ----
 <REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
 
-# snapshot 7 updated an inlined row of f and a row of a file
+# snapshot 7 updated an inlined row of 6 and a row of a file, the flush dropped the row that 6 inserted
+# the row that 8 inserted still stands, but no entry tells it
+foreach snapshot 6 7 8
+
 statement error
-CALL ducklake_revert('lake', 7)
+CALL ducklake_revert('lake', {snapshot})
 ----
-Cannot revert snapshot 7 of branch "main": the rows it changed are no longer known, since snapshot 10 flushed table "f"
+the rows it changed are no longer known, since snapshot 10 flushed table "f" with DuckDB 1.4 or older
+
+endloop
 
 # the refused calls wrote nothing
 query I
@@ -48,9 +56,12 @@ SELECT id FROM lake.current_snapshot()
 ----
 11
 
-# snapshot 8 inserted a row of f, a flush keeps the snapshot of each inserted row
+# a row inlined into f behind its flush
+statement ok
+INSERT INTO lake.f VALUES (8, 80)
+
 query TTIII
-CALL ducklake_revert('lake', 8)
+CALL ducklake_revert('lake', 12)
 ----
 main	f	0	0	1
 
@@ -70,9 +81,47 @@ SELECT 'f', list((i, v) ORDER BY i) FROM lake.f UNION ALL
 SELECT 'k', list((i, v) ORDER BY i) FROM lake.k UNION ALL
 SELECT 'r', list((i, v) ORDER BY i) FROM lake.r ORDER BY 1
 ----
-f	[(1, 11), (2, 20), (3, 30), (4, 40), (5, 51), (6, 60)]
+f	[(1, 11), (2, 20), (3, 30), (4, 40), (5, 51), (6, 60), (7, 70)]
 k	[(1, 10), (2, 20), (3, 30), (4, 40)]
 r	[(1, 10), (3, 30), (4, 40)]
+
+statement ok
+DETACH lake
+
+# the same lake where DuckDB 1.4.4 expired snapshot 9 by its version, which deletes the changes of the rewrite
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}_expired.db
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
+
+foreach table ducklake_snapshot ducklake_snapshot_changes
+
+statement ok
+DELETE FROM old.{table} WHERE snapshot_id = 9
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE,
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+# no entry tells which table snapshot 9 compacted, so every commit ahead of it is refused
+foreach snapshot 2 4
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+the changes of snapshot 9 are gone with its expiry, it can have compacted a table
+
+endloop
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	r	1	0	0
 
 statement ok
 DETACH lake

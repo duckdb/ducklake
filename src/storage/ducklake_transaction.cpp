@@ -3067,7 +3067,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 
 void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
-	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit.chain, GetSnapshot().snapshot_id);
+	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, GetSnapshot().snapshot_id);
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {
