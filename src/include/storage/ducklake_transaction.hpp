@@ -221,8 +221,8 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
-	//! The column types of the tables that the transaction altered
-	map<TableIndex, vector<LogicalType>> altered_types;
+	//! The fields of the tables that the transaction altered
+	map<TableIndex, shared_ptr<DuckLakeFieldData>> altered_fields;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
 	//! The files whose rows get a new path

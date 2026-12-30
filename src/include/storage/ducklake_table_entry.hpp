@@ -95,6 +95,9 @@ public:
 	const DuckLakeFieldData &GetFieldData() const {
 		return *field_data;
 	}
+	shared_ptr<DuckLakeFieldData> GetSharedFieldData() const {
+		return field_data;
+	}
 	//! Field indexes whose min/max bounds are not recorded, including children of a skipped field
 	unordered_set<idx_t> GetSkippedStatsFields() const;
 	//! Refuses a field added below a skipped column whose statistics cannot be skipped
