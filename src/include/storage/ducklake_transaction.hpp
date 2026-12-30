@@ -166,19 +166,19 @@ public:
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
-	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
+	//! The rows have the columns of the planned table, or those of the last ALTER without one
+	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data,
+	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	//! Cast the inlined rows of the transaction, and those appended later, to the column types of the altered table
-	void AlterTable(ClientContext &context, DuckLakeTableEntry &table);
+	void AlterTable(ClientContext &context, const DuckLakeTableEntry &table, DuckLakeTableEntry &altered_table);
 	//! Recompute the inlined column stats that deletes left outdated
 	void RecomputeOutdatedStats(ClientContext &context);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
-	//! Records what the files written before the fields were added read for them
-	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
@@ -213,6 +213,10 @@ private:
 
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
+	optional_ptr<DuckLakeTableEntry> FindAlteredTable(TableIndex table_id) const;
+	//! Records what the files written before the fields were added read for them
+	static void AddFieldsToLocalFiles(LocalTableDataChanges &table_changes, const DuckLakeTableEntry &table,
+	                                  const set<FieldIndex> &fields);
 
 private:
 	mutable mutex lock;
@@ -342,7 +346,8 @@ public:
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
-	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
+	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection,
+	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);

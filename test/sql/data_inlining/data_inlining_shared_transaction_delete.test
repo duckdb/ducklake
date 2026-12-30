@@ -1,0 +1,98 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_delete.test
+# description: a DELETE and an UPDATE that run beside a type change of the same shared transaction keep the stats right
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.added(i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.dropped(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+CREATE TABLE dl.updated(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.added VALUES (1, {'a': 1}), (2, {'a': 2})
+
+statement ok
+INSERT INTO dl.dropped VALUES (1, {'a': 1, 'b': 10}), (2, {'a': 2, 'b': 20})
+
+statement ok
+INSERT INTO dl.updated VALUES (1, {'a': 1, 'b': 10}), (2, {'a': 2, 'b': 20})
+
+statement ok
+SET VARIABLE id = share_transaction()
+
+set variable id <variable:id>
+
+# each statement is planned before the type change of its table and ends after it
+concurrentloop connection 0 4
+
+statement ok
+JOIN TRANSACTION '{id}'
+
+onlyif connection=0
+statement ok
+DELETE FROM dl.added WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+
+onlyif connection=1
+statement ok
+DELETE FROM dl.dropped WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+
+onlyif connection=2
+statement ok
+UPDATE dl.updated SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+
+onlyif connection=3
+statement ok
+SELECT sleep_ms(300)
+
+onlyif connection=3
+statement ok
+ALTER TABLE dl.added ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif connection=3
+statement ok
+ALTER TABLE dl.dropped ALTER s TYPE STRUCT(b INTEGER)
+
+onlyif connection=3
+statement ok
+ALTER TABLE dl.updated ALTER s TYPE STRUCT(b INTEGER)
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+query II
+SELECT i, s FROM dl.added WHERE s.a = 2
+----
+2	{'a': 2, 'b': NULL}
+
+query II
+SELECT i, s FROM dl.dropped WHERE s.b = 20
+----
+2	{'b': 20}
+
+query II
+SELECT i, s FROM dl.updated WHERE s.b >= 10 ORDER BY i
+----
+2	{'b': 20}
+3	{'b': 10}

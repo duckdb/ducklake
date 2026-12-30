@@ -1,5 +1,5 @@
-# name: test/sql/data_inlining/data_inlining_shared_transaction_add_column.test
-# description: an INSERT that ends after another connection of its transaction added a column is refused
+# name: test/sql/data_inlining/data_inlining_shared_transaction_drop_table.test
+# description: an INSERT that ends after another connection of its transaction altered and dropped its table
 # group: [data_inlining]
 
 require ducklake
@@ -17,9 +17,6 @@ statement ok
 CREATE TABLE dl.t(i INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES (1)
-
-statement ok
 BEGIN
 
 statement ok
@@ -32,12 +29,9 @@ concurrentloop connection 0 2
 statement ok
 JOIN TRANSACTION '{id}'
 
-# it succeeds when a slow machine plans it after the ALTER
 onlyif connection=0
-statement maybe
-INSERT INTO dl.t(i) SELECT coalesce(sleep_ms(1000)::INTEGER, 2)
-----
-Cannot insert into table "t", its columns were changed by another connection of the transaction
+statement ok
+INSERT INTO dl.t SELECT coalesce(sleep_ms(1000)::INTEGER, 2)
 
 onlyif connection=1
 statement ok
@@ -45,18 +39,31 @@ SELECT sleep_ms(300)
 
 onlyif connection=1
 statement ok
-ALTER TABLE dl.t ADD COLUMN j INTEGER
+ALTER TABLE dl.t ALTER i TYPE BIGINT
+
+onlyif connection=1
+statement ok
+DROP TABLE dl.t
+
+# it can take the memory of the dropped entry
+onlyif connection=1
+statement ok
+CREATE TABLE dl.other(a VARCHAR, b VARCHAR)
+
+statement ok
+COMMIT
 
 endloop
 
 statement ok
-ROLLBACK
-
-statement ok
-INSERT INTO dl.t VALUES (3)
+COMMIT
 
 query I
-FROM dl.t ORDER BY i
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
 ----
-1
-3
+other
+
+query I
+SELECT count(*) FROM dl.other
+----
+0

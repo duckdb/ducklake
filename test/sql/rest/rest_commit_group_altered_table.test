@@ -1,0 +1,76 @@
+# name: test/sql/rest/rest_commit_group_altered_table.test
+# description: A group commit holds inlined rows from before and after another client changed the columns of the table
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+CREATE TABLE snapshots AS SELECT response->>'$.snapshot.snapshot_id' AS id FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s VARCHAR
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN i
+
+statement ok
+INSERT INTO snapshots SELECT response->>'$.snapshot.snapshot_id' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+
+# the first row is an INTEGER for the old snapshot, the second one a VARCHAR for the new one
+statement ok
+CREATE TABLE bodies AS SELECT row_number() OVER () - 1 AS i, encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n'
+    || '{"snapshot_id": ' || id || ', "requests": [{"insert_rows": {"table_id": 1}}]}'
+    || E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
+    || from_hex(stream) || encode(E'\r\n--part--\r\n') AS body
+FROM snapshots POSITIONAL JOIN (VALUES
+    ('FFFFFFFF800000001000000000000A000C000600050008000A000000000104000C000000080008000000040008000000040000000100000014000000100014000800060007000C000000100010000000000001021000000020000000040000000000000007000000636F6C756D6E300008000C000800070008000000000000012000000000000000FFFFFFFF8800000014000000000000000C0016000600050008000C000C0000000003040018000000080000000000000000000A0018000C00040008000A0000003C000000100000000100000000000000000000000200000000000000000000000000000000000000000000000000000004000000000000000000000001000000010000000000000000000000000000002A00000000000000FFFFFFFF00000000'),
+    ('FFFFFFFF700000001000000000000A000C000600050008000A000000000104000C000000080008000000040008000000040000000100000014000000100014000800060007000C00000010001000000000000105100000001C000000040000000000000007000000636F6C756D6E30000400040004000000FFFFFFFF9800000014000000000000000C0016000600050008000C000C0000000003040018000000300000000000000000000A0018000C00040008000A0000004C000000100000000100000000000000000000000300000000000000000000000000000000000000000000000000000008000000000000000800000000000000220000000000000000000000010000000100000000000000000000000000000000000000220000006120737472696E672074686174206973206E6F742073746F72656420696E6C696E65000000000000FFFFFFFF00000000')) streams(stream)
+
+statement ok
+CREATE TABLE outcomes(i INTEGER, status INTEGER, message VARCHAR)
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+# the row for the old columns comes last
+onlyif i=0
+statement ok
+SELECT sleep_ms(300)
+
+statement ok
+SET VARIABLE body = (SELECT body FROM bodies WHERE i = {i})
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'), content_type := 'multipart/mixed; boundary=part')
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# the group fails, so each commit runs on its own
+query III
+SELECT i, status, message LIKE '%conflict%altered it%' FROM outcomes ORDER BY i
+----
+0	409	true
+1	200	NULL
+
+query I
+SELECT s FROM dl.t
+----
+a string that is not stored inline
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
