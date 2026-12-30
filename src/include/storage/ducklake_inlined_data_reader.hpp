@@ -78,6 +78,8 @@ private:
 	vector<InlinedVirtualColumn> virtual_columns;
 	int64_t file_row_number = 0;
 	vector<column_t> scan_column_ids;
+	//! The position of each read column in the scan chunk, which the fields of a column share
+	unordered_map<idx_t, idx_t> scan_positions;
 	ColumnDataScanState state;
 	DataChunk scan_chunk;
 	//! Expression executors for expression_map entries, keyed by the position of the column in the scan

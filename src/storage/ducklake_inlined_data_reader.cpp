@@ -167,9 +167,14 @@ static void ExtractPushdownField(ClientContext &context, const ColumnIndex &inde
 void DuckLakeInlinedDataReader::ExtractField(ClientContext &context, idx_t column_idx, Vector &source, Vector &result,
                                              idx_t count) {
 	auto &column_index = column_indexes[column_idx];
+	auto &type = columns[column_index.GetPrimaryIndex()].type;
+	if (source.GetType() == type) {
+		ExtractPushdownField(context, column_index, source, result, count);
+		return;
+	}
 	// rows that this transaction inserted before a type change still have the old type
-	Vector current(columns[column_index.GetPrimaryIndex()].type, count);
-	CastOrReference(context, source, current, count);
+	Vector current(type, count);
+	VectorOperations::Cast(context, source, current, count);
 	ExtractPushdownField(context, column_index, current, result, count);
 }
 
@@ -211,8 +216,7 @@ void DuckLakeInlinedDataReader::SliceRows(DataChunk &chunk, const SelectionVecto
 void DuckLakeInlinedDataReader::ComputeDeferredExtract(ClientContext &context, idx_t column_idx, idx_t scan_column,
                                                        DataChunk &chunk) {
 	auto count = scan_chunk.size();
-	Vector source(scan_chunk.data[scan_column].GetType());
-	source.Reference(scan_chunk.data[scan_column]);
+	auto &source = scan_chunk.data[scan_column];
 	source.Flatten();
 	Vector extracted(column_indexes[column_idx].GetScanType(), count);
 	ExtractField(context, column_idx, source, extracted, count);
@@ -245,6 +249,10 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 		vector<string> columns_to_read;
 		vector<LogicalType> expected_types;
 		for (auto &column_id : column_indexes) {
+			if (!scan_positions.emplace(column_id.GetPrimaryIndex(), columns_to_read.size()).second) {
+				// the fields of a column share one read of it
+				continue;
+			}
 			string column;
 			LogicalType type;
 			GetColumnToRead(read_info, metadata_manager, col_names, columns[column_id.GetPrimaryIndex()], column, type);
@@ -255,10 +263,7 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			// we have a deletion filter - the deletions are on row-ids, not on ordinals
 			// we need to transform from row-ids to ordinals by scanning the ACTUAL row-ids and doing the mapping
 			// set-up the scan to emit the row-id column, but to ignore it in the final result
-			for (idx_t i = 0; i < columns_to_read.size(); i++) {
-				scan_column_ids.push_back(i);
-				virtual_columns.push_back(InlinedVirtualColumn::NONE);
-			}
+			virtual_columns.resize(column_indexes.size(), InlinedVirtualColumn::NONE);
 			columns_to_read.push_back(SQLIdentifier::ToString(col_names.row_id));
 			expected_types.push_back(LogicalType::BIGINT);
 			virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
@@ -269,11 +274,9 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			expected_types.push_back(LogicalType::BIGINT);
 			virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
 		}
-		if ((!expression_map.empty() || HasPushdownExtract()) && virtual_columns.empty()) {
-			for (idx_t i = 0; i < columns_to_read.size(); i++) {
-				scan_column_ids.push_back(i);
-				virtual_columns.push_back(InlinedVirtualColumn::NONE);
-			}
+		const bool shares_columns = columns_to_read.size() < column_indexes.size();
+		if ((!expression_map.empty() || HasPushdownExtract() || shares_columns) && virtual_columns.empty()) {
+			virtual_columns.resize(column_indexes.size(), InlinedVirtualColumn::NONE);
 		}
 		if (committed_rows) {
 			data = ProjectCommittedRows(context, *committed_rows, columns_to_read);
@@ -342,9 +345,12 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 				                                       : InlinedVirtualColumn::COLUMN_FILE_ROW_NUMBER);
 				continue;
 			}
+			virtual_columns.emplace_back(InlinedVirtualColumn::NONE);
+			if (!scan_positions.emplace(col_id, scan_column_ids.size()).second) {
+				continue;
+			}
 			scan_types.push_back(types[col_id]);
 			scan_column_ids.push_back(col_id);
-			virtual_columns.emplace_back(InlinedVirtualColumn::NONE);
 		}
 		if (!scan_types.empty() || !virtual_columns.empty()) {
 			// add an extra column to scan to determine the cardinality
@@ -386,11 +392,10 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 		scan_chunk.Reset();
 		deferred_extracts.clear();
 		data->data->Scan(state, scan_chunk);
-		idx_t source_idx = 0;
 		for (idx_t c = 0; c < virtual_columns.size(); c++) {
 			switch (virtual_columns[c]) {
 			case InlinedVirtualColumn::NONE: {
-				auto column_id = source_idx++;
+				auto column_id = scan_positions[column_indexes[c].GetPrimaryIndex()];
 				if (IsDeferredExtract(c)) {
 					// extracted (and cast) after filtering, only for the rows that pass
 					deferred_extracts.emplace_back(c, column_id);
