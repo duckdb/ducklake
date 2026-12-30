@@ -1871,6 +1871,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.registered_inlined_table_exists = [&](const Identifier &table_name) {
+		return metadata_manager->RegisteredInlinedTableExists(table_name);
+	};
+	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                    string &batch_query) {
+		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2849,11 +2856,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
+	// the rows of the kept commits are listed with the branch
+	vector<idx_t> branch_rows;
 	for (auto &rows : merge.source.Segments()) {
-		if (GetMetadataManager().BranchHoldsInlinedRows(rows)) {
-			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed.name);
-		}
+		branch_rows.push_back(rows.branch_id);
 	}
+	DuckLakeTransactionState::ReadMergedInlinedTables(
+	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
+	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
@@ -2871,6 +2882,17 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
+	bool conflicts = false;
+	for (const auto &snapshot : snapshots) {
+		conflicts = conflicts || !snapshot.conflict.empty();
+	}
+	if (!conflicts) {
+		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
+		DuckLakeTransactionState::CheckMergedInlinedColumns(
+		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
+		    ducklake_catalog.SupportsRowVisibility(),
+		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
+	}
 	if (dry_run) {
 		return snapshots;
 	}

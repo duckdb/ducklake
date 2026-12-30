@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_inlined_change_feed.test
+# description: the change feed of main shows an update and a delete of inlined rows of a merged branch at their replayed snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with two inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines three rows at its snapshot 3, updates one at 4 and deletes one at 5
+statement ok
+INSERT INTO dev.t VALUES (40), (41), (42)
+
+statement ok
+UPDATE dev.t SET i = 410 WHERE i = 41
+
+statement ok
+DELETE FROM dev.t WHERE i = 42
+
+# the feed of the branch
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dev.table_changes('t', 3, 5) ORDER BY ALL
+----
+3	2	insert	40
+3	3	insert	41
+3	4	insert	42
+4	3	update_postimage	410
+4	3	update_preimage	41
+5	4	delete	42
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 4 without a change of t, the snapshots of dev land as 5 to 7
+statement ok
+CREATE TABLE dl.other (j INTEGER)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5	NULL
+4	6	NULL
+5	7	NULL
+
+# main shows the same changes at the replayed snapshots
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 5, 7) ORDER BY ALL
+----
+5	2	insert	40
+5	3	insert	41
+5	4	insert	42
+6	3	update_postimage	410
+6	3	update_preimage	41
+7	4	delete	42
+
+# one replayed snapshot shows its update alone
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 6, 6) ORDER BY ALL
+----
+6	3	update_postimage	410
+6	3	update_preimage	41
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 7, 7) ORDER BY ALL
+----
+7	4	delete	42
+
+# a range across the fork and the merge
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 2, 8) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+5	2	insert	40
+5	3	insert	41
+5	4	insert	42
+6	3	update_postimage	410
+6	3	update_preimage	41
+7	4	delete	42
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)),
+       (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 40, 41, 42]	[1, 2, 40, 42, 410]	[1, 2, 40, 410]

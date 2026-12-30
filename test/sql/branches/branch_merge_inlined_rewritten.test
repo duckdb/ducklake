@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_merge_inlined_rewritten.test
+# description: a merge of a branch that holds inlined rows and deletions beside a data file it rewrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 5)
+
+# t is table 1 with two inlined rows of main at 3, z is table 2, dev is branch 1 and continues from 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5, BRANCH 'dev')
+
+# dev writes a data file at 4, deletes a row of it inlined at 5 and rewrites the file at 6
+statement ok
+INSERT INTO dev.t SELECT range + 40 FROM range(8)
+
+statement ok
+DELETE FROM dev.t WHERE i = 40
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+1	1
+
+# it inlines two rows at 7 and updates one of them and a row of the rewritten file at 8
+statement ok
+INSERT INTO dev.t VALUES (50), (51)
+
+statement ok
+UPDATE dev.t SET i = i + 100 WHERE i IN (41, 50)
+
+query IIIII
+SELECT data_file_id, record_count, row_id_start, min(snapshot_id), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id) GROUP BY ALL ORDER BY ALL
+----
+1	8	2	4	6
+2	7	NULL	6	NULL
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+1	0	5	1
+2	0	8	1
+
+# what dev reads at each of its snapshots and what its feed tells, kept under the snapshot main replays it at
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 4 5 6 7 8
+
+statement ok
+INSERT INTO want SELECT {v} + 2, (SELECT list({'r': rowid, 'i': i} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 2 AS snapshot_id, rowid AS r, change_type, i
+FROM ducklake_table_changes('dev', 'main', 't', 4, 8)
+
+query I
+SELECT count(*) FROM want_changes
+----
+15
+
+statement ok
+DETACH dev
+
+# main commits 5, so the merge replays the five snapshots of the branch two snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+query IIII
+SELECT source_snapshot, snapshot, rewritten_files, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	{tables_inserted_into=[1]}
+5	7	0	{inlined_delete=[1]}
+6	8	0	{rewrite_delete=[1]}
+7	9	0	{inlined_insert=[1]}
+8	10	0	{inlined_insert=[1], inlined_delete=[1]}
+
+query IIIII
+SELECT data_file_id, record_count, row_id_start, min(snapshot_id), max(snapshot_id) FILTER (WHERE is_delete)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id) GROUP BY ALL ORDER BY ALL
+----
+1	8	2	6	8
+2	7	NULL	8	NULL
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+1	0	7	0
+2	0	10	0
+
+# main reads at each replayed snapshot the rows and row ids the branch read
+foreach v 6 7 8 9 10
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+# the feed of main over the replayed snapshots is the feed of the branch
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i
+    FROM ducklake_table_changes('dl', 'main', 't', 6, 10))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
+    change_type, i FROM ducklake_table_changes('dl', 'main', 't', 4, 11) EXCEPT ALL SELECT * FROM want_changes))
+----
+0	0
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+3	141
+4	42
+5	43
+6	44
+7	45
+8	46
+9	47
+10	150
+11	51
+
+# main counts every row version it holds, and its bounds take in the values the branch brought
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+13
+
+query I
+SELECT i FROM dl.t WHERE i = 150
+----
+150
+
+statement ok
+DETACH dl

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_inlined_rows_left.test
-# description: a merge that asks for the inlined rows of a branch that left behind the listing is told so first
+# description: a merge that misses the inlined table of a branch that left behind the listing is told so first
 # group: [branches]
 
 require ducklake
@@ -45,6 +45,10 @@ SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch
 ----
 1	ducklake_inlined_data_1_2_1
 
+# by hand the table goes, a merge refuses a registered table that does not exist
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME TO dev_rows
+
 # a view in the place of the branch table counts its reads, from the second on dev holds no name as behind a reset
 statement ok
 ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
@@ -57,7 +61,7 @@ CREATE VIEW meta.ducklake_branch AS SELECT branch_id,
     CASE WHEN branch_id = 0 OR counter.n < 2 THEN branch_name END AS branch_name, parent_id, parent_branch_snapshot
 FROM meta.ducklake_branch_rows, (SELECT nextval('meta.listings') AS n) counter
 
-# the second attempt lists dev, meets its inlined row and lists again, the reset is told in the place of the row
+# the second attempt lists dev, misses its table and lists again, the reset is told in the place of the table
 statement error con1
 COMMIT
 ----
@@ -77,10 +81,7 @@ statement ok
 CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT branch_id, branch_name, parent_id, parent_branch_snapshot
 FROM meta.ducklake_branch_rows, (SELECT nextval('meta.listings') AS n) counter WHERE branch_id = 0 OR counter.n < 2
 
-statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME TO dev_rows
-
-# a call lists dev, fails to read its table and lists again, the drop is told in the place of the failed read
+# a call lists dev, misses its table and lists again, the drop is told in the place of the table
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
@@ -97,22 +98,27 @@ DROP VIEW meta.ducklake_branch
 statement ok
 ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
 
-# where the second listing shows dev as the first did the failed read keeps its text
+# where the second listing shows dev as the first did the missing table keeps its text
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Failed to read the inlined rows of a branch from DuckLake: Table with name ducklake_inlined_data_1_2_1 does not exist
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 is registered and does not exist
 
 statement ok
 ALTER TABLE meta.dev_rows RENAME TO ducklake_inlined_data_1_2_1
 
-# with its table back the call is told the inlined rows of dev, nothing of a merge landed
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-Cannot merge branch "dev" yet, it holds inlined rows
-
+# nothing of a merge landed, with its table back dev merges
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
 [1]	[1, 10]
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10]

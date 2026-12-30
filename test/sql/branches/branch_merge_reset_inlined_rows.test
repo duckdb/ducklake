@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_reset_inlined_rows.test
-# description: a merge of a reset branch refuses an inlined row on a kept commit or on the new row and moves a kept end
+# description: a merge of a reset branch refuses its inlined rows in a table of main and moves the ends it kept alone
 # group: [branches]
 
 require ducklake
@@ -40,7 +40,7 @@ DETACH dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
-# by hand the kept commit holds an inlined row in the table of main, then the new row holds it
+# by hand a table of main holds an inlined row of the kept commit, then one of the new row
 foreach row 1 2
 
 statement ok
@@ -50,7 +50,7 @@ VALUES (100, 3, 100, {row})
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Cannot merge branch "dev" yet, it holds inlined rows
+Cannot merge branch "dev" yet, an inlined data table of main holds rows of the branch
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = {row}
@@ -67,16 +67,31 @@ statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inlined_delete:1'
 WHERE branch_id = 1 AND snapshot_id = 3
 
+# by hand the undone commit holds an inlined row and ends the third row of main
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 4, 100, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility
+SELECT 1, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, 1, 4
+FROM meta.ducklake_inlined_data_1_1 WHERE i = 3
+
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
 ----
 3	5
 
-# the end is an end of main at the snapshot the kept commit became
+# the kept end is an end of main at the snapshot the kept commit became, what the reset undid is gone
 query IIII
 SELECT branch_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility
 ----
 0	0	2	5
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0
+----
+0
 
 query III
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)),
