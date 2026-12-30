@@ -17,21 +17,21 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/in_list_fi
 statement ok
 CREATE TABLE source AS
 SELECT i, i::HUGEINT AS h, i / 4 AS d, (i / 4)::FLOAT AS f, (i / 4)::DECIMAL(9, 2) AS n,
-    DATE '2000-01-01' + i::INTEGER AS dt, TIME '12:00:00' + INTERVAL (i) MINUTE AS tm,
+    DATE '2000-01-01' + i::INTEGER AS dt, TIME '12:00:00' + INTERVAL (i) SECOND AS tm,
     make_timestamp(i * 1000000001) AS ts, make_timestamp_ns(i * 1000000000001) AS ns, to_timestamp(i * 3600) AS tz,
-    CASE WHEN i < 0 THEN 'Z''' ELSE 'a' END || (i + 500) AS s,
-    format('{:03x}00000-0000-0000-0000-000000000000', (i + 300) * 6)::UUID AS u, s::BLOB AS b
-FROM range(-300, 300) r(i)
+    CASE WHEN i < 0 THEN 'Z''' ELSE 'a' END || (i + 1000) AS s,
+    format('{:03x}00000-0000-0000-0000-000000000000', (i + 700) * 2)::UUID AS u, s::BLOB AS b
+FROM range(-700, 700) r(i)
 
 statement ok
 CREATE TABLE dl.t AS FROM source LIMIT 0
 
-# the list holds every tenth value from -200 to 190, so this file lies below it and the next one ends at its first value
+# the list holds every tenth value from -600 to 590, so this file lies below it and the next one ends at its first value
 statement ok
-INSERT INTO dl.t FROM source WHERE i BETWEEN -290 AND -201
+INSERT INTO dl.t FROM source WHERE i BETWEEN -690 AND -601
 
 statement ok
-INSERT INTO dl.t FROM source WHERE i BETWEEN -290 AND -200
+INSERT INTO dl.t FROM source WHERE i BETWEEN -690 AND -600
 
 # files between two values, around a value and around two values without holding them
 statement ok
@@ -45,10 +45,10 @@ INSERT INTO dl.t FROM source WHERE i IN (5, 25)
 
 # a file that starts at the last value and one above the list
 statement ok
-INSERT INTO dl.t FROM source WHERE i BETWEEN 190 AND 290
+INSERT INTO dl.t FROM source WHERE i BETWEEN 590 AND 690
 
 statement ok
-INSERT INTO dl.t FROM source WHERE i BETWEEN 191 AND 290
+INSERT INTO dl.t FROM source WHERE i BETWEEN 591 AND 690
 
 # a file without values
 statement ok
@@ -65,14 +65,14 @@ foreach col i h d f n dt tm ts ns tz s u
 statement ok
 SET VARIABLE list_query = (
     SELECT 'SELECT i FROM dl.t WHERE {col} IN (' || string_agg(quoted({col}), ', ' ORDER BY i DESC) || ')'
-    FROM source WHERE i % 10 = 0 AND i BETWEEN -200 AND 190)
+    FROM source WHERE i % 10 = 0 AND i BETWEEN -600 AND 590)
 
 query I rowsort
 FROM query(getvariable('list_query'))
 ----
--200
+-600
 0
-190
+590
 
 query II
 EXPLAIN ANALYZE FROM query(getvariable('list_query'))
@@ -87,25 +87,39 @@ analyzed_plan	<!REGEX>:.*Total Files Skipped.*
 
 endloop
 
-# no query compares a bound with each of the 40 values
+# 2060 values
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT count(*), min(i), max(i) FROM dl.t WHERE i IN (' || string_agg(i::VARCHAR, ', ') || ')'
+    FROM range(-20000, 600, 10) r(i))
+
+query III
+FROM query(getvariable('list_query'))
+----
+21	-690	590
+
+# no query compares a bound with each value
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, 'max_value')) > 40
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, 'max_value')) > 100
 ----
 0
+
+# 20 values below every file
+foreach below '-701','-702','-703','-704','-705','-706','-707','-708','-709','-710','-711','-712','-713','-714','-715','-716','-717','-718','-719','-720'
 
 # the bounds of bytes are not compared, and the query cannot hold a zero byte
 query I
-SELECT i FROM dl.t WHERE b IN ('a500', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10')
+SELECT i FROM dl.t WHERE b IN ('a1000', {below})
 ----
 0
 
 query I
-SELECT i FROM dl.t WHERE s IN ('a500', '1' || chr(0), '2', '3', '4', '5', '6', '7', '8', '9', '10')
+SELECT i FROM dl.t WHERE s IN ('a1000', chr(0), {below})
 ----
 0
 
 query I
-DELETE FROM dl.t WHERE i IN (-200, 0, 190, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007)
+DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})
 ----
 3
 
@@ -120,34 +134,44 @@ statement ok
 INSERT INTO dl.f VALUES (500), (600)
 
 query I rowsort
-SELECT d FROM dl.f WHERE d IN ('nan', 'inf', 1, 2, 3, 4, 5, 6, 7, 8, 9)
+SELECT d FROM dl.f WHERE d IN ('nan', 'inf', {below})
 ----
 inf
 nan
 
 query II
-EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 'inf', 1, 2, 3, 4, 5, 6, 7, 8, 9)
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 'inf', {below})
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
 
 query I rowsort
-SELECT d FROM dl.f WHERE d IN ('nan', 1000, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+SELECT d FROM dl.f WHERE d IN ('nan', 1000, {below})
 ----
 1000.0
 nan
 
 query II
-EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 1000, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 1000, {below})
 ----
 analyzed_plan	<!REGEX>:.*Total Files Skipped.*
 
 query I
-SELECT d FROM dl.f WHERE d IN ('nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan')
+SELECT d FROM dl.f WHERE d IN ('nan', 'nan')
 ----
 nan
 
 query II
-EXPLAIN ANALYZE
-SELECT d FROM dl.f WHERE d IN ('nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan', 'nan')
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 'nan')
 ----
 analyzed_plan	<!REGEX>:.*Total Files Skipped.*
+
+# files without statistics on the column
+statement ok
+ALTER TABLE dl.f ADD COLUMN c INTEGER DEFAULT 5
+
+query I
+SELECT count(*) FROM dl.f WHERE c IN (5, {below})
+----
+6
+
+endloop
