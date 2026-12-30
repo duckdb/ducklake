@@ -35,10 +35,12 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 15	inlined_insert:4
 16	inserted_into_table:4,inlined_delete:4
 
-# snapshot 2 deleted a row of r, the refusal names the first of two compactions behind it
+# 10 compacts r once more and flushes k
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',compacted_table:1' WHERE snapshot_id = 10
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',compacted_table:1,flushed_inlined:2'
+WHERE snapshot_id = 10
 
+# snapshot 2 deleted a row of r, the refusal names the first compaction behind it
 statement error
 CALL ducklake_revert('lake', 2)
 ----
@@ -80,7 +82,7 @@ CALL ducklake_revert('lake', 17)
 ----
 main	f	0	0	1
 
-# no snapshot compacted k, and r was compacted ahead of snapshot 11
+# snapshot 4 changed no inlined row of k, and r was compacted ahead of snapshot 11
 query TTIII
 CALL ducklake_revert('lake', 4)
 ----
