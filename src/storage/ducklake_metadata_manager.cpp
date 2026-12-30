@@ -4924,18 +4924,11 @@ string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, 
 	if (type.id() == LogicalTypeId::BLOB) {
 		return string();
 	}
-	vector<Value> bounded_values;
-	for (auto &value : values) {
-		// min and max bound the values that are not NaN, files with NaN are kept for the whole column filter
-		if (!type.IsFloating() || !Value::IsNan(value.GetValue<double>())) {
-			bounded_values.push_back(value);
-		}
-	}
 	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), type, StatsCastType::MIN);
 	auto max_value = CastStatsToTarget(StatsColumn(stats_alias, "max_value"), type, StatsCastType::MAX);
 	string result;
 	try {
-		result = ListLookupCondition(bounded_values, type, min_value, max_value, stats_alias);
+		result = ListLookupCondition(values, type, min_value, max_value, stats_alias);
 	} catch (ConversionException &) {
 		// LCOV_EXCL_START
 		// a timestamp outside the range its type can print
@@ -5024,7 +5017,13 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				if (constant_value.IsNull()) {
 					return string();
 				}
-				values.push_back(constant_value);
+				// the bounds leave NaN out, files with NaN are kept for the whole column filter
+				if (!constant_value.type().IsFloating() || !Value::IsNan(constant_value.GetValue<double>())) {
+					values.push_back(constant_value);
+				}
+			}
+			if (values.empty()) {
+				return "false";
 			}
 			if (values.size() > MAX_COMPARED_LIST_VALUES) {
 				return GenerateListFilter(values, type ? *type : values[0].type(), referenced_stats, stats_alias);
