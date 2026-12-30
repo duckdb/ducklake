@@ -100,7 +100,10 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
        (SELECT count(*)
         FROM meta.ducklake_inlined_data_tables r
         LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
-        WHERE r.branch_id <> 0 AND (s.schema_version IS NULL OR s.schema_version <= (
+        WHERE r.branch_id <> 0 AND ((s.schema_version IS NULL AND NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_snapshot_changes e
+            WHERE e.branch_id = r.branch_id AND e.snapshot_id = r.begin_snapshot))
+           OR s.schema_version <= (
             SELECT p.schema_version
             FROM chain c JOIN meta.ducklake_snapshot p ON p.branch_id = c.member
                 AND (c.cap IS NULL OR p.snapshot_id <= c.cap)

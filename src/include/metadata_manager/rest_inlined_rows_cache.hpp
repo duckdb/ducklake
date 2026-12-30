@@ -41,6 +41,9 @@ struct RESTCachedInlinedRows {
 struct RESTInlinedRowsResponse {
 	RESTInlinedField projection;
 	shared_ptr<RESTCachedInlinedRows> rows;
+	idx_t row_count = 0;
+	//! Whether an earlier response has another number of rows
+	bool rows_changed = false;
 };
 
 //! The rows to be read: the table at a snapshot, or the changes of the table in a range of snapshots
