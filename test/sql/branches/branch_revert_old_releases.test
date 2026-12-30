@@ -105,7 +105,7 @@ r	[(1, 10), (3, 30), (4, 40)]
 statement ok
 DETACH lake
 
-# the same lake where DuckDB 1.4.4 expired snapshot 9 by its version, which deletes the changes of the rewrite
+# the same lake where DuckDB 1.4.4 expired snapshot 10 by its version, which deletes the changes of the flush
 unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}_expired.db
 
 statement ok
@@ -114,7 +114,7 @@ ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
 foreach table ducklake_snapshot ducklake_snapshot_changes
 
 statement ok
-DELETE FROM old.{table} WHERE snapshot_id = 9
+DELETE FROM old.{table} WHERE snapshot_id = 10
 
 endloop
 
@@ -125,20 +125,24 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE,
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
 
-# no entry tells which table snapshot 9 compacted, so every commit ahead of it is refused
-foreach snapshot 2 4
+# no entry tells which table snapshot 10 flushed, so the insert into f and the delete of k ahead of it are refused
+foreach snapshot 6 4
 
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-the changes of snapshot 9 are gone with its expiry, it can have compacted a table
+the changes of snapshot 10 are gone with its expiry, it can have compacted a table
 
 endloop
 
+# a commit behind it is not
+statement ok
+INSERT INTO lake.k VALUES (5, 50)
+
 query TTIII
-CALL ducklake_revert('lake', 11)
+CALL ducklake_revert('lake', 17)
 ----
-main	r	1	0	0
+main	k	0	0	1
 
 statement ok
 DETACH lake
