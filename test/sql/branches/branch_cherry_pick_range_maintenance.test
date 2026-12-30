@@ -1,0 +1,328 @@
+# name: test/sql/branches/branch_cherry_pick_range_maintenance.test
+# description: a range lands below and above the maintenance of its source as from a twin and is refused across it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev and twin are the branches 1 and 2 and continue from snapshot 2, their creations are the snapshots 3 and 4 of main
+foreach name dev twin
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 5 and 6 of main insert a row each and 7 merges their two files
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+statement ok
+INSERT INTO lake.t VALUES (6, 'f')
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+t	2	1
+
+# 8 updates a row of the first file, 9 deletes the row that 5 inserted and 10 rewrites the two files they deleted from
+statement ok
+UPDATE lake.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM lake.t WHERE i = 5
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
+----
+t	2	1
+
+# 11 and 12 insert a row each, the cleanup removes the two files that the merge replaced
+statement ok
+INSERT INTO lake.t VALUES (7, 'g')
+
+statement ok
+INSERT INTO lake.t VALUES (8, 'h')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{tables_inserted_into=[1]}
+6	{tables_inserted_into=[1]}
+7	{merge_adjacent=[1]}
+8	{tables_inserted_into=[1], tables_deleted_from=[1]}
+9	{tables_deleted_from=[1]}
+10	{rewrite_delete=[1]}
+11	{tables_inserted_into=[1]}
+12	{tables_inserted_into=[1]}
+
+# tgt is branch 3 and continues from snapshot 4, onto_dev and onto_twin continue from snapshot 2 as dev and twin do
+foreach name,fork tgt,4 onto_dev,2 onto_twin,2
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => {fork})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# a range of main with its merge of files and its rewrite inside is refused by the merge, its first such commit
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 11)
+----
+<REGEX>:.*snapshot 7 of branch "main".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+
+# a range that starts above the merge is refused by the rewrite
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 11)
+----
+<REGEX>:.*snapshot 10 of branch "main".*rewrite_delete:1, only inserts, updates and deletes of rows are picked\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY rowid) FROM tgt.t)
+----
+4	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
+
+# the range below the maintenance lands behind it and its cleanup, with the row that 9 deleted and 10 rewrote away
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((i, v) ORDER BY i) FROM tgt.t WHERE i > 4)
+----
+5	[(5, e), (6, f)]
+
+# the range between the merge and the rewrite is refused for good, tgt holds the row that 9 deletes under a new row id
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 9 of branch "main": it deletes row 4 of table "t", which the attached branch does not hold\n
+
+# the range above the maintenance lands
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
+----
+main	t	2	0	0
+
+# tgt holds the rows of its fork under their row ids and the four inserted rows by value under four new row ids
+query TT
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i), list(rowid ORDER BY rowid) FILTER (i > 4) FROM tgt.t
+----
+[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (NULL, 5, e), (NULL, 6, f), (NULL, 7, g), (NULL, 8, h)]	[9, 10, 11, 12]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{tables_inserted_into=[1]}
+6	{tables_inserted_into=[1]}
+
+# dev and twin make the same commits, 3 inserts a row, 4 updates three rows, 5 deletes a row and 6 updates a row again
+foreach source dev twin
+
+statement ok
+INSERT INTO {source}.t VALUES (10, 'x')
+
+statement ok
+UPDATE {source}.t SET v = upper(v) WHERE i <= 3
+
+statement ok
+DELETE FROM {source}.t WHERE i = 1
+
+statement ok
+UPDATE {source}.t SET v = 'BB' WHERE i = 2
+
+endloop
+
+# 7 of dev merges two of its files and 8 rewrites the file that holds deletes, twin is never maintained
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+t	2	1
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
+----
+t	1	1
+
+# the cleanup removes the two merged files and the two delete files that 6 of dev and 6 of twin replaced
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+4
+
+# 9 and 10 of dev, 7 and 8 of twin, insert a row and update it with a row of main
+foreach source dev twin
+
+statement ok
+INSERT INTO {source}.t VALUES (11, 'y')
+
+statement ok
+UPDATE {source}.t SET v = 'YY' WHERE i IN (11, 3)
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{merge_adjacent=[1]}
+8	{rewrite_delete=[1]}
+9	{tables_inserted_into=[1]}
+10	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('twin') WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	{tables_inserted_into=[1]}
+8	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+# the feeds of twin and of dev over their commits, a row of main under its row id, a commit by its place among the six
+statement ok
+CREATE TEMP TABLE twin_feed AS
+SELECT snapshot_id - 2 AS place, IF(rowid < 4, rowid, NULL) AS row_id, change_type, i, v
+FROM twin.table_changes('t', 3, 8)
+
+statement ok
+CREATE TEMP TABLE dev_feed AS
+SELECT IF(snapshot_id > 8, snapshot_id - 4, snapshot_id - 2) AS place, IF(rowid < 4, rowid, NULL) AS row_id,
+    change_type, i, v
+FROM dev.table_changes('t', 3, 10)
+
+# the feed of dev below and above its maintenance reads behind the cleanup what the feed of twin reads
+query IIII
+SELECT (SELECT count(*) FROM twin_feed), (SELECT count(*) FROM twin_feed WHERE place > 4),
+    (SELECT count(*) FROM (FROM dev_feed EXCEPT ALL FROM twin_feed)),
+    (SELECT count(*) FROM (FROM twin_feed EXCEPT ALL FROM dev_feed))
+----
+15	5	0	0
+
+# the range below the maintenance lands behind it as it lands from twin
+query TTIII
+CALL ducklake_cherry_pick('onto_dev', 'dev', 3, end_snapshot => 6)
+----
+main	t	1	2	1
+
+query TTIII
+CALL ducklake_cherry_pick('onto_twin', 'twin', 3, end_snapshot => 6)
+----
+main	t	1	2	1
+
+# both targets hold the net change, the rows of main under their row ids and the inserted row by value
+foreach target onto_dev onto_twin
+
+query T
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM {target}.t
+----
+[(1, 2, BB), (2, 3, C), (3, 4, d), (NULL, 10, x)]
+
+endloop
+
+# a range of dev across its maintenance is refused by the merge, one that starts at the rewrite by the rewrite
+statement error
+CALL ducklake_cherry_pick('onto_dev', 'dev', 3, end_snapshot => 10)
+----
+<REGEX>:.*snapshot 7 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+
+statement error
+CALL ducklake_cherry_pick('onto_dev', 'dev', 8, end_snapshot => 10)
+----
+<REGEX>:.*snapshot 8 of branch "dev".*rewrite_delete:1, only inserts, updates and deletes of rows are picked\n
+
+# the range above the maintenance lands as it lands from twin
+query TTIII
+CALL ducklake_cherry_pick('onto_dev', 'dev', 9, end_snapshot => 10)
+----
+main	t	1	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('onto_twin', 'twin', 7, end_snapshot => 8)
+----
+main	t	1	1	0
+
+# the two snapshots of each target read the same rows and the same feed but for the row ids of the inserted rows
+foreach target onto_dev onto_twin
+
+query T
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM {target}.t
+----
+[(1, 2, BB), (2, 3, YY), (3, 4, d), (NULL, 10, x), (NULL, 11, YY)]
+
+query IITIT
+SELECT snapshot_id, IF(rowid < 4, rowid, NULL), change_type, i, v FROM {target}.table_changes('t', 3, 4)
+ORDER BY snapshot_id, i, change_type
+----
+3	0	delete	1	a
+3	1	update_postimage	2	BB
+3	1	update_preimage	2	b
+3	2	update_postimage	3	C
+3	2	update_preimage	3	c
+3	NULL	insert	10	x
+4	2	update_postimage	3	YY
+4	2	update_preimage	3	C
+4	NULL	insert	11	YY
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('{target}') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1], tables_deleted_from=[1]}
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+endloop
+
+# each source reads the rows its target reads, by value where it inserted them
+foreach source dev twin
+
+query T
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM {source}.t
+----
+[(1, 2, BB), (2, 3, YY), (3, 4, d), (NULL, 10, x), (NULL, 11, YY)]
+
+endloop
+
+# onto_dev and onto_twin are the branches 4 and 5, their changes rows are the same and the refused calls wrote none
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 3 ORDER BY ALL
+----
+4	3	inserted_into_table:1,deleted_from_table:1
+4	4	inserted_into_table:1,deleted_from_table:1
+5	3	inserted_into_table:1,deleted_from_table:1
+5	4	inserted_into_table:1,deleted_from_table:1
+
+# main reads what it read, its head is the creation of the last branch
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY i) FROM lake.t)
+----
+15	[(0, 1, a), (1, 2, B), (2, 3, c), (3, 4, d), (5, 6, f), (7, 7, g), (8, 8, h)]
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

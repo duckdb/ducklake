@@ -472,8 +472,8 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
-	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
-	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the bound commit, with an end its range as well, over the chain of its branch, fails unless it is picked
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
@@ -622,6 +622,8 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
 	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,

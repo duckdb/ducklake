@@ -99,6 +99,12 @@ CALL ducklake_cherry_pick('dl', NULL, -1)
 ----
 DuckLake REST catalogs do not support branches
 
+# and ahead of the check of the end of a range, which stands below its start here
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 3, end_snapshot => 2)
+----
+DuckLake REST catalogs do not support branches
+
 query IIII
 FROM ducklake_branches('dl')
 ----

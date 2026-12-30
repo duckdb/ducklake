@@ -1,0 +1,142 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test
+# description: a range of picks is refused ahead of its option where its metadata catalog reads at READ COMMITTED
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# lake names the level, own opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta_own', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_own', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# dev continues from snapshot 2 of main and commits through an attach that reads at the default level
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta_own', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshots 3 to 5 insert a row each
+loop i 3 6
+
+statement ok
+INSERT INTO dev.t VALUES ({i}0, 'dev')
+
+endloop
+
+# the state of the lake is recorded here and behind the refused statements
+include test/template/branch_lake_state.test_template
+
+# the attach that names the level is refused a range of inserts, the text from its class to the way out
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the refusal answers ahead of the option, of the branch and of the commits, also for a call that is described
+foreach name,first,last dev,3,3 dev,5,3 dev,3,NULL dev,3,-1 nope,3,5 dev,99,100
+
+statement error
+CALL ducklake_cherry_pick('lake', '{name}', {first}, end_snapshot => {last})
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', '{name}', {first}, end_snapshot => {last})
+----
+attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# a range prepared with parameters is refused when it is executed
+statement ok
+PREPARE range_bound AS SELECT * FROM ducklake_cherry_pick(?, 'dev', ?, end_snapshot => ?)
+
+statement error
+EXECUTE range_bound('lake', 3, 5)
+----
+attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick
+
+# a refused range ends its transaction, whose COMMIT lands neither the insert ahead of it nor a row of the range
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (3, 'c')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT id FROM lake.current_snapshot())
+----
+[1, 2]	3
+
+include test/template/branch_lake_state.test_template
+
+# the metadata catalog and the data path held the same behind every statement above
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+3	1
+
+# the same prepared range lands through the attach with a metadata catalog of its own, as one snapshot of main
+query TTIII
+EXECUTE range_bound('own', 3, 5)
+----
+main	t	3	0	0
+
+# the attach at READ COMMITTED reads what the range wrote
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT id FROM lake.current_snapshot())
+----
+[1, 2, 30, 40, 50]	4
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+
+include test/template/branch_write_invariants.test_template
