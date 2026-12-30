@@ -25,6 +25,12 @@ CREATE TABLE dl.replaced(i INTEGER, j INTEGER)
 statement ok
 CREATE TABLE dl.renamed(i INTEGER, j INTEGER, s STRUCT(a INTEGER))
 
+statement ok
+CREATE TABLE dl.nested(i INTEGER, s STRUCT(a STRUCT(x INTEGER)))
+
+statement ok
+CREATE TABLE dl.uncommitted(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
 foreach table readded defaulted
 
 statement ok
@@ -39,12 +45,15 @@ statement ok
 BEGIN
 
 statement ok
+INSERT INTO dl.uncommitted VALUES (1, {'a': 1, 'b': 10})
+
+statement ok
 SET VARIABLE id = share_transaction()
 
 set variable id <variable:id>
 
 # each write is planned before the ALTER of its table and ends after it, it also fails when it is planned later
-concurrentloop connection 0 7
+concurrentloop connection 0 9
 
 statement ok
 JOIN TRANSACTION '{id}'
@@ -88,46 +97,75 @@ UPDATE dl.defaulted SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
 <REGEX>:.*(altered while another connection|Binder Error).*
 
 onlyif connection=6
+statement error
+INSERT INTO dl.nested SELECT coalesce(sleep_ms(1000)::INTEGER, 2), {'a': {'x': 200}}
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+# a row that the transaction inserted has no row id yet
+onlyif connection=7
+statement error
+UPDATE dl.uncommitted SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=8
 statement ok
 SELECT sleep_ms(300)
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.added ADD COLUMN k INTEGER
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.dropped DROP COLUMN j
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.replaced DROP COLUMN j
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.replaced ADD COLUMN k INTEGER
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.renamed RENAME COLUMN s.a TO b
 
-onlyif connection=6
+onlyif connection=8
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN s.a.x TO y
+
+onlyif connection=8
 statement ok
 ALTER TABLE dl.readded ALTER s TYPE STRUCT(a INTEGER)
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.readded ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.readded RENAME COLUMN i TO k
 
-onlyif connection=6
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted RENAME COLUMN i TO k
+
+onlyif connection=8
 statement ok
 ALTER TABLE dl.defaulted ADD COLUMN s.c INTEGER DEFAULT 5
 
-onlyif connection=6
+onlyif connection=8
 statement ok
 ALTER TABLE dl.defaulted RENAME COLUMN i TO k
 
@@ -136,7 +174,7 @@ endloop
 statement ok
 ROLLBACK
 
-foreach table added dropped replaced renamed
+foreach table added dropped replaced renamed nested uncommitted
 
 query I
 SELECT count(*) FROM dl.{table}

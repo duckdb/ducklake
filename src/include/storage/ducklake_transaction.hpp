@@ -168,7 +168,7 @@ public:
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	//! The rows have the columns of the planned table, or those of the last ALTER without one
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data,
-	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr);
+	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr, bool is_update = false);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	//! Cast the inlined rows of the transaction, and those appended later, to the column types of the altered table
@@ -347,7 +347,7 @@ public:
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection,
-	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr);
+	                       optional_ptr<const DuckLakeTableEntry> planned_table = nullptr, bool is_update = false);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);

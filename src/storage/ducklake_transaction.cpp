@@ -343,12 +343,12 @@ optional_ptr<DuckLakeTableEntry> LocalTableChanges::FindAlteredTable(TableIndex 
 
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data,
-                                          optional_ptr<const DuckLakeTableEntry> planned_table) {
+                                          optional_ptr<const DuckLakeTableEntry> planned_table, bool is_update) {
 	lock_guard<mutex> guard(lock);
 	auto altered_table = FindAlteredTable(table_id);
 	if (planned_table && altered_table && planned_table.get() != altered_table.get()) {
 		// another connection of the transaction altered the table after the INSERT was planned
-		CastToAlteredTable(context, *new_data, *planned_table, *altered_table, new_data->HasPreservedRowIds());
+		CastToAlteredTable(context, *new_data, *planned_table, *altered_table, is_update);
 		DuckLakeInlineData::RecomputeColumnStats(*altered_table, *new_data);
 	}
 	auto &table_changes = changes[table_id];
@@ -3735,8 +3735,8 @@ void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFi
 
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                             unique_ptr<DuckLakeInlinedData> new_data,
-                                            optional_ptr<const DuckLakeTableEntry> planned_table) {
-	state->local_changes.AppendInlinedData(context, table_id, std::move(new_data), planned_table);
+                                            optional_ptr<const DuckLakeTableEntry> planned_table, bool is_update) {
+	state->local_changes.AppendInlinedData(context, table_id, std::move(new_data), planned_table, is_update);
 }
 
 void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {

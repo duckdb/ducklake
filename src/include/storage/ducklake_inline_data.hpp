@@ -30,6 +30,8 @@ public:
 	Catalog &catalog;
 	idx_t inline_row_limit;
 	optional_ptr<DuckLakeInsert> insert;
+	//! Whether the rows are new versions of updated rows
+	bool is_update = false;
 	//! Whether the copy keeps the order in which the rows leave this operator
 	bool preserve_order = false;
 	//! The rows that the sorts and windows below have read so far, if all of their rows get here
