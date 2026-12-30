@@ -1,0 +1,214 @@
+# name: test/sql/branches/branch_merge_inlined_stats_types.test
+# description: the statistics a merge folds from moved inlined rows equal those main writes for such rows, type by type
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 and m is table 2, each with a column of every type the fold of a merge takes
+foreach tbl t m
+
+statement ok
+CREATE TABLE dl.{tbl} (c_bool BOOLEAN, c_tiny TINYINT, c_small SMALLINT, c_int INTEGER, c_big BIGINT, c_huge HUGEINT,
+    c_utiny UTINYINT, c_usmall USMALLINT, c_uint UINTEGER, c_ubig UBIGINT, c_uhuge UHUGEINT, c_float FLOAT,
+    c_double DOUBLE, c_dec DECIMAL(18,3), c_bigdec DECIMAL(38,10), c_date DATE, c_time TIME, c_ts TIMESTAMP,
+    c_ts_s TIMESTAMP_S, c_ts_ms TIMESTAMP_MS, c_ts_ns TIMESTAMP_NS, c_tstz TIMESTAMPTZ, c_timetz TIMETZ,
+    c_text VARCHAR, c_json JSON, c_time_ns TIME_NS, c_tstz_ns TIMESTAMPTZ_NS)
+
+# main inlines one row into each, so both have column statistics before the fork
+statement ok
+INSERT INTO dl.{tbl} VALUES
+    (true, 5::TINYINT, 5::SMALLINT, 5, 5, 5::HUGEINT, 5::UTINYINT, 5::USMALLINT, 5::UINTEGER, 5::UBIGINT, 5::UHUGEINT,
+    5::FLOAT, 5::DOUBLE, 5::DECIMAL(18,3), 5::DECIMAL(38,10), DATE '2010-01-01', TIME '06:00:00',
+    TIMESTAMP '2010-01-01 00:00:00', TIMESTAMP_S '2010-01-01 00:00:00', TIMESTAMP_MS '2010-01-01 00:00:00',
+    TIMESTAMP_NS '2010-01-01 00:00:00', TIMESTAMPTZ '2010-01-01 00:00:00+00', TIMETZ '06:00:00+00', 'middle',
+    '{"m": 1}'::JSON, TIME_NS '06:00:00', '2010-01-01 00:00:00+00'::TIMESTAMPTZ_NS)
+
+endloop
+
+# the rows a branch and main write alike: the highest and the lowest values and a row of NULLs
+statement ok
+CREATE TEMP TABLE moved (c_bool BOOLEAN, c_tiny TINYINT, c_small SMALLINT, c_int INTEGER, c_big BIGINT, c_huge HUGEINT,
+    c_utiny UTINYINT, c_usmall USMALLINT, c_uint UINTEGER, c_ubig UBIGINT, c_uhuge UHUGEINT, c_float FLOAT,
+    c_double DOUBLE, c_dec DECIMAL(18,3), c_bigdec DECIMAL(38,10), c_date DATE, c_time TIME, c_ts TIMESTAMP,
+    c_ts_s TIMESTAMP_S, c_ts_ms TIMESTAMP_MS, c_ts_ns TIMESTAMP_NS, c_tstz TIMESTAMPTZ, c_timetz TIMETZ,
+    c_text VARCHAR, c_json JSON, c_time_ns TIME_NS, c_tstz_ns TIMESTAMPTZ_NS)
+
+statement ok
+INSERT INTO moved VALUES
+    (true, 100::TINYINT, 30000::SMALLINT, 2000000000, 9000000000000000000,
+    170141183460469231731687303715884105727::HUGEINT, 200::UTINYINT, 60000::USMALLINT, 4000000000::UINTEGER,
+    18000000000000000000::UBIGINT, 340282366920938463463374607431768211455::UHUGEINT, 1.5::FLOAT, 2.5::DOUBLE,
+    123456789012345.678::DECIMAL(18,3), 1234567890123456789012345678.0123456789::DECIMAL(38,10), DATE '2025-06-01',
+    TIME '23:59:59.999999', TIMESTAMP '2025-06-01 12:00:00.123456', TIMESTAMP_S '2025-06-01 12:00:00',
+    TIMESTAMP_MS '2025-06-01 12:00:00.123', TIMESTAMP_NS '2025-06-01 12:00:00.123456789',
+    TIMESTAMPTZ '2025-06-01 12:00:00+02', TIMETZ '12:00:00+02', 'zebra', '{"z": 1}'::JSON,
+    TIME_NS '23:59:59.999999999', '2025-06-01 12:00:00.123456789+02'::TIMESTAMPTZ_NS),
+    (false, -100::TINYINT, -30000::SMALLINT, -2000000000, -9000000000000000000,
+    -170141183460469231731687303715884105727::HUGEINT, 0::UTINYINT, 0::USMALLINT, 0::UINTEGER, 0::UBIGINT, 0::UHUGEINT,
+    -0.5::FLOAT, -0.5::DOUBLE, -123456789012345.678::DECIMAL(18,3),
+    -1234567890123456789012345678.0123456789::DECIMAL(38,10), DATE '1970-01-01', TIME '00:00:00',
+    TIMESTAMP '1970-01-01 00:00:00', TIMESTAMP_S '1970-01-01 00:00:00', TIMESTAMP_MS '1970-01-01 00:00:00',
+    TIMESTAMP_NS '1970-01-01 00:00:00', TIMESTAMPTZ '1970-01-01 00:00:00+00', TIMETZ '00:00:00+00', 'Apple',
+    '{"A": 1}'::JSON, TIME_NS '00:00:00', '1970-01-01 00:00:00+00'::TIMESTAMPTZ_NS),
+    (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+
+# dev is branch 1 and inlines the rows into t, main inlines them into m
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t SELECT * FROM moved
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.m SELECT * FROM moved
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.m)
+----
+4	4
+
+# the bounds of the two columns with a time zone are compared as instants, their text follows the session
+statement ok
+CREATE TEMP TABLE stats_t AS SELECT column_id, CAST(contains_null AS BOOLEAN) AS contains_null,
+    CAST(contains_nan AS BOOLEAN) AS contains_nan,
+    CASE column_id WHEN 22 THEN epoch_us(CAST(min_value AS TIMESTAMPTZ))::VARCHAR
+        WHEN 27 THEN epoch_ns(CAST(min_value AS TIMESTAMPTZ_NS))::VARCHAR ELSE min_value END AS min_value,
+    CASE column_id WHEN 22 THEN epoch_us(CAST(max_value AS TIMESTAMPTZ))::VARCHAR
+        WHEN 27 THEN epoch_ns(CAST(max_value AS TIMESTAMPTZ_NS))::VARCHAR ELSE max_value END AS max_value,
+    CAST(min_is_exact AS BOOLEAN) AS min_is_exact, CAST(max_is_exact AS BOOLEAN) AS max_is_exact, extra_stats
+FROM meta.ducklake_table_column_stats WHERE table_id = 1
+
+statement ok
+CREATE TEMP TABLE stats_m AS SELECT column_id, CAST(contains_null AS BOOLEAN) AS contains_null,
+    CAST(contains_nan AS BOOLEAN) AS contains_nan,
+    CASE column_id WHEN 22 THEN epoch_us(CAST(min_value AS TIMESTAMPTZ))::VARCHAR
+        WHEN 27 THEN epoch_ns(CAST(min_value AS TIMESTAMPTZ_NS))::VARCHAR ELSE min_value END AS min_value,
+    CASE column_id WHEN 22 THEN epoch_us(CAST(max_value AS TIMESTAMPTZ))::VARCHAR
+        WHEN 27 THEN epoch_ns(CAST(max_value AS TIMESTAMPTZ_NS))::VARCHAR ELSE max_value END AS max_value,
+    CAST(min_is_exact AS BOOLEAN) AS min_is_exact, CAST(max_is_exact AS BOOLEAN) AS max_is_exact, extra_stats
+FROM meta.ducklake_table_column_stats WHERE table_id = 2
+
+# every column of t has its statistics and none differs from the one main wrote for m
+query I
+SELECT count(*) FROM stats_t
+----
+27
+
+query IIITTIIT
+SELECT * FROM stats_t EXCEPT SELECT * FROM stats_m ORDER BY ALL
+----
+
+query IIITTIIT
+SELECT * FROM stats_m EXCEPT SELECT * FROM stats_t ORDER BY ALL
+----
+
+# some of the bounds as they stand: a huge integer, a text in binary order, a JSON text and a time in nanoseconds
+query ITTII
+SELECT column_id, min_value, max_value, min_is_exact, max_is_exact FROM stats_t WHERE column_id IN (6, 24, 25, 26)
+ORDER BY column_id
+----
+6	-170141183460469231731687303715884105727	170141183460469231731687303715884105727	true	true
+24	Apple	zebra	true	true
+25	{"A": 1}	{"z": 1}	true	true
+26	00:00:00	23:59:59.999999999	true	true
+
+# nan is branch 2 and inlines a row whose floats are NaN: the bounds of those columns are unknown behind the merge
+statement ok
+CALL ducklake_create_branch('dl', 'nan')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS nan (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'nan', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO nan.t VALUES
+    (true, 5::TINYINT, 5::SMALLINT, 5, 5, 5::HUGEINT, 5::UTINYINT, 5::USMALLINT, 5::UINTEGER, 5::UBIGINT, 5::UHUGEINT,
+    'NaN'::FLOAT, 'NaN'::DOUBLE, 5::DECIMAL(18,3), 5::DECIMAL(38,10), DATE '2010-01-01', TIME '06:00:00',
+    TIMESTAMP '2010-01-01 00:00:00', TIMESTAMP_S '2010-01-01 00:00:00', TIMESTAMP_MS '2010-01-01 00:00:00',
+    TIMESTAMP_NS '2010-01-01 00:00:00', TIMESTAMPTZ '2010-01-01 00:00:00+00', TIMETZ '06:00:00+00', 'middle',
+    '{"m": 1}'::JSON, TIME_NS '06:00:00', '2010-01-01 00:00:00+00'::TIMESTAMPTZ_NS)
+
+statement ok
+DETACH nan
+
+statement ok
+CALL ducklake_merge_branch('dl', 'nan')
+
+query IIITT
+SELECT column_id, CAST(contains_null AS BOOLEAN), CAST(contains_nan AS BOOLEAN), min_value, max_value
+FROM meta.ducklake_table_column_stats WHERE table_id = 1 AND column_id IN (11, 12, 13, 14) ORDER BY column_id
+----
+11	true	NULL	0	340282366920938463463374607431768211455
+12	true	true	NULL	NULL
+13	true	true	NULL	NULL
+14	true	NULL	-123456789012345.678	123456789012345.678
+
+# u is table 3 with a UUID, a type the fold does not take: a merge of its inlined rows clears its column statistics
+statement ok
+CREATE TABLE dl.u (i INTEGER, k UUID)
+
+statement ok
+INSERT INTO dl.u VALUES (50, '00000000-0000-0000-0000-000000000050')
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+2
+
+statement ok
+CALL ducklake_create_branch('dl', 'ids')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ids (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ids', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO ids.u VALUES (1, '00000000-0000-0000-0000-000000000001'), (100, '00000000-0000-0000-0000-000000000100')
+
+statement ok
+DETACH ids
+
+statement ok
+CALL ducklake_merge_branch('dl', 'ids')
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+0
+
+# the rows are read and a later insert of main writes no statistics over a part of them
+statement ok
+INSERT INTO dl.u VALUES (60, '00000000-0000-0000-0000-000000000060')
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.u
+----
+1	100	4
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+0

@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_merge_stats_low_count_inlined.test
+# description: the count a merge writes for a table whose count stands below the rows the branch ended beside moved rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# bare is table 1, made without an inlined data table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.bare (id BIGINT)
+
+statement ok
+DETACH dl
+
+# held is table 2 with an inlined data table and two inlined rows of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+statement ok
+CREATE TABLE dl.held (id BIGINT)
+
+foreach t bare held
+
+statement ok
+INSERT INTO dl.{t} SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO dl.{t} SELECT 2000 + range FROM range(40)
+
+statement ok
+INSERT INTO dl.{t} SELECT 5000 + range FROM range(12)
+
+statement ok
+INSERT INTO dl.{t} SELECT 6000 + range FROM range(12)
+
+endloop
+
+statement ok
+INSERT INTO dl.held VALUES (9000), (9001)
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 GROUP BY ALL ORDER BY ALL
+----
+2	1
+
+# main counts 45 rows where the files of each table hold 104, the kind of count branch_merge_stats_low_count.test reaches
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 45
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+# the branch ends both files of forty rows of each table, more than main counts, and inlines three rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 5)
+
+foreach t bare held
+
+statement ok
+DELETE FROM dev.{t} WHERE id < 5000
+
+statement ok
+INSERT INTO dev.{t} VALUES (7000), (7001), (7002)
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the merge made the inlined data table of bare
+query IIT
+SELECT table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	1	ducklake_inlined_data_1_1
+2	2	ducklake_inlined_data_2_2
+
+# the count is the records of the two files main keeps, its inlined rows and the three rows the branch brought
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	27
+2	29
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.bare), (SELECT min(id) FROM dl.bare), (SELECT max(id) FROM dl.bare),
+    (SELECT count(*) FROM dl.held), (SELECT min(id) FROM dl.held), (SELECT max(id) FROM dl.held)
+----
+27	5000	7002	29	5000	9001
+
+query I
+SELECT id FROM dl.bare ORDER BY id DESC LIMIT 1
+----
+7002
+
+query I
+SELECT id FROM dl.held ORDER BY id DESC LIMIT 1
+----
+9001
+
+statement ok
+DETACH dl

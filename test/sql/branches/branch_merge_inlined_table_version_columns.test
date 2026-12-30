@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_merge_inlined_table_version_columns.test
+# description: behind a read of a table a merge registered a time travel reads another table with its old columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t0 gets its column c at snapshot 5, behind the creation of t1 at snapshot 2
+statement ok
+CREATE TABLE dl.t0 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t1 (i INTEGER)
+
+statement ok
+INSERT INTO dl.t0 SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t1 SELECT range FROM range(20)
+
+statement ok
+ALTER TABLE dl.t0 ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.t0 SELECT 100 + range, 7 FROM range(20)
+
+# b0 inlines two rows into t1, its merge is snapshot 9 and registers the table of main for t1
+statement ok
+CALL ducklake_create_branch('dl', 'b0')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO br.t1 VALUES (600), (601)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_merge_branch('dl', 'b0')
+
+statement ok
+CREATE TABLE dl.t9 (i INTEGER)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a new attach scans t1 first, t0 at the snapshot of the merge keeps the column it had there
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t1
+----
+22	22
+
+query II
+SELECT count(*), sum(c) FROM dl.t0 AT (VERSION => 9)
+----
+40	140
+
+query II
+SELECT i, c FROM dl.t0 AT (VERSION => 9) ORDER BY i DESC LIMIT 2
+----
+119	7
+118	7
+
+statement ok
+DETACH dl

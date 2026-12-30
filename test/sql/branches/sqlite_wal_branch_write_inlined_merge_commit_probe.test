@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_write_inlined_merge_commit_probe.test
-# description: on a SQLite catalog in WAL mode a merge refuses at its commit a branch that inlined a row behind its call
+# description: on a SQLite catalog in WAL mode a merge takes at its commit the rows its branch inlined behind its call
 # group: [branches]
 
 require ducklake
@@ -25,7 +25,7 @@ DETACH dl
 
 include test/template/branch_write_inlined_merge_commit_probe.test_template
 
-# no id stands twice, no counter lies below an id in use and no registration is misnamed behind the refused merges
+# no id stands twice, no counter lies below an id in use and no registration is misnamed behind the merges
 include test/template/branch_write_invariants.test_template
 
 statement ok

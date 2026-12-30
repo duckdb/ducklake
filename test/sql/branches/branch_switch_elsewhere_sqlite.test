@@ -17,14 +17,29 @@ statement ok
 ATTACH 'ducklake:s' AS lake
 
 statement ok
+ATTACH 'ducklake:s' AS second (METADATA_CATALOG '__ducklake_metadata_lake')
+
+statement ok
 CALL ducklake_create_branch('lake', 'dev')
 
 statement ok
 CREATE OR REPLACE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/./{BASE_TEST_NAME}.db')
 
-# SQLite opens its file without the file systems of DuckDB
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duckdb.db' AS duckdb_lake (DATA_PATH 's3://any-bucket/duckdb/')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duckdb.db' AS duckdb_second
+
+statement ok
+DETACH duckdb_lake
+
+# SQLite opens its file without the file systems of DuckDB, a DuckDB file stays open
 statement ok
 SET disabled_filesystems = 'LocalFileSystem'
+
+statement ok
+CALL ducklake_switch_branch('duckdb_second', 'main')
 
 statement error
 CALL ducklake_switch_branch('lake', 'nope')

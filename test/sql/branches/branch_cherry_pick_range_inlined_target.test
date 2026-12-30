@@ -1,0 +1,367 @@
+# name: test/sql/branches/branch_cherry_pick_range_inlined_target.test
+# description: a range onto an attach of main that inlines lands by value, lists the inlined kinds and writes no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev, by ann, inserts three rows
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'load batch 7')
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+COMMIT
+
+# 4 updates a row that 3 inserted, 5 deletes a row that 3 inserted and a row of main
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i IN (12, 4)
+
+# 6, by bob, updates a row of main and 7 updates it again
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'bob', 'fix b')
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+# main commits on its own at 4, tgt is branch 2 and continues from that snapshot, its creation is snapshot 5 of main
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# inl is a second attach of main with an inlining limit of ten rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the file rows and the file events of the catalog and the files under the data path ahead of the range
+foreach rows data_file delete_file file_visibility delete_file_visibility files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	5	11
+
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	10
+
+# the range of the five commits of dev through the attach that inlines is snapshot 6 of main
+query TTIII
+CALL ducklake_cherry_pick('inl', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+query I
+SELECT id FROM inl.current_snapshot()
+----
+6
+
+# the updated row keeps row id 1 and the deleted row 3 is gone, the row that 3 inserted and 5 deleted never arrives
+query IIT
+SELECT rowid, i, v FROM inl.t WHERE i < 10 ORDER BY rowid
+----
+0	1	a
+1	2	BB
+2	3	c
+10	5	e
+
+# the two rows that dev inserted and kept arrive by value under the next two row ids of the table
+query TT
+SELECT list(i || v ORDER BY i), list(rowid ORDER BY rowid) FROM inl.t WHERE i >= 10
+----
+[10x, 11Y]	[11, 12]
+
+# the attach that does not inline reads the same rows
+query T
+SELECT list((IF(rowid < 11, rowid, NULL), i, v) ORDER BY i) FROM lake.t
+----
+[(0, 1, a), (1, 2, BB), (2, 3, c), (10, 5, e), (NULL, 10, x), (NULL, 11, Y)]
+
+# the snapshot before the range reads the five rows it read
+query IIT
+SELECT rowid, i, v FROM inl.t AT (VERSION => 5) ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+10	5	e
+
+# the snapshot lists the inlined kinds alone and carries the author and the message of the first commit of the range
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM inl.snapshots() WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{branches_created=[tgt]}	NULL	NULL
+6	{inlined_insert=[1], inlined_delete=[1]}	ann	load batch 7
+
+query ITTTTI
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+----
+6	inlined_insert:1,inlined_delete:1	ann	load batch 7	NULL	0
+
+# its feed is the net change, the update and the delete under the row ids of the rows, the inserts under new ones
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM inl.table_changes('t', 6, 6) WHERE change_type <> 'insert'
+ORDER BY rowid, change_type DESC
+----
+6	1	update_preimage	2	b
+6	1	update_postimage	2	BB
+6	3	delete	4	d
+
+query TT
+SELECT list(i || v ORDER BY i), list(rowid ORDER BY rowid) FROM inl.table_changes('t', 6, 6)
+WHERE change_type = 'insert'
+----
+[10x, 11Y]	[11, 12]
+
+# no file event, the catalog holds the file rows and the events it held and the data path the files it held
+foreach rows data_file delete_file file_visibility delete_file_visibility files_scheduled_for_deletion
+
+query I
+SELECT count(*) - getvariable('{rows}') FROM meta.ducklake_{rows}
+----
+0
+
+endloop
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the record count moves by the three rows written and the row counter by the two inserted rows
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	8	13
+
+# the file counter moves by one although the commit wrote no file
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	11
+
+# 7 of main is a plain insert through the attach that does not inline
+statement ok
+INSERT INTO lake.t VALUES (6, 'f')
+
+# a branch refuses the pick of the snapshot of the range by its kind
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 6)
+----
+<REGEX>:.*snapshot 6 of branch "main".*inlined_insert:1, only inserts, updates and deletes of rows are picked\n
+
+# so it refuses a range of main across that snapshot, by that commit
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 6 of branch "main".*inlined_insert:1, only inserts, updates and deletes of rows are picked\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY rowid) FROM tgt.t)
+----
+4	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (10, 5, e)]
+
+# u is table 2 and holds six rows in one file, dev2 is branch 3 and continues from snapshot 9 of main
+statement ok
+CREATE TABLE lake.u (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+# 10 of dev2 updates row 2, 11 deletes row 1, 12 updates row 3 and inserts a row, 13 deletes row 4 and 14 row 5
+statement ok
+UPDATE dev2.u SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM dev2.u WHERE id = 2
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev2.u SET a = 40 WHERE id = 4
+
+statement ok
+INSERT INTO dev2.u VALUES (9, 9)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev2.u WHERE id = 5
+
+statement ok
+DELETE FROM dev2.u WHERE id = 6
+
+# main writes three rows again with the values they had, its attach inlines the versions under their row ids
+foreach id 3 2 4
+
+statement ok
+UPDATE inl.u SET a = {id} WHERE id = {id}
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	inlined_insert:2,inlined_delete:2
+12	inlined_insert:2,inlined_delete:2
+13	inlined_insert:2,inlined_delete:2
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the range of the three commits that change those rows lands through the attach that inlines and writes no file
+query TTIII
+CALL ducklake_cherry_pick('inl', 'dev2', 10, end_snapshot => 12)
+----
+main	u	1	2	1
+
+query TI
+SELECT list((IF(rowid < 6, rowid, NULL), id, a) ORDER BY id),
+    (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+FROM inl.u
+----
+[(0, 1, 1), (2, 3, 30), (3, 4, 40), (4, 5, 5), (5, 6, 6), (NULL, 9, 9)]	0
+
+query IITII
+SELECT snapshot_id, IF(rowid < 6, rowid, NULL), change_type, id, a FROM inl.table_changes('u', 14, 14)
+ORDER BY id, change_type
+----
+14	1	delete	2	2
+14	2	update_postimage	3	30
+14	2	update_preimage	3	3
+14	3	update_postimage	4	40
+14	3	update_preimage	4	4
+14	NULL	insert	9	9
+
+# the range of the two deletes of file rows lands through the attach that does not inline and writes one delete file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev2', 13, end_snapshot => 14)
+----
+main	u	0	0	2
+
+query TI
+SELECT list((IF(rowid < 6, rowid, NULL), id, a) ORDER BY id),
+    (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+FROM lake.u
+----
+[(0, 1, 1), (2, 3, 30), (3, 4, 40), (NULL, 9, 9)]	1
+
+# 15 and 16 of dev2 update the two rows whose versions the first range wrote inlined
+statement ok
+UPDATE dev2.u SET a = 300 WHERE id = 3
+
+statement ok
+UPDATE dev2.u SET a = 400 WHERE id = 4
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the range of both lands on those versions and writes no file
+query TTIII
+CALL ducklake_cherry_pick('inl', 'dev2', 15, end_snapshot => 16)
+----
+main	u	0	2	0
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# each range is one snapshot of main
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_insert:2,inlined_delete:2
+15	deleted_from_table:2
+16	inlined_insert:2,inlined_delete:2
+
+# main expires the snapshot of the first of the three ranges
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+[14]
+
+# both attaches of main read behind the expiry the rows dev2 reads, the inserted row by value
+foreach attach inl lake dev2
+
+query T
+SELECT list((IF(rowid < 6, rowid, NULL), id, a) ORDER BY id) FROM {attach}.u
+----
+[(0, 1, 1), (2, 3, 300), (3, 4, 400), (NULL, 9, 9)]
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

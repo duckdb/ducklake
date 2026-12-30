@@ -1,0 +1,26 @@
+# name: benchmark/micro/read/filtered_offset_many_files.benchmark
+# description: Read 50 pages of filtered rows with LIMIT and OFFSET from a table of 1000 files
+# group: [read]
+
+name Filtered Offset Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work filtered_offset_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+# Each query scans the table twice with the same filter
+run
+@for i in range(1, 51)
+SELECT * FROM lake.frag WHERE id BETWEEN @{i * 2048} AND @{i * 2048 + 1000} LIMIT 20 OFFSET 40;
+@end
+
+result_query II
+SELECT count(*), min(id) FROM __answer
+----
+20	2088

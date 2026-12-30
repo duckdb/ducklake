@@ -384,8 +384,8 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 string PostgresMetadataManager::CommitErrorHint(const string &message) const {
 	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
 		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
-		       "data table that the commit drops (see pg_stat_activity). End that transaction or run the statement "
-		       "again later.\n";
+		       "data table that the commit drops or renames (see pg_stat_activity). End that transaction or run the "
+		       "statement again later.\n";
 	}
 	return DuckLakeMetadataManager::CommitErrorHint(message);
 }
@@ -409,12 +409,13 @@ bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
-unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> PostgresMetadataManager::ListMetadataTables(const string &prefix) {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
 	auto remote_query = StringUtil::Format("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s "
-	                                       "AND tablename LIKE 'ducklake\\_inlined\\_delete\\_%%'",
-	                                       SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName()));
+	                                       "AND tablename LIKE '%s%%'",
+	                                       SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName()),
+	                                       StringUtil::Replace(prefix, "_", "\\_"));
 	auto query = StringUtil::Format(
 	    "SELECT tablename FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s, use_transaction = true)",
 	    SQLString::ToString(remote_query));
@@ -509,7 +510,7 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// a DROP TABLE behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	// a drop or a rename behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
 	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 

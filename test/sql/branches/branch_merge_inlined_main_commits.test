@@ -1,0 +1,286 @@
+# name: test/sql/branches/branch_merge_inlined_main_commits.test
+# description: what a merge of inlined rows meets when a commit of main lands between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the tables are created without inlining, so main has no inlined data table for t, r and a
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.r (j INTEGER)
+
+statement ok
+CREATE TABLE dl.a (k INTEGER)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+0
+
+# one is branch 1 and continues from snapshot 3, it inlines a row of t into a table of its own
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO one.t VALUES (40)
+
+statement ok
+DETACH one
+
+# the first inlined insert of main lands behind the call and registers the table the merge then moves into
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'one')
+----
+4	5
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement ok con1
+COMMIT
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_4	4
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_4 ORDER BY ALL
+----
+0	6	40	0
+1	5	5	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	created_branch:"one"
+5	inlined_insert:1
+6	inlined_insert:1
+7	merged_branch:"one"
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	2	2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	40
+1	5
+
+# two is branch 2, it inlines a row of t, a flush of main lands behind the call of its merge
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO two.t VALUES (41)
+
+statement ok
+DETACH two
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'two')
+----
+8	9
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+COMMIT
+
+# the rows main flushed are in a data file, the row of two is the one inlined row of main
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_4 ORDER BY ALL
+----
+2	10	41	0
+
+query TII
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+a	0	0
+r	0	0
+t	1	0
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	40
+1	5
+2	41
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	created_branch:"two"
+9	inline_flush:1
+10	inlined_insert:1
+11	merged_branch:"two"
+
+# three is branch 3, it inlines a row of r, a rename of r that writes no inlined data table lands behind the call
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'three', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO three.r VALUES (7)
+
+statement ok
+DETACH three
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'three')
+----
+12	13
+
+statement ok con2
+ALTER TABLE dl_files.r RENAME TO s
+
+statement ok con1
+COMMIT
+
+# the merge created the table of main under the number of the rename, which its transaction did not see
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND table_id = 2
+----
+2	ducklake_inlined_data_2_7	7
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_2_7
+----
+0	14	7	0
+
+query I
+SELECT list(j) FROM dl.s
+----
+[7]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	created_branch:"three"
+13	created_table:"main"."s"
+14	inlined_insert:2
+15	merged_branch:"three"
+
+# four is branch 4, it inlines a row of a, an ALTER of a lands behind the call and ends the commit of the merge
+statement ok
+CALL ducklake_create_branch('dl', 'four')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS four (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'four', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO four.a VALUES (9)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'four')
+----
+16	17
+
+statement ok con2
+ALTER TABLE dl.a ADD COLUMN l INTEGER
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "four" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "3" - but another transaction has altered it
+
+# nothing moved: the branch stands with its table and its row, main reads no row of a
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, four]
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+4	16	3	ducklake_inlined_data_3_9_4	9
+
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, k FROM meta.ducklake_inlined_data_3_9_4
+----
+0	16	9
+
+query I
+SELECT count(*) FROM dl.a
+----
+0
+
+query T
+SELECT list(k) FROM four.a
+----
+[9]
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+17
+
+statement ok
+DETACH four

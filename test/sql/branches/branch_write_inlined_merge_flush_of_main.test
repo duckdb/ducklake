@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_merge_flush_of_main.test
-# description: a merge refuses a branch with deletion rows or ended inlined rows of a table main flushed behind its fork
+# description: a merge takes a branch with deletion rows or ended inlined rows of its own beside a flush of main
 # group: [branches]
 
 require ducklake
@@ -150,7 +150,7 @@ ORDER BY snapshot_id
 11	created_branch:"end_w"
 12	inline_flush:1
 
-# what main, del_t and end_t read of t in front of the refusals
+# what main, del_t and end_t read of t in front of the plans
 query IIII
 SELECT count(*), count(*) FILTER (WHERE i = 5), count(*) FILTER (WHERE i >= 500), count(DISTINCT rowid) FROM dl.t
 ----
@@ -168,41 +168,31 @@ SELECT count(*), count(*) FILTER (WHERE i = 5), count(*) FILTER (WHERE i >= 500)
 
 include test/template/branch_lake_state.test_template
 
-# the plan of del_t names the flush of main at its one snapshot and its merge is refused
+# the plan of del_t names no conflict beside the flush of main, its deletion row ends no inlined row of main
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'del_t', dry_run => true)
 ----
-8	13	snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+8	13	NULL
 
-statement error
-CALL ducklake_merge_branch('dl', 'del_t')
-----
-<REGEX>:.*Transaction conflict - attempting to merge branch "del_t" - but its snapshot 8 meets snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data.*
-
-# the plan of end_t names it at the snapshot that ended its two rows and its merge is refused
+# the plan of end_t names none either, the two rows it ended were its own
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'end_t', dry_run => true)
 ORDER BY source_snapshot
 ----
 10	13	NULL
-11	14	snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+11	14	NULL
 12	15	NULL
 13	16	NULL
 
-statement error
-CALL ducklake_merge_branch('dl', 'end_t')
-----
-<REGEX>:.*Transaction conflict - attempting to merge branch "end_t" - but its snapshot 11 meets snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data.*
-
 include test/template/branch_lake_state.test_template
 
-# the refusals left the metadata catalog and the data path as they were
+# the dry runs left the metadata catalog and the data path as they were
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 2	1
 
-# main, del_t and end_t read t as in front of the refusals
+# main, del_t and end_t read t as in front of the plans
 query IIII
 SELECT count(*), count(*) FILTER (WHERE i = 5), count(*) FILTER (WHERE i >= 500), count(DISTINCT rowid) FROM dl.t
 ----
@@ -218,7 +208,7 @@ SELECT count(*), count(*) FILTER (WHERE i = 5), count(*) FILTER (WHERE i >= 500)
 ----
 42	1	20	42
 
-# a later commit of a refused branch leaves the refusal, del_t deletes a second row and end_t writes a second file
+# a later commit of each branch joins its plan, del_t deletes a second row and end_t writes a second file
 statement ok
 DELETE FROM del_t.t WHERE i = 6
 
@@ -229,28 +219,18 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'del_t', dry_run => true)
 ORDER BY source_snapshot
 ----
-8	13	snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
-9	14	snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
-
-statement error
-CALL ducklake_merge_branch('dl', 'del_t')
-----
-<REGEX>:.*Transaction conflict - attempting to merge branch "del_t" - but its snapshot 8 meets snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data.*
+8	13	NULL
+9	14	NULL
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'end_t', dry_run => true)
 ORDER BY source_snapshot
 ----
 10	13	NULL
-11	14	snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+11	14	NULL
 12	15	NULL
 13	16	NULL
 14	17	NULL
-
-statement error
-CALL ducklake_merge_branch('dl', 'end_t')
-----
-<REGEX>:.*Transaction conflict - attempting to merge branch "end_t" - but its snapshot 11 meets snapshot 12 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data.*
 
 # the controls, the plan of del_u names no conflict beside the flush of t and its merge lands
 statement ok
@@ -319,19 +299,60 @@ query I
 ----
 0
 
-# the refused branches stand, del_t with its two deletion rows and end_t with its registered table
+# main reads t as in front of the plans and of the merges of the controls
+query IIIII
+SELECT (SELECT id FROM dl.current_snapshot()), count(*), count(*) FILTER (WHERE i = 5),
+       count(*) FILTER (WHERE i >= 500), count(DISTINCT rowid) FROM dl.t
+----
+19	22	1	0	22
+
+# del_t merges beside the flush of main
+statement ok
+DETACH del_t
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'del_t')
+ORDER BY source_snapshot
+----
+8	20	{inlined_delete=[1]}	NULL	0
+9	21	{inlined_delete=[1]}	NULL	0
+
+# its two deletion rows are rows of main at the snapshots the merge gave them
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	5	20	0
+0	6	21	0
+
+# main reads t without the two rows and with the two rows it flushed
+query IIIII
+SELECT (SELECT id FROM dl.current_snapshot()), count(*), count(*) FILTER (WHERE i IN (5, 6)),
+       count(*) FILTER (WHERE i >= 100), count(DISTINCT rowid) FROM dl.t
+----
+22	20	0	2	20
+
+# the inserts of end_t meet the deletions main took from del_t as a conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'end_t', dry_run => true)
+ORDER BY source_snapshot
+----
+10	23	snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+11	24	NULL
+12	25	snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+13	26	NULL
+14	27	snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'end_t')
+----
+<REGEX>:.*Transaction conflict - attempting to merge branch "end_t" - but its snapshot 10 meets snapshot 20 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it.*
+
+# end_t stands with its registered table
 query IT
 SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 0	main
-1	del_t
 3	end_t
-
-query IIII
-SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
-----
-0	5	8	1
-0	6	9	1
 
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
@@ -339,14 +360,13 @@ WHERE branch_id <> 0
 ----
 3	10	1	ducklake_inlined_data_1_4_3	4
 
-# main reads t as in front of the refusals and of the merges of the controls
-query IIIII
-SELECT (SELECT id FROM dl.current_snapshot()), count(*), count(*) FILTER (WHERE i = 5),
-       count(*) FILTER (WHERE i >= 500), count(DISTINCT rowid) FROM dl.t
+query IIII
+SELECT count(*), count(*) FILTER (WHERE i IN (5, 6)), count(*) FILTER (WHERE i >= 500), count(DISTINCT rowid)
+FROM end_t.t
 ----
-19	22	1	0	22
+62	2	40	62
 
-foreach attach del_t end_t dl
+foreach attach end_t dl
 
 statement ok
 DETACH {attach}

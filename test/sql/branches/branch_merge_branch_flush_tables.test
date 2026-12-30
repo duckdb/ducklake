@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_merge_branch_flush_tables.test
+# description: a merge of a branch that flushed a partitioned table and a file of several row groups
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# p is table 1, partitioned by k at 2, g is table 3 with small row groups, z is table 4
+statement ok
+CREATE TABLE dl.p (k INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER, s VARCHAR)
+
+statement ok
+CALL dl.set_option('parquet_row_group_size', 2048, table_name => 'g')
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+# the creation is snapshot 5, dev is branch 1 and continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 6000, BRANCH 'dev')
+
+# dev at 5 to 7 inlines rows of two partitions and deletes one, at 8 it inlines five thousand rows of g and at 9 it
+# updates some of them, the flush at 10 writes a file per partition and one file of several row groups
+statement ok
+INSERT INTO dev.p VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO dev.p VALUES (1, 11), (2, 21)
+
+statement ok
+DELETE FROM dev.p WHERE i = 20
+
+statement ok
+INSERT INTO dev.g SELECT range, 'a' FROM range(5000)
+
+statement ok
+UPDATE dev.g SET s = 'u' WHERE i % 1000 = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 10
+----
+10	inline_flush:1,inline_flush:3
+
+query IIIII
+SELECT f.table_id, record_count, partial_max, (row_group_count > 1)::INTEGER, snapshot_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+1	2	6	0	5
+1	2	6	0	5
+3	5005	9	1	8
+
+statement ok
+CREATE TEMP TABLE partitions_before AS SELECT data_file_id, partition_value FROM meta.ducklake_file_partition_value
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT data_file_id, table_id FROM meta.ducklake_data_file
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, p_rows VARCHAR, g_rows VARCHAR)
+
+foreach v 5 6 7 8 9 10
+
+statement ok
+INSERT INTO want SELECT {v} + 2, (SELECT list({'r': rowid, 'k': k, 'i': i} ORDER BY rowid)::VARCHAR
+    FROM dev.p AT (VERSION => {v})),
+    (SELECT md5(list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR) FROM dev.g AT (VERSION => {v}))
+
+endloop
+
+statement ok
+DETACH dev
+
+# main commits 6, so the merge replays the six snapshots of the branch two snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev') WHERE rewritten_files > 0
+----
+5	7	2
+7	9	1
+8	10	1
+9	11	1
+
+# the files keep their ids and partitions, that of g still holds several row groups, at the replayed snapshots
+query IIIII
+SELECT f.table_id, record_count, partial_max, (row_group_count > 1)::INTEGER, snapshot_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+1	2	8	0	7
+1	2	8	0	7
+3	5005	11	1	10
+
+query I
+SELECT count(*) FROM (SELECT * FROM partitions_before EXCEPT SELECT data_file_id, partition_value
+    FROM meta.ducklake_file_partition_value)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM files_before), (SELECT count(*) FROM (SELECT * FROM files_before INTERSECT
+    SELECT data_file_id, table_id FROM meta.ducklake_data_file))
+----
+3	3
+
+foreach v 7 8 9 10 11 12
+
+query I
+SELECT (SELECT (p_rows, g_rows) FROM want WHERE v = {v}) IS NOT DISTINCT FROM
+    ((SELECT list({'r': rowid, 'k': k, 'i': i} ORDER BY rowid)::VARCHAR FROM dl.p AT (VERSION => {v})),
+    (SELECT md5(list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR) FROM dl.g AT (VERSION => {v})))
+----
+true
+
+endloop
+
+# a scan of one partition reads its file alone
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.p WHERE k = 1
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query IT
+SELECT count(*), list(i ORDER BY i)::VARCHAR FROM dl.p WHERE k = 1
+----
+2	[10, 11]
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (WHERE s = 'u') FROM dl.g
+----
+5000	5000	5
+
+statement ok
+DETACH dl

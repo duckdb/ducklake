@@ -59,16 +59,22 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_grand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'grand')
 
-# a tag of grand names a snapshot of grand alone, before its first commit its head is snapshot 7 of kid
+# before its first commit grand tags snapshot 7 of kid, which it continues from, and snapshot 5 of dev, which kid does
+statement ok
+CALL ducklake_create_tag('at_grand', 'base')
+
+statement ok
+CALL ducklake_create_tag('at_grand', 'below', version => 5)
+
 statement error
-CALL ducklake_create_tag('at_grand', 'tg')
+CALL ducklake_create_tag('at_grand', 'tg', version => 6)
 ----
-A snapshot tag written on a branch can only name a snapshot of that branch
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
 
 statement ok
 INSERT INTO at_grand.t VALUES (30)
 
-# tg names snapshot 8 of grand, a move to snapshot 6 of kid is refused and a move to snapshot 9 of grand lands
+# tg names snapshot 10 of grand, a move to snapshot 6 of kid is refused and a move to snapshot 11 of grand lands
 statement ok
 CALL ducklake_create_tag('at_grand', 'tg')
 
@@ -78,12 +84,12 @@ CALL ducklake_replace_tag('at_grand', 'tg', version => 6)
 A snapshot tag written on a branch can only name a snapshot of that branch
 
 statement ok
-CALL ducklake_replace_tag('at_grand', 'tg', version => 9)
+CALL ducklake_replace_tag('at_grand', 'tg', version => 11)
 
 query I
 SELECT snapshot_id FROM ducklake_tags('at_grand') WHERE tag_name = 'tg'
 ----
-9
+11
 
 statement ok
 CALL ducklake_drop_tag('at_grand', 'tg')
@@ -120,6 +126,8 @@ SELECT count(*) FROM ducklake_expire_snapshots('at_dev', versions => [4])
 query III
 SELECT tag_name, snapshot_id, snapshot_time IS NULL FROM ducklake_tags('at_grand') ORDER BY tag_name
 ----
+base	7	false
+below	5	false
 td	4	false
 tk	6	false
 tm	2	false
@@ -130,6 +138,12 @@ SELECT (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'tm')),
     (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'tk'))
 ----
 [1]	[1, 10]	[1, 10, 20]
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'below')),
+    (SELECT list(i ORDER BY i) FROM at_grand.t AT (VERSION => 'base'))
+----
+[1, 10]	[1, 10, 20]
 
 # grand drops td as the last branch that reads it, the expiry of dev takes the snapshot
 statement ok

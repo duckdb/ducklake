@@ -1,0 +1,191 @@
+# name: test/sql/branches/branch_rebase_inlined_behind.test
+# description: a rebased branch that holds inlined rows is rebased again, reset, flushed and dropped
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with a file of twelve rows, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT r FROM range(12) q(r)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines 20 and 21 at its snapshot 3, writes a file at 4 and deletes a row of each kind at 5
+statement ok
+INSERT INTO dev.t VALUES (20), (21)
+
+statement ok
+INSERT INTO dev.t SELECT 30 + r FROM range(12) q(r)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 20, 30)
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4
+4	5
+5	6
+
+# the next commit of dev is its snapshot 7, main moves by a schema change and dev moves once more
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (22)
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	6
+5	7
+6	8
+7	9
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+3	6	1	ducklake_inlined_data_1_3_3	3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IIIII
+SELECT s, count(*), sum(i), count(*) FILTER (WHERE i BETWEEN 20 AND 29), count(DISTINCT rowid) FROM (
+    SELECT 5 AS s, rowid, i FROM dev.t AT (VERSION => 5) UNION ALL SELECT 6, rowid, i FROM dev.t AT (VERSION => 6)
+    UNION ALL SELECT 7, rowid, i FROM dev.t AT (VERSION => 7) UNION ALL SELECT 8, rowid, i FROM dev.t AT (VERSION => 8)
+    UNION ALL SELECT 9, rowid, i FROM dev.t AT (VERSION => 9)) GROUP BY s ORDER BY s
+----
+5	12	66	0	12
+6	14	107	2	14
+7	26	533	2	26
+8	23	480	1	23
+9	24	502	2	24
+
+statement ok
+DETACH dev
+
+# a reset to a commit that moved twice, the row of the name continues from the one the rebase wrote
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+14	107
+
+statement ok
+DETACH dev
+
+# a reset to the snapshot of main it continues from takes the rows and their table with it
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0
+
+# later is flushed behind its rebase, the rows go to a file with the snapshots the rebase gave them
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO later.t VALUES (50), (51)
+
+statement ok
+UPDATE later.t SET i = 52 WHERE i = 51
+
+statement ok
+DETACH later
+
+query II
+SELECT source_snapshot - (SELECT min(source_snapshot) FROM ducklake_rebase_branch('dl', 'later', dry_run => true)),
+    snapshot - source_snapshot FROM ducklake_rebase_branch('dl', 'later')
+----
+0	1
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TEMP TABLE rows_before AS SELECT rowid AS r, i FROM later.t
+
+statement ok
+SET VARIABLE later_head = (SELECT id FROM later.current_snapshot())
+
+statement ok
+SET VARIABLE feed_before = (
+    SELECT list(concat_ws(' ', snapshot_id, change_type, rowid, i) ORDER BY snapshot_id, change_type, i)
+    FROM later.table_changes('t', getvariable('later_head') - 1, getvariable('later_head')))
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('later')
+----
+main	t	3
+
+query II
+SELECT (SELECT count(*) FROM (SELECT rowid AS r, i FROM later.t EXCEPT SELECT r, i FROM rows_before)),
+    (SELECT count(*) FROM (SELECT r, i FROM rows_before EXCEPT SELECT rowid AS r, i FROM later.t))
+----
+0	0
+
+query II
+SELECT len(getvariable('feed_before')), getvariable('feed_before') = (
+    SELECT list(concat_ws(' ', snapshot_id, change_type, rowid, i) ORDER BY snapshot_id, change_type, i)
+    FROM later.table_changes('t', getvariable('later_head') - 1, getvariable('later_head')))
+----
+4	true
+
+statement ok
+DETACH later
+
+# a drop leaves no table of the branch
+statement ok
+CALL ducklake_drop_branch('dl', 'later')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0

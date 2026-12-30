@@ -1,0 +1,637 @@
+# name: test/sql/branches/branch_cherry_pick_range_random.test_slow
+# description: a range of forty generated commits of a branch lands as their net change, its second half alone does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT i, CASE WHEN i % 4 = 0 THEN NULL ELSE 'm' || i::VARCHAR END FROM range(1, 13) r(i)
+
+# dev is branch 1 and continues from snapshot 2 of main, which then commits a row of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (900, 'main alone')
+
+# the forty commits of dev, generated once and written out, a row deleted and inserted again goes through a temp table
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 8
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+UPDATE dev.t SET v = 'u0_9' WHERE i IN (9)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (100, 'b100'), (101, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 8
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (1, 9, 2)
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (10)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 6
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'u4_1' WHERE i IN (4, 11, 5)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 9
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'u6_0' WHERE i IN (100, 4)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (102, NULL), (103, 'b103')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (104, NULL), (105, 'b105'), (106, 'b106')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 100
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 3
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'u10_0' WHERE i IN (9, 11, 3)
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 4
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (4)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 6
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+UPDATE dev.t SET v = 'u11_2' WHERE i IN (104, 7)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 4
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 101
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (107, 'b107'), (108, 'b108')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (7)
+
+statement ok
+INSERT INTO dev.t VALUES (109, 'b109')
+
+statement ok
+UPDATE dev.t SET v = 'u14_5' WHERE i IN (9, 1)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 3
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (110, 'b110')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (111, 'b111'), (112, 'b112'), (113, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 106
+
+statement ok
+DELETE FROM dev.t WHERE i = 106
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (6, 108)
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (8, 111, 7)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (100, 103, 107)
+
+statement ok
+INSERT INTO dev.t VALUES (114, NULL)
+
+statement ok
+UPDATE dev.t SET v = 'u19_4' WHERE i IN (111)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 10
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+UPDATE dev.t SET v = 'u20_9' WHERE i IN (3, 5, 8)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (115, 'b115'), (116, 'b116')
+
+statement ok
+INSERT INTO dev.t VALUES (117, 'b117')
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 8
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (118, 'b118')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = NULL WHERE i IN (12)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+UPDATE dev.t SET v = 'u23_5' WHERE i IN (2, 117, 1)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (119, 'b119')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 5
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i IN (5)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 106
+
+statement ok
+DELETE FROM dev.t WHERE i = 106
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (120, 'b120'), (121, NULL), (122, 'b122')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i IN (119)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (123, 'b123'), (124, 'b124'), (125, NULL)
+
+statement ok
+INSERT INTO dev.t VALUES (126, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'u32_9' WHERE i IN (110, 113)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TEMP TABLE again AS SELECT i, v FROM dev.t WHERE i = 118
+
+statement ok
+DELETE FROM dev.t WHERE i = 118
+
+statement ok
+INSERT INTO dev.t SELECT i, v FROM again
+
+statement ok
+INSERT INTO dev.t VALUES (127, 'b127'), (128, NULL), (129, 'b129')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (130, 'b130')
+
+statement ok
+INSERT INTO dev.t VALUES (131, 'b131'), (132, 'b132')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'u35_9' WHERE i IN (112)
+
+statement ok
+UPDATE dev.t SET v = 'u35_7' WHERE i IN (12, 110, 132)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i IN (132, 105)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 101
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 103
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i IN (10)
+
+statement ok
+UPDATE dev.t SET v = 'u39_4' WHERE i IN (113, 3)
+
+statement ok
+UPDATE dev.t SET v = 'u39_3' WHERE i IN (120)
+
+statement ok
+COMMIT
+
+# tgt is branch 2 and continues from snapshot 2 of main as dev does
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+3	42
+
+# the net change of the forty commits by the two feeds of dev, the removed rows and the written rows
+statement ok
+CREATE TEMP TABLE removed AS SELECT d.snapshot_id, d.rowid AS rid, d.i, d.v
+FROM ducklake_table_deletions('dev', 'main', 't', 3, 42) d
+ANTI JOIN ducklake_table_insertions('dev', 'main', 't', 3, 42) w ON w.rowid = d.rowid AND w.snapshot_id < d.snapshot_id
+
+statement ok
+CREATE TEMP TABLE written AS SELECT w.snapshot_id, w.rowid AS rid, w.i, w.v
+FROM ducklake_table_insertions('dev', 'main', 't', 3, 42) w
+ANTI JOIN ducklake_table_deletions('dev', 'main', 't', 3, 42) d ON d.rowid = w.rowid AND d.snapshot_id > w.snapshot_id
+
+# a row id in both is an update, in the written rows alone an insert, in the removed rows alone a delete
+query III
+SELECT (SELECT count(*) FROM written WHERE rid NOT IN (SELECT rid FROM removed)),
+    (SELECT count(*) FROM written WHERE rid IN (SELECT rid FROM removed)),
+    (SELECT count(*) FROM removed WHERE rid NOT IN (SELECT rid FROM written))
+----
+33	7	5
+
+statement ok
+CREATE TEMP TABLE dev_rows AS SELECT rowid AS rid, i, v FROM dev.t
+
+# the range of the forty commits is snapshot 6 of main and returns those counts, its check refuses no row
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 42)
+----
+main	t	33	7	5
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+6
+
+# main holds the rows of dev by value beside its own row, each under a row id of its own
+query IIII
+SELECT count(*), count(DISTINCT rowid),
+    (SELECT count(*) FROM (SELECT i, v FROM lake.t WHERE i <> 900 EXCEPT ALL SELECT i, v FROM dev_rows)),
+    (SELECT count(*) FROM (SELECT i, v FROM dev_rows EXCEPT ALL SELECT i, v FROM lake.t))
+FROM lake.t
+----
+41	41	0	0
+
+# the seven rows of main that the range updated hold their last values under their row ids
+query I
+SELECT count(*) FROM lake.t m JOIN dev_rows d ON d.rid = m.rowid AND d.i = m.i AND d.v IS NOT DISTINCT FROM m.v
+WHERE m.rowid < 12
+----
+7
+
+# the feed of the snapshot is the net change, the removed rows as dev found them and the written rows by value
+query TI
+SELECT change_type, count(*) FROM lake.table_changes('t', 6, 6) GROUP BY ALL ORDER BY ALL
+----
+delete	5
+insert	33
+update_postimage	7
+update_preimage	7
+
+query II
+SELECT (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.table_changes('t', 6, 6)
+                              WHERE change_type IN ('delete', 'update_preimage') EXCEPT SELECT rid, i, v FROM removed)),
+    (SELECT count(*) FROM (SELECT i, v FROM written EXCEPT ALL SELECT i, v FROM lake.table_changes('t', 6, 6)
+                           WHERE change_type IN ('insert', 'update_postimage')))
+----
+0	0
+
+# tgt takes the first twenty commits as one snapshot
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 3, end_snapshot => 22)
+----
+main	t	18	8	3
+
+# the last twenty rest on rows the first twenty inserted, which have other row ids on tgt, the range of them is refused
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 23, end_snapshot => 42)
+----
+<REGEX>:.*snapshot 23 of branch "dev": it updates row 13 of table "t", which the attached branch does not hold\n
+
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT count(*) FROM tgt.t)
+----
+3	27
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

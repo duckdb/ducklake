@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_merge_inlined_failed_table_read.test
+# description: a read of a table of a merged branch that fails at a commit is retried as a read and is no refusal
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+# t is table 1 with an inlined row of main, dev is branch 1 and inlines a row at its snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# by hand the table of dev loses the name of a column its probe reads
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME COLUMN _ducklake_branch_id TO branch_gone
+
+# a refusal of the merge ends the commit at once, the failed read is tried again to the limit
+statement error con1
+COMMIT
+----
+Exceeded the maximum retry count of 2 set by the ducklake_max_retry_count setting
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME COLUMN branch_gone TO _ducklake_branch_id
+
+# nothing of the merge landed, with the column back the branch merges
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 40]
