@@ -470,11 +470,11 @@ static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLake
 
 //! Fails where a flush by DuckDB 1.4 or older can be behind the commit, it drops deleted rows and may not be listed
 static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                 const DuckLakeTableEntry &table) {
-	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId())) {
+                                 const DuckLakeTableEntry &table, bool listed) {
+	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId(), listed)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("it changed inlined rows of table \"%s\" and a flush by DuckDB 1.4 or older can "
-		                               "have dropped some of them",
+		    commit, StringUtil::Format("a flush by DuckDB 1.4 or older can have dropped inlined rows of table \"%s\" "
+		                               "that it changed",
 		                               table.name.GetIdentifierName()));
 	}
 }
@@ -878,7 +878,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		CheckNotCompacted(*commit, table);
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
-			CheckInlinedRowsKept(transaction, *commit, table);
+			CheckInlinedRowsKept(transaction, *commit, table, true);
+		} else if (commit->revert && changes.tables_deleted_from.count(table_id) > 0) {
+			CheckInlinedRowsKept(transaction, *commit, table, false);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);

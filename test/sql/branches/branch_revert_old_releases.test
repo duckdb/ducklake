@@ -94,9 +94,22 @@ foreach snapshot 6 7 8 13 14 15 16
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-<REGEX>:.*: it changed inlined rows of table "[fd]" and a flush by DuckDB 1.4 or older can have dropped some of them\n
+<REGEX>:.*: a flush by DuckDB 1.4 or older can have dropped inlined rows of table "[fd]" that it changed\n
 
 endloop
+
+# DuckDB 1.3 lists no insert of inlined rows, and a delete of them as snapshot 4 does one from the file of k
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id = 3
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "k" that it changed
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."k",inserted_into_table:2'
+WHERE snapshot_id = 3
 
 # snapshot 4 changed no inlined row of k, and r was compacted ahead of snapshot 11
 query TTIII

@@ -10000,16 +10000,20 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
-bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id) {
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
 	auto &catalog = transaction.GetCatalog();
 	if (!CreatedByOldRelease(catalog)) {
 		return false;
 	}
+	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= {SNAPSHOT_ID}" +
+	               BranchLineageFilter(commit.chain);
 	// DuckDB 1.4 opens no catalog that a later release wrote to, these list a flush and a compaction by other names
-	auto marks = StringUtil::Format(R"(
-SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= {SNAPSHOT_ID}%s
-AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'), 'inline_flush|merge_adjacent|rewrite_delete'))",
-	                                BranchLineageFilter(commit.chain));
+	auto marks = changes + R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	'inline_flush|merge_adjacent|rewrite_delete'))";
+	if (!listed) {
+		// DuckDB 1.3 lists no insert of inlined rows, and a delete of them as one from files
+		marks += "\nUNION ALL SELECT 1 WHERE NOT EXISTS (" + changes + " AND changes_made IS NULL)";
+	}
 	vector<Identifier> inlined_tables;
 	if (catalog.SupportsRowVisibility()) {
 		// the migration to 2.0 keeps no inlined data table
