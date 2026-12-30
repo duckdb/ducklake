@@ -1,0 +1,220 @@
+# name: test/sql/branches/branch_cherry_pick_range_cases_lineage.test
+# description: a range over two tables, across the fork of its branch and across a reset of its branch is one commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER, w VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+INSERT INTO lake.u VALUES (1, 'p'), (2, 'q')
+
+# duo is branch 1 and continues from snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('lake', 'duo')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS duo (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'duo', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 5 of duo inserts a row into t and a row into u, 6 updates the row of t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO duo.t VALUES (20, 's')
+
+statement ok
+INSERT INTO duo.u VALUES (10, 'r')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE duo.t SET v = 'S' WHERE i = 20
+
+# 7 deletes the row 5 inserted into u and a row of main, 8 updates a row of main in u
+statement ok
+DELETE FROM duo.u WHERE k IN (10, 1)
+
+statement ok
+UPDATE duo.u SET w = 'Q' WHERE k = 2
+
+# the range returns a row per table, the row of t that 6 updated is one inserted row and the row of u it deleted is none
+query TTIII
+SELECT * FROM ducklake_cherry_pick('lake', 'duo', 5, end_snapshot => 8) ORDER BY table_name
+----
+main	t	1	0	0
+main	u	0	1	1
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.snapshots())
+----
+6	7
+
+query TT
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(k || w ORDER BY k) FROM lake.u)
+----
+[1a, 2b, 3c, 20S]	[2Q]
+
+query II
+SELECT rowid, k FROM lake.u
+----
+1	2
+
+# its one snapshot lists both tables, the delete of t removed no row of main and is no entry of the list
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
+----
+6	inserted_into_table:1,inserted_into_table:2,deleted_from_table:2
+
+# old is branch 2 and continues from snapshot 6 of main, the range, main inserts a row at 8 and updates it at 9
+statement ok
+CALL ducklake_create_branch('lake', 'old')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (30, 'm')
+
+statement ok
+UPDATE lake.t SET v = 'M' WHERE i = 30
+
+# kid is branch 3 and continues from snapshot 9 of main, its snapshot 10 updates the row again and 11 deletes a row
+statement ok
+CALL ducklake_create_branch('lake', 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE kid.t SET v = 'MM' WHERE i = 30
+
+statement ok
+DELETE FROM kid.t WHERE i = 3
+
+# the lineage of kid holds the snapshot of main that created old, a range that starts there is refused by its kind
+statement error
+CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
+----
+<REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked\n
+
+# the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
+query TTIII
+CALL ducklake_cherry_pick('old', 'kid', 8, end_snapshot => 11)
+----
+main	t	1	0	1
+
+query T
+SELECT list(i || v ORDER BY i) FROM old.t
+----
+[1a, 2b, 20S, 30MM]
+
+query T
+SELECT list(i || v ORDER BY i) FROM kid.t
+----
+[1a, 2b, 20S, 30MM]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+7	inserted_into_table:1,deleted_from_table:1
+
+# rst is branch 4 and continues from snapshot 10 of main, its snapshot 11 inserts two rows, 12 updates a row of main
+statement ok
+CALL ducklake_create_branch('lake', 'rst')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rst.t VALUES (40, 'n'), (41, 'o')
+
+statement ok
+UPDATE rst.t SET v = 'A' WHERE i = 1
+
+# 13 deletes a row of main and 14 inserts a row, a reset of rst to 12 takes both out of its lineage
+statement ok
+DELETE FROM rst.t WHERE i = 2
+
+statement ok
+INSERT INTO rst.t VALUES (49, 'gone')
+
+statement ok
+CALL ducklake_reset_branch('lake', 'rst', version => 12)
+
+statement ok
+DETACH rst
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the reset 13 updates a row that 11 inserted, 14 deletes the other and 15 inserts a row
+statement ok
+UPDATE rst.t SET v = 'O' WHERE i = 41
+
+statement ok
+DELETE FROM rst.t WHERE i = 40
+
+statement ok
+INSERT INTO rst.t VALUES (42, 'w')
+
+# the four snapshots made ahead of the reset stand under the row it retired, rst continues from 12 with three more
+query IIT
+SELECT s.branch_id, b.parent_branch_snapshot, list(s.snapshot_id ORDER BY s.snapshot_id) FROM meta.ducklake_snapshot s
+JOIN meta.ducklake_branch b USING (branch_id) WHERE s.branch_id > 3 GROUP BY ALL ORDER BY ALL
+----
+4	10	[11, 12, 13, 14]
+5	12	[13, 14, 15]
+
+# the range across the reset is one snapshot of main, of the commits the reset took out nothing lands
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 11, end_snapshot => 15)
+----
+main	t	2	1	0
+
+query T
+SELECT list(i || v ORDER BY i) FROM lake.t
+----
+[1A, 2b, 3c, 20S, 30M, 41O, 42w]
+
+query II
+SELECT rowid, i FROM lake.t WHERE i < 4 ORDER BY rowid
+----
+0	1
+1	2
+2	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	created_branch:"rst"
+12	created_branch:"rst",dropped_branch:"rst"
+13	inserted_into_table:1,deleted_from_table:1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

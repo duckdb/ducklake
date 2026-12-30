@@ -16,7 +16,7 @@ ATTACH 'ducklake:metadata.ducklake' AS lake (DATA_PATH 'data/');
 SELECT listen_uri FROM ducklake_rest_serve('lake', host := 'localhost', port := 8181);
 
 -- serve a branch of the same DuckLake under a prefix of its own
-ATTACH 'ducklake:metadata.ducklake' AS lake_dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev');
+ATTACH 'ducklake:metadata.ducklake' AS lake_dev (BRANCH 'dev');
 SELECT listen_uri FROM ducklake_rest_serve('lake_dev', port := 8181);
 
 -- or attach the DuckLake in a database of its own, isolated from the caller
@@ -45,6 +45,7 @@ process adds it to that server, under its own prefix. Serving a catalog under a 
 catalog. `ducklake_rest_stop` stops serving the catalog of a `listen_uri` with a prefix, and stops the server for a URI
 without one (`http://localhost:8181`).
 A catalog that is attached at a branch is served like any other, under a prefix of its own, see [Branches](#branches).
+A catalog that is attached `READ_ONLY` or at a snapshot takes no commit.
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends a GET or POST request (the method is case-insensitive)
 to a server and returns the status code, the response and its content type, which is useful to explore the API.
@@ -107,9 +108,9 @@ is for: the prefix does. A branch is not served from a `ducklake:` path, and a s
 server serves `main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix
 of each branch.
 
-On a DuckDB file all attachments of one DuckLake are in one database, and each names the `METADATA_CATALOG` of the
-first (`__ducklake_metadata_<name>` if the first names none). A DuckLake on a DuckDB file that is served from a
-`ducklake:` path is attached nowhere else in the process: two databases on one file lose commits.
+On a DuckDB file all attachments of one DuckLake are in one database, unless each is `READ_ONLY`, and one that names no
+`METADATA_CATALOG` takes that of the first. A DuckLake on a DuckDB file that is served from a `ducklake:` path is
+attached nowhere else in the process: two databases on one file lose commits.
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch. A catalog at `main` returns no

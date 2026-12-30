@@ -68,6 +68,12 @@ EXPLAIN ANALYZE SELECT * FROM ducklake.events WHERE timestamp > TIMESTAMP '2026-
 ----
 analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*
 
+# the scan drops a filter that every row passes, and the Top-N filter still prunes
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.events WHERE user_id >= 'a' ORDER BY timestamp DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*100 rows.*
+
 # Log only the metadata query generated for the combined static and dynamic Top-N filter below.
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -141,3 +147,43 @@ query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.events ORDER BY timestamp DESC NULLS FIRST LIMIT 1
 ----
 analyzed_plan	<REGEX>:.*1,800 rows.*
+
+# both scans of a filtered query with an offset reuse the file list of the plan
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM ducklake.events WHERE user_id IN ('b', 'x') LIMIT 1 OFFSET 2
+----
+2026-01-02 00:00:02	b
+
+# a Quack catalog commits each statement, so each scan lists the files again
+query I
+SELECT COUNT(*) = CASE WHEN (SELECT catalog_type FROM settings()) = 'quack' THEN 3 ELSE 1 END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS data_path%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a compaction releases the metadata transaction, so each scan lists the files again
+query III
+SELECT *, (SELECT COUNT(*) FROM ducklake_merge_adjacent_files('ducklake', 'events'))
+FROM (SELECT * FROM ducklake.events WHERE user_id IN ('b', 'x') LIMIT 1 OFFSET 2)
+----
+2026-01-02 00:00:02	b	1
+
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS data_path%' AND query LIKE '%''b''%'
+----
+3
+
+# rows deleted earlier in the same statement are not returned
+query II
+WITH deleted AS (DELETE FROM ducklake.events WHERE timestamp < TIMESTAMP '2026-01-02 00:00:02')
+SELECT * FROM ducklake.events WHERE user_id IN ('b', 'x') LIMIT 1 OFFSET 2
+----
+2026-01-02 00:00:04	b

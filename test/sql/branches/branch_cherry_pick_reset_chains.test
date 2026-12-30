@@ -263,11 +263,14 @@ ORDER BY snapshot_id
 10	inserted_into_table:1
 
 # no row id stands twice on any of the three and no refused pick left a file
-query III
-SELECT (SELECT count(*) - count(DISTINCT rowid) FROM lake.t), (SELECT count(*) - count(DISTINCT rowid) FROM dev.t),
-    (SELECT count(*) - count(DISTINCT rowid) FROM sib.t)
+foreach attach lake dev sib
+
+query I
+SELECT count(*) - count(DISTINCT rowid) FROM {attach}.t
 ----
-0	0	0
+0
+
+endloop
 
 statement ok
 CALL ducklake_cleanup_old_files('lake', cleanup_all => true)

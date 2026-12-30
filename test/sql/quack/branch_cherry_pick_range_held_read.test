@@ -1,0 +1,683 @@
+# name: test/sql/quack/branch_cherry_pick_range_held_read.test
+# description: on Quack a range of picks lands whole or not at all beside a reset, a drop or a merge inside a request
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 18 create a table of four rows each, a table is named by an arm and a form of its call
+foreach arm reset drop merge columns guard torn twice lake tgt
+
+foreach form call transaction
+
+statement ok
+CREATE TABLE lake.{arm}_{form} AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)) v(id, a, b)
+
+endloop
+
+endloop
+
+# a table has a branch of its name and its id, every such branch continues from snapshot 18 of main
+foreach arm reset drop merge columns guard torn twice lake tgt
+
+foreach form call transaction
+
+statement ok
+CALL ducklake_create_branch('lake', '{arm}_{form}', version => 18)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'src_meta', BRANCH '{arm}_{form}', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 19 inserts two rows, 20 inserts a row, updates row 3 and deletes row 4 and a row that 19 inserted
+statement ok
+INSERT INTO src.{arm}_{form} VALUES (10, 10, 10), (11, 11, 11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO src.{arm}_{form} VALUES (12, 12, 12)
+
+statement ok
+UPDATE src.{arm}_{form} SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM src.{arm}_{form} WHERE id IN (4, 11)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH src
+
+endloop
+
+endloop
+
+# tgt is branch 19 and continues from snapshot 36 of main, snapshot 37 creates it
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'tgt_meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the column that main adds ahead of a call is written through a third attach of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_CATALOG 'writer_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+include test/template/branch_cherry_pick_range_quack_log.test_template
+
+# every transaction of a call below runs under this policy, which leaves it open behind an error of the catalog
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a range that nothing disturbs returns the net change of its two commits and reads the data files twenty two times
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'reset_call', 19, end_snapshot => 20)
+----
+main	reset_call	2	1	1
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+22
+
+# a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
+query T
+SELECT string_agg(CASE WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'I' WHEN query LIKE
+    '%WITH main_results AS%' THEN 'D' WHEN query LIKE '%SELECT earlier.data_file_id%' THEN 'e' END, '' ORDER BY ended)
+FROM logged() WHERE catalog = 'lake'
+----
+IDeIIDeDeIIDeDeIIDe
+
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+# the first listing of a call waits while its branch is reset to its fork, dropped or merged
+foreach change reset drop merge
+
+foreach form call transaction
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+# the later listings name no file, the call finds no row to write, lists the branches again and is told of the change
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', '{change}_{form}', 19, end_snapshot => 20)
+----
+<REGEX>:.*19 of branch (reset|drop|merge)_\w+ - but another transaction has dropped, reset or merged the branch\n
+
+# an error of this kind ends the transaction under either policy, its commit is a rollback
+onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&form=transaction
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# the change deletes the rows of the files its branch added, their table goes back under its name while the read waits
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1&&change=reset
+statement ok
+CALL ducklake_reset_branch('other', '{change}_{form}', version => 18)
+
+onlyif threadid=1&&change=drop
+statement ok
+CALL ducklake_drop_branch('other', '{change}_{form}')
+
+onlyif threadid=1&&change=merge
+statement ok
+CALL ducklake_merge_branch('other', '{change}_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the first listing stands around the commit of the change, the twelve others behind it
+query T
+SELECT reads_beside('lake', 'other', '{listings}')
+----
+0 before 1 around 12 behind
+
+# main holds the rows it held, behind the merge those of the branch by the merge alone
+onlyif change<>merge
+query I
+SELECT list((id, a) ORDER BY id) FROM lake.{change}_{form}
+----
+[(1, 1), (2, 2), (3, 3), (4, 4)]
+
+onlyif change=merge
+query I
+SELECT list((id, a) ORDER BY id) FROM lake.{change}_{form}
+----
+[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+endloop
+
+# the read of the columns of a call that the columns of its table refuse waits while its branch is dropped
+foreach form call transaction
+
+# main adds a column to the table, the range is refused for the columns of the table
+statement ok
+ALTER TABLE writer.columns_{form} ADD COLUMN c INTEGER
+
+statement error
+CALL ducklake_cherry_pick('lake', 'columns_{form}', 19, end_snapshot => 20)
+----
+<REGEX>:.*the columns of table "columns_\w+" on the attached branch are not the columns it had at that snapshot\n
+
+statement ok
+SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
+
+statement ok
+FROM on_server(hold_reads('ducklake_column'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+# the call is refused for its columns, reads its snapshot rows, lists the branches again and is told of the drop
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'columns_{form}', 19, end_snapshot => 20)
+----
+<REGEX>:.*19 of branch columns_\w+ - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&form=transaction
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_column'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'columns_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of the columns stands around the commit of the drop
+query T
+SELECT reads_beside('lake', 'other', 'ducklake_column col')
+----
+0 before 1 around 0 behind
+
+# the call made no listing, it read its snapshot rows again behind the columns and the branch rows last
+query T
+SELECT list(read ORDER BY ended) FROM (SELECT ended, CASE
+    WHEN query LIKE '%SELECT c.snapshot_id, c.branch_id, c.changes_made%' THEN 'commits'
+    WHEN query LIKE '%ducklake_column col%' THEN 'columns'
+    WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %' THEN 'snapshot rows'
+    WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+    WHEN regexp_matches(query, '{listings}') THEN 'listing' END AS read FROM logged() WHERE catalog = 'lake')
+WHERE read IS NOT NULL
+----
+[branch rows, commits, columns, snapshot rows, branch rows]
+
+# main holds the rows it held, the snapshot it gained is that of the drop
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM lake.columns_{form}), (SELECT id FROM lake.current_snapshot())
+    - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 3), (4, 4)]	1
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+# the first deletion listing of a call waits ahead of its read of the earlier delete files while its branch is dropped
+foreach form call transaction
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(2))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+# the check holds the rows that listing named, the delete lists none behind the drop and the counts differ
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'guard_{form}', 19, end_snapshot => 20)
+----
+<REGEX>:.*"guard_(call|transaction)" changed while the call ran, call it again in a statement of its own\n
+
+onlyif threadid=0&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&form=transaction
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'guard_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the second listing stands around the commit of the drop, its last request and the eleven later listings behind it
+query TT
+SELECT reads_beside('lake', 'other', '{listings}'), reads_beside('lake', 'other', 'SELECT earlier\.data_file_id')
+----
+1 before 1 around 11 behind	0 before 0 around 1 behind
+
+query I
+SELECT list((id, a) ORDER BY id) FROM lake.guard_{form}
+----
+[(1, 1), (2, 2), (3, 3), (4, 4)]
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+# a later listing waits while the branch is reset to its fork or dropped, the scans behind it read no row of the range
+foreach arm torn twice
+
+foreach form call transaction
+
+statement ok
+SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+# the deletion listing of the delete
+onlyif arm=torn
+statement ok
+FROM on_server(arm_read(6))
+
+# the insertion listing of the rows to insert
+onlyif arm=twice
+statement ok
+FROM on_server(arm_read(16))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# the check and the delete hold the same rows, the first attempt of the commit reads the rows of now and ends the call
+onlyif threadid=0&&form=call
+statement error
+CALL ducklake_cherry_pick('lake', '{arm}_call', 19, end_snapshot => 20)
+----
+<REGEX>:.*cherry pick snapshot 19 of branch (torn|twice)_call - but another transaction has removed the snapshot\n
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+# the scans of the rows to write list no file behind the reset, every row the range removes folds to a delete
+onlyif threadid=0&&form=transaction&&arm=torn
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
+FROM ducklake_cherry_pick('lake', 'torn_transaction', 19, end_snapshot => 20)
+----
+0 0 2
+
+# the scan of the removed rows lists no file behind the drop, the version the update wrote is inserted as well
+onlyif threadid=0&&form=transaction&&arm=twice
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
+FROM ducklake_cherry_pick('lake', 'twice_transaction', 19, end_snapshot => 20)
+----
+3 1 1
+
+onlyif threadid=0&&form=transaction
+statement error
+COMMIT
+----
+<REGEX>:.*19 of branch (torn|twice)_transaction - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1&&arm=torn
+statement ok
+CALL ducklake_reset_branch('other', 'torn_{form}', version => 18)
+
+onlyif threadid=1&&arm=twice
+statement ok
+CALL ducklake_drop_branch('other', 'twice_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the listing that waited stands around the commit of the change, the commit function of the server is not called
+onlyif arm=torn
+query TI
+SELECT reads_beside('lake', 'other', '{listings}'), server_commits('lake')
+----
+4 before 1 around 8 behind	0
+
+onlyif arm=twice
+query TI
+SELECT reads_beside('lake', 'other', '{listings}'), server_commits('lake')
+----
+10 before 1 around 2 behind	0
+
+# main holds the rows it held, the snapshot it gained is that of the change
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM lake.{arm}_{form}), (SELECT id FROM lake.current_snapshot())
+    - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 3), (4, 4)]	1
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+endloop
+
+# the read of the id counter of a commit waits behind its snapshot rows while the branch is dropped, on main and on tgt
+foreach caller lake tgt
+
+foreach form call transaction
+
+statement ok
+SET VARIABLE head = (SELECT id FROM {caller}.current_snapshot())
+
+statement ok
+FROM on_server(hold_reads('ducklake_id_counter'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+# on main the batch loses its snapshot to the drop, the next attempt reads the rows of now and ends the call
+onlyif threadid=0&&caller=lake&&form=call
+statement error
+CALL ducklake_cherry_pick('lake', 'lake_call', 19, end_snapshot => 20)
+----
+<REGEX>:.*cherry pick snapshot 19 of branch lake_call - but another transaction has removed the snapshot\n
+
+onlyif threadid=0&&caller=lake&&form=transaction
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
+FROM ducklake_cherry_pick('lake', 'lake_transaction', 19, end_snapshot => 20)
+----
+2 1 1
+
+onlyif threadid=0&&caller=lake&&form=transaction
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 19 of branch lake_transaction - but another transaction has removed the snapshot\n
+
+# a commit of tgt takes no snapshot of main, its batch lands what the call read
+onlyif threadid=0&&caller=tgt
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
+FROM ducklake_cherry_pick('tgt', 'tgt_{form}', 19, end_snapshot => 20)
+----
+2 1 1
+
+onlyif threadid=0&&caller=tgt&&form=transaction
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_id_counter'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', '{caller}_{form}')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the thirteen listings stand before the commit of the drop and the read of the id counter around it
+query TT
+SELECT reads_beside('{caller}', 'other', '{listings}'), reads_beside('{caller}', 'other', 'ducklake_id_counter;')
+----
+13 before 0 around 0 behind	0 before 1 around 0 behind
+
+# the attempts of the commit ran on the loop of the client
+query I
+SELECT server_commits('{caller}')
+----
+0
+
+# main holds the rows it held, the snapshot it gained is that of the drop
+onlyif caller=lake
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM lake.lake_{form}), (SELECT id FROM lake.current_snapshot())
+    - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 3), (4, 4)]	1
+
+# tgt holds the net change of the range as its next snapshot, row 3 under its row id
+onlyif caller=tgt
+query III
+SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.tgt_{form}), (SELECT rowid FROM tgt.tgt_{form} WHERE id = 3),
+    (SELECT id FROM tgt.current_snapshot()) - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]	2	1
+
+endloop
+
+include test/template/branch_stored_files.test_template
+
+endloop
+
+# main holds the changes beside the calls alone, no range landed on it
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 37 ORDER BY snapshot_id
+----
+38	{branches_created=[reset_call], branches_dropped=[reset_call]}
+39	{branches_created=[reset_transaction], branches_dropped=[reset_transaction]}
+40	{branches_dropped=[drop_call]}
+41	{branches_dropped=[drop_transaction]}
+42	{tables_inserted_into=[5]}
+43	{tables_inserted_into=[5], tables_deleted_from=[5]}
+44	{branches_merged=[merge_call]}
+45	{tables_inserted_into=[6]}
+46	{tables_inserted_into=[6], tables_deleted_from=[6]}
+47	{branches_merged=[merge_transaction]}
+48	{tables_altered=[7]}
+49	{branches_dropped=[columns_call]}
+50	{tables_altered=[8]}
+51	{branches_dropped=[columns_transaction]}
+52	{branches_dropped=[guard_call]}
+53	{branches_dropped=[guard_transaction]}
+54	{branches_created=[torn_call], branches_dropped=[torn_call]}
+55	{branches_created=[torn_transaction], branches_dropped=[torn_transaction]}
+56	{branches_dropped=[twice_call]}
+57	{branches_dropped=[twice_transaction]}
+58	{branches_dropped=[lake_call]}
+59	{branches_dropped=[lake_transaction]}
+60	{branches_dropped=[tgt_call]}
+61	{branches_dropped=[tgt_transaction]}
+
+# tgt holds the two ranges that landed on it behind the drop of their branch
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 36 ORDER BY snapshot_id
+----
+37	{tables_inserted_into=[17], tables_deleted_from=[17]}
+38	{tables_inserted_into=[18], tables_deleted_from=[18]}
+
+# a reset gave its branch a new row, the rows of the dropped and of the merged branches are gone
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+19	tgt	0	36
+20	reset_call	0	18
+21	reset_transaction	0	18
+22	torn_call	0	18
+23	torn_transaction	0	18
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+include test/template/branch_stored_files.test_template
+
+foreach attached other writer tgt lake
+
+statement ok
+DETACH {attached}
+
+endloop

@@ -1,0 +1,432 @@
+# Ranges of main onto a branch beside the expiry of main on lake and meta, needs {branch_meta}, {view_lands}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) v(id, v)
+
+statement ok
+CREATE TABLE lake.side (id INTEGER)
+
+# tgt is branch 1 and continues from snapshot 2 of main, snapshot 3 of main creates it
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 4 to 35 of main insert a row each, the row of a snapshot holds its number
+loop i 4 36
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, 'm')
+
+endloop
+
+# the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
+statement ok
+CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
+    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# con1 calls each range in a transaction, no statement of such a transaction reads a table of meta ahead of the call
+
+# main expires a snapshot inside the range behind the call and tgt takes no commit beside it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 6)
+----
+main	t	3	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [5])
+----
+5
+
+# an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the range
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 5 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds the three rows of the range with its snapshot, or none
+query TI
+SELECT (SELECT count(*) FROM tgt.t WHERE v = 'm' AND id <= 6) = 3 * {view_lands},
+    (SELECT id FROM tgt.current_snapshot()) - 2
+----
+true	{view_lands}
+
+# a call behind the expiry is refused
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 6)
+----
+<REGEX>:.*snapshot 5 of branch "main": the snapshot was expired\n
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires the snapshot before the range behind the call
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 9)
+----
+main	t	2	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [7])
+----
+7
+
+# the same two ends, with the text of the snapshot before the first commit
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 8 of branch main - but another transaction has removed the snapshot before it\n
+
+query TI
+SELECT (SELECT count(*) FROM tgt.t WHERE id IN (8, 9)) = 2 * {view_lands},
+    (SELECT id FROM tgt.current_snapshot()) - 2 - {view_lands}
+----
+true	{view_lands}
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 8 of branch "main": snapshot 7, the snapshot before it, was expired\n
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the head of tgt, the two ranges beside an expiry alone landed where the catalog kept the rows of their call
+statement ok
+SET VARIABLE tgt_head = (SELECT id FROM tgt.current_snapshot())
+
+# main expires the first commit of the range and tgt commits to another table, the attempt behind reads the rows of now
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 10, end_snapshot => 12)
+----
+main	t	3	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
+----
+10
+
+statement ok
+INSERT INTO tgt.side VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 10 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+1	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires a commit in the middle of the range, the commit names it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 12, end_snapshot => 14)
+----
+main	t	3	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [13])
+----
+13
+
+statement ok
+INSERT INTO tgt.side VALUES (2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 13 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+2	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires the last commit of the range, the commit names it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 17)
+----
+main	t	3	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [17])
+----
+17
+
+statement ok
+INSERT INTO tgt.side VALUES (3)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 17 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+3	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires two commits inside the range in one call, the commit names the first of them
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 19, end_snapshot => 22)
+----
+main	t	4	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [20, 21]) ORDER BY snapshot_id
+----
+20
+21
+
+statement ok
+INSERT INTO tgt.side VALUES (4)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 20 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+4	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires the snapshot before the range and tgt commits to another table, the commit names the first commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 24, end_snapshot => 25)
+----
+main	t	2	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [23])
+----
+23
+
+statement ok
+INSERT INTO tgt.side VALUES (5)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 24 of branch main - but another transaction has removed the snapshot before it\n
+
+# tgt holds its commit to the other table and no row of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+5	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a pick and a range in one transaction, main expires the last commit of the range and the commit names it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 27)
+----
+main	t	1	0	0
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 29, end_snapshot => 30)
+----
+main	t	2	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [30])
+----
+30
+
+statement ok
+INSERT INTO tgt.side VALUES (6)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 30 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the pick or of the range
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+6	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main expires the commit of a pick and the last commit of a range called ahead of it, the commit names the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 34, end_snapshot => 35)
+----
+main	t	2	0	0
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'main', 32)
+----
+main	t	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [32, 35]) ORDER BY snapshot_id
+----
+32
+35
+
+statement ok
+INSERT INTO tgt.side VALUES (7)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 35 of branch main - but another transaction has removed the snapshot\n
+
+# tgt holds its commit to the other table and no row of the range or of the pick
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()) - getvariable('tgt_head'), (SELECT count(*) FROM tgt.t WHERE id >= 10)
+----
+7	0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main holds the snapshots no expiry took and one snapshot for each of its nine expiries, none of a call or of tgt
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+GROUP BY snapshot_id > 22 ORDER BY min(snapshot_id)
+----
+[0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 14, 15, 16, 18, 19, 22]
+[24, 25, 26, 27, 28, 29, 31, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 44]
+
+# no row id stands twice among the rows tgt reads
+query I
+SELECT count(*) - count(DISTINCT rowid) FROM tgt.t
+----
+0
