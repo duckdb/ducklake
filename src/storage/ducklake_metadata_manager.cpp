@@ -10018,6 +10018,10 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	if (!listed) {
 		// DuckDB 1.3 lists no insert of inlined rows, the list of one alone is NULL until an expiry removes it
 		marks += "\nUNION ALL " + changes + " HAVING COUNT(changes_made) > {SNAPSHOT_ID}";
+		// its clock counts whole milliseconds, a later release lists the deletes of inlined rows by a kind of their own
+		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
+		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";
 	}
 	// the migration to 2.0 keeps no inlined data table
 	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
