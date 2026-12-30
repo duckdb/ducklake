@@ -862,6 +862,10 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
+	if (ducklake_catalog.OnBranch()) {
+		// the request carries no catalog_token, a prefix that serves main by now would compact main
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {

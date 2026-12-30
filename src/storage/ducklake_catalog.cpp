@@ -1538,7 +1538,7 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, c
 	return true;
 }
 
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, scope)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1547,6 +1547,14 @@ idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLa
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
+}
+
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+	// a REST client at a branch writes rows and deletions to files
+	if (OnBranch() && IsREST()) {
+		return 0;
+	}
+	return ConfiguredInliningRowLimit(context, scope);
 }
 
 idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const {
@@ -1564,12 +1572,17 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
                                         const DuckLakeOptionScope &scope, const ColumnList &columns) {
-	idx_t limit = DataInliningRowLimit(context, scope);
+	idx_t limit = ConfiguredInliningRowLimit(context, scope);
 	if (limit == 0) {
 		return 0;
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	string obstacle;
+	if (OnBranch() && IsREST()) {
+		obstacle = "the DuckLake is attached at a branch through a REST server";
+	} else {
+		auto &transaction = DuckLakeTransaction::Get(context, *this);
+		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	}
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,
 		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
@@ -1679,6 +1692,27 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
 		                            GetName().GetIdentifierName());
 	}
+}
+
+string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
+	lock_guard<mutex> guard(catalog_token_lock);
+	if (OnBranch() && catalog_token.empty()) {
+		// a copy of the metadata has the same uuid, with another data path or another branch at the id
+		auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
+		auto &metadata_manager = transaction.GetMetadataManager();
+		string fork;
+		auto fork_snapshot = AttachedChain().ForkSnapshot();
+		if (fork_snapshot.IsValid()) {
+			// a restored backup can give the id to a branch from another commit, the commits of a merge share a time
+			auto owner_id = AttachedChain().OwnerOf(fork_snapshot.GetIndex());
+			auto fork_time = metadata_manager.GetSnapshotTime(owner_id, fork_snapshot.GetIndex());
+			fork = StringUtil::Format("%llu %llu %lld", owner_id, fork_snapshot.GetIndex(), fork_time.value);
+		}
+		catalog_token =
+		    StringUtil::Format("%llu %s %s %s %s", AttachedBranchId(), fork, StringUtil::Lower(AttachedBranchName()),
+		                       metadata_manager.GetFirstSchemaUUID(), data_path);
+	}
+	return catalog_token;
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {

@@ -112,16 +112,7 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 4	5	1
 5	6	0
 
-# a snapshot of the branch that flushed inlined data wrote files that hold its snapshots
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1' WHERE branch_id = 1 AND snapshot_id = 4
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-<REGEX>:.*Cannot merge branch "dev" yet, main has committed since snapshot 2, which the branch continues from, and snapshot 4 of the branch flushed inlined data\s*
-
-# as does one that lists the compaction of an older version, whose files no rule of the merge covers
+# a snapshot of the branch that lists the compaction of an older version wrote files no rule of the merge covers
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 1 AND snapshot_id = 4
 

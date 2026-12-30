@@ -1,0 +1,167 @@
+# name: test/sql/rest/rest_branch_add_files.test
+# description: A REST client at a branch adds data files with their name maps, main reads them behind a merge
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds a file of main, dev and other continue from it
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER, j VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+foreach client dev dev2
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS {client} (BRANCH 'dev')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+# the files 1 and 2 hold the columns of t in another order, the files 3 and 4 hold one of them each
+statement ok
+COPY (SELECT * FROM (VALUES ('x', 10), ('y', 11)) v(j, i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet'
+
+statement ok
+COPY (SELECT 'z' AS j, 20 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet'
+
+statement ok
+COPY (SELECT 30 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet'
+
+statement ok
+COPY (SELECT 'q' AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet'
+
+# in one transaction the client adds a file and deletes a row of it, a row of main and a row that it inserted
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'c'), (4, 'd')
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 3, 11)
+
+statement ok
+COMMIT
+
+query I
+SELECT list(ROW(i, j) ORDER BY i, j) FROM dev.t
+----
+[(2, b), (4, d), (10, x)]
+
+# the client has read the name map of the first file, the second file has the same columns and names that map
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet')
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column_mapping
+----
+1
+
+# two clients add a file each in one group, both name their map by the same id of a client
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentforeach client,file dev,3 dev2,4
+
+statement ok
+SET SESSION ducklake_rest_group_commit=true
+
+statement ok
+CALL ducklake_add_data_files('{client}', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet', allow_missing => true)
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II
+SELECT count(*), count(DISTINCT snapshot_id) FROM dev.t WHERE i IS NULL OR j IS NULL
+----
+2	1
+
+# both clients and the attachment of the server read each file by its map, main is what it was
+query II
+SELECT (SELECT list(ROW(i, j) ORDER BY i, j) FROM dev.t), (SELECT list(ROW(i, j) ORDER BY i, j) FROM dev2.t)
+----
+[(2, b), (4, d), (10, x), (20, z), (30, NULL), (NULL, q)]	[(2, b), (4, d), (10, x), (20, z), (30, NULL), (NULL, q)]
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(ROW(i, j) ORDER BY i, j) FROM rest_lake_dev.t),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column_mapping)
+----
+[(2, b), (4, d), (10, x), (20, z), (30, NULL), (NULL, q)]	3
+
+query I
+SELECT list(ROW(i, j) ORDER BY i, j) FROM main_client.t
+----
+[(1, a), (2, b)]
+
+# other adds the second file too, then dev merges into main behind the clients and main reads the files by their maps
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake_other', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('rest_lake', 'dev')
+
+query I
+SELECT list(ROW(i, j) ORDER BY i, j) FROM main_client.t
+----
+[(2, b), (4, d), (10, x), (20, z), (30, NULL), (NULL, q)]
+
+# the client of main removes the second file, the cleanup keeps the path that other names
+statement ok
+SET VARIABLE second = (SELECT filename FROM main_client.t WHERE i = 20)
+
+statement ok
+CALL ducklake_remove_data_files('main_client', 't', getvariable('second'))
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
+        WHERE suffix(path, '_2.parquet')),
+    (SELECT count(*) FROM ducklake_cleanup_old_files('rest_lake', cleanup_all => true)
+        WHERE suffix(path, '_2.parquet'))
+----
+1	0
+
+query I rest_db:rest_server_con
+SELECT list(ROW(i, j) ORDER BY i, j) FROM rest_lake_other.t
+----
+[(1, a), (2, b), (20, z)]
+
+statement ok
+DETACH main_client
+
+statement ok
+DETACH dev2
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

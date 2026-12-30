@@ -1,0 +1,549 @@
+# name: test/sql/rest/rest_branch_write_refused.test
+# description: A REST client at a branch is refused what an attach there is, another catalog and a read across a flush
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds two rows in a file and a row that main stored inlined, dev continues from them
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2]) AS i
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10, table_name => 't')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (3)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the client refuses what an attach at a branch refuses, each with the text of that attach
+statement error
+CREATE TABLE dev.x (i INTEGER)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+statement error
+CALL dev.set_option('parquet_compression', 'zstd')
+----
+A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+
+foreach change create drop
+
+statement error
+CALL ducklake_{change}_branch('dev', 'dev')
+----
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+endloop
+
+# a creation that names the branch to continue from answers the text of every REST client
+statement error
+CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
+----
+DuckLake REST catalogs do not support the from_branch option
+
+# a flush and a CHECKPOINT are refused with the text of the catalog at the branch
+statement error
+CALL ducklake_flush_inlined_data('dev')
+----
+Maintaining a branch through a DuckLake REST server is not supported yet
+
+statement error
+CHECKPOINT dev
+----
+Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
+
+# a snapshot tag, a cleanup, an expiry, a merge, a rebase and a reset of a branch answer the text of every REST client
+statement error
+CALL ducklake_create_tag('dev', 'v1')
+----
+DuckLake REST catalogs do not support snapshot tags
+
+statement error
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+DuckLake REST catalogs do not support cleaning up files: run the maintenance functions on the DuckLake that the server serves
+
+statement error
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+DuckLake REST catalogs do not support deleting orphaned files: run the maintenance functions on the DuckLake that the server serves
+
+statement error
+CALL ducklake_expire_snapshots('dev', older_than => now())
+----
+DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
+
+foreach change merge rebase reset
+
+statement error
+CALL ducklake_{change}_branch('dev', 'dev')
+----
+DuckLake REST catalogs do not support branches
+
+endloop
+
+# a cherry pick answers the same text
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 3)
+----
+DuckLake REST catalogs do not support branches
+
+# a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
+statement error
+DELETE FROM dev.t WHERE i = 3
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+statement error
+UPDATE dev.t SET i = 30 WHERE i = 3
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+statement error
+TRUNCATE dev.t
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
+
+# a refused statement ends its transaction, the COMMIT behind it answers and nothing of the transaction is written
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement error
+CREATE TABLE dev.x AS SELECT 4 AS i
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+statement ok
+COMMIT
+
+# no refused statement left a row, a snapshot of dev or a file beside the file of main
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+----
+[1, 2, 3]	0	1
+
+# a DELETE that reaches no inlined row is the snapshot 3 of dev, main keeps its rows
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3]	[1, 2, 3]	[3]
+
+# a commit without a client at the prefix of dev names its token last, it answers its status and its error
+statement ok
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable verify_dev <variable:verify_value>
+
+statement ok
+CREATE MACRO raw_commit(request) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"requests": [' || request || ', {verify_dev}]}')
+
+# a new table, a renamed table and an option are refused by the handler of the request
+query III
+SELECT count(*), status, message
+FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "x", "columns": [' ||
+        '{"column_name": "i", "column_type": {"id": "int32"}}]}}')
+    UNION ALL FROM raw_commit('{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "x"}}}}')
+    UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}'))
+GROUP BY ALL ORDER BY ALL
+----
+1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+2	501	A DuckLake attached at a branch does not support schema changes yet
+
+# so are a new branch, a dropped branch and a branch that one commit creates and drops beside a file
+query III
+SELECT count(*), status, message
+FROM (FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}')
+    UNION ALL FROM raw_commit('{"drop_branch": {"branch_name": "dev", "branch_id": 1}}')
+    UNION ALL FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}, {"drop_branch": ' ||
+        '{"branch_name": "x", "branch_id": 1}}, {"insert_files": {"table_id": 1, "files": [{"path": ' ||
+        '"plain.parquet", "record_count": 1, "file_size_bytes": 1}]}}'))
+GROUP BY ALL
+----
+3	501	A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+# a row of a file that is deleted inline is refused by the commit
+query II
+FROM raw_commit('{"delete_data": {"table_id": 1, "file_row_deletes": [{"data_file_id": 0, "row_ids": [1]}]}}')
+----
+409	Failed to commit: A DuckLake attached at a branch does not support this change yet
+
+# rows in JSON and a request that the API does not have are refused when the body is read, as at the prefix of main
+query II
+FROM raw_commit('{"insert_rows": {"table_id": 1}}') UNION ALL FROM raw_commit('{"create_everything": {}}') ORDER BY ALL
+----
+400	The request 0 inserts rows, and has no part "rows.0" with the rows
+400	Unsupported request "create_everything" in commit_transaction
+
+# no commit without a client is a snapshot of dev
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3]	[3]
+
+# a client that names a snapshot of dev is read only, a statement and a function are refused as on a read only attach
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS pinned (BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement error
+INSERT INTO pinned.t VALUES (5)
+----
+Cannot execute statement of type "INSERT" on database "pinned" which is attached in read-only mode!
+
+statement error
+CALL ducklake_remove_data_files('pinned', 't', 'data.parquet')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement ok
+DETACH pinned
+
+# ATTACH OR REPLACE with the URL of the attachment and another branch is refused by the catalog at the branch
+statement ok
+SET VARIABLE oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'dev')
+
+statement error
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
+----
+The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
+
+# the attachment stays under its database oid, it commits to dev
+query I
+SELECT database_oid = getvariable('oid') FROM duckdb_databases() WHERE database_name = 'dev'
+----
+true
+
+statement ok
+INSERT INTO dev.t VALUES (6)
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[2, 3, 6]	[3, 4]
+
+# two transactions read the inlined row of main ahead of its flush, one in a scan of dev, one in its changes
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 6]
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT list(i) FROM dev.table_changes('t', 2, 2)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[3]	[1, 2, 3]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+# behind the flush dev has the row in a file as well, a second scan and a second read of the changes are refused
+statement error
+INSERT INTO dev.t SELECT i + 10 FROM dev.t
+----
+The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+
+# a client of main reads on
+query I con1
+SELECT list(DISTINCT i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement error con1
+FROM dev.table_changes('t', 2, 2)
+----
+The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+
+statement ok
+ROLLBACK
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl
+
+# other is a second branch of the DuckLake, it is served under the prefix of dev while the client of dev stays attached
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+# three transactions of the client are open ahead of that, one wrote a row, one read the changes of t, one wrote a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM dev.table_changes('t', 0, 2)
+----
+[1, 2, 3]
+
+statement ok con2
+BEGIN
+
+statement ok con2
+COPY dev.t TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_other', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+# the first is refused its commit, the second a version, the columns at a version it knows, the changes and the sizes
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+DESCRIBE FROM dev.t AT (VERSION => 4)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+DESCRIBE FROM dev.t AT (VERSION => 0)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+FROM dev.table_changes('t', 0, 2)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+FROM ducklake_table_info('dev')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok con1
+ROLLBACK
+
+# the third is refused to add its file, a request that asks for the next column id of the served table
+statement error con2
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok con2
+ROLLBACK
+
+# a DELETE that finds no row of other is refused, and so is a statement that reads the columns of t alone
+statement error
+DELETE FROM dev.t WHERE i = 6
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error
+DESCRIBE dev.t
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# the metadata moves to another database, attached there by another spelling of the branch and of the data path
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_rest_lake TO moved
+
+statement ok rest_db:rest_server_con
+DETACH moved
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'DEV',
+    DATA_PATH '{TEST_DIR}/./{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT max(snapshot_id) FROM dev.snapshots())
+----
+[2, 3, 7]	6
+
+# attached again over another data path under the served name it is a copy, the statements of the client are refused
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_copied_files', OVERRIDE_DATA_PATH true)
+
+statement error
+DELETE FROM dev.t WHERE i = 0
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error
+INSERT INTO dev.t VALUES (8)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# in a backup from before the branch another branch gets the id of dev, over the data path of dev
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
+
+statement ok rest_db:rest_server_con
+UPDATE moved.ducklake_branch SET branch_name = 'staging' WHERE branch_id = 1
+
+# another branch of the backup owns a snapshot 2 of the same commit time
+statement ok rest_db:rest_server_con
+INSERT INTO moved.ducklake_branch SELECT * REPLACE (3 AS branch_id, 'third' AS branch_name, 1 AS parent_branch_snapshot)
+    FROM moved.ducklake_branch WHERE branch_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO moved.ducklake_snapshot SELECT * REPLACE (3 AS branch_id) FROM moved.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
+statement ok rest_db:rest_server_con
+DETACH moved
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'staging',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
+
+statement error
+INSERT INTO dev.t VALUES (8)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# a dev of such a backup can have the id as well, the one that the client knows continues from the snapshot 2 of main
+# the same commit alone is answered, another snapshot, time or branch of it and a branch without a parent are refused
+foreach fork,seconds,parent 2,0,0 1,0,0 2,1,0 NULL,0,NULL 2,0,3
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
+
+statement ok rest_db:rest_server_con
+UPDATE moved.ducklake_branch SET branch_name = 'dev', parent_branch_snapshot = {fork},
+    parent_id = {parent} WHERE branch_id = 1
+
+statement ok rest_db:rest_server_con
+UPDATE moved.ducklake_snapshot SET snapshot_time = (SELECT snapshot_time::TIMESTAMP + INTERVAL {seconds} SECOND
+    FROM moved.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 2) WHERE branch_id = 0
+
+statement ok rest_db:rest_server_con
+DETACH moved
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
+
+onlyif fork,seconds,parent=2,0,0
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[2, 3, 7]
+
+skipif fork,seconds,parent=2,0,0
+statement error
+INSERT INTO dev.t VALUES (8)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+endloop
+
+# another DuckLake has the data path of the first and a branch dev of the same id, the statements are refused as well
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS second (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', METADATA_CATALOG 'second_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE second.t AS SELECT unnest([100, 101]) AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('second', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS rest_lake_dev (METADATA_CATALOG 'second_meta', BRANCH 'dev')
+
+statement error
+TRUNCATE dev.t
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement error
+INSERT INTO dev.t VALUES (8)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# the client removed the files of refused commits, two of main, a delete file and the files of 6, 7 and second are left
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_*_files/**')
+----
+6
+
+# attached again the client reads what is served
+statement ok
+ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[100, 101]
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
