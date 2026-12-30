@@ -1,0 +1,51 @@
+# name: test/sql/settings/set_option_data_path_added_spelling.test
+# description: A cleanup keeps a moved file whose stored path spells the old folder in another way
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_added_spelling.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/added_spelling_old' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_spelling_old', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/added_spelling_old/data_0.parquet')
+
+# DuckDB 1.5.6 stores the path as the call spells it
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{DATA_PATH}/./added_spelling_old/data_0.parquet'
+
+statement ok
+DETACH lake
+
+# the folder is moved
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/added_spelling_new' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_spelling_new', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/added_spelling_new')
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/added_spelling_new/*.parquet')
+----
+1
