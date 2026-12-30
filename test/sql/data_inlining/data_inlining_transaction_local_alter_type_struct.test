@@ -1,0 +1,104 @@
+# name: test/sql/data_inlining/data_inlining_transaction_local_alter_type_struct.test
+# description: a type change casts the rows that its transaction inlined before it
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_type_struct', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES
+	(1, {'a': 1, 'b': 10}, [{'o': {'a': 1, 'b': 10}}], MAP {1: {'c': 'x'}}, 0.1),
+	(2, {'a': 2, 'b': 20}, [], MAP {}, 0.2),
+	(3, {'a': 3, 'b': 30}, [], MAP {}, 0.3),
+	(4, NULL, NULL, NULL, NULL)
+
+# the first field is dropped
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b INTEGER)
+
+statement ok
+ALTER TABLE ducklake.t ALTER l TYPE STRUCT(o STRUCT(b INTEGER))[]
+
+# no field is kept
+statement ok
+ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, STRUCT(a BIGINT))
+
+statement ok
+ALTER TABLE ducklake.t ALTER f TYPE DOUBLE
+
+statement ok
+UPDATE ducklake.t SET f = 0.5 WHERE s.b = 20
+
+statement ok
+DELETE FROM ducklake.t WHERE s.b = 30
+
+statement ok
+INSERT INTO ducklake.t VALUES (5, {'b': 50}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300)
+
+query IIIII
+FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
+2	{'b': 20}	[]	{}	0.5
+4	NULL	NULL	NULL	NULL
+5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
+
+statement ok
+COMMIT
+
+query IIIII
+FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
+2	{'b': 20}	[]	{}	0.5
+4	NULL	NULL	NULL	NULL
+5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query IIIII
+FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
+2	{'b': 20}	[]	{}	0.5
+4	NULL	NULL	NULL	NULL
+5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
+
+# a table that the transaction created, its type changes twice
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.created(s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO ducklake.created VALUES ({'a': 1, 'b': 10})
+
+statement ok
+ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b INTEGER)
+
+statement ok
+ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b BIGINT, c INTEGER)
+
+statement ok
+COMMIT
+
+query I
+FROM ducklake.created
+----
+{'b': 10, 'c': NULL}

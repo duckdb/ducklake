@@ -171,9 +171,10 @@ public:
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
-	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
-	//! Recompute the inlined column stats that deletes left outdated
-	void RecomputeOutdatedStats(ClientContext &context);
+	//! Casts the inlined rows to the columns of an altered table, rows that are appended later are cast to them too
+	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
+	//! Recompute the inlined column stats that deletes and casts left outdated
+	void RecomputeOutdatedStats(DuckLakeTransaction &transaction);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
@@ -220,6 +221,8 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	//! The column types of the tables that the transaction altered
+	map<TableIndex, vector<LogicalType>> altered_types;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
 	//! The files whose rows get a new path
@@ -351,6 +354,7 @@ public:
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
+	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,

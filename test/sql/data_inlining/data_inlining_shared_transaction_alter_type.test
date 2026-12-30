@@ -1,0 +1,164 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_alter_type.test
+# description: an insert that ends after another connection of its transaction altered the table writes the new types
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_alter_type', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+CREATE TABLE ducklake.u(i INTEGER, s STRUCT(a INTEGER))
+
+# the log carries the signals between the connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# logs the wait, then returns true once the event is in the log
+statement ok
+CREATE MACRO wait_for(event) AS (
+	WITH RECURSIVE wait(happened, tick, z) AS (
+		SELECT false, 0, write_log('waits for ' || event)::VARCHAR
+		UNION ALL
+		SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = event), tick + 1, sleep_ms(10)::VARCHAR
+		FROM wait
+		WHERE NOT happened AND tick < 2000
+	)
+	SELECT bool_or(happened) FROM wait)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, {'a': 1, 'b': 10})
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 3
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+INSERT INTO ducklake.t SELECT 2, {'a': 2, 'b': 20} WHERE wait_for('t altered')
+
+onlyif threadid=1
+statement ok
+INSERT INTO ducklake.u SELECT 2, {'a': 2} WHERE wait_for('u altered')
+
+onlyif threadid=2
+query II
+SELECT wait_for('waits for t altered'), wait_for('waits for u altered')
+----
+true	true
+
+onlyif threadid=2
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b INTEGER)
+
+onlyif threadid=2
+statement ok
+SELECT write_log('t altered')
+
+onlyif threadid=2
+statement ok
+ALTER TABLE ducklake.u ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif threadid=2
+statement ok
+SELECT write_log('u altered')
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, {'b': 30})
+
+statement ok
+INSERT INTO ducklake.u VALUES (3, {'a': 3, 'b': 30})
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}
+2	{'b': 20}
+3	{'b': 30}
+
+query II
+FROM ducklake.u ORDER BY i
+----
+2	{'a': 2, 'b': NULL}
+3	{'a': 3, 'b': 30}
+
+# the rows lack a column that was added meanwhile
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement error
+INSERT INTO ducklake.u SELECT 4, {'a': 4, 'b': 40} WHERE wait_for('column added')
+----
+Transaction conflict - cannot insert rows of 2 columns into a table that was altered to have 3 columns
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for column added')
+----
+true
+
+onlyif threadid=1
+statement ok
+ALTER TABLE ducklake.u ADD COLUMN x INTEGER
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT write_log('column added')
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM ducklake.u
+----
+2

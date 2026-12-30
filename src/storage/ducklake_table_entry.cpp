@@ -1542,17 +1542,20 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 		return Alter(transaction, info.Cast<SetColumnCommentInfo>());
 	}
 	auto result = AlterEntry(context, transaction, info.Cast<AlterTableInfo>());
-	if (!result || !transaction.HasTransactionInlinedData(GetTableId())) {
+	if (!result) {
 		return result;
 	}
-	// the inlined rows of the transaction are committed with the altered columns
-	auto &columns = result->Cast<DuckLakeTableEntry>().GetColumns();
-	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
-	if (!obstacle.empty()) {
-		throw NotImplementedException(
-		    "ALTER on a table with transaction-local inlined data is not supported when %s, commit the rows first",
-		    obstacle);
+	auto &new_table = result->Cast<DuckLakeTableEntry>();
+	if (transaction.HasTransactionInlinedData(GetTableId())) {
+		// the inlined rows of the transaction are committed with the altered columns
+		auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(new_table.GetColumns());
+		if (!obstacle.empty()) {
+			throw NotImplementedException("ALTER on a table with transaction-local inlined data is not supported when "
+			                              "%s, commit the rows first",
+			                              obstacle);
+		}
 	}
+	transaction.CastLocalInlinedData(context, new_table);
 	return result;
 }
 

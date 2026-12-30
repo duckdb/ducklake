@@ -495,7 +495,7 @@ void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLak
 	for (auto &column_stats : GetColumnStats(table, data, data.ColumnCount())) {
 		SetFinalStats(column_stats, inlined_data);
 	}
-	inlined_data.outdated_stats_table = nullptr;
+	inlined_data.outdated_stats = false;
 }
 
 //! Refuse VARIANT values that a data file cannot store, such as INTERVAL members, so they never get stuck inlined

@@ -166,7 +166,7 @@ SELECT count(*) FROM dl.j WHERE v > 0.1
 ----
 1
 
-# inlined rows written before the retype keep matching their own value
+# the retype casts the inlined rows of its transaction
 statement ok
 CREATE TABLE dl.k (v FLOAT)
 
@@ -201,9 +201,9 @@ FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'k'
 ----
-NULL	NULL
+0.10000000149011612	0.10000000149011612
 
-# an inlined map value, whose literal carries the type it was written with
+# an inlined map value
 statement ok
 CREATE TABLE dl.p (m MAP(INTEGER, FLOAT))
 
@@ -233,7 +233,7 @@ FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'p' AND s.column_id = 3
 ----
-NULL	NULL
+0.10000000149011612	0.10000000149011612
 
 # queries in the retyping transaction
 statement ok

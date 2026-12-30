@@ -13,7 +13,6 @@
 #include "common/index.hpp"
 
 namespace duckdb {
-class DuckLakeTableEntry;
 
 struct DuckLakeInlinedData {
 	unique_ptr<ColumnDataCollection> data;
@@ -22,8 +21,8 @@ struct DuckLakeInlinedData {
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 	//! Row Ids for update inlining
 	vector<int64_t> row_ids;
-	//! Set when rows were deleted, the table to recompute column_stats with before the commit
-	optional_ptr<DuckLakeTableEntry> outdated_stats_table;
+	//! Set when rows were deleted or cast, column_stats are recomputed before the commit
+	bool outdated_stats = false;
 
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
 	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
