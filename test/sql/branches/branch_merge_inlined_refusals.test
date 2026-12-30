@@ -1,0 +1,148 @@
+# name: test/sql/branches/branch_merge_inlined_refusals.test
+# description: a merge refuses an inlined data table of the branch that holds a row it cannot move
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines one row at its snapshot 3 into a table of its own
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# by hand the table holds a row of another branch
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (90, 3, 90, 9)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 90
+
+# by hand the table holds a row of the branch born at the snapshot the branch continues from
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (91, 2, 91, 1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 91
+
+# by hand the table holds a row without a branch
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (92, 3, 92, NULL)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 92
+
+# by hand the table holds a row of the branch without a snapshot
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (93, NULL, 93, 1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_row_id = 93
+
+# by hand a second registration names a table of another branch, the listing of the merge checks the name
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_2_7', 2, 3, 1)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+inlined data table ducklake_inlined_data_1_2_7 is registered by branch 1 for table 1 and schema version 2, which its name does not carry
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_2_7'
+
+# no refused call changed the lake
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_2_1
+----
+3	3	40	1
+
+query II
+SELECT branch_id, branch_name FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main
+1	dev

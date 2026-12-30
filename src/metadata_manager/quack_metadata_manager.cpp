@@ -81,11 +81,11 @@ string QuackMetadataManager::CastStatsToTarget(const string &stats, const Logica
 	return DuckLakeUtil::WithBinaryCollation(stats);
 }
 
-unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> QuackMetadataManager::ListMetadataTables(const string &prefix) {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
-	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, "
-	               "'ducklake_inlined_delete_')";
+	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, '" +
+	               prefix + "')";
 	return ReadTableNames(*Query(query));
 }
 

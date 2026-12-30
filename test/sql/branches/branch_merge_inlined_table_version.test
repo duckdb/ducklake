@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_inlined_table_version.test
+# description: a merge registers a new inlined data table of main at a schema version its table has a row for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t0 and t1 are the tables 1 and 2, created at the schema versions 1 and 2 without an inlined data table
+statement ok
+CREATE TABLE dl.t0 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t1 (i INTEGER)
+
+statement ok
+INSERT INTO dl.t0 SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t1 SELECT range FROM range(20)
+
+# b0 inlines two rows into each table, its merge moves them to new inlined data tables of main
+statement ok
+CALL ducklake_create_branch('dl', 'b0')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO br.t0 VALUES (100), (101)
+
+statement ok
+INSERT INTO br.t1 VALUES (110), (111)
+
+statement ok
+DETACH br
+
+statement ok
+CALL ducklake_merge_branch('dl', 'b0')
+
+# each is registered at the version its table was created with, not at the one version of the merge
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY table_id
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+# behind a later schema change a new attach reads both tables, the older one first, and the snapshot of the merge
+statement ok
+CREATE TABLE dl.t9 (i INTEGER)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t0
+----
+22	22
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t1
+----
+22	22
+
+query I
+SELECT count(*) FROM dl.t1 AT (VERSION => 8)
+----
+22
+
+statement ok
+DETACH dl

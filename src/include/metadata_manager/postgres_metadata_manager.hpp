@@ -45,7 +45,7 @@ public:
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
-	unordered_set<string> ListInlinedDeletionTables() override;
+	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
