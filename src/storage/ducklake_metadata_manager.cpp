@@ -10049,12 +10049,13 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
-//! Whether DuckDB 1.3.0 to 1.3.2 or 1.4.0 to 1.4.5 created the lake, their flushes drop rows without a record
-static bool CreatedByOldRelease(const DuckLakeCatalog &catalog) {
-	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6",
-	                                               "DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
-	                                               "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
-	return CREATED_BY.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
+static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false) {
+	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
+	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
+	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	auto created_by = catalog.GetConfigOption<string>("created_by", {}, "");
+	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
 }
 
 map<idx_t, SnapshotChangeInformation>
@@ -10086,7 +10087,8 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 }
 
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	if (!CreatedByOldRelease(transaction.GetCatalog())) {
+	// DuckDB 1.4 lists the deletes of inlined rows by a kind of their own
+	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
 		return false;
 	}
 	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
@@ -10099,8 +10101,8 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
 UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
 	if (!listed) {
-		// DuckDB 1.3 lists no insert of inlined rows, and a delete of them as one from files
-		marks += "\nUNION ALL SELECT 1 WHERE NOT EXISTS (" + changes + " AND changes_made IS NULL)";
+		// DuckDB 1.3 lists no insert of inlined rows, the list of one alone is NULL until an expiry removes it
+		marks += "\nUNION ALL " + changes + " HAVING COUNT(changes_made) > {SNAPSHOT_ID}";
 	}
 	// the migration to 2.0 keeps no inlined data table
 	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
