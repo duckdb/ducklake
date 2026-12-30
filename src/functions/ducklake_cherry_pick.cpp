@@ -883,13 +883,13 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			CheckInlinedDataTables(transaction, *commit, table);
 		}
 		// each commit of a range is asked by its own list
-		for (auto id = commit->snapshot.snapshot_id; commit->revert && id <= commit->Last().snapshot.snapshot_id;
-		     id++) {
+		for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
 			auto own = SnapshotChangeInformation::ParseChangesMade(commit->At(id).changes_made);
-			bool listed =
-			    own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0;
-			if (listed || own.inserted_tables.count(table_id) > 0 || own.tables_deleted_from.count(table_id) > 0) {
-				CheckInlinedRowsKept(transaction, commit->At(id), table, listed);
+			if (own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0) {
+				CheckInlinedRowsKept(transaction, commit->At(id), table, true);
+			} else if (commit->revert &&
+			           (own.inserted_tables.count(table_id) > 0 || own.tables_deleted_from.count(table_id) > 0)) {
+				CheckInlinedRowsKept(transaction, commit->At(id), table, false);
 			}
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
