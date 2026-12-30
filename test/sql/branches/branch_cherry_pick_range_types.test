@@ -1,0 +1,219 @@
+# name: test/sql/branches/branch_cherry_pick_range_types.test
+# description: a range folds rows with NULLs, nested values and partitions by row id and reads a file added by name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is partitioned by part and holds a struct and a list, f takes a file by name below
+statement ok
+CREATE TABLE lake.t (i INTEGER, part VARCHAR, v VARCHAR, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (part)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'A', 'a', {'a': 1, 'b': 'x'}, [1, 2]), (2, 'A', 'b', NULL, [NULL]),
+    (3, 'B', 'c', {'a': NULL, 'b': 'y'}, []), (4, 'B', 'd', {'a': 4, 'b': NULL}, NULL)
+
+statement ok
+CREATE TABLE lake.f (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.f VALUES (1, 'a'), (2, 'b')
+
+# dev is branch 1 and continues from snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 6 of dev inserts three rows, the first version of row 10 holds a NULL
+statement ok
+INSERT INTO dev.t VALUES (10, 'A', NULL, NULL, NULL), (11, 'B', 'k', {'a': 11, 'b': 'k'}, [11, NULL]),
+    (12, 'C', 'm', NULL, [12])
+
+# 7 gives row 10 a value and updates a row of main
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'x' WHERE i = 10
+
+statement ok
+UPDATE dev.t SET v = 'a1' WHERE i = 1
+
+statement ok
+COMMIT
+
+# 8 sets values of that row of main and of row 11 to NULL, their last versions, and updates nested values of a row
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = NULL, s = NULL WHERE i IN (1, 11)
+
+statement ok
+UPDATE dev.t SET s = {'a': 3, 'b': NULL}, l = [9, NULL] WHERE i = 3
+
+statement ok
+COMMIT
+
+# 9 is a MERGE that updates a row of main and inserts a row, 10 moves a row of main to another partition
+statement ok
+MERGE INTO dev.t USING (VALUES (4, 'd4'), (70, 'new70')) src(i, v) ON dev.t.i = src.i
+    WHEN MATCHED THEN UPDATE SET v = src.v WHEN NOT MATCHED THEN INSERT VALUES (src.i, 'C', src.v, NULL, NULL)
+
+statement ok
+UPDATE dev.t SET part = 'B' WHERE i = 2
+
+# 11 deletes the row the MERGE updated and a row that 6 inserted
+statement ok
+DELETE FROM dev.t WHERE i IN (4, 12)
+
+# main sets v NOT NULL, the range writes a NULL into it and is refused by the write, nothing lands
+statement ok
+ALTER TABLE lake.t ALTER COLUMN v SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 11)
+----
+<REGEX>:Constraint Error: NOT NULL constraint failed: t.v\n
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i) FROM lake.t)
+----
+7	[1a, 2b, 3c, 4d]
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN v DROP NOT NULL
+
+# without the constraint the range of the six commits is snapshot 9 of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 11)
+----
+main	t	3	3	1
+
+# main holds the rows of dev by value, a NULL that is the last version of a row is the value main holds
+foreach attached lake dev
+
+query ITTTT
+SELECT i, part, v, s, l FROM {attached}.t ORDER BY i
+----
+1	A	NULL	NULL	[1, 2]
+2	B	b	NULL	[NULL]
+3	B	c	{'a': 3, 'b': NULL}	[9, NULL]
+10	A	x	NULL	NULL
+11	B	NULL	NULL	[11, NULL]
+70	C	new70	NULL	NULL
+
+# the three updated rows keep their row ids, the row that moved its partition among them
+query T
+SELECT list(rowid ORDER BY rowid) FROM {attached}.t WHERE i < 10
+----
+[0, 1, 2]
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t WHERE i >= 10 AND rowid > 3
+----
+3	3
+
+# the feed of the snapshot holds the versions main held and the last versions of the range, none between them
+query ITTTT
+SELECT i, change_type, part, v, s FROM lake.table_changes('t', 9, 9) ORDER BY i, change_type DESC
+----
+1	update_preimage	A	a	{'a': 1, 'b': x}
+1	update_postimage	A	NULL	NULL
+2	update_preimage	A	b	NULL
+2	update_postimage	B	b	NULL
+3	update_preimage	B	c	{'a': NULL, 'b': y}
+3	update_postimage	B	c	{'a': 3, 'b': NULL}
+4	delete	B	d	{'a': 4, 'b': NULL}
+10	insert	A	x	NULL
+11	insert	B	NULL	NULL
+70	insert	C	new70	NULL
+
+# the files the range wrote stand under the partitions of the last versions, six rows in all
+query TI
+SELECT p.partition_value, sum(f.record_count) FROM meta.ducklake_file_partition_value p
+JOIN meta.ducklake_data_file f USING (data_file_id) JOIN meta.ducklake_file_visibility e USING (data_file_id)
+WHERE e.branch_id = 0 AND e.snapshot_id = 9 AND NOT e.is_delete GROUP BY ALL ORDER BY ALL
+----
+A	2
+B	3
+C	1
+
+# tgt is branch 2 and continues from snapshot 9 of main, snapshot 11 of main adds a file of three rows to f by name
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) r(i, v)) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+# 12 updates a row of the added file, 13 deletes a row of it and a row tgt holds, 14 updates a row tgt holds
+statement ok
+UPDATE lake.f SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM lake.f WHERE i IN (12, 2)
+
+statement ok
+UPDATE lake.f SET v = 'A' WHERE i = 1
+
+# late is branch 3 and continues from snapshot 11 of main, it holds the rows of the added file
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 11)
+
+foreach branch_name tgt late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the range of main that holds the commit of the added file folds its three rows into two inserted ones
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 14)
+----
+main	f	2	1	1
+
+# the range above that commit finds the rows of the added file on late and updates and deletes them under their row ids
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 12, end_snapshot => 14)
+----
+main	f	0	2	2
+
+foreach attached lake tgt late
+
+query T
+SELECT list(i || v ORDER BY i) FROM {attached}.f
+----
+[1A, 10x, 11Y]
+
+endloop
+
+query IIT
+SELECT rowid, i, v FROM late.f ORDER BY rowid
+----
+0	1	A
+2	10	x
+3	11	Y
+
+include test/template/branch_write_invariants.test_template

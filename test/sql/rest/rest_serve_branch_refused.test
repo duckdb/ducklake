@@ -152,16 +152,9 @@ SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*:
 statement ok relay_db:relay_con
 DETACH relay
 
-# a second attachment of the DuckLake has to name the metadata catalog of the first
-statement error rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
-----
-is already attached by database "meta"
-
 # main of the same DuckLake is served beside the branch, under a prefix of its own
 statement ok rest_db:rest_server_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
 
 statement ok rest_db:rest_server_con
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl',

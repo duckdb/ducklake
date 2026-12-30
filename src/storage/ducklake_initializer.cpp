@@ -112,6 +112,11 @@ void DuckLakeInitializer::Initialize() {
 	if (transaction.GetMetadataManager().MetadataExists()) {
 		LoadExistingDuckLakeWithRetries(transaction);
 	} else {
+		if (options.takes_metadata_catalog && !has_explicit_schema) {
+			throw InvalidInputException("No DuckLake exists in the schema %s of metadata catalog %s - name the "
+			                            "METADATA_SCHEMA of the DuckLake to attach or to create",
+			                            options.metadata_schema, options.metadata_database);
+		}
 		if (!options.create_if_not_exists) {
 			throw InvalidInputException("Existing DuckLake at metadata catalog \"%s\" does not exist - and creating a "
 			                            "new DuckLake is explicitly disabled",
@@ -226,15 +231,15 @@ void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transa
 	AttachMetadata(transaction);
 }
 
-bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database) {
+bool DuckLakeInitializer::IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database) {
 	// a database in memory has no path that tells it from the metadata database
 	if (database.IsSystem() || database.GetCatalog().InMemory()) {
 		return false;
 	}
 	// the type and the path as DuckDB compares them, it takes an empty type from the prefix of the path
 	string type;
-	auto entry = options.metadata_parameters.find("type");
-	if (entry != options.metadata_parameters.end()) {
+	auto entry = catalog.MetadataParameters().find("type");
+	if (entry != catalog.MetadataParameters().end()) {
 		type = StringUtil::Lower(entry->second.ToString());
 	}
 	string path = catalog.MetadataPath();
@@ -245,27 +250,27 @@ bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, A
 	if (!type.empty()) {
 		type_option["type"] = Value(type);
 	}
-	AttachOptions attach_options(context.GetContext(), type_option, AccessMode::AUTOMATIC);
+	AttachOptions attach_options(database.GetContext(), type_option, AccessMode::AUTOMATIC);
 	auto &database_catalog = database.GetCatalog();
 	if (!database_catalog.IsDuckCatalog()) {
 		// the path of another catalog has more than one spelling, so only its type is compared
 		return !database_catalog.HasConflictingAttachOptions(database_catalog.GetDBPath(), attach_options);
 	}
-	// DuckDB makes the path of its own file canonical on the connection that attaches it
+	// DuckDB makes the path of its own file canonical when it attaches it
 	bool is_duckdb = type.empty() || StringUtil::CIEquals(type, "duckdb");
 	if (is_duckdb && !path.empty() && path != IN_MEMORY_PATH) {
-		path = FileSystem::GetFileSystem(*transaction.GetConnection().context).CanonicalizePath(path);
+		path = FileSystem::Get(database).CanonicalizePath(path);
 	}
 	return !database_catalog.HasConflictingAttachOptions(path, attach_options);
 }
 
-void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transaction) {
+void DuckLakeInitializer::CheckMetadataCatalogName() {
 	auto occupant = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
 	if (!occupant) {
 		return;
 	}
 	// the registration has checked an attached DuckLake that this one replaces or shares its metadata catalog with
-	if (!catalog.SharesMetadataCatalog() && !IsMetadataDatabase(transaction, *occupant)) {
+	if (!catalog.SharesMetadataCatalog() && !IsMetadataDatabase(catalog, *occupant)) {
 		throw BinderException("Failed to attach database: metadata catalog %s is the name of another attached database",
 		                      catalog.MetadataDatabaseName());
 	}
@@ -274,7 +279,8 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 }
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
-	CheckMetadataCatalogName(transaction);
+	weak_ptr<AttachedDatabase> standing = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
+	CheckMetadataCatalogName();
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
 		const string attach_query =
@@ -283,6 +289,8 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
 	}
+	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
+	catalog.SetMetadataDatabase(transaction, opened);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);

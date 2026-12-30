@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_cherry_pick_range_nightly.test
+# description: the range of a second night rests on rows the first inserted and is refused, with every way on from there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev and tgt are the branches 1 and 2, both continue from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 2)
+
+foreach branch_name dev tgt
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the first day of dev, snapshot 3 inserts two rows, 4 updates a row of main and 5 deletes a row of main
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+# the first night brings the three commits over, as snapshot 5 of main and as snapshot 3 of tgt
+foreach target lake tgt
+
+query TTIII
+CALL ducklake_cherry_pick('{target}', 'dev', 3, end_snapshot => 5)
+----
+main	t	2	1	1
+
+endloop
+
+# the second day of dev, 6 inserts a row, 7 updates a row the first day inserted and 8 updates the row of 4 again
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+# the range of the second night is refused whole, the row that 7 updates has another row id on main
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+<REGEX>:.*snapshot 7 of branch "dev": it updates row 5 of table "t", which the attached branch does not hold\n
+
+# the first night taken back by hand in the transaction of the whole range puts the deleted row back under a new row id
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i IN (10, 11)
+
+statement ok
+UPDATE lake.t SET v = 'b' WHERE i = 2
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd')
+
+query ITI
+SELECT i, v, CASE WHEN rowid < 1000000000000000000 THEN rowid END FROM lake.t ORDER BY i
+----
+1	a	0
+2	b	1
+3	c	2
+4	d	NULL
+
+# so the whole range from the first commit is refused by the row the first night deleted
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 8)
+----
+<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold\n
+
+statement ok
+ROLLBACK
+
+# main holds what the first night left
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i < 10 ORDER BY rowid
+----
+0	1	a
+1	2	B
+2	3	c
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+5	5
+
+# a branch is reset to the snapshot it had ahead of the first night, its attach is refused until it is attached again
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 2)
+
+statement error
+SELECT count(*) FROM tgt.t
+----
+was reset: detach and attach it again
+
+statement ok
+DETACH tgt
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# there the whole range lands as one commit, tgt holds the rows of dev by value and the rows of main under their row ids
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 3, end_snapshot => 8)
+----
+main	t	3	1	1
+
+foreach branch_name dev tgt
+
+query T
+SELECT list(i || v ORDER BY i) FROM {branch_name}.t
+----
+[1a, 2BB, 3c, 10x, 11Y, 12z]
+
+query IIT
+SELECT rowid, i, v FROM {branch_name}.t WHERE i < 10 ORDER BY rowid
+----
+0	1	a
+1	2	BB
+2	3	c
+
+endloop
+
+# the snapshot of the first night is no snapshot of the lineage of tgt any more
+query IT
+SELECT snapshot_id, changes FROM tgt.snapshots() WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

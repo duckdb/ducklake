@@ -1,0 +1,497 @@
+# name: test/sql/quack/branch_cherry_pick_range_held_read_rebase.test
+# description: on Quack a range of picks onto a branch lands whole or not at all beside a rebase inside a request
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 9 create a table of four rows each, a round has a table of its own
+loop round 1 10
+
+statement ok
+CREATE TABLE lake.r{round} AS SELECT * FROM (VALUES (1, 1), (2, 2), (3, 3), (4, 4)) v(id, a)
+
+endloop
+
+# u is the table main writes, 11 and 12 insert a row each, every branch continues from snapshot 11 of main
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+statement ok
+INSERT INTO lake.u VALUES (2)
+
+# the range of a round names a source branch of its own, that of round 7 names main
+foreach round 1 2 3 4 5 6 8 9
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev{round}', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'src_meta', BRANCH 'dev{round}', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 12 inserts two rows, 13 inserts a row, updates row 3 and deletes row 4 and a row that 12 inserted
+statement ok
+INSERT INTO src.r{round} VALUES (10, 10), (11, 11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO src.r{round} VALUES (12, 12)
+
+statement ok
+UPDATE src.r{round} SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM src.r{round} WHERE id IN (4, 11)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH src
+
+endloop
+
+# the target of a round and its attach have the name of its table, snapshot 12 of the target inserts a row
+loop round 1 10
+
+statement ok
+CALL ducklake_create_branch('lake', 'r{round}', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS r{round} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'r{round}_meta', BRANCH 'r{round}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO r{round}.r{round} VALUES (100, 100)
+
+endloop
+
+# sib8 inserts a row into the table of round 8 as well, the range of that round does not name it
+statement ok
+CALL ducklake_create_branch('lake', 'sib8', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'src_meta', BRANCH 'sib8', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.r8 VALUES (300, 300)
+
+statement ok
+DETACH src
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# a round names the table that is held, the read of it that waits and the branch that is rebased inside that read
+statement ok
+CREATE MACRO rounds(n) AS ([{'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r1'},
+    {'held': 'ducklake_branch', 'read': 18, 'rebased': 'r2'},
+    {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'r3'},
+    {'held': 'ducklake_snapshot', 'read': 19, 'rebased': 'dev4'},
+    {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'dev5'},
+    {'held': 'ducklake_data_file', 'read': 16, 'rebased': 'dev6'},
+    {'held': 'ducklake_snapshot_changes', 'read': 1, 'rebased': 'r7'},
+    {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'sib8'},
+    {'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r9'}])[n]
+
+# the kinds of the statements of the log, a commit of a client is one batch and a rollback stands behind a failed one
+statement ok
+CREATE MACRO kind_of(query) AS CASE
+    WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' THEN 'batch'
+    WHEN contains(query, 'ducklake_commit(') THEN 'server commit'
+    WHEN regexp_matches(query, 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS') THEN 'listing'
+    WHEN contains(query, 'SELECT data.data_file_id, ') THEN 'file list'
+    WHEN contains(query, 'SELECT changes.snapshot_id') THEN 'rewrites'
+    WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
+    WHEN contains(query, 'SELECT c.snapshot_id, c.branch_id, c.changes_made') THEN 'commits'
+    WHEN contains(query, 'ducklake_column col') THEN 'columns'
+    WHEN contains(query, 'SELECT snapshot_id, branch_id FROM ') THEN 'snapshot rows'
+    WHEN query LIKE '%FROM %ducklake_id_counter;%' THEN 'id counter'
+    WHEN contains(query, 'SELECT table_id, next_row_id') THEN 'row ids'
+    WHEN regexp_matches(query, 'SELECT\s+snapshot_id,\s+schema_version,') THEN 'head'
+    WHEN contains(query, '''ROLLBACK;''') THEN 'rollback'
+    WHEN regexp_matches(query, 'FROM duckdb_tables\(\)|SELECT DISTINCT table_name') THEN 'table names' ELSE 'unknown' END
+
+# the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
+statement ok
+CREATE MACRO logged() AS TABLE SELECT catalog, query, kind_of(query) AS kind, timestamp AS ended,
+    COALESCE(lag(timestamp) OVER (PARTITION BY catalog ORDER BY timestamp), '-infinity') AS idle_since
+    FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the read of an attach whose span holds the commit of the rebase, by its number of its kind, and what it sent then
+statement ok
+CREATE MACRO beside_rebase(caller) AS TABLE WITH
+    rebase AS (SELECT min(idle_since) AS began, max(ended) AS ended FROM logged()
+        WHERE catalog = 'other' AND kind = 'batch'),
+    sent AS (SELECT kind, ended, idle_since, row_number() OVER (PARTITION BY kind ORDER BY ended) AS number
+        FROM logged() WHERE catalog = caller AND contains(query, 'quack_query_by_name'))
+    SELECT string_agg(format('{} {}', sent.kind, number), ', ') FILTER (sent.idle_since < rebase.began
+        AND sent.ended > rebase.ended) AS around,
+        list(sent.kind ORDER BY sent.ended) FILTER (sent.idle_since > rebase.ended) AS behind
+    FROM sent, rebase
+
+# every transaction of a call below runs under this policy, which leaves it open behind an error of the catalog
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a range that nothing disturbs returns the net change of its two commits and reads the data files twenty two times
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('r1', 'dev1', 12, end_snapshot => 13)
+----
+main	r1	2	1	1
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+22
+
+# a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
+query T
+SELECT string_agg(CASE WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'I' WHEN query LIKE
+    '%WITH main_results AS%' THEN 'D' WHEN query LIKE '%SELECT earlier.data_file_id%' THEN 'e' END, '' ORDER BY ended)
+FROM logged() WHERE catalog = 'r1'
+----
+IDeIIDeDeIIDeDeIIDe
+
+# the call lists the branch rows twice ahead of its listings, then behind each of them and of the three lists of r1
+query I
+SELECT count(*) FROM logged() WHERE catalog = 'r1' AND kind = 'branch rows'
+----
+18
+
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+# the targets as their rounds left them
+statement ok
+CREATE TABLE states (round INTEGER, head BIGINT, rows VARCHAR)
+
+loop round 1 10
+
+statement ok
+FROM on_server(hold_reads(rounds({round}).held))
+
+statement ok
+FROM on_server(arm_read(rounds({round}).read))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# round 9 is round 1 in autocommit
+onlyif threadid=0&&round<9
+statement ok
+BEGIN
+
+# the first listing waits, the listing of the branch rows behind it ends the call where it runs
+onlyif threadid=0&&round=1
+statement error
+CALL ducklake_cherry_pick('r1', 'dev1', 12, end_snapshot => 13)
+----
+<REGEX>:Invalid Input Error: The branch "r1" that DuckLake "r1" is attached at was reset: detach and attach it again\n
+
+onlyif threadid=0&&round=9
+statement error
+CALL ducklake_cherry_pick('r9', 'dev9', 12, end_snapshot => 13)
+----
+<REGEX>:Invalid Input Error: The branch "r9" that DuckLake "r9" is attached at was reset: detach and attach it again\n
+
+# the read of the commits waits, no listing stands behind it and the call is refused for its first commit alone
+onlyif threadid=0&&round=7
+statement error
+CALL ducklake_cherry_pick('r7', 'main', 11, end_snapshot => 12)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 11 of branch "main": the attached branch holds it already\n
+
+# a later statement through the attach lists the branch rows itself, it is told of the rebase in a transaction as well
+onlyif threadid=0&&round=1
+statement error
+SELECT count(*) FROM r1.r1
+----
+<REGEX>:Invalid Input Error: The branch "r1" that DuckLake "r1" is attached at was reset: detach and attach it again\n
+
+onlyif threadid=0&&round=7
+statement error
+SELECT count(*) FROM r7.r7
+----
+<REGEX>:Invalid Input Error: The branch "r7" that DuckLake "r7" is attached at was reset: detach and attach it again\n
+
+onlyif threadid=0&&round=9
+statement error
+SELECT count(*) FROM r9.r9
+----
+<REGEX>:Invalid Input Error: The branch "r9" that DuckLake "r9" is attached at was reset: detach and attach it again\n
+
+# the last listing of the branch rows of the call waits in round 2 and a read of the commit in 3, 4, 5 and 8
+onlyif threadid=0&&round>1&&round<6
+query T
+SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
+FROM ducklake_cherry_pick('r{round}', 'dev{round}', 12, end_snapshot => 13)
+----
+2 1 1
+
+onlyif threadid=0&&round=8
+query TTIII
+CALL ducklake_cherry_pick('r8', 'dev8', 12, end_snapshot => 13)
+----
+main	r8	2	1	1
+
+# the eleventh listing waits, those behind it name no file of the source and the call answers a torn net change
+onlyif threadid=0&&round=6
+query TTIII
+CALL ducklake_cherry_pick('r6', 'dev6', 12, end_snapshot => 13)
+----
+main	r6	3	1	1
+
+# an error of this kind ends the transaction under either policy, its commit is a rollback
+onlyif threadid=0&&round=1
+statement ok
+COMMIT
+
+onlyif threadid=0&&round=7
+statement ok
+COMMIT
+
+# the commit lists the branch rows, that of round 3 in the attempt behind a batch that lost the id counter to the rebase
+onlyif threadid=0&&round=2
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "r2" that DuckLake "r2" is attached at was reset: detach and attach it again\n
+
+onlyif threadid=0&&round=3
+statement error
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "r3" that DuckLake "r3" is attached at was reset: detach and attach it again\n
+
+# the read of the picked snapshots that waits finds them as they were ahead of the rebase, the range lands
+onlyif threadid=0&&round=4
+statement ok
+COMMIT
+
+# an attempt behind the rebase of the source finds no picked snapshot, no row of a torn net change lands
+onlyif threadid=0&&round=5
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 12 of branch dev5 - but another transaction has removed the snapshot\n
+
+onlyif threadid=0&&round=6
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 12 of branch dev6 - but another transaction has removed the snapshot\n
+
+# the rebase of a branch the range does not name fails the first batch alone, the attempt behind it lands the range
+onlyif threadid=0&&round=8
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# no commit writes a table that is held, it goes back under its name while the read waits
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads(rounds({round}).held))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('other', rounds({round}).rebased)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the read of a round stands around the commit of the rebase, rounds 1 and 9 list no file behind it
+onlyif round=1
+query TT
+FROM beside_rebase('r1')
+----
+listing 1	[rewrites, branch rows, snapshot rows, branch rows, branch rows, branch rows]
+
+onlyif round=2
+query TT
+FROM beside_rebase('r2')
+----
+branch rows 18	[head, snapshot rows, branch rows]
+
+onlyif round=3
+query TT
+FROM beside_rebase('r3')
+----
+id counter 1	[row ids, batch, rollback, head, snapshot rows, branch rows]
+
+onlyif round=4
+query TT
+FROM beside_rebase('r4')
+----
+snapshot rows 1	[branch rows, id counter, row ids, batch]
+
+onlyif round=5
+query TT
+FROM beside_rebase('r5')
+----
+id counter 1	[row ids, batch, rollback, head, snapshot rows]
+
+# the reads that belong to a listing are left out in round 6
+onlyif round=6
+query TT
+SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows', 'table names'))
+FROM beside_rebase('r6')
+----
+listing 11	[listing, listing, file list, file list, file list, head, snapshot rows]
+
+onlyif round=7
+query TT
+FROM beside_rebase('r7')
+----
+commits 1	[branch rows, branch rows, branch rows]
+
+onlyif round=8
+query TT
+FROM beside_rebase('r8')
+----
+id counter 1	[row ids, batch, rollback, head, snapshot rows, branch rows, id counter, row ids, batch]
+
+onlyif round=9
+query TT
+FROM beside_rebase('r9')
+----
+listing 1	[rewrites, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
+
+# the attempts of a commit ran on the loop of the client
+query I
+SELECT count(*) FROM logged() WHERE catalog = 'r{round}' AND kind = 'server commit'
+----
+0
+
+# a new attach reads the target of the round
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seen (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'seen_meta', BRANCH 'r{round}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO states SELECT {round}, (SELECT id FROM seen.current_snapshot()),
+    (SELECT list((id, a) ORDER BY id) FROM seen.r{round})
+
+statement ok
+DETACH seen
+
+endloop
+
+# a rebased target holds its own row above main, the ranges of 4 and 8 landed as one snapshot, no other target moved
+query IIT
+FROM states ORDER BY round
+----
+1	31	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+2	32	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+3	33	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+4	13	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12), (100, 100)]
+5	12	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+6	12	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+7	37	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+8	13	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12), (100, 100)]
+9	39	[(1, 1), (2, 2), (3, 3), (4, 4), (100, 100)]
+
+# main holds a snapshot of each rebase and none of a range
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 30 ORDER BY snapshot_id
+----
+31	{branches_created=[r1], branches_dropped=[r1]}
+32	{branches_created=[r2], branches_dropped=[r2]}
+33	{branches_created=[r3], branches_dropped=[r3]}
+34	{branches_created=[dev4], branches_dropped=[dev4]}
+35	{branches_created=[dev5], branches_dropped=[dev5]}
+36	{branches_created=[dev6], branches_dropped=[dev6]}
+37	{branches_created=[r7], branches_dropped=[r7]}
+38	{branches_created=[sib8], branches_dropped=[sib8]}
+39	{branches_created=[r9], branches_dropped=[r9]}
+
+# a rebase gave its branch a new row
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev1	0	11
+2	dev2	0	11
+3	dev3	0	11
+7	dev8	0	11
+8	dev9	0	11
+12	r4	0	11
+13	r5	0	11
+14	r6	0	11
+16	r8	0	11
+19	r1	0	30
+20	r2	0	31
+21	r3	0	32
+22	dev4	0	33
+23	dev5	0	34
+24	dev6	0	35
+25	r7	0	36
+26	sib8	0	37
+27	r9	0	38
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+loop round 1 10
+
+statement ok
+DETACH r{round}
+
+endloop
+
+foreach attached other lake
+
+statement ok
+DETACH {attached}
+
+endloop
