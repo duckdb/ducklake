@@ -10852,8 +10852,9 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 }
 
 string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
-                                                  optional_ptr<unordered_map<string, string>> directories) {
-	auto normalized = StringUtil::Replace(path, "\\", "/");
+                                                  optional_ptr<unordered_map<string, string>> directories,
+                                                  bool exact_name) {
+	auto normalized = exact_name ? path : StringUtil::Replace(path, "\\", "/");
 	auto parsed = Path::FromString(normalized);
 	auto separator = normalized.rfind('/');
 	if (parsed.IsLocal() && directories && separator != string::npos) {
@@ -10862,15 +10863,16 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 		if (entry == directories->end()) {
 			entry = directories->emplace(directory, GetFileSystem().CanonicalizePath(directory)).first;
 		}
+		auto canonical_path = entry->second + normalized.substr(separator);
 		// a case insensitive file system can spell one file name in two ways
-		return StringUtil::Lower(entry->second + normalized.substr(separator));
+		return exact_name ? canonical_path : StringUtil::Lower(canonical_path);
 	}
 	if (parsed.IsLocal()) {
 		return GetFileSystem().CanonicalizePath(normalized);
 	}
 	// key remote paths by authority and path so scheme aliases and query strings match
 	auto path_start = parsed.GetScheme().size();
-	auto query_start = normalized.find('?', path_start);
+	auto query_start = exact_name ? string::npos : normalized.find('?', path_start);
 	auto path_end = query_start == string::npos ? normalized.size() : query_start;
 	return normalized.substr(path_start, path_end - path_start);
 }
@@ -12229,9 +12231,162 @@ WHERE key = %s AND %s
 	return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
 }
 
+//! The metadata tables whose rows store a path, with the column that names the row
+static constexpr const char *PATH_TABLES[][2] = {{"ducklake_schema", "schema_id"},
+                                                 {"ducklake_table", "table_id"},
+                                                 {"ducklake_data_file", "data_file_id"},
+                                                 {"ducklake_delete_file", "delete_file_id"},
+                                                 {"ducklake_files_scheduled_for_deletion", "data_file_id"}};
+//! The first tables store the path of a folder, the others the path of a file
+static constexpr idx_t FOLDER_PATH_TABLES = 2;
+static constexpr idx_t SCHEDULED_FILES_TABLE = 4;
+
+//! A row of these tables with the paths that its file can have in the new folder
+struct MovedFileRow {
+	idx_t table_index;
+	string id_and_path;
+	vector<string> new_paths;
+	bool compare_size;
+	int64_t file_size;
+};
+
+void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
+	vector<string> absolute_paths;
+	for (auto &table : PATH_TABLES) {
+		auto table_index = absolute_paths.size();
+		// a folder has no size, and an older catalog does not store the size of a scheduled file
+		auto has_size = table_index >= FOLDER_PATH_TABLES &&
+		                (table_index != SCHEDULED_FILES_TABLE || transaction.GetCatalog().SchedulesFileSizes());
+		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size "
+		                                            "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
+		                                            table_index, table[1],
+		                                            has_size ? "COALESCE(file_size_bytes, -1)" : "-1", table[0]));
+	}
+	auto new_path = StorePath(transaction.GetCatalog().DataPath());
+	// a server can compare text under another default collation
+	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
+	auto query = StringUtil::Format(R"(
+SELECT table_index, row_id, path, old_path, file_size FROM (%s) paths,
+(SELECT %s AS old_path FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL) stored
+WHERE path IS NOT NULL AND old_path <> %s
+)",
+	                                StringUtil::Join(absolute_paths, " UNION ALL "), stored_path, SQLString(new_path));
+	auto rows = Query(query);
+	rows->ThrowIfError("Failed to read the absolute paths below the data path from DuckLake: ");
+	auto &fs = GetFileSystem();
+	unordered_map<string, string> directories;
+	auto canonical_path = [&](const string &path) {
+		// the names of one store begin with the same letter, as in s3:// and s3a://
+		auto store = StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
+		return store + StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+	};
+	// DuckDB writes files to a remote data path without its empty parts, so rows can have it in both forms
+	auto folder_path = [&](const string &path) {
+		return as_spelled || !DuckLakeUtil::IsRemotePath(path) ? path : Path::Normalize(path);
+	};
+	auto new_folder = folder_path(new_path);
+	string old_folder;
+	string canonical_folder;
+	vector<MovedFileRow> file_rows;
+	for (auto &row : *rows) {
+		auto table_index = row.GetValue<idx_t>(0);
+		auto path = row.GetValue<string>(2);
+		if (old_folder.empty()) {
+			auto old_path = row.GetValue<string>(3);
+			old_folder = folder_path(old_path);
+			canonical_folder = DuckLakeUtil::NormalizeDataPath(canonical_path(old_folder), "/");
+			if (!as_spelled && (old_folder != old_path || new_folder != new_path)) {
+				UpdateMovedFilePaths(true);
+			}
+		}
+		bool in_folder = StringUtil::StartsWith(path, old_folder);
+		auto name = in_folder ? path.substr(old_folder.size()) : path;
+		auto normal_name = in_folder ? Path::Normalize("./" + name) : "..";
+		vector<string> new_paths;
+		if (!StringUtil::StartsWith(normal_name, "..")) {
+			new_paths.push_back(new_folder + name);
+		}
+		if (new_paths.empty() || (name != normal_name && !DuckLakeUtil::IsRemotePath(path))) {
+			// the text leads out of the folder, spells it in another way or has parts that a bucket does not resolve
+			auto file = canonical_path(path);
+			if (StringUtil::StartsWith(file, canonical_folder)) {
+				new_paths.push_back(new_folder + file.substr(canonical_folder.size()));
+			}
+		}
+		if (new_paths.empty()) {
+			continue;
+		}
+		if (table_index < FOLDER_PATH_TABLES) {
+			throw NotImplementedException("The data_path option cannot be set while a schema or table has an absolute "
+			                              "path below the stored data path, got \"%s\"",
+			                              path);
+		}
+		if (transaction.GetLocalChanges().HasDeleteFileFor(LoadPath(path))) {
+			// the transaction finds its deletes by the path of the file
+			throw InvalidInputException(
+			    "The data_path option cannot be set in a transaction that deleted rows from the "
+			    "added file \"%s\". Commit the deletes first",
+			    path);
+		}
+		// a cleanup of another transaction still reads the old path
+		for (auto &moved_path : new_paths) {
+			transaction.AddMovedFile(LoadPath(moved_path));
+		}
+		// ".." behind a link leads to another file when the link did not move
+		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
+		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+	}
+	if (file_rows.empty()) {
+		return;
+	}
+	unordered_set<string> remote_files;
+	if (DuckLakeUtil::IsRemotePath(new_folder)) {
+		// one request lists many files
+		for (auto &file : fs.GlobFiles(new_folder + "**", FileGlobOptions::ALLOW_EMPTY)) {
+			remote_files.insert(CanonicalFilePath(file.path));
+		}
+	}
+	map<idx_t, vector<string>> moved_rows;
+	for (auto &row : file_rows) {
+		for (auto &path : row.new_paths) {
+			if (DuckLakeUtil::IsRemotePath(path) ? !remote_files.count(CanonicalFilePath(path))
+			                                     : !fs.FileExists(LoadPath(path))) {
+				continue;
+			}
+			if (row.compare_size) {
+				auto stats = fs.GetStatsIfExists(LoadPath(path));
+				if (!stats || stats->file_size != row.file_size) {
+					continue;
+				}
+			}
+			moved_rows[row.table_index].push_back(StringUtil::Format("(%s, %s)", row.id_and_path, SQLString(path)));
+			break;
+		}
+	}
+	if (moved_rows.empty()) {
+		return;
+	}
+	string updates;
+	for (auto &entry : moved_rows) {
+		auto &table = PATH_TABLES[entry.first];
+		updates += ChunkValuesStatements(entry.second, [&](const string &values) {
+			return StringUtil::Format("WITH moved_files(moved_id, old_path, moved_path) AS (VALUES %s) "
+			                          "UPDATE {METADATA_CATALOG}.%s SET path = moved_path FROM moved_files "
+			                          "WHERE %s = moved_id AND path = old_path AND NOT path_is_relative;\n",
+			                          values, table[0], table[1]);
+		});
+	}
+	// with a snapshot Postgres runs the batch on the server
+	Execute(DuckLakeSnapshot(), updates)->ThrowIfError("Failed to store the paths of moved files in DuckLake: ");
+}
+
 idx_t DuckLakeMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
 	auto &option_key = option.option.key;
 	auto &option_value = option.option.value;
+	if (option_key == "data_path") {
+		// before the option, whose row still holds the path that the files moved from
+		UpdateMovedFilePaths();
+	}
 	string scope;
 	string scope_id;
 	string scope_filter;

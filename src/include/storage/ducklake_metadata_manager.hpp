@@ -1511,10 +1511,14 @@ protected:
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
-	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! An exact name keeps its case, its backslashes and its query string
+	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                         bool exact_name = false);
 	//! The canonical paths of the files the metadata or an open transaction refers to
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
+	void UpdateMovedFilePaths(bool as_spelled = false);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
