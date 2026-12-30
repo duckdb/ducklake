@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 # the metadata and the value of a Parquet Variant, then the width of the decimal
 query I
 SELECT hex(ducklake_encode_inlined_variant(v)) FROM (VALUES (1, 1.5::DECIMAL(18,9)::VARIANT), (2, 'x'::VARIANT), (3, NULL)) t(i, v) ORDER BY i
@@ -26,7 +28,7 @@ CREATE MACRO round_trip(v) AS ducklake_decode_inlined_variant(ducklake_encode_in
 statement ok
 CREATE TABLE variants AS SELECT * FROM (VALUES
 	('null', NULL::VARIANT), ('empty', {'a': []::VARIANT[], 'b': NULL}::VARIANT),
-	('smallint', 0.5::DECIMAL(4,2)::VARIANT), ('integer', -0.5::DECIMAL(9,9)::VARIANT), ('bigint', 1.5::DECIMAL(18,9)::VARIANT),
+	('smallint', 0.5::DECIMAL(4,2)::VARIANT), ('integer', (-0.5)::DECIMAL(9,9)::VARIANT), ('bigint', 1.5::DECIMAL(18,9)::VARIANT),
 	('hugeint', repeat('9', 34)::DECIMAL(38,4)::VARIANT),
 	('types', {'a': 1::DECIMAL(4,2), 'b': 'text', 'c': 1::HUGEINT::BIGINT, 'd': DATE '2026-01-01', 'e': 1.5::DOUBLE, 'f': 2::DECIMAL(30,2)}::VARIANT),
 	('elements', (SELECT list(i::DECIMAL(12,3)) FROM range(70000) t(i))::VARIANT),
@@ -55,6 +57,14 @@ query IIII
 SELECT count(*), count(*) FILTER (round_trip(v) = v), min(variant_structure(round_trip(v))::VARCHAR), max(variant_structure(round_trip(v))::VARCHAR) FROM '{TEST_DIR}/inlined_variant_encoding.parquet'
 ----
 3000	3000	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}
+
+# a decimal behind a value that is nested deeper than recursion can go
+query II
+SELECT right(hex(b), 2), ducklake_encode_inlined_variant(ducklake_decode_inlined_variant(b)) = b FROM (
+	SELECT ducklake_encode_inlined_variant([(repeat('{"k": [', 50000) || repeat(']}', 50000))::JSON::VARIANT, 1.5::DECIMAL(18,9)::VARIANT]::VARIANT) AS b
+)
+----
+12	true
 
 # older versions store no widths, 1.23 has three digits
 query II

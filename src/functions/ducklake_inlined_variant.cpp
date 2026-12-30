@@ -1,4 +1,5 @@
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -10,34 +11,56 @@ namespace duckdb {
 // the value with its width, which the Parquet encoding does not hold. Rows without these bytes get the width that the
 // digits imply. The decimals are in depth first order, with the fields of an object ordered by key.
 
+namespace {
+
+//! The children of an array or an object, with the fields of an object ordered by key
+struct VariantChildren {
+	explicit VariantChildren(const VariantNode &parent) {
+		if (parent.GetTypeId() == LogicalTypeId::LIST) {
+			elements.emplace(parent);
+			count = elements->size();
+		} else {
+			fields.emplace(parent, VariantIterationOrder::LEXICOGRAPHIC);
+			count = fields->GetOrderedEntries().size();
+		}
+	}
+
+	VariantNode Next() {
+		const auto child = next++;
+		return elements ? (*elements)[child] : fields->GetOrderedEntries()[child].value;
+	}
+
+	optional<VariantArrayIterator> elements;
+	optional<VariantObjectIterator> fields;
+	idx_t count;
+	idx_t next = 0;
+};
+
+} // namespace
+
 //! Appends the width of each decimal in the value
-static void AppendDecimalWidths(const VariantNode &root, string &result) {
-	vector<VariantNode> stack {root};
-	while (!stack.empty()) {
-		auto node = stack.back();
-		stack.pop_back();
+static void AppendDecimalWidths(VariantNode node, string &result) {
+	// a stack instead of recursion, a value can be nested deeper than the stack of a thread allows
+	vector<VariantChildren> parents;
+	while (true) {
 		switch (node.IsMissing() ? LogicalTypeId::SQLNULL : node.GetTypeId()) {
 		case LogicalTypeId::DECIMAL:
 			result.push_back(static_cast<char>(node.GetDecimalProperties().width));
 			break;
-		case LogicalTypeId::LIST: {
-			auto elements = node.GetArrayChildren();
-			for (idx_t i = elements.size(); i > 0; i--) {
-				stack.push_back(elements[i - 1]);
-			}
+		case LogicalTypeId::LIST:
+		case LogicalTypeId::STRUCT:
+			parents.emplace_back(node);
 			break;
-		}
-		case LogicalTypeId::STRUCT: {
-			auto object = node.GetObjectChildren(VariantIterationOrder::LEXICOGRAPHIC);
-			auto &fields = object.GetOrderedEntries();
-			for (idx_t i = fields.size(); i > 0; i--) {
-				stack.push_back(fields[i - 1].value);
-			}
-			break;
-		}
 		default:
 			break;
 		}
+		while (!parents.empty() && parents.back().next == parents.back().count) {
+			parents.pop_back();
+		}
+		if (parents.empty()) {
+			return;
+		}
+		node = parents.back().Next();
 	}
 }
 
@@ -166,6 +189,8 @@ static void RestoreDecimalWidths(VariantBuilder &builder, const_data_ptr_t width
 	builder.blob.swap(buffer);
 }
 
+namespace {
+
 //! The source BuildVariant reads the inlined rows from
 struct InlinedVariantSource {
 	explicit InlinedVariantSource(Vector &input) : iterator(input), blobs(input) {
@@ -210,6 +235,8 @@ struct InlinedVariantSource {
 	VectorIterator<string_t> blobs;
 	string buffer;
 };
+
+} // namespace
 
 static void DecodeInlinedVariantFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	InlinedVariantSource source(args.data[0]);
