@@ -72,6 +72,12 @@ CALL ducklake_revert('lake', 17)
 ----
 main	r	1	0	0
 
+# of a range each commit is asked for the tables that it changed, 16 for d and 17 for r
+statement error
+CALL ducklake_revert('lake', 16, end_snapshot => 18)
+----
+snapshot 16 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed
+
 statement ok
 INSERT INTO lake.f VALUES (8, 80)
 
@@ -180,6 +186,12 @@ statement error
 CALL ducklake_revert('lake', 8)
 ----
 a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
+# of a range that begins at 5 the first commit with inlined rows is named
+statement error
+CALL ducklake_revert('lake', 5, end_snapshot => 8)
+----
+snapshot 6 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
 
 # and only later releases count the row groups of the files that they write
 foreach kind data delete
@@ -387,6 +399,15 @@ endloop
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
+
+# the time of 7 counts microseconds, that of 8 behind it does not
+statement ok
+UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 7
+
+statement error
+CALL ducklake_revert('lake', 7, end_snapshot => 8)
+----
+snapshot 8 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
 
 # a pick of the same commit asks for no mark
 statement ok
