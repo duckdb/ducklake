@@ -441,6 +441,15 @@ ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
 statement ok rest_db:rest_server_con
 UPDATE moved.ducklake_branch SET branch_name = 'staging' WHERE branch_id = 1
 
+# another branch of the backup owns a snapshot 2 of the same commit time
+statement ok rest_db:rest_server_con
+INSERT INTO moved.ducklake_branch SELECT * REPLACE (3 AS branch_id, 'third' AS branch_name, 1 AS parent_branch_snapshot)
+    FROM moved.ducklake_branch WHERE branch_id = 1
+
+statement ok rest_db:rest_server_con
+INSERT INTO moved.ducklake_snapshot SELECT * REPLACE (3 AS branch_id) FROM moved.ducklake_snapshot
+    WHERE branch_id = 0 AND snapshot_id = 2
+
 statement ok rest_db:rest_server_con
 DETACH moved
 
@@ -454,8 +463,8 @@ INSERT INTO dev.t VALUES (8)
 The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 # a dev of such a backup can have the id as well, the one that the client knows continues from the snapshot 2 of main
-# the same commit alone is answered, another snapshot, another commit time and a branch without a parent are refused
-foreach fork,seconds 2,0 1,0 2,1 NULL,0
+# the same commit alone is answered, another snapshot, time or branch of it and a branch without a parent are refused
+foreach fork,seconds,parent 2,0,0 1,0,0 2,1,0 NULL,0,NULL 2,0,3
 
 statement ok rest_db:rest_server_con
 DETACH rest_lake_dev
@@ -465,7 +474,7 @@ ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved
 
 statement ok rest_db:rest_server_con
 UPDATE moved.ducklake_branch SET branch_name = 'dev', parent_branch_snapshot = {fork},
-    parent_id = if({fork} IS NULL, NULL, 0) WHERE branch_id = 1
+    parent_id = {parent} WHERE branch_id = 1
 
 statement ok rest_db:rest_server_con
 UPDATE moved.ducklake_snapshot SET snapshot_time = (SELECT snapshot_time::TIMESTAMP + INTERVAL {seconds} SECOND
@@ -478,13 +487,13 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS rest_lake_dev (BRANCH 'dev',
     DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', OVERRIDE_DATA_PATH true)
 
-onlyif fork,seconds=2,0
+onlyif fork,seconds,parent=2,0,0
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [2, 3, 7]
 
-skipif fork,seconds=2,0
+skipif fork,seconds,parent=2,0,0
 statement error
 INSERT INTO dev.t VALUES (8)
 ----
