@@ -468,6 +468,8 @@ public:
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
+	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread

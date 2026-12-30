@@ -1619,6 +1619,8 @@
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_inlined_rows.test",
         "test/sql/branches/branch_merge_inlined_rows_concurrent.test",
+        "test/sql/branches/branch_merge_keep_branch.test",
+        "test/sql/branches/branch_merge_keep_branch_concurrent.test",
         "test/sql/branches/branch_merge_pinned_attach.test",
         "test/sql/branches/branch_merge_refusal_hint.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",

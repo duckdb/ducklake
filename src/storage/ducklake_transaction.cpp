@@ -1024,6 +1024,7 @@ void DuckLakeTransaction::Rollback() {
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight = 0;
+	state->keeps_merged_branch = false;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1159,6 +1160,11 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
 	       removed_scheduled_files || HasPickedCommits();
+}
+
+void DuckLakeTransaction::KeepMergedBranch() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->keeps_merged_branch = true;
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1318,6 +1324,10 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->merged_branches) {
 		changes.merged_branches.insert(branch.name);
+		if (state->keeps_merged_branch) {
+			// the name goes to a new row, a compaction beside the merge conflicts with it as with any creation
+			changes.created_branches.insert(branch.name);
+		}
 	}
 	for (auto &branch : state->rebased_branches) {
 		// a rebase ends the row of the branch and gives its name to a new row

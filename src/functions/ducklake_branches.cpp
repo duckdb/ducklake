@@ -145,6 +145,8 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool changes_made = false;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
+	//! Whether the name of a merged branch goes to a new branch at the snapshot of the merge
+	bool keep_branch = false;
 };
 
 //! The signature a merge and a rebase share
@@ -195,7 +197,10 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 
 static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return ReplayBranchBind(context, input, return_types, names, false);
+	auto result = ReplayBranchBind(context, input, return_types, names, false);
+	result->Cast<DuckLakeMergeBranchData>().keep_branch =
+	    DuckLakeTableFunctionUtil::GetBooleanOption(input, "keep_branch", false);
+	return result;
 }
 
 static unique_ptr<FunctionData> RebaseBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -211,6 +216,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 		auto snapshots = data.rebase ? transaction.RebaseBranch(data.name, data.dry_run, data.changes_made)
 		                             : transaction.MergeBranch(data.name, data.dry_run, data.changes_made);
+		if (data.keep_branch && !data.dry_run) {
+			transaction.KeepMergedBranch();
+		}
 		for (auto &snapshot : snapshots) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
@@ -337,6 +345,7 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
     : TableFunction("ducklake_merge_branch", ReplayBranchSignature(), MergeBranchExecute, MergeBranchBind,
                     DuckLakeRunOnceState::Init) {
+	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) { options.Add("keep_branch", LogicalType::BOOLEAN); });
 }
 
 DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()
