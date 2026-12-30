@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_merge_inlined_mixed_kinds.test
+# description: a merge moves a snapshot of a branch that lists a file kind and an inlined kind of one table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the data files 0 and 1 of 20 rows each, snapshot 3 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT 100 + range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the limit counts for each data file: eleven rows of file 0 go to a delete file, one row of file 1 is inlined
+statement ok
+DELETE FROM dev.t WHERE i < 11 OR i = 100
+
+# an update of six rows of each file: twelve inlined deletions, and its twelve new rows go to a data file
+statement ok
+UPDATE dev.t SET i = i + 1000 WHERE (i >= 11 AND i < 17) OR (i >= 101 AND i < 107)
+
+statement ok
+DETACH dev
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	deleted_from_table:1,inlined_delete:1
+5	inserted_into_table:1,inlined_delete:1
+
+# the merge replays each snapshot whole
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5	{tables_deleted_from=[1], inlined_delete=[1]}	NULL
+5	6	{tables_inserted_into=[1], inlined_delete=[1]}	NULL
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE i < 11 OR i = 100), count(*) FILTER (WHERE i >= 1000), count(DISTINCT rowid)
+FROM dl.t
+----
+28	0	12	28
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 5) WHERE i >= 1000)
+----
+40	28	0
+
+query ITI
+SELECT snapshot_id, change_type, count(*) FROM ducklake_table_changes('dl', 'main', 't', 5, 6) GROUP BY ALL
+ORDER BY ALL
+----
+5	delete	12
+6	update_postimage	12
+6	update_preimage	12
+
+# the deletion rows of both snapshots are rows of main, on both files
+query III
+SELECT count(*), count(DISTINCT file_id), count(*) FILTER (WHERE branch_id <> 0) FROM meta."ducklake_inlined_delete_1"
+----
+13	2	0
+
+statement ok
+DETACH dl

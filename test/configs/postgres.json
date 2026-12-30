@@ -205,6 +205,16 @@
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_rebase_statements.test"
       ]
+    },
+    {
+      "reason": "An open merge call or read holds the inlined data table of the branch, so a drop, reset or merge of the branch fails and a DROP or ALTER by hand waits",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_failed_table_read.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
+        "test/sql/branches/branch_merge_inlined_table_gone.test"
+      ]
     }
   ]
 }

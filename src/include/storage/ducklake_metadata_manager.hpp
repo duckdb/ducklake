@@ -639,6 +639,9 @@ public:
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
+	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
+	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
+	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -800,7 +803,9 @@ public:
 	virtual bool ListsInlinedDeletionTables() const {
 		return false;
 	}
-	virtual unordered_set<string> ListInlinedDeletionTables();
+	unordered_set<string> ListInlinedDeletionTables();
+	//! The tables of the metadata schema whose names begin with the prefix, asked of the server where it lists them
+	virtual unordered_set<string> ListMetadataTables(const string &prefix);
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The inlined data tables main and the branches registered, each with the id of its table
 	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> ReadInlinedTableRegistrations(const vector<idx_t> &branch_ids);
@@ -822,6 +827,12 @@ public:
 	//! Drops an inlined data table of main with its registration
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name,
 	                                  bool row_visibility);
+	//! The inlined data table that takes new rows of a table, the current one or one the batch creates
+	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+	                                  const DuckLakeTableSchemaVersions &schema_versions,
+	                                  optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+	                                  const vector<DuckLakeTableInfo> &new_tables, bool schema_changes,
+	                                  bool raises_schema_version, bool &new_schema_version, string &batch_query);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
 	//! The name of an inlined data table, a branch other than main ends it with its id
@@ -1157,10 +1168,18 @@ public:
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(const DuckLakeBranchChain &rows);
 	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
-	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
+	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads,
 	                                               const DuckLakeBranchSegment &rows);
-	//! Whether an inlined data table of the catalog holds a row of the segment
-	bool BranchHoldsInlinedRows(const DuckLakeBranchSegment &rows);
+	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
+	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
+	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
+	                                           idx_t branch_id);
+	//! The inlined data table of main for the inlined rows a merge moves, a new one begins at first_snapshot
+	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
+	                               string &batch_query);
+	//! Whether a registered inlined data table exists
+	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
 	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet
