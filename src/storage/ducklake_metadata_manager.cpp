@@ -10001,33 +10001,32 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 }
 
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	auto &catalog = transaction.GetCatalog();
-	if (!CreatedByOldRelease(catalog)) {
+	if (!CreatedByOldRelease(transaction.GetCatalog())) {
 		return false;
 	}
-	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= {SNAPSHOT_ID}" +
-	               BranchLineageFilter(commit.chain);
-	// DuckDB 1.4 opens no catalog that a later release wrote to, these list a flush and a compaction by other names
+	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	               ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}");
+	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
 	auto marks = changes + R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
-	'inline_flush|merge_adjacent|rewrite_delete'))";
+	'inline_flush|merge_adjacent|rewrite_delete')
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
+	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
+	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
 	if (!listed) {
 		// DuckDB 1.3 lists no insert of inlined rows, and a delete of them as one from files
 		marks += "\nUNION ALL SELECT 1 WHERE NOT EXISTS (" + changes + " AND changes_made IS NULL)";
 	}
-	vector<Identifier> inlined_tables;
-	if (catalog.SupportsRowVisibility()) {
-		// the migration to 2.0 keeps no inlined data table
-		inlined_tables.emplace_back("ducklake_inlined_data_tables");
-	}
+	// the migration to 2.0 keeps no inlined data table
+	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
 	// DuckDB 1.4 inlines no deletion of a row in a file
 	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
 	if (!file_deletions.empty()) {
 		inlined_tables.push_back(file_deletions);
 	}
 	for (auto &inlined_table : inlined_tables) {
-		marks += StringUtil::Format(
-		    "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE begin_snapshot <= {SNAPSHOT_ID}%s", inlined_table,
-		    BirthChainFilter(catalog.SupportsRowVisibility(), commit.chain, ""));
+		marks += StringUtil::Format("\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table,
+		                            ChainView(commit.chain, "", "begin_snapshot", "{SNAPSHOT_ID}"));
 	}
 	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
 	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
