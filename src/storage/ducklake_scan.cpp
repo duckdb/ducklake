@@ -125,17 +125,15 @@ unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, Ta
 	if (column_index.IsVirtualColumn()) {
 		return nullptr;
 	}
-	auto stats = DuckLakeStatistics(context, input.bind_data.get(), column_index.GetPrimaryIndex());
-	if (!stats || !column_index.IsPushdownExtract()) {
-		return stats;
+	if (!column_index.IsPushdownExtract()) {
+		return DuckLakeStatistics(context, input.bind_data.get(), column_index.GetPrimaryIndex());
 	}
-	// the scan reads a single field of this column, so narrow the statistics down to that field
-	auto stats_type = stats->GetStatsType();
-	if (stats_type != StatisticsType::STRUCT_STATS && stats_type != StatisticsType::VARIANT_STATS) {
+	auto &file_list = input.bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>();
+	if (!file_list.CanUseGlobalStats()) {
 		return nullptr;
 	}
-	auto storage_index = StorageIndex::FromColumnIndex(column_index);
-	return stats->PushdownExtract(storage_index.GetChildIndexes()[0]);
+	// the scan reads a single field of this column
+	return file_list.GetTable().GetExtractStatistics(context, column_index);
 }
 
 optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const FunctionData> bind_data) {

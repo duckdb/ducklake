@@ -156,6 +156,8 @@ public:
 
 public:
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
+	//! The statistics of the field that a scan extracts from a column
+	unique_ptr<BaseStatistics> GetExtractStatistics(ClientContext &context, const ColumnIndex &column_index);
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
