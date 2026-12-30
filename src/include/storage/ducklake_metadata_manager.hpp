@@ -954,7 +954,7 @@ public:
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
-	//! The changes of a chain up to a snapshot that name a revert or a compaction of DuckDB 1.4 or older
+	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
