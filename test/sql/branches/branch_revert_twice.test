@@ -107,7 +107,7 @@ main	td	2	0	0
 statement error
 CALL ducklake_revert('lake', 14)
 ----
-Cannot revert snapshot 14 of branch "main": snapshot 15 has reverted snapshot 4 already
+Cannot revert snapshot 14 of branch "main": snapshot 15 and snapshot 13 would both revert snapshot 4
 
 query TTIII
 CALL ducklake_revert('lake', 15)
@@ -119,11 +119,16 @@ CALL ducklake_revert('lake', 14)
 ----
 main	td	2	0	0
 
-# with it snapshot 13 stands again
+# with it snapshot 13 stands again, and snapshot 15 does not come back beside it
 statement error
 CALL ducklake_revert('lake', 4)
 ----
 Cannot revert snapshot 4 of branch "main": snapshot 13 has reverted snapshot 4 already
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+Cannot revert snapshot 16 of branch "main": snapshot 15 and snapshot 13 would both revert snapshot 4
 
 # the rows stand once, each time under row ids of their own
 query IIIT

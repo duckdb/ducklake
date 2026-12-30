@@ -456,17 +456,27 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
-//! Fails where DuckDB 1.4 or older rewrote the table behind the commit, it kept no record of the rows a commit changed
-static void CheckRowsKnown(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table,
-                           const map<TableIndex, idx_t> &rewritten_tables, const char *action) {
-	auto rewrite = rewritten_tables.find(table.GetTableId());
-	if (rewrite != rewritten_tables.end()) {
+//! Fails where DuckDB 1.4 or older compacted the table behind the commit, it kept no record of the rows it moved
+static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
+	auto compaction = commit.compacted_tables.find(table.GetTableId());
+	if (compaction != commit.compacted_tables.end()) {
+		auto changed_by = commit.range.empty() ? "it" : "its range";
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows %s changed are no longer known, since snapshot %d %s table \"%s\" with "
+		    StringUtil::Format("the rows %s changed are no longer known, since snapshot %d compacted table \"%s\" with "
 		                       "DuckDB 1.4 or older",
-		                       commit.range.empty() ? "it" : "its range", rewrite->second, action,
-		                       table.name.GetIdentifierName()));
+		                       changed_by, compaction->second, table.name.GetIdentifierName()));
+	}
+}
+
+//! Fails where a flush by DuckDB 1.4 or older can be behind the commit, it drops deleted rows and may not be listed
+static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                 const DuckLakeTableEntry &table, bool listed) {
+	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId(), listed)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit, StringUtil::Format("a flush by DuckDB 1.4 or older can have dropped inlined rows of table \"%s\" "
+		                               "that it changed",
+		                               table.name.GetIdentifierName()));
 	}
 }
 
@@ -868,12 +878,12 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
-		CheckRowsKnown(*commit, table, commit->compacted_tables, "compacted");
-		if (changes.tables_deleted_inlined.count(table_id) > 0) {
-			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
-		}
+		CheckNotCompacted(*commit, table);
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
+			CheckInlinedRowsKept(transaction, *commit, table, true);
+		} else if (commit->revert) {
+			CheckInlinedRowsKept(transaction, *commit, table, false);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);

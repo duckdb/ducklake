@@ -116,8 +116,6 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_inserted_inlined;
 	set<TableIndex> tables_deleted_inlined;
 	set<TableIndex> tables_flushed_inlined;
-	//! The flushed tables of which DuckDB 1.4 or older dropped the deleted rows
-	set<TableIndex> tables_flushed_live_rows;
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
 	case_insensitive_set_t created_branches;

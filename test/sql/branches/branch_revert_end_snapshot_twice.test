@@ -93,7 +93,7 @@ main	t	1	0	0
 statement error
 CALL ducklake_revert('lake', 6, end_snapshot => 7)
 ----
-Cannot revert snapshot 6 of branch "main": snapshot 8 has reverted snapshot 2 already
+Cannot revert snapshot 6 of branch "main": snapshot 8 and snapshot 5 would both revert snapshot 2
 
 # a range up to 8 undoes both, snapshot 5 stands again
 query TTIII

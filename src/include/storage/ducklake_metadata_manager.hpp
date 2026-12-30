@@ -956,9 +956,11 @@ public:
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
-	//! The changes of the reverts and of the compactions and flushes of DuckDB 1.4 or older a chain holds to a snapshot
-	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakeBranchChain &chain,
+	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
+	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
+	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
+	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);

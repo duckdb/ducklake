@@ -18,7 +18,6 @@ enum class ChangeType {
 	INSERTED_INTO_TABLE_INLINED,
 	DELETED_FROM_TABLE_INLINED,
 	FLUSHED_INLINE_DATA_FOR_TABLE,
-	FLUSHED_LIVE_ROWS_FOR_TABLE,
 	ALTERED_TABLE,
 	ALTERED_VIEW,
 	COMPACTED_TABLE,
@@ -58,7 +57,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::REWRITE_DELETE), "rewrite_delete"},
     {static_cast<uint32_t>(ChangeType::INSERTED_INTO_TABLE_INLINED), "inlined_insert"},
     {static_cast<uint32_t>(ChangeType::DELETED_FROM_TABLE_INLINED), "inlined_delete"},
-    {static_cast<uint32_t>(ChangeType::FLUSHED_LIVE_ROWS_FOR_TABLE), "flushed_inlined"},
+    {static_cast<uint32_t>(ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE), "flushed_inlined"},
     {static_cast<uint32_t>(ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE), "inline_flush"},
     {static_cast<uint32_t>(ChangeType::CREATED_SNAPSHOT_TAG), "created_tag"},
     {static_cast<uint32_t>(ChangeType::DROPPED_SNAPSHOT_TAG), "dropped_tag"},
@@ -243,12 +242,6 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::MERGED_BRANCH: {
 			idx_t pos = 0;
 			result.merged_branches.insert(DuckLakeUtil::ParseQuotedValue(entry.change_value, pos));
-			break;
-		}
-		case ChangeType::FLUSHED_LIVE_ROWS_FOR_TABLE: {
-			TableIndex table_id(StringUtil::ToUnsigned(entry.change_value));
-			result.tables_flushed_inlined.insert(table_id);
-			result.tables_flushed_live_rows.insert(table_id);
 			break;
 		}
 		case ChangeType::EXPIRED_SNAPSHOT:
