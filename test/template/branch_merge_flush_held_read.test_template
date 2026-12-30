@@ -1,0 +1,171 @@
+# A merge whose branch flushes behind the read of its head inside the commit, needs the read gate and {schema}
+
+# t has the id 1 and twenty rows in one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows as its snapshot 3 and updates one as its snapshot 4
+statement ok
+INSERT INTO at_dev.t VALUES (100), (101)
+
+statement ok
+UPDATE at_dev.t SET i = 111 WHERE i = 101
+
+# main creates u as its snapshot 4
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# the commit of a merge of dev reads the head and the files of dev, then dev flushes its rows as its snapshot 5
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	5	0
+4	6	0
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the batch of the first attempt fails on a key the flush of dev took, the next attempt replays the three snapshots
+onlyif threadid=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit read the head of dev twice and sent two batches
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	2
+
+statement ok
+DETACH at_dev
+
+# the three snapshots of dev are snapshots of main, the merge has the snapshot behind them
+query III
+SELECT * FROM postgres_query('pg', 'SELECT old_snapshot_id, new_snapshot_id, merge_snapshot_id
+    FROM {schema}.ducklake_snapshot_remap ORDER BY old_snapshot_id')
+----
+3	5	8
+4	6	8
+5	7	8
+
+# main reads what dev read at each of its snapshots, no row twice and none lost
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i > 17) FROM dl.t)
+----
+[18, 19, 100, 101]	[18, 19, 100, 111]	[18, 19, 100, 111]	[18, 19, 100, 111]
+
+query III
+SELECT count(*), count(DISTINCT rowid), min(i) FROM dl.t
+----
+22	22	0
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 't', 5, 7) ORDER BY ALL
+----
+5	20	insert	100
+5	21	insert	101
+6	21	update_postimage	111
+6	21	update_preimage	101
+
+# the flushed file is a file of main with its three versions, dated two up, beside its delete file
+query IIII
+SELECT * FROM postgres_query('pg', 'SELECT file.record_count, file.partial_max, event.snapshot_id,
+        (SELECT count(*) FROM {schema}.ducklake_delete_file)
+    FROM {schema}.ducklake_data_file file JOIN {schema}.ducklake_file_visibility event USING (data_file_id)
+    WHERE file.partial_max IS NOT NULL AND NOT event.is_delete AND event.branch_id = 0')
+----
+3	6	5	1
+
+# no inlined data table and no branch is left of dev
+query II
+SELECT * FROM postgres_query('pg', 'SELECT
+        (SELECT count(*) FROM {schema}.ducklake_inlined_data_tables_rows WHERE branch_id <> 0),
+        (SELECT count(*) FROM {schema}.ducklake_branch)')
+----
+0	1
+
+# every file in the data path is named by the catalog or scheduled for deletion, no attempt left one
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_{schema}_files/**') WHERE parse_filename(file) NOT IN (
+    SELECT parse_filename(path) FROM postgres_query('pg', 'SELECT path FROM {schema}.ducklake_data_file
+        UNION ALL SELECT path FROM {schema}.ducklake_delete_file
+        UNION ALL SELECT path FROM {schema}.ducklake_files_scheduled_for_deletion'))
+----
+0
+
+statement ok
+DETACH dl

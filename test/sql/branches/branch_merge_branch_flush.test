@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_branch_flush.test
-# description: a merge of a branch that flushed: flushed rows keep the merge refused, flushed deletions of file rows land with their dates
+# description: a merge plans a branch that flushed rows and replays the flushed deletions of file rows with their dates
 # group: [branches]
 
 require ducklake
@@ -52,16 +52,13 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 4	inlined_insert:1
 5	inline_flush:1
 
-# the file of a flush holds row ids and snapshots of the branch, which no merge reads yet
-statement error
-CALL ducklake_merge_branch('dl', 'flushed_rows', dry_run => true)
+# the file of a flush holds row ids and snapshots of the branch, the plan counts it as a file to write again
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl',
+    'flushed_rows', dry_run => true)
 ----
-Cannot merge branch "flushed_rows" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 5 of the branch flushed inlined data
-
-statement error
-CALL ducklake_merge_branch('dl', 'flushed_rows')
-----
-Cannot merge branch "flushed_rows" yet, main has committed since snapshot 3, which the branch continues from, and snapshot 5 of the branch flushed inlined data
+4	6	{inlined_insert=[1]}	NULL	1
+5	7	{flushed_inlined=[1]}	NULL	0
 
 query I
 SELECT count(*) FROM dl.t
@@ -161,6 +158,14 @@ query I
 SELECT count(*) FROM dl.t
 ----
 16
+
+# the branch that flushed rows meets the deletions that landed by its snapshot that inlined, not by its flush
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl',
+    'flushed_rows', dry_run => true)
+----
+4	12	{inlined_insert=[1]}	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	1
+5	13	{flushed_inlined=[1]}	NULL	0
 
 statement ok
 DETACH dl

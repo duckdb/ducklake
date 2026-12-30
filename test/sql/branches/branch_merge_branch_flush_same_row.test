@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_merge_branch_flush_same_row.test
+# description: a branch that flushed a new version of a file row that main or a merged branch updated is not merged
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with the data file 0 of twenty rows at 3, the creation is snapshot 4 and dev continues from 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev updates a row of the file at 4 and flushes at 5: the new version keeps the row id in a file of its own
+statement ok
+UPDATE dev.t SET i = i + 100 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT f.data_file_id, record_count, row_id_start, partial_max, branch_id FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+0	20	0	NULL	0
+2	1	5	4	1
+
+# main updates the same row at 5
+statement ok
+UPDATE dl.t SET i = i + 200 WHERE i = 5
+
+# the update of the branch meets the one of main, its flush the row main inserted
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, (rewritten_files > 0)::INTEGER
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	{inlined_insert=[1], inlined_delete=[1]}	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it	1
+5	7	{tables_deleted_from=[1], flushed_inlined=[1]}	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+query IIT
+SELECT count(*), count(DISTINCT rowid), (list(i ORDER BY i) FILTER (i > 50))::VARCHAR FROM dl.t
+----
+20	20	[205]
+
+# u is table 3 with the data file of twenty rows at 7, b1 and b2 continue from 7 and 8
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b1')
+
+statement ok
+CALL ducklake_create_branch('dl', 'b2')
+
+# each branch updates the same row of the file and flushes its new version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'b1')
+
+statement ok
+UPDATE b1.u SET i = i + 100 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('b1')
+
+statement ok
+DETACH b1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'b2')
+
+statement ok
+UPDATE b2.u SET i = i + 200 WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('b2')
+
+statement ok
+DETACH b2
+
+# the first lands, the second meets the lists the first left on main, though both flushed
+query III
+SELECT source_snapshot, snapshot, (rewritten_files > 0)::INTEGER FROM ducklake_merge_branch('dl', 'b1')
+----
+8	10	1
+9	11	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'b2')
+----
+Transaction conflict - attempting to merge branch "b2" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "3" - but another transaction has deleted inlined data from it
+
+query IIT
+SELECT count(*), count(DISTINCT rowid), (list(i ORDER BY i) FILTER (i > 50))::VARCHAR FROM dl.u
+----
+20	20	[105]
+
+statement ok
+DETACH dl

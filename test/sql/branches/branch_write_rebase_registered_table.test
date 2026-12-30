@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_rebase_registered_table.test
-# description: a rebase of a branch whose inlined data table is empty drops the table and its registration
+# description: a rebase of a branch whose inlined data table is empty moves the table and its registration
 # group: [branches]
 
 require ducklake
@@ -75,11 +75,11 @@ SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 ----
 2
 
-# the registration and the table went with the old id
-query I
-SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+# the registration and the table stand under the new id
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-0
+2	ducklake_inlined_data_1_3_2
 
 query I
 {table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
@@ -101,14 +101,14 @@ SELECT count(*), count(*) FILTER (WHERE i = 5), (SELECT count(*) FROM dev.u) FRO
 ----
 19	0	20
 
-# the next inlined row registers a table of the new id
+# the next inlined row goes to that table
 statement ok
 INSERT INTO dev.t VALUES (300)
 
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-2	ducklake_inlined_data_1_4_2
+2	ducklake_inlined_data_1_3_2
 
 query II
 SELECT count(*), count(DISTINCT rowid) FROM dev.t

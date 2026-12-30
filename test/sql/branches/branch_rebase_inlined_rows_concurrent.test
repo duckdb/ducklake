@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_inlined_rows_concurrent.test
-# description: a rebase is refused at its commit when its branch inlined a row between the call and the commit
+# description: a rebase is refused at its commit when its branch got a row in an inlined data table of main meanwhile
 # group: [branches]
 
 require ducklake

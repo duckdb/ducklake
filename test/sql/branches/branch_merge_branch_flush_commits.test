@@ -1,0 +1,256 @@
+# name: test/sql/branches/branch_merge_branch_flush_commits.test
+# description: a merge takes the flushes its branch committed behind its call, a flush main holds across it is refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 with an inlined row of main at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'm')
+
+# the creation is snapshot 3, dev is branch 1 and continues from 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev inlines two rows at 3, updates one at 4 and flushes at 5
+statement ok
+INSERT INTO dev.t VALUES (41, 'a'), (42, 'a')
+
+statement ok
+UPDATE dev.t SET s = 'u' WHERE i = 42
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	1
+4	5	1
+5	6	0
+
+# behind the call dev deletes a flushed row at 6, inlines a row at 7 and flushes both at 8
+statement ok con2
+DELETE FROM dev.t WHERE i = 41
+
+statement ok con2
+INSERT INTO dev.t VALUES (43, 'a')
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 3 4 5 6 7 8
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok con1
+COMMIT
+
+# the commit moved the six snapshots of dev one up, the two flushes among them
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND (contains(changes_made, 'inline_flush') OR contains(changes_made, 'merged_branch'))
+ORDER BY snapshot_id
+----
+6	inline_flush:1
+9	deleted_from_table:1,inline_flush:1
+10	merged_branch:"dev"
+
+# both flushed files are files of main, dated one up at their oldest row
+query III
+SELECT record_count, partial_max, snapshot_id FROM meta.ducklake_data_file
+JOIN meta.ducklake_file_visibility USING (data_file_id) WHERE NOT is_delete ORDER BY ALL
+----
+1	8	8
+3	5	4
+
+foreach v 3 4 5 6 7 8
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v} + 1))
+----
+true
+
+endloop
+
+query T
+SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t
+----
+[{'r': 0, 'i': 1, 's': m}, {'r': 2, 'i': 42, 's': u}, {'r': 3, 'i': 43, 's': a}]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+    (SELECT list(branch_name) FROM meta.ducklake_branch)
+----
+0	[main]
+
+# two is branch 2 and continues from 10, it inlines a row at 11 and flushes at 12
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'two')
+
+statement ok
+INSERT INTO two.t VALUES (50, 'b')
+
+statement ok
+CALL ducklake_flush_inlined_data('two')
+
+statement ok
+DETACH two
+
+# main inlines a row at 12 and holds a flush of its rows of t across the merge of two
+statement ok
+INSERT INTO dl.t VALUES (2, 'm')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'two')
+----
+11	13	1
+12	14	0
+
+# the replayed flush is a flush of main on the table, the held one meets it as it meets any other
+statement error con1
+COMMIT
+----
+attempting to flush inline data with index "1" - but another transaction has flushed it
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query T
+SELECT list({'i': i, 's': s} ORDER BY i)::VARCHAR FROM dl.t
+----
+[{'i': 1, 's': m}, {'i': 2, 's': m}, {'i': 42, 's': u}, {'i': 43, 's': a}, {'i': 50, 's': b}]
+
+# three is branch 3 and continues from 16, it inlines a row at 17 and flushes at 18
+statement ok
+CALL ducklake_create_branch('dl', 'three')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'three')
+
+statement ok
+INSERT INTO three.t VALUES (60, 'c')
+
+statement ok
+CALL ducklake_flush_inlined_data('three')
+
+statement ok
+DETACH three
+
+# an insert main holds across the merge of a branch that inserted and flushed lands behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3, 'm')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'three')
+----
+17	18	1
+18	19	0
+
+statement ok con1
+COMMIT
+
+# o has an inlined row of main at 23, four is branch 4 and continues from 23, it inlines a row at 24 and flushes at 25
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'four')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS four (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'four')
+
+statement ok
+INSERT INTO four.t VALUES (70, 'd')
+
+statement ok
+CALL ducklake_flush_inlined_data('four')
+
+statement ok
+DETACH four
+
+# a flush of another table that main holds across the merge lands behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('dl', table_name => 'o')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'four')
+----
+24	25	1
+25	26	0
+
+statement ok con1
+COMMIT
+
+query T
+SELECT list(i) FROM dl.o
+----
+[1]
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'o')
+----
+1
+
+query TII
+SELECT list(i ORDER BY i)::VARCHAR, count(*), count(DISTINCT rowid) FROM dl.t
+----
+[1, 2, 3, 42, 43, 50, 60, 70]	8	8
+
+statement ok
+DETACH dl
