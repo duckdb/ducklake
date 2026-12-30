@@ -95,7 +95,7 @@ public:
 	const DuckLakeFieldData &GetFieldData() const {
 		return *field_data;
 	}
-	shared_ptr<DuckLakeFieldData> GetSharedFieldData() const {
+	shared_ptr<const DuckLakeFieldData> GetSharedFieldData() const {
 		return field_data;
 	}
 	//! Field indexes whose min/max bounds are not recorded, including children of a skipped field
