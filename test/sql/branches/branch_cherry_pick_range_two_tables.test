@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_cherry_pick_range_two_tables.test
+# description: a range over two tables returns zeros for a table whose rows lived inside it and is checked per table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER, w VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO lake.u VALUES (1, 'p'), (2, 'q')
+
+# dev is branch 1 and continues from snapshot 4 of main, tgt is branch 2 and continues from snapshot 5
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 5 of dev inserts a row into u and 6 deletes it, 7 inserts a row into t
+statement ok
+INSERT INTO dev.u VALUES (10, 'r')
+
+statement ok
+DELETE FROM dev.u WHERE k = 10
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+# 8 updates a row of main in u and 9 updates a row of main in t
+statement ok
+UPDATE dev.u SET w = 'Q' WHERE k = 2
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+# the file rows of the catalog ahead of the calls
+foreach rows data_file delete_file file_visibility delete_file_visibility
+
+statement ok
+SET VARIABLE {rows}_before = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+# the range 5 to 7 returns a row per table, zeros for u, whose one row lived inside the range
+query TTIII
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7) ORDER BY table_name
+----
+main	t	1	0	0
+main	u	0	0	0
+
+# it is snapshot 7 of main and lists the insert alone, the delete planned for u removed no row and is no entry
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+----
+7	inserted_into_table:1
+
+query TT
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(k || w ORDER BY k) FROM lake.u)
+----
+[1a, 2b, 10x]	[1p, 2q]
+
+query I
+SELECT count(*) FROM lake.table_changes('u', 7, 7)
+----
+0
+
+# it wrote the data file of the inserted row with its event, no delete file and no event of one
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file) - getvariable('data_file_before'),
+       (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_file_before'),
+       (SELECT count(*) FROM meta.ducklake_file_visibility) - getvariable('file_visibility_before'),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility) - getvariable('delete_file_visibility_before')
+----
+1	0	1	0
+
+# the same range through the attach of tgt returns the same rows and is snapshot 6 of that branch
+query TTIII
+SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 5, end_snapshot => 7) ORDER BY table_name
+----
+main	t	1	0	0
+main	u	0	0	0
+
+# on a branch the list names the delete that removed no row as one that was tried
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+6	inserted_into_table:1,delete_attempted_on_table:2
+
+query TT
+SELECT (SELECT list(i || v ORDER BY i) FROM tgt.t), (SELECT list(k || w ORDER BY k) FROM tgt.u)
+----
+[1a, 2b, 10x]	[1p, 2q]
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file) - getvariable('data_file_before'),
+       (SELECT count(*) FROM meta.ducklake_delete_file) - getvariable('delete_file_before'),
+       (SELECT count(*) FROM meta.ducklake_file_visibility) - getvariable('file_visibility_before'),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility) - getvariable('delete_file_visibility_before')
+----
+2	0	2	0
+
+# snapshot 8 of main changes the row of u that 8 of dev updates and the row of t that 9 of dev updates
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET w = 'z' WHERE k = 2
+
+statement ok
+UPDATE lake.t SET v = 'z' WHERE i = 2
+
+statement ok
+COMMIT
+
+# a pick of 8 is refused by the row of u
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 1 of table "u", which the attached branch holds with other values\n
+
+# the range 8 to 9 names 9 and the row of t, each table is checked ahead of its writes in the order of the table ids
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 9 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values\n
+
+# nothing of the refused range landed
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i) FROM lake.t),
+       (SELECT list(k || w ORDER BY k) FROM lake.u)
+----
+8	[1a, 2z, 10x]	[1p, 2z]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

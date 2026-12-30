@@ -1,0 +1,224 @@
+# name: test/sql/branches/branch_snapshot_tags_kept.test
+# description: a branch tags the snapshot it continues from and the commits a reset kept, which no expiry removes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('dl', 'moved')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 4 of main and tags it before its first commit
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('dev', 'start')
+
+statement ok
+CALL ducklake_replace_tag('dev', 'moved', version => 4)
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'moved', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+# an expiry of main can remove snapshot 3
+statement error
+CALL ducklake_create_tag('dev', 'older', version => 3)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+moved	4	7
+start	4	5
+
+# dev inserts at its snapshots 8, 9 and 10, kid continues from snapshot 9
+loop i 10 13
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# an expiry of dev can remove snapshot 8
+statement error
+CALL ducklake_create_tag('kid', 'first', version => 8)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
+
+statement ok
+DETACH dev
+
+# the reset leaves the snapshots of dev up to 9 on a row without a name, which no expiry removes
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+
+statement ok
+CALL ducklake_create_tag('kid', 'first', version => 8)
+
+query T
+SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'first')
+----
+[1, 2, 10]
+
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('dev', 'good')
+
+statement ok
+CALL ducklake_create_tag('dev', 'first', version => 8)
+
+statement ok
+CALL ducklake_set_tag_expiry('dev', 'first', TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+CALL ducklake_replace_tag('dev', 'start', version => 8)
+
+statement ok
+CALL ducklake_create_tag('dev', 'fork', version => 4)
+
+statement error
+CALL ducklake_create_tag('dev', 'older', version => 3)
+----
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
+
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot FROM meta.ducklake_snapshot_tag
+ORDER BY branch_id, begin_snapshot
+----
+moved	2	0	0	3
+start	4	0	1	5
+moved	4	0	1	6
+moved	4	0	1	7
+good	9	1	3	10
+first	8	1	3	11
+first	8	1	3	12
+start	8	1	3	13
+fork	4	0	3	14
+
+# neither side expires a snapshot that dev named, the reads by them outlive the cleanup
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+[0, 1, 3, 5, 6, 7]
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+[10, 11, 12, 13]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'good')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'first')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'start')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'fork'))
+----
+[1, 2, 10, 11]	[1, 2, 10]	[1, 2, 10]	[1, 2]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# the merge moves the tags of kept commits with them, a tag of the fork names the same snapshot of main
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+first	13	17
+fork	4	19
+good	14	15
+moved	4	12
+start	13	18
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'good')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'first')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'start')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'fork'))
+----
+[1, 2, 10, 11]	[1, 2, 10]	[1, 2, 10]	[1, 2]
+
+# late tags its fork, behind a rebase the tag keeps the snapshot of main it names
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_tag('late', 'base')
+
+statement ok
+DETACH late
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'late')
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+[2, 8, 9, 10, 11, 12, 19, 20, 22]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query IIT
+SELECT snapshot_id, created_snapshot_id, (SELECT list(i ORDER BY i) FROM late.t AT (VERSION => 'base'))
+FROM ducklake_tags('late') WHERE tag_name = 'base'
+----
+21	24	[1, 2, 10, 11]
+
+include test/template/branch_write_invariants.test_template

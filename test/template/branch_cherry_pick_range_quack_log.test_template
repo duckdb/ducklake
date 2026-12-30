@@ -1,0 +1,26 @@
+# The statements a Quack catalog logged and where the reads of one attach stand to the commits of another
+
+# the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
+statement ok
+CREATE MACRO logged() AS TABLE SELECT catalog, query, timestamp AS ended, COALESCE(lag(timestamp) OVER (
+    PARTITION BY catalog ORDER BY timestamp), '-infinity') AS idle_since FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# where the reads of a kind of one attach stand to the commits of another, around them when their span holds them
+statement ok
+CREATE MACRO reads_beside(caller, committer, kind) AS (
+    SELECT format('{} before {} around {} behind', count(*) FILTER (l.ended < c.began),
+        count(*) FILTER (l.idle_since < c.began AND l.ended > c.ended), count(*) FILTER (l.idle_since > c.ended))
+    FROM logged() l, (SELECT min(idle_since) AS began, max(ended) AS ended FROM logged() WHERE catalog = committer
+        AND (query LIKE '%BEGIN TRANSACTION;%COMMIT;%' OR contains(query, 'ducklake_commit('))) c
+    WHERE l.catalog = caller AND regexp_matches(l.query, kind))
+
+# the calls of the commit function of the server by an attach, a commit with a range runs on the loop of its client
+statement ok
+CREATE MACRO server_commits(caller) AS (SELECT count(*) FROM logged() WHERE catalog = caller
+    AND contains(query, 'ducklake_commit('))
+
+# the listings of the files of a table that a call makes for its scans, of insertions and of deletions
+statement ok
+SET VARIABLE listings = 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS'
+
+set variable listings <variable:listings>

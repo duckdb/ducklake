@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_cherry_pick_range_cases.test
+# description: a range rests on the rows its target holds, a refused one names the commit that found a row and that row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev, by ann, inserts three rows, 4 updates one of them, 5 deletes one of them and a row of main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'load batch 7')
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i IN (12, 4)
+
+# 6 and 7 update one row of main, 8 updates a row of main to the values it has
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 3
+
+# 9 deletes a row of main and inserts its values again
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t VALUES (1, 'a')
+
+statement ok
+COMMIT
+
+# 4 updates a row that 3 inserted, which main does not hold, so a pick of 4 is refused
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+<REGEX>:.*snapshot 4 of branch "dev": it updates row 5 of table "t", which the attached branch does not hold\n
+
+# so is a range that starts at 4, whole, its text names 4, the first of its commits that found such a row
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 4 of branch "dev": it updates row 5 of table "t", which the attached branch does not hold\n
+
+# main changes the rows 1 and 3, which 6 updates and 5 deletes
+statement ok
+UPDATE lake.t SET v = 'q' WHERE i IN (2, 4)
+
+# the range from 5 names 5 and its lowest such row, 5 deletes row 6 as well and 6 finds the lower row 1
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch holds with other values\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch holds with other values\n
+
+statement ok
+UPDATE lake.t SET v = CASE i WHEN 2 THEN 'b' ELSE 'd' END WHERE i IN (2, 4)
+
+# main changes row 2, which 8 updates to the values it has, so the whole range is refused by 8
+statement ok
+UPDATE lake.t SET v = 'q' WHERE i = 3
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 2 of table "t", which the attached branch holds with other values\n
+
+statement ok
+UPDATE lake.t SET v = 'c' WHERE i = 3
+
+# main holds its four rows as dev found them, under their row ids, and nothing of a refused range
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+
+# the whole range lands as snapshot 8 of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 9)
+----
+main	t	3	2	2
+
+# the two updated rows keep their row ids, the row deleted and inserted again has a new one as the two inserted rows
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i IN (2, 3) ORDER BY rowid
+----
+1	2	BB
+2	3	c
+
+query TT
+SELECT list(i || v ORDER BY i), list(rowid ORDER BY rowid) FROM lake.t WHERE i NOT IN (2, 3)
+----
+[1a, 10x, 11Y]	[20, 21, 22]
+
+# the row that 3 inserted and 5 deleted is no row of the snapshot, the row updated to its values is written again
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 8, 8) WHERE change_type <> 'insert'
+ORDER BY rowid, change_type DESC
+----
+8	0	delete	1	a
+8	1	update_preimage	2	b
+8	1	update_postimage	2	BB
+8	2	update_preimage	3	c
+8	2	update_postimage	3	c
+8	3	delete	4	d
+
+query TT
+SELECT list(i || v ORDER BY i), list(rowid ORDER BY rowid) FROM lake.table_changes('t', 8, 8)
+WHERE change_type = 'insert'
+----
+[1a, 10x, 11Y]	[20, 21, 22]
+
+query ITTT
+SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id = 8
+----
+8	inserted_into_table:1,deleted_from_table:1	ann	load batch 7
+
+# main holds the rows of dev at 9 by value
+query T
+SELECT list(i || v ORDER BY i) FROM dev.t
+----
+[1a, 2BB, 3c, 10x, 11Y]
+
+query T
+SELECT list(i || v ORDER BY i) FROM lake.t
+----
+[1a, 2BB, 3c, 10x, 11Y]
+
+# 10 of dev updates a row the range inserted and 11 a row it updated, the range of both is refused whole by 10
+statement ok
+UPDATE dev.t SET v = 'X' WHERE i = 10
+
+statement ok
+UPDATE dev.t SET v = 'C' WHERE i = 3
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
+----
+<REGEX>:.*snapshot 10 of branch "dev": it updates row 4 of table "t", which the attached branch does not hold\n
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+8	5
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

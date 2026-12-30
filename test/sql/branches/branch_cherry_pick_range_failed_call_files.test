@@ -1,0 +1,305 @@
+# name: test/sql/branches/branch_cherry_pick_range_failed_call_files.test
+# description: a transaction cannot commit behind a range of picks that an error ended between two tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 6 and 8 of dev insert a row into t and 7 a row into s
+statement ok
+INSERT INTO dev.t VALUES (100, 'd6')
+
+statement ok
+INSERT INTO dev.far.s VALUES (101, 'd7')
+
+statement ok
+INSERT INTO dev.t VALUES (102, 'd8')
+
+# 9 deletes a row of s and 10 a row of t, 11 and 12 insert a row into t
+statement ok
+DELETE FROM dev.far.s WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+INSERT INTO dev.t VALUES (103, 'd11')
+
+statement ok
+INSERT INTO dev.t VALUES (104, 'd12')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY ALL
+----
+6	inserted_into_table:1
+7	inserted_into_table:3
+8	inserted_into_table:1
+9	deleted_from_table:3
+10	deleted_from_table:1
+11	inserted_into_table:1
+12	inserted_into_table:1
+
+include test/template/branch_stored_files.test_template
+
+# the file rows of the catalog, also those scheduled for their removal
+statement ok
+CREATE MACRO file_rows() AS ((SELECT count(*) FROM meta.ducklake_data_file)
+    + (SELECT count(*) FROM meta.ducklake_delete_file)
+    + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion))
+
+# the rows of t, the file rows and the files of the schema main in front of the calls
+statement ok
+CREATE TEMP TABLE rows_before AS SELECT rowid AS row_id, i, v FROM lake.t
+
+statement ok
+CREATE MACRO rows_changed() AS (
+    (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.t EXCEPT SELECT * FROM rows_before))
+    + (SELECT count(*) FROM (SELECT * FROM rows_before EXCEPT SELECT rowid, i, v FROM lake.t)))
+
+statement ok
+SET VARIABLE file_rows_before = file_rows()
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
+
+statement ok
+CREATE MACRO new_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**')) - getvariable('files_before'))
+
+# the snapshot of main, the changes rows and the new file rows of the catalog, read outside a transaction
+statement ok
+CREATE MACRO catalog_state() AS TABLE SELECT
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS snapshot,
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes) AS changes_rows,
+    file_rows() - getvariable('file_rows_before') AS new_file_rows
+
+# the changed rows of t and the new files of the schema main
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT rows_changed() AS changed_rows, new_files() AS new_files
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# from here the session opens the files of the schema main alone, a read of a file of s ends with a permission error
+statement ok
+SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
+
+statement ok
+SET enable_external_access = false
+
+# a range over t and s in a statement of its own runs the steps of t, ends in the step of s and lands nothing
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# under the policy of the engine the error ends the transaction and the commit behind it is a rollback
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# the engine counts a permission error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
+
+# the transaction holds what the steps of t wrote, the two inserted rows in one data file
+query ITI
+SELECT count(*), list(i ORDER BY i) FILTER (i >= 100), new_files() FROM lake.t
+----
+32	[100, 102]	1
+
+# the commit is refused with this message and takes back what the range wrote
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# a range of deletes ends the same way, the delete of t wrote a delete file before the check of s ended the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
+----
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
+
+query II
+SELECT count(*), new_files() FROM lake.t
+----
+29	1
+
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# a range that lands whole behind the failed range in the same transaction does not lift the refusal
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+<REGEX>:Permission Error: .*_files.far.s.ducklake-[^"]*" - file system operations are disabled by configuration\n
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+----
+main	t	2	0	0
+
+query TI
+SELECT list(i ORDER BY i) FILTER (i >= 100), new_files() FROM lake.t
+----
+[100, 102, 103, 104]	2
+
+# the commit takes the range that landed with it
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back\n
+
+query III
+FROM catalog_state()
+----
+6	14	0
+
+query II
+FROM lake_state()
+----
+0	0
+
+# the same range of t alone lands in a transaction of its own
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+----
+main	t	2	0	0
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds that one range behind the calls that failed, a row of the catalog names the file it wrote
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+----
+7	inserted_into_table:1
+
+query III
+FROM catalog_state()
+----
+7	15	1
+
+query TII
+SELECT (SELECT list(i ORDER BY i) FILTER (i >= 100) FROM lake.t), changed_rows, new_files FROM lake_state()
+----
+[103, 104]	2	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

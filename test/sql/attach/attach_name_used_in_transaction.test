@@ -192,7 +192,7 @@ statement ok con1
 BEGIN
 
 statement error con1
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_second.db' AS lake (METADATA_CATALOG 'lake_meta')
 ----
 Unique file handle conflict
 
