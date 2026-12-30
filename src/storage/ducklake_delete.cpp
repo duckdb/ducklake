@@ -444,6 +444,12 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 					    file_info.registrar_branch_id != catalog.AttachedBranchId()) {
 						string main_hint =
 						    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table";
+						if (catalog.IsREST()) {
+							// a REST client is not told which branch inlined a row
+							catalog.ThrowUnsupportedOnBranch(
+							    "deleting or updating inlined rows",
+							    main_hint + ", or run the statement on a direct attach of the branch");
+						}
 						string branch_hint =
 						    "flush them with ducklake_flush_inlined_data on an attach of the branch that "
 						    "inlined them while that branch has a name";
