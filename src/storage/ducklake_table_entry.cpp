@@ -1555,7 +1555,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 			                              obstacle);
 		}
 	}
-	transaction.CastLocalInlinedData(context, new_table);
+	transaction.CastLocalInlinedData(context, *this, new_table);
 	return result;
 }
 

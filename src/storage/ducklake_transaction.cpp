@@ -359,7 +359,8 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 	}
 }
 
-void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table) {
+void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &old_table,
+                                             const DuckLakeTableEntry &table) {
 	lock_guard<mutex> guard(lock);
 	auto table_id = table.GetTableId();
 	auto table_changes = Find(table_id);
@@ -373,10 +374,13 @@ void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckL
 		}
 		CastInlinedData(context, inlined_data, merged_types);
 		CastInlinedData(context, inlined_data, new_types);
-		// the text of a FLOAT bound reads as another DOUBLE
 		for (auto &entry : inlined_data.column_stats) {
-			auto field_id = table.GetFieldId(entry.first);
-			if (field_id && field_id->Type().id() == LogicalTypeId::DOUBLE) {
+			auto old_field = old_table.GetFieldId(entry.first);
+			auto new_field = table.GetFieldId(entry.first);
+			if (old_field && old_field->Type().id() == LogicalTypeId::FLOAT && new_field &&
+			    new_field->Type().id() == LogicalTypeId::DOUBLE) {
+				// the text of a FLOAT bound reads as another DOUBLE
+				entry.second.type = LogicalType::FLOAT;
 				entry.second.WidenFloatBounds();
 			}
 		}
@@ -3872,8 +3876,9 @@ void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, Tab
 	state->local_changes.DeleteFromLocalInlinedData(context, table_id, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table) {
-	state->local_changes.CastLocalInlinedData(context, table);
+void DuckLakeTransaction::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &old_table,
+                                               const DuckLakeTableEntry &table) {
+	state->local_changes.CastLocalInlinedData(context, old_table, table);
 }
 
 void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,

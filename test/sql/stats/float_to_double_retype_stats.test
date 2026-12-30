@@ -235,6 +235,36 @@ WHERE t.table_name = 'p' AND s.column_id = 3
 ----
 0.10000000149011612	0.10000000149011612
 
+# an inlined INTEGER whose column is FLOAT before it is DOUBLE
+statement ok
+CREATE TABLE dl.q (v INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 100, table_name => 'q')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.q VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN v TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query I
+SELECT v BETWEEN s.min_value::DOUBLE AND s.max_value::DOUBLE
+FROM dl.q, __ducklake_metadata_dl.ducklake_table_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
+WHERE t.table_name = 'q'
+----
+true
+
 # queries in the retyping transaction
 statement ok
 CREATE TABLE dl.x (v FLOAT)
