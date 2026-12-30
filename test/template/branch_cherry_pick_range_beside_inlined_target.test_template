@@ -1,0 +1,536 @@
+# Ranges onto an inlining main beside its flush and changes on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# inl is a second attach of main that inlines up to ten rows a statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots 1 to 9 create a table of thirty rows each, a table has the id of its snapshot, its file that id less one
+loop k 1 10
+
+statement ok
+CREATE TABLE inl.a{k} AS SELECT r.k AS i, 'x' || r.k AS v FROM range(30) r(k)
+
+endloop
+
+# 10 to 14 inline a row of the first five tables, 15 and 16 inline the deletion of a file row of a4 and of a5
+loop k 1 6
+
+statement ok
+INSERT INTO inl.a{k} VALUES (100, 'small')
+
+endloop
+
+loop k 4 6
+
+statement ok
+DELETE FROM inl.a{k} WHERE i = 29
+
+endloop
+
+# dev is branch 1 and continues from snapshot 16 of main, it commits through files
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev commits twice for each table in the order of the tables, 17 and 18 insert a row into a1 each
+statement ok
+INSERT INTO dev.a1 VALUES (200, 'n')
+
+statement ok
+INSERT INTO dev.a1 VALUES (201, 'n')
+
+# 19 and 20 delete a row of a2 each
+statement ok
+DELETE FROM dev.a2 WHERE i = 7
+
+statement ok
+DELETE FROM dev.a2 WHERE i = 8
+
+# 21 and 22 delete twelve rows of a3 each
+statement ok
+DELETE FROM dev.a3 WHERE i < 12
+
+statement ok
+DELETE FROM dev.a3 WHERE i BETWEEN 12 AND 23
+
+# 23 and 24 insert into a4, 25 and 26 delete from a5
+statement ok
+INSERT INTO dev.a4 VALUES (200, 'n')
+
+statement ok
+INSERT INTO dev.a4 VALUES (201, 'n')
+
+statement ok
+DELETE FROM dev.a5 WHERE i = 7
+
+statement ok
+DELETE FROM dev.a5 WHERE i = 8
+
+# 27 to 30 insert into a6 and a7, 31 and 32 delete from a8
+foreach tbl a6 a7
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (200, 'n')
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (201, 'n')
+
+endloop
+
+statement ok
+DELETE FROM dev.a8 WHERE i = 7
+
+statement ok
+DELETE FROM dev.a8 WHERE i = 8
+
+# 33 and 34 delete a row of a9 each
+statement ok
+DELETE FROM dev.a9 WHERE i = 7
+
+statement ok
+DELETE FROM dev.a9 WHERE i = 8
+
+# behind the fork main writes three rows of a9 again at its snapshot 18, it holds them as inlined versions since
+statement ok
+UPDATE inl.a9 SET v = v WHERE i IN (7, 8, 9)
+
+# the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
+statement ok
+CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
+    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# con1 calls each range in a transaction, no statement of such a transaction reads a table of meta ahead of the call
+
+# a1 holds inlined insertions alone, a range of two inserts lands beside the flush of the table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 17, end_snapshot => 18)
+----
+main	a1	2	0	0
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inl', table_name => 'a1')
+----
+1
+
+statement ok con1
+COMMIT
+
+# the row count, the file rows that stand under their row ids, the other rows by value and the new row ids as a set
+query IITT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i), list(rowid ORDER BY rowid) FILTER (i >= 200)
+FROM inl.a1
+----
+33	30	[(100, small), (200, n), (201, n)]	[33, 34]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 18 ORDER BY snapshot_id
+----
+19	{flushed_inlined=[1]}
+20	{inlined_insert=[1]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a range of two deletes, which main inlines, ends beside the flush of the inlined insertions of a2
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 19, end_snapshot => 20)
+----
+main	a2	0	0	2
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inl', table_name => 'a2')
+----
+1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "2" - but another transaction has flushed the inlined data\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a2
+----
+31	30	[(100, small)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	{flushed_inlined=[2]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a range of 24 deletes, which main writes as a delete file, lands beside the flush of a3
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 21, end_snapshot => 22)
+----
+main	a3	0	0	24
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inl', table_name => 'a3')
+----
+1
+
+statement ok con1
+COMMIT
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i BETWEEN 24 AND 29 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a3
+----
+7	6	[(100, small)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 21 ORDER BY snapshot_id
+----
+22	{flushed_inlined=[3]}
+23	{tables_deleted_from=[3]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a4 holds an inlined deletion, which its flush writes as a delete file, a range of two inserts ends beside it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 23, end_snapshot => 24)
+----
+main	a4	2	0	0
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inl', table_name => 'a4')
+----
+1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "4" - but another transaction has deleted from it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 29 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a4
+----
+30	29	[(100, small)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 23 ORDER BY snapshot_id
+----
+24	{tables_deleted_from=[4], flushed_inlined=[4]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a range of two deletes ends at the file of a5 that the flush of its inlined deletion deleted from
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 25, end_snapshot => 26)
+----
+main	a5	0	0	2
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('inl', table_name => 'a5')
+----
+1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "4" - but another transaction has deleted from it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 29 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a5
+----
+30	29	[(100, small)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 24 ORDER BY snapshot_id
+----
+25	{tables_deleted_from=[5], flushed_inlined=[5]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main deletes a row of a6 inlined behind the call of a range of two inserts, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 27, end_snapshot => 28)
+----
+main	a6	2	0	0
+
+statement ok
+DELETE FROM inl.a6 WHERE i = 3
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "6" - but another transaction has deleted inlined data from it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND i <> 3 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a6
+----
+29	29	NULL
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 25 ORDER BY snapshot_id
+----
+26	{inlined_delete=[6]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main updates a row of a7 inlined behind the call of a range of two inserts, the commit ends with the same text
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 29, end_snapshot => 30)
+----
+main	a7	2	0	0
+
+statement ok
+UPDATE inl.a7 SET v = 'q' WHERE i = 3
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "7" - but another transaction has deleted inlined data from it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND i <> 3 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a7
+----
+30	29	[(3, q)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 26 ORDER BY snapshot_id
+----
+27	{inlined_insert=[7], inlined_delete=[7]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main inserts a row into a8 inlined behind the call of a range of two deletes, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 31, end_snapshot => 32)
+----
+main	a8	0	0	2
+
+statement ok
+INSERT INTO inl.a8 VALUES (300, 'w')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "8" - but another transaction has inserted into it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a8
+----
+31	30	[(300, w)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 27 ORDER BY snapshot_id
+----
+28	{inlined_insert=[8]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# a9 holds three rows as inlined versions, main deletes one behind the call of a range that deletes the two others
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('inl', 'dev', 33, end_snapshot => 34)
+----
+main	a9	0	0	2
+
+statement ok
+DELETE FROM inl.a9 WHERE i = 9
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "9" - but another transaction has deleted from it\n
+
+query IIT
+SELECT count(*), count(DISTINCT i) FILTER (i < 30 AND i <> 9 AND rowid = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM inl.a9
+----
+29	29	NULL
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 28 ORDER BY snapshot_id
+----
+29	{inlined_delete=[9]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# main commits once more, so the head stands at the snapshot that the range of the last arm would have taken
+statement ok
+CREATE TABLE inl.z (i INTEGER)
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('inl') WHERE snapshot_id > 29 ORDER BY snapshot_id
+----
+30	{tables_created=[main.z]}
+
+# each table reads at that head as its arm left it, an ended range left no row that a later snapshot shows
+query TIIT
+SELECT tbl, count(*), count(DISTINCT i) FILTER (i < 30 AND row_id = i AND v = 'x' || i),
+    list((i, v) ORDER BY i) FILTER (i >= 30 OR v <> 'x' || i)
+FROM (SELECT 'a1' AS tbl, rowid AS row_id, i, v FROM inl.a1 UNION ALL SELECT 'a2', rowid, i, v FROM inl.a2
+    UNION ALL SELECT 'a3', rowid, i, v FROM inl.a3 UNION ALL SELECT 'a4', rowid, i, v FROM inl.a4
+    UNION ALL SELECT 'a5', rowid, i, v FROM inl.a5 UNION ALL SELECT 'a6', rowid, i, v FROM inl.a6
+    UNION ALL SELECT 'a7', rowid, i, v FROM inl.a7 UNION ALL SELECT 'a8', rowid, i, v FROM inl.a8
+    UNION ALL SELECT 'a9', rowid, i, v FROM inl.a9)
+GROUP BY tbl ORDER BY tbl
+----
+a1	33	30	[(100, small), (200, n), (201, n)]
+a2	31	30	[(100, small)]
+a3	7	6	[(100, small)]
+a4	30	29	[(100, small)]
+a5	30	29	[(100, small)]
+a6	29	29	NULL
+a7	30	29	[(3, q)]
+a8	31	30	[(300, w)]
+a9	29	29	NULL
+
+# the inlined data tables hold the two rows of the range that landed and the rows main inlined into a7, a8 and a9
+query IIIIIIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_3_3), (SELECT count(*) FROM meta.ducklake_inlined_data_4_4),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_5_5), (SELECT count(*) FROM meta.ducklake_inlined_data_6_6),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_7_7), (SELECT count(*) FROM meta.ducklake_inlined_data_8_8),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_9_9)
+----
+2	0	0	0	0	0	1	1	3
+
+# the inlined deletion tables hold the deletion main inlined into a6 and those of its updates of a7 and of a9 alone
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_4), (SELECT count(*) FROM meta.ducklake_inlined_delete_5),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_6), (SELECT count(*) FROM meta.ducklake_inlined_delete_7),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_9)
+----
+0	0	1	1	3

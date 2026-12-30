@@ -1,0 +1,463 @@
+# name: test/sql/branches/branch_cherry_pick_range_statement_counts.test
+# description: the statements a call of a range issues by kind, over a late delete file and over a file added by name
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the statements of a logged call by kind, a kind by words that its statements alone hold
+statement ok
+CREATE MACRO logged_kinds() AS TABLE SELECT count(*) AS statements,
+    count(*) FILTER (contains(query, 'WITH main_results AS (')) AS deletion_listings,
+    count(*) FILTER (contains(query, 'SELECT earlier.data_file_id, ')) AS earlier_delete_files,
+    count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertion_listings,
+    count(*) FILTER (contains(query, 'SELECT mapping_id, table_id, type, column_id, source_name,')) AS name_maps,
+    count(*) FILTER (contains(query, 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot'))
+        AS branch_rows,
+    count(*) FILTER (contains(query, 'SELECT tablename FROM pg_catalog.pg_tables')
+        OR contains(query, 'FROM duckdb_tables()')) AS server_tables
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# ahead of each deletion listing Postgres and Quack ask the server for its inlined deletion tables, the others do not
+statement ok
+CREATE MACRO asks_server() AS (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('postgres', 'quack'))
+
+# on Quack a branch attach lists the branch rows again behind each file listing, the other catalogs of a range do not
+statement ok
+CREATE MACRO rechecks_branch() AS (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type = 'quack')
+
+# t is table 1 with one data file, f and g are the tables 2 and 3, u is table 4 with the data files 3 and 4
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+foreach tbl f g
+
+statement ok
+CREATE TABLE lake.{tbl} (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (1, 'a'), (2, 'b')
+
+endloop
+
+statement ok
+CREATE TABLE lake.u (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.u VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+INSERT INTO lake.u VALUES (5, 'e'), (6, 'f'), (7, 'g')
+
+# late, first, dels and tgt are the branches 1 to 4, each continues from snapshot 9 of main
+foreach name late first dels tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 10 and 11 of late insert into t and 12 deletes a row of main, the first delete from that data file
+statement ok
+INSERT INTO late.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+INSERT INTO late.t VALUES (13, 'w')
+
+statement ok
+DELETE FROM late.t WHERE i = 4
+
+# first holds the same commits with the delete as its snapshot 10
+statement ok
+DELETE FROM first.t WHERE i = 4
+
+statement ok
+INSERT INTO first.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+INSERT INTO first.t VALUES (13, 'w')
+
+# 10 of dels deletes from the first data file of u, 11 from the second and 12 from the first again
+statement ok
+DELETE FROM dels.u WHERE i = 1
+
+statement ok
+DELETE FROM dels.u WHERE i = 5
+
+statement ok
+DELETE FROM dels.u WHERE i = 2
+
+foreach name late first dels
+
+statement ok
+DETACH {name}
+
+endloop
+
+# 14 of main adds a file of three rows to f by its name, 18 inserts the same rows into g, three commits change them
+statement ok
+COPY (SELECT * FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z')) r(i, v))
+    TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/f/added.parquet'
+
+foreach tbl f g
+
+onlyif tbl=f
+statement ok
+CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/f/added.parquet')
+
+onlyif tbl=g
+statement ok
+INSERT INTO lake.g VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+UPDATE lake.{tbl} SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM lake.{tbl} WHERE i IN (12, 2)
+
+statement ok
+UPDATE lake.{tbl} SET v = 'A' WHERE i = 1
+
+endloop
+
+# each logged call is rolled back, the read ahead loads the statistics and server tables of main, the catalog of tgt
+
+# a folded range reads the earlier delete files in each deletion listing where a delete file begins behind its start
+statement ok
+SELECT count(*) FROM lake.t
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'late', 10, end_snapshot => 12)
+----
+main	t	4	0	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# the statements without the requests for the tables of the server, the listings by kind and those requests by catalog
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 6 * asks_server()
+FROM logged_kinds()
+----
+39	6	6	7	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same commits with the delete first issue no such read, six statements less
+statement ok
+SELECT count(*) FROM lake.t
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'first', 10, end_snapshot => 12)
+----
+main	t	4	0	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 6 * asks_server()
+FROM logged_kinds()
+----
+33	6	0	7	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a folded range of main over a file added by name reads the name maps in each of its thirteen listings
+statement ok
+SELECT count(*) FROM tgt.f
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 17)
+----
+main	f	2	1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# on a branch attach Postgres and Quack ask twice more, the branch rows come twice, on Quack behind sixteen listings too
+query IIIIITT
+SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+FROM logged_kinds()
+----
+48	6	0	7	13	true	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the same commits over an inserted file read no name map, thirteen statements less
+statement ok
+SELECT count(*) FROM tgt.g
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 18, end_snapshot => 21)
+----
+main	g	2	1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIITT
+SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+FROM logged_kinds()
+----
+35	6	0	7	0	true	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# dels holds a delete file without dates that begins at 11 and one written anew at 12 with dates and the begin 10
+query IIII
+SELECT f.data_file_id, v.snapshot_id, f.delete_count, f.partial_max FROM meta.ducklake_delete_file f
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 3 ORDER BY f.data_file_id
+----
+3	10	2	12
+4	11	1	NULL
+
+# a range of deletes reads the earlier delete files where a file without dates begins behind its first commit
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 10, end_snapshot => 11)
+----
+main	u	0	0	2
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+13	2	2	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the file written anew at 12 holds dates and asks for no such read, the range to 12 issues what the range to 11 does
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 10, end_snapshot => 12)
+----
+main	u	0	0	3
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+13	2	2	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the file without dates begins at the first commit of the range from 11, which issues no such read
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 11, end_snapshot => 12)
+----
+main	u	0	0	2
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+11	2	0	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the pick of snapshot 11 issues none either, one statement less than the range from 10 to 11
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 11)
+----
+main	u	0	0	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+12	2	0	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# 13 of dels writes the file of 11 anew with dates, it begins behind the start of the range and asks for no such read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dels (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dels', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dels.u WHERE i = 6
+
+statement ok
+DETACH dels
+
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 10, end_snapshot => 13)
+----
+main	u	0	0	4
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
+    server_tables = 2 * asks_server()
+FROM logged_kinds()
+----
+11	2	0	0	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# no call was committed, main and tgt stand at their heads
+query I
+SELECT id FROM lake.current_snapshot()
+----
+21
+
+query I
+SELECT id FROM tgt.current_snapshot()
+----
+9
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH tgt
+
+statement ok
+DETACH lake

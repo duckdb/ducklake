@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_cherry_pick_range_tag_commit.test
+# description: a range across a tag commit of a branch or a commit of rows and a tag is refused whole, nothing lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev inserts a row, 4 creates a tag through the attach of dev and 5 inserts a row behind it
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+CALL ducklake_create_tag('dev', 'r1')
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+# snapshot 6 of dev inserts a row and creates a tag in one commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+statement ok
+CALL ducklake_create_tag('dev', 'mixed')
+
+statement ok
+COMMIT
+
+# 4 is a tag commit of the branch and 6 holds rows and a tag
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inserted_into_table:1
+4	created_tag:"r1"
+5	inserted_into_table:1
+6	inserted_into_table:1,created_tag:"mixed"
+
+# main ahead of the calls, its head, its rows and its four snapshots
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+4
+
+# a range from the tag commit to the commit of rows behind it is refused whole, the tag commit is named
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:.*snapshot 4 of branch "dev".*created_tag:"r1", only inserts, updates and deletes of rows are picked\n
+
+# nothing landed, main holds its head, its rows and its four snapshots
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+4
+
+# a range that ends at the commit of rows and a tag is refused whole, no row lands without its tag
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+<REGEX>:.*snapshot 6 of branch "dev".*created_tag:"mixed", only inserts, updates and deletes of rows are picked\n
+
+# main is as ahead of the first call, its head, its rows and its four snapshots
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+4
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

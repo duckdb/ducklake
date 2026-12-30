@@ -608,9 +608,9 @@ public:
 	                  const set<idx_t> &compaction_snapshots, bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
+	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote or merged data files of the table and still exist, memoized for the
 	//! attached chain
@@ -944,6 +944,9 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
+	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
+	                                                   idx_t last_snapshot_id);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);

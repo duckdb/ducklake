@@ -1,0 +1,470 @@
+# Ranges beside a rebase, a merge, a reset or a drop of a branch they name, on lake and meta, needs {branch_meta}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 and m table 2, the branches write t and main writes m
+foreach name t m
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT * FROM (VALUES (1, 1), (2, 2), (3, 3), (4, 4)) v(id, a)
+
+endloop
+
+# w is table 3
+statement ok
+CREATE TABLE lake.w (id INTEGER)
+
+# 4 of main inserts two rows, 5 inserts a row, updates row 3 and deletes row 4 and a row that 4 inserted
+statement ok
+INSERT INTO lake.m VALUES (10, 10), (11, 11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.m VALUES (12, 12)
+
+statement ok
+UPDATE lake.m SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM lake.m WHERE id IN (4, 11)
+
+statement ok
+COMMIT
+
+# dev is branch 1 and late branch 2, the snapshots 6 and 7 of main create them
+foreach name,fork dev,3 late,5
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => {fork})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 and 5 of dev and 6 and 7 of late change the rows of t as main changed those of m
+statement ok
+INSERT INTO {name}.t VALUES (10, 10), (11, 11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {name}.t VALUES (12, 12)
+
+statement ok
+UPDATE {name}.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM {name}.t WHERE id IN (4, 11)
+
+statement ok
+COMMIT
+
+endloop
+
+# the targets of the ranges continue from snapshot 3, their snapshot 4 inserts a row into w, that of own into t
+foreach name tgt reb mrg rst drp mrb mmg own
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+skipif name=own
+statement ok
+INSERT INTO {name}.w VALUES (100)
+
+onlyif name=own
+statement ok
+INSERT INTO own.t VALUES (100, 100)
+
+endloop
+
+# con1 holds the transactions of a range, none of their statements reads a table of meta ahead of the call
+
+# a rebase behind a range in one transaction is refused where it runs and ends the transaction
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	1	1
+
+statement error con1
+CALL ducklake_rebase_branch('lake', 'late')
+----
+<REGEX>:Invalid Input Error: Cannot rebase branch "late", a branch is rebased in a transaction of its own\n
+
+statement error con1
+SELECT count(*) FROM lake.t
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+statement ok con1
+COMMIT
+
+# a rebase ahead of a range in one transaction answers, the commit of the two is refused
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('lake', 'late')
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	1	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Failed to commit: Cannot rebase branch "late", a branch is rebased in a transaction of its own\n
+
+# one statement that holds the two is refused at its commit
+statement error
+SELECT count(*) FROM (SELECT 1 FROM ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)) a,
+    (SELECT 1 FROM ducklake_rebase_branch('lake', 'late')) b
+----
+<REGEX>:.*Failed to commit: Cannot rebase branch "late", a branch is rebased in a transaction of its own\n
+
+# a range onto tgt behind a rebase through lake is refused as a write to a second database in one transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rebase_branch('lake', 'late')
+
+statement error con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:.*modified database "lake" - a single transaction can only write to a single attached database\.\n
+
+statement ok con1
+COMMIT
+
+# main and tgt hold no row of a range, late keeps its head and its rows
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM lake.t),
+    (SELECT list((id, a) ORDER BY id) FROM lake.m)
+----
+15	[(1, 1), (2, 2), (3, 3), (4, 4)]	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+4	[(1, 1), (2, 2), (3, 3), (4, 4)]
+
+query IT
+SELECT (SELECT id FROM late.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM late.t)
+----
+7	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+# a range names its source in the catalog of its attach, the sources need no attach of their own
+foreach name dev late
+
+statement ok
+DETACH {name}
+
+endloop
+
+# reb is rebased behind the call of a range onto it, the commit ends with the text of a reset
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('reb', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	1	1
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'reb')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "reb" that DuckLake "reb" is attached at was reset: detach and attach it again\n
+
+# that attach is refused at the first statement of a new transaction, which ends the transaction, and in autocommit
+statement ok con1
+BEGIN
+
+statement error con1
+CALL ducklake_cherry_pick('reb', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:Invalid Input Error: The branch "reb" that DuckLake "reb" is attached at was reset: detach and attach it again\n
+
+statement ok con1
+COMMIT
+
+statement error
+SELECT count(*) FROM reb.t
+----
+<REGEX>:Invalid Input Error: The branch "reb" that DuckLake "reb" is attached at was reset: detach and attach it again\n
+
+# mrg is merged into main behind the call of a range onto it, the commit ends with the text of a drop
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('mrg', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	1	1
+
+statement ok
+CALL ducklake_merge_branch('lake', 'mrg')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "mrg" that DuckLake "mrg" is attached at was dropped\n
+
+# a call in autocommit through that attach is refused where it runs
+statement error
+CALL ducklake_cherry_pick('mrg', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:Invalid Input Error: The branch "mrg" that DuckLake "mrg" is attached at was dropped\n
+
+# main holds the row of mrg and no row of the range
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM lake.t),
+    (SELECT list(id ORDER BY id) FROM lake.w)
+----
+18	[(1, 1), (2, 2), (3, 3), (4, 4)]	[100]
+
+# rst is reset to its fork ahead of a call in autocommit through the attach made before
+statement ok
+CALL ducklake_reset_branch('lake', 'rst', version => 3)
+
+statement error
+CALL ducklake_cherry_pick('rst', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:Invalid Input Error: The branch "rst" that DuckLake "rst" is attached at was reset: detach and attach it again\n
+
+# drp is dropped ahead of a call in autocommit through the attach made before
+statement ok
+CALL ducklake_drop_branch('lake', 'drp')
+
+statement error
+CALL ducklake_cherry_pick('drp', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:Invalid Input Error: The branch "drp" that DuckLake "drp" is attached at was dropped\n
+
+# a range of the two commits of main onto mrb, which holds them by its chain behind the rebase
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('mrb', 'main', 4, end_snapshot => 5)
+----
+main	m	2	1	1
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'mrb')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "mrb" that DuckLake "mrb" is attached at was reset: detach and attach it again\n
+
+# the same range onto mmg, whose merge brings the rows of mmg to main
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('mmg', 'main', 4, end_snapshot => 5)
+----
+main	m	2	1	1
+
+statement ok
+CALL ducklake_merge_branch('lake', 'mmg')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "mmg" that DuckLake "mmg" is attached at was dropped\n
+
+# main holds each row of m once
+query ITII
+SELECT (SELECT id FROM lake.current_snapshot()), list((id, a) ORDER BY id), count(*), count(DISTINCT id) FROM lake.m
+----
+23	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]	5	5
+
+foreach name reb mrg rst drp mrb mmg
+
+statement ok
+DETACH {name}
+
+endloop
+
+# a rebase and a reset gave their branch a new row, the rows of the merged and of the dropped branches are gone
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	late	0	5
+3	tgt	0	3
+10	own	0	3
+11	reb	0	15
+12	rst	0	3
+13	mrb	0	20
+
+foreach name reb rst mrb
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# a new attach of reb reads its own row and no row of the range
+query ITT
+SELECT (SELECT id FROM reb.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM reb.t),
+    (SELECT list(id ORDER BY id) FROM reb.w)
+----
+16	[(1, 1), (2, 2), (3, 3), (4, 4)]	[100]
+
+# a new attach of rst reads its fork
+query ITT
+SELECT (SELECT id FROM rst.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM rst.t),
+    (SELECT list(id ORDER BY id) FROM rst.w)
+----
+3	[(1, 1), (2, 2), (3, 3), (4, 4)]	NULL
+
+# a new attach of mrb reads each row of m once
+query ITII
+SELECT (SELECT id FROM mrb.current_snapshot()), list((id, a) ORDER BY id), count(*), count(DISTINCT id) FROM mrb.m
+----
+21	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]	5	5
+
+# dev is rebased behind the call of a range of its commits, the commit ends at the first of them
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	1	1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'dev') ORDER BY 1
+----
+4	24
+5	25
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 4 of branch dev - but another transaction has removed the snapshot\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+4	[(1, 1), (2, 2), (3, 3), (4, 4)]
+
+# a range by the new numbers of dev lands whole as one snapshot of tgt
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 24, end_snapshot => 25)
+----
+main	t	2	1	1
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t)
+----
+5	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+query T
+SELECT list((change_type, id, a) ORDER BY id, change_type) FROM tgt.table_changes('t', 5, 5)
+----
+[(update_postimage, 3, 30), (update_preimage, 3, 3), (delete, 4, 4), (insert, 10, 10), (insert, 12, 12)]
+
+# the first numbers of dev now name two commits of main, main holds them and a range of them lands on tgt
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already\n
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+main	m	2	1	1
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.m)
+----
+6	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+# the first numbers of late now name two creations of branches, a kind of change that no range takes
+statement ok
+CALL ducklake_rebase_branch('lake', 'late')
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'late', 6, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 6 of branch "late".*created_branch:"dev", only inserts, updates and deletes of rows are picked\n
+
+# the two refusals changed neither main nor tgt
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM lake.t),
+    (SELECT list((id, a) ORDER BY id) FROM lake.m)
+----
+25	[(1, 1), (2, 2), (3, 3), (4, 4)]	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+query ITT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id) FROM tgt.t),
+    (SELECT list((id, a) ORDER BY id) FROM tgt.m)
+----
+6	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
+
+# a range that landed on own is carried by the rebase of own and by its merge into main
+query TTIII
+CALL ducklake_cherry_pick('own', 'dev', 24, end_snapshot => 25)
+----
+main	t	2	1	1
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('lake', 'own') ORDER BY 1
+----
+4	26	0
+5	27	0
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('lake', 'own') ORDER BY 1
+----
+26	27	0
+27	28	0
+
+# main holds each row once
+query TII
+SELECT list((id, a) ORDER BY id), count(*), count(DISTINCT id) FROM lake.t
+----
+[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12), (100, 100)]	6	6
+
+# its feed holds the row of own in one snapshot and the net change of the range in the next
+query IT
+SELECT snapshot_id, list((change_type, id, a) ORDER BY id, change_type) FROM lake.table_changes('t', 26, 28)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+27	[(insert, 100, 100)]
+28	[(update_postimage, 3, 30), (update_preimage, 3, 3), (delete, 4, 4), (insert, 10, 10), (insert, 12, 12)]
+
+statement ok
+DETACH own
+
+# no snapshot, file or remap row names a branch id whose row ended, the ids that ended hold changes rows alone
+query IT
+SELECT (SELECT count(*) FROM (SELECT branch_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_delete_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_snapshot_remap) r
+        WHERE r.branch_id NOT IN (SELECT branch_id FROM meta.ducklake_branch)),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+0	[0, 3, 11, 12, 13, 14, 15]

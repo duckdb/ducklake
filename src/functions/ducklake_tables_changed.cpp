@@ -131,7 +131,7 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
 unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, TableFunctionBindInput &input,
                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*metadata_manager.QueryBranchSteps(side));
@@ -152,7 +152,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 		return_types.emplace_back(LogicalType::BIGINT);
 	}
 	if (steps.empty()) {
-		transaction.VerifyAttachedBranchRow();
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 		return std::move(result);
 	}
 	SideTables tables;
@@ -160,7 +160,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 	// the schemas are read ahead of the tables, an expiry between the two then leaves no table without its schema
 	auto schema_keys = metadata_manager.LoadSchemaKeys();
 	auto versions = metadata_manager.LoadTableVersions(side);
-	transaction.VerifyAttachedBranchRow();
+	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 	AddVersions(tables, versions, side.after_snapshot);
 	for (auto &entry : tables) {
 		auto &table = entry.second;
@@ -178,6 +178,8 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 DuckLakeTablesChangedSinceFunction::DuckLakeTablesChangedSinceFunction()
     : DuckLakeBaseMetadataFunction("ducklake_tables_changed_since", DuckLakeTablesChangedSinceBind) {
 	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("branch", LogicalType::VARCHAR); });
 }
 
 } // namespace duckdb

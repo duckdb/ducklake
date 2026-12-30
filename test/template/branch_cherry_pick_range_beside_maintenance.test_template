@@ -1,0 +1,386 @@
+# Ranges beside maintenance of their target on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the snapshots 1 to 4 create a table of five rows each, a table has the id of its snapshot
+loop k 1 5
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (9, 'z')) v(id, v)
+
+endloop
+
+# p is table 5 and holds four rows in one file
+statement ok
+CREATE TABLE lake.p AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) v(id, v)
+
+# tgt is branch 1 and dev branch 2, both continue from snapshot 5 of main, the youngest fork of the lake
+foreach name tgt dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 8 to 11 of main write four rows of t1 and of t3 again with the values they have, two files of its own a table
+foreach table t1 t3
+
+statement ok
+UPDATE lake.{table} SET v = v WHERE id IN (2, 3)
+
+statement ok
+UPDATE lake.{table} SET v = v WHERE id IN (4, 9)
+
+endloop
+
+# 6 to 9 of tgt do the same with t2 and t4, a merge of files takes what its target wrote above the youngest fork
+foreach table t2 t4
+
+statement ok
+UPDATE tgt.{table} SET v = v WHERE id IN (2, 3)
+
+statement ok
+UPDATE tgt.{table} SET v = v WHERE id IN (4, 9)
+
+endloop
+
+# 6 to 13 of dev delete the rows 3 and 4 of each table, one row a commit and one of each file of the target
+foreach table t1 t2 t3 t4
+
+statement ok
+DELETE FROM dev.{table} WHERE id = 3
+
+statement ok
+DELETE FROM dev.{table} WHERE id = 4
+
+endloop
+
+# the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
+statement ok
+CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
+    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# con1 calls each range in a transaction, no statement of such a transaction reads a table of meta ahead of the call
+
+# main merges its two files of t1 behind the call of a range that deletes from both, the commit ends at the first
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t1	0	0	2
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't1')
+----
+t1	2	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "5" - but another transaction has compacted it\n
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.t1)
+----
+12	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 9, z)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt merges its two files of t2 behind the call of a range onto it, the commit ends the same way
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 8, end_snapshot => 9)
+----
+main	t2	0	0	2
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('tgt', 't2')
+----
+t2	2	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "13" - but another transaction has compacted it\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM tgt.t2)
+----
+10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 9, z)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the transaction reads main first, main merges its two files of t3 and the range is called behind the merge
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t3
+----
+5
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't3')
+----
+t3	2	1
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
+----
+main	t3	0	0	2
+
+# a commit that deletes from the files its transaction read first ends, one that deletes from the merged file lands
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "9" - but another transaction has compacted it\n
+
+# main holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
+query I
+SELECT count(*) = 2 * (14 - (SELECT id FROM lake.current_snapshot())) FROM lake.t3 WHERE id IN (3, 4)
+----
+true
+
+# a DuckDB file, SQLite and Postgres delete from the files their transaction read first, Quack from the files of now
+query I
+SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
+FROM lake.t3 WHERE id IN (3, 4)
+----
+true
+
+# main deletes the two rows where they stand, every catalog goes on from the same rows and the same file ids
+statement ok
+DELETE FROM lake.t3 WHERE id IN (3, 4)
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.t3)
+----
+14	[(0, 1, a), (1, 2, b), (4, 9, z)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the same through the attach of tgt, which merges its two files of t4 behind the first read
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM tgt.t4
+----
+5
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('tgt', 't4')
+----
+t4	2	1
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 12, end_snapshot => 13)
+----
+main	t4	0	0	2
+
+statement maybe con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "17" - but another transaction has compacted it\n
+
+# tgt holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
+query I
+SELECT count(*) = 2 * (12 - (SELECT id FROM tgt.current_snapshot())) FROM tgt.t4 WHERE id IN (3, 4)
+----
+true
+
+# the catalogs split as they do with main as the target
+query I
+SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
+FROM tgt.t4 WHERE id IN (3, 4)
+----
+true
+
+statement ok
+DELETE FROM tgt.t4 WHERE id IN (3, 4)
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM tgt.t4)
+----
+12	[(0, 1, a), (1, 2, b), (4, 9, z)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the first two ranges called again delete from the merged files and land
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t1	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 8, end_snapshot => 9)
+----
+main	t2	0	0	2
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.t1)
+----
+15	[(0, 1, a), (1, 2, b), (4, 9, z)]
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, id, v) ORDER BY rowid) FROM tgt.t2)
+----
+13	[(0, 1, a), (1, 2, b), (4, 9, z)]
+
+# each target holds its merges and one delete a table, a range that ended left no snapshot
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	{merge_adjacent=[1]}
+13	{merge_adjacent=[3]}
+14	{tables_deleted_from=[3]}
+15	{tables_deleted_from=[1]}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	{merge_adjacent=[2]}
+11	{merge_adjacent=[4]}
+12	{tables_deleted_from=[4]}
+13	{tables_deleted_from=[2]}
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# 14 and 15 of dev delete a row of p each
+statement ok
+DELETE FROM dev.p WHERE id = 2
+
+statement ok
+DELETE FROM dev.p WHERE id = 3
+
+# 16 of main deletes another row of p and 17 rewrites its file, the last commit of main ahead of the call
+statement ok
+DELETE FROM lake.p WHERE id = 4
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'p', delete_threshold => 0)
+----
+p	1	1
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 15)
+----
+main	p	0	0	2
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+# 18 deletes every row, which drops the file of the rewrite, and the expiry of 17 takes that file out of the catalog
+statement ok
+DELETE FROM lake.p
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('lake', versions => [17])
+----
+1
+
+# the catalog holds one data file less, the file the range deletes from
+query I
+SELECT count(*) - getvariable('files') FROM meta.ducklake_data_file
+----
+-1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "40" - but another transaction has deleted from it\n
+
+# the expiry is snapshot 19 of main, the range left no snapshot behind it and p holds no row
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	{tables_deleted_from=[5]}
+18	{tables_deleted_from=[5]}
+19	{snapshots_expired=[17]}
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.p)
+----
+19	0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0

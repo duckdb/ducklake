@@ -1,0 +1,180 @@
+# Ranges behind a cleanup of a delete file they list on lake and meta, needs {DUCKLAKE_CONNECTION}, {branch_meta}
+
+# a cached file is read without being opened, so the cache is off and the open of a removed file fails
+statement ok
+SET enable_external_file_cache = false
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the snapshots 1 and 2 create a table of four rows each, a table has the id of its snapshot
+loop k 1 3
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) v(id, v)
+
+endloop
+
+# tgt is branch 1 and dev branch 2, both continue from snapshot 2 of main
+foreach name tgt dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 and 4 of dev delete a row of t1 each, 5 and 6 a row of t2 each
+foreach table t1 t2
+
+statement ok
+DELETE FROM dev.{table} WHERE id = 4
+
+statement ok
+DELETE FROM dev.{table} WHERE id = 3
+
+endloop
+
+# the second delete of a table wrote its delete file anew, the two files it replaced leave the data path
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+# the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
+statement ok
+CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
+    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# con1 calls each range in a transaction, no statement of such a transaction reads a table of meta ahead of the call
+
+# the transaction reads main first, dev deletes above the range and the old delete file is removed ahead of the call
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t1
+----
+4
+
+statement ok
+DELETE FROM dev.t1 WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+# a call that lists the state its transaction read first ends at the open of the removed file, one that lists now lands
+statement maybe con1
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+<REGEX>:(IO Error: Cannot open file|HTTP Error: HTTP GET error reading) .*-delete\.\w+.*
+
+statement ok con1
+COMMIT
+
+# main holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
+query I
+SELECT count(*) = 2 * (5 - (SELECT id FROM lake.current_snapshot())) FROM lake.t1 WHERE id IN (3, 4)
+----
+true
+
+# the rows the range does not name stand, the row dev deleted above it among them
+query I
+SELECT list(id ORDER BY id) FROM lake.t1 WHERE id IN (1, 2)
+----
+[1, 2]
+
+# the other table of main holds its four rows, two of which dev deleted above the range
+query I
+SELECT list(id ORDER BY id) FROM lake.t2
+----
+[1, 2, 3, 4]
+
+# a DuckDB file, SQLite and Postgres list in the state their transaction read first, Quack lists the files of now
+query I
+SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
+FROM lake.t1 WHERE id IN (3, 4)
+----
+true
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the same through the attach of tgt, the transaction reads tgt first and the range deletes from the other table
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM tgt.t2
+----
+4
+
+statement ok
+DELETE FROM dev.t2 WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+statement maybe con1
+CALL ducklake_cherry_pick('tgt', 'dev', 5, end_snapshot => 6)
+----
+<REGEX>:(IO Error: Cannot open file|HTTP Error: HTTP GET error reading) .*-delete\.\w+.*
+
+statement ok con1
+COMMIT
+
+# tgt holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
+query I
+SELECT count(*) = 2 * (3 - (SELECT id FROM tgt.current_snapshot())) FROM tgt.t2 WHERE id IN (3, 4)
+----
+true
+
+# the rows the range does not name stand on tgt as they do on main
+query I
+SELECT list(id ORDER BY id) FROM tgt.t2 WHERE id IN (1, 2)
+----
+[1, 2]
+
+# the other table of tgt holds its four rows, three of which dev deleted below and above the range
+query I
+SELECT list(id ORDER BY id) FROM tgt.t1
+----
+[1, 2, 3, 4]
+
+# the catalogs split as they do with main as the target
+query I
+SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
+    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
+FROM tgt.t2 WHERE id IN (3, 4)
+----
+true
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
