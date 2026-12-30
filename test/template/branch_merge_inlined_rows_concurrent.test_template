@@ -51,7 +51,7 @@ COMMIT
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nCannot (merge branch "own" yet, an inlined data table of main holds rows of the branch|rebase branch "own" yet, it holds inlined rows).*
+<REGEX>:.*transaction\.\nCannot (merge|rebase) branch "own" yet, an inlined data table of main holds rows of the branch.*
 
 # the refused commit wrote no snapshot and no changes row, the branch keeps its commit
 query IIT

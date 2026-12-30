@@ -1,0 +1,203 @@
+# Commits that inline rows behind the call of a rebase, a writer and a reader open across one, needs {writer_catalog}
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_rebase
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# t is table 1 with two inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the first inlined row of dev creates its table behind the call of a rebase, the commit reads the branch again
+statement ok con_rebase
+BEGIN
+
+query I con_rebase
+SELECT count(*) FROM ducklake_rebase_branch('dl', 'dev')
+----
+0
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok con_rebase
+COMMIT
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	4	1	ducklake_inlined_data_1_2_2	2
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_2_2
+----
+2	4	10	2
+
+# a second row and a change of the first land behind the call of the next rebase
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con_rebase
+BEGIN
+
+query III con_rebase
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+4	5	NULL
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+UPDATE dev.t SET i = 12 WHERE i = 10
+
+statement ok
+DETACH dev
+
+statement ok con_rebase
+COMMIT
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+3	5	1	ducklake_inlined_data_1_2_3	2
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_2_3
+ORDER BY _ducklake_begin_snapshot
+----
+2	5	10	3
+3	6	11	3
+2	7	12	3
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+----
+2	3	5	3	7
+
+# a writer that inlines a row stays open while a rebase lands, and a reader too where its lock does not stop it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=postgres
+statement ok con_reader
+BEGIN
+
+skipif catalog=postgres
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 11, 12]
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+INSERT INTO dev.t VALUES (13)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	6
+6	7
+7	8
+
+# a transaction that holds one snapshot reads on what it read
+skipif catalog=postgres
+skipif catalog=quack
+query I con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 11, 12]
+
+skipif catalog=postgres
+skipif catalog=quack
+statement ok con_reader
+COMMIT
+
+# where reads show concurrent commits it is refused, which ends the transaction
+onlyif catalog=quack
+statement error con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+onlyif catalog=quack
+statement ok con_reader
+ROLLBACK
+
+skipif catalog=postgres
+statement error con_reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+endloop
+
+# the commit of the writer finds no branch of the id it wrote for
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement ok
+DETACH dev
+
+# nothing of the refused commit is left, the table stands under its fourth name with the rows it held
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+4	6	1	ducklake_inlined_data_1_2_4	2
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_2_4
+ORDER BY _ducklake_begin_snapshot
+----
+2	6	10	4
+3	7	11	4
+2	8	12	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 11, 12]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+DETACH dev

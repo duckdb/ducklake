@@ -1257,6 +1257,9 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
+	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
+	                            const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The uuid of the first schema, empty once its row is gone

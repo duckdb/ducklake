@@ -68,7 +68,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
 0	0	0	0	0
 
 # Counts wrong registrations, wrong raises of the schema version, wrong ends and doubled delete files
-query IIIIIII
+query IIIIIIII
 WITH RECURSIVE chain(branch_id, member, cap) AS (
     SELECT branch_id, branch_id, CAST(NULL AS BIGINT) FROM meta.ducklake_branch WHERE branch_id <> 0
     UNION ALL
@@ -107,9 +107,21 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
                                       SELECT count(*) FROM meta.ducklake_inlined_data_tables r
                                       WHERE r.branch_id = l.branch_id AND r.begin_snapshot = l.snapshot_id) END AS most
                               FROM lineage l WHERE l.member = l.branch_id)
-        WHERE raised IS NULL OR raised < least(most, 1) OR (raised > most AND NOT behind_expired))
+        WHERE raised IS NULL OR raised < least(most, 1) OR (raised > most AND NOT behind_expired)),
+       (SELECT count(*)
+        FROM meta.ducklake_inlined_data_tables r
+        LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
+        WHERE r.branch_id <> 0 AND ((s.schema_version IS NULL AND NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_snapshot_changes e
+            WHERE e.branch_id = r.branch_id AND e.snapshot_id = r.begin_snapshot))
+           OR s.schema_version <= (
+            SELECT p.schema_version
+            FROM chain c JOIN meta.ducklake_snapshot p ON p.branch_id = c.member
+                AND (c.cap IS NULL OR p.snapshot_id <= c.cap)
+            WHERE c.branch_id = r.branch_id AND p.snapshot_id < r.begin_snapshot
+            ORDER BY p.snapshot_id DESC LIMIT 1)))
 ----
-0	0	0	0	0	0	0
+0	0	0	0	0	0	0	0
 
 # Counts version rows and ends of a branch dated at or below its fork, ends without a version row and rows of no branch
 query III
