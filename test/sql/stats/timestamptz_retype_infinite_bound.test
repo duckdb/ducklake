@@ -38,6 +38,11 @@ SELECT count(*) FROM ducklake.t WHERE v < TIMESTAMPTZ '2020-01-01 00:00:00+00'
 ----
 1
 
+query I
+SELECT count(*) FROM ducklake.t WHERE v IN ('2020-06-15 12:00:00+00', '2021-01-01', '2022-01-01', '2023-01-01', '2024-01-01', '2025-01-01', '2026-01-01', '2027-01-01', '2028-01-01', '2029-01-01', '2030-01-01')
+----
+1
+
 query II
 SELECT min(v), max(v) FROM ducklake.t
 ----
