@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_merge_inlined_rules.test
+# description: an end of a branch on a row it bore meets no inlined delete and no flush of main, an end on a row of main does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, own is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
+
+# own inlines two rows at its snapshot 3, deletes one at 4 and updates the other at 5
+statement ok
+INSERT INTO own.t VALUES (40), (41)
+
+statement ok
+DELETE FROM own.t WHERE i = 40
+
+statement ok
+UPDATE own.t SET i = 410 WHERE i = 41
+
+statement ok
+DETACH own
+
+# by hand hand continues from the head of main and ends the row 2, which it inherits from main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'hand', 0, 3)
+
+statement ok
+CREATE TEMP TABLE fork_of_hand AS SELECT schema_version, next_catalog_id, next_file_id
+FROM meta.ducklake_snapshot WHERE snapshot_id = 3 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 7 FROM fork_of_hand
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, 'inlined_delete:1', NULL, NULL, NULL, 7)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 7, 4)
+
+# main ends one of its inlined rows at its snapshot 4
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# the delete of own ended a row own bore, which main cannot have ended: its snapshot 4 meets no conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'own', dry_run => true)
+----
+3	5	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+4	6	NULL
+5	7	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+# the end on a row of main meets the delete of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'hand', dry_run => true)
+----
+4	5	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+# late is branch 8 and continues from snapshot 4, it inlines two rows at its snapshot 5 and deletes one at 6
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO late.t VALUES (50), (51)
+
+statement ok
+DELETE FROM late.t WHERE i = 50
+
+statement ok
+DETACH late
+
+# by hand held continues from the head of main and ends the row 1, which it inherits from main
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'held', 0, 5)
+
+statement ok
+CREATE TEMP TABLE fork_of_held AS SELECT schema_version, next_catalog_id, next_file_id
+FROM meta.ducklake_snapshot WHERE snapshot_id = 5 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 6, NOW(), schema_version, next_catalog_id, next_file_id, 20 FROM fork_of_held
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_delete:1', NULL, NULL, NULL, 20)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 0, 0, 2, 20, 6)
+
+# main flushes its inlined rows at its snapshot 6
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# no snapshot of late meets the flush, main cannot flush a row late bore
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+5	7	NULL
+6	8	NULL
+
+# the flush wrote the end of held to a deletion row of its file, which no flush meets
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'held', dry_run => true)
+----
+6	7	NULL
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 20
+----
+0	6	20
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+# the merge of late lands behind the flush
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+6	51
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 50, 51]

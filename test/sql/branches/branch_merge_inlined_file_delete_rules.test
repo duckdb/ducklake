@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_merge_inlined_file_delete_rules.test
+# description: an inlined file deletion of a branch meets the commits of main by the rules of a delete and by its file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the tables 1 to 6, each with a data file of 20 rows, flu and own with an inlined row of main as well
+foreach tbl del ins flu alt free own
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+endloop
+
+foreach tbl del ins flu alt free own
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(20)
+
+endloop
+
+statement ok
+INSERT INTO dl.flu VALUES (500)
+
+statement ok
+INSERT INTO dl.own VALUES (500)
+
+# dev forks main at 14 and mix at 15
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'mix')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'mix')
+
+# 15 to 18 of dev each delete a row of the file of one table
+foreach tbl del ins alt free
+
+statement ok
+DELETE FROM at_dev.{tbl} WHERE i = 3
+
+endloop
+
+# 16 of mix deletes a row of the file of flu, 17 inlines a row, 18 ends it and deletes a row of the file of own
+statement ok
+DELETE FROM at_mix.flu WHERE i = 3
+
+statement ok
+INSERT INTO at_mix.own VALUES (900)
+
+statement ok
+DELETE FROM at_mix.own WHERE i IN (3, 900)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH at_mix
+
+# main behind the forks: 17 deletes another row of the file of del, 18 inserts, 19 and 21 flush, 20 alters
+statement ok
+DELETE FROM dl.del WHERE i = 7
+
+statement ok
+INSERT INTO dl.ins VALUES (600)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flu')
+
+statement ok
+ALTER TABLE dl.alt ADD COLUMN w INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'own')
+
+# a delete of the same file, an insert and a change of the columns refuse the deletion rows of dev
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+15	22	snapshot 17 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+16	23	snapshot 18 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+17	24	snapshot 20 of main - attempting to delete from table with index "4" - but another transaction has altered it
+18	25	NULL
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev')
+----
+its snapshot 15 meets snapshot 17 of main - attempting to delete from file with index "0"
+
+# a flush of main moves no deletion row of a branch and meets none, beside an end on an own row or without
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'mix', dry_run => true)
+----
+16	22	{inlined_delete=[3]}	NULL
+17	23	{inlined_insert=[6]}	NULL
+18	24	{inlined_delete=[6]}	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'mix')
+----
+16	22
+17	23
+18	24
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_3" ORDER BY ALL
+----
+3	22	0
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_6" ORDER BY ALL
+----
+3	24	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 3) FROM dl.flu
+----
+20	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (3, 900)) FROM dl.own
+----
+20	0
+
+query II
+SELECT (SELECT count(*) FROM dl.flu AT (VERSION => 21)), (SELECT count(*) FROM dl.own AT (VERSION => 23))
+----
+21	22
+
+# table 7 with two data files and an inlined row of main, side forks main at 29 and deletes a row of the first file
+statement ok
+CREATE TABLE dl.two (i INTEGER)
+
+statement ok
+INSERT INTO dl.two SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.two SELECT 100 + range FROM range(20)
+
+statement ok
+INSERT INTO dl.two VALUES (500)
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'side')
+
+statement ok
+DELETE FROM at_side.two WHERE i = 3
+
+statement ok
+DETACH at_side
+
+# 31 of main deletes a row of the second file inlined and 32 ends its inlined row
+statement ok
+DELETE FROM dl.two WHERE i = 107
+
+statement ok
+DELETE FROM dl.two WHERE i = 500
+
+# an inlined delete of main from another file or of an inlined row meets no deletion row of a branch
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'side', dry_run => true)
+----
+30	33	{inlined_delete=[7]}	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'side')
+----
+30	33
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_7" ORDER BY ALL
+----
+3	33	0
+7	31	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i IN (3, 107, 500)) FROM dl.two
+----
+38	0
+
+query II
+SELECT (SELECT count(*) FROM dl.two AT (VERSION => 30)), (SELECT count(*) FROM dl.two AT (VERSION => 32))
+----
+41	39

@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_inlined_rename.test
+# description: a merge moves the inlined rows of a branch into a table main renamed behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, v is table 2 without a row, dev is branch 1 from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.v (j INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dev.v VALUES (7)
+
+statement ok
+DETACH dev
+
+# main renames t through an attach that inlines and v through one that does not
+statement ok
+ALTER TABLE dl.t RENAME TO r
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl_files.v RENAME TO w
+
+statement ok
+DETACH dl_files
+
+# the rename of t wrote a new inlined data table of main, the rename of v none
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND schema_version > 2 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_3	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_table:"main"."r"
+6	created_table:"main"."w"
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	7	NULL
+5	8	NULL
+
+# the row of t lands in the table the rename wrote
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3
+----
+3	7	40	0
+
+# the row of v lands in a table the merge created under the number of the rename
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND table_id = 2 AND schema_version > 2
+----
+2	ducklake_inlined_data_2_4	4
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_2_4
+----
+0	8	7	0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.r), (SELECT list(j) FROM dl.w)
+----
+[1, 2, 3, 40]	[7]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0

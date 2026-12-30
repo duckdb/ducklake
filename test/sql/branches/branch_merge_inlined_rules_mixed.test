@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_inlined_rules_mixed.test
+# description: a snapshot of a branch that ends a row it bore and a row main bore meets the inlined delete and the flush of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, they have the ids 0 to 2 and were born at snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# mix is branch 1 and continues from snapshot 2, it inlines a row at its snapshot 3 and deletes it at 4
+statement ok
+CALL ducklake_create_branch('dl', 'mix')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mix', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO mix.t VALUES (40)
+
+statement ok
+DELETE FROM mix.t WHERE i = 40
+
+statement ok
+DETACH mix
+
+# main ends one of its inlined rows at its snapshot 4
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# the snapshot 4 of mix ended a row mix bore and nothing else, it meets no conflict
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'mix', dry_run => true)
+----
+3	5	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+4	6	NULL
+
+# by hand the snapshot 4 of mix ends the row 2 of main as well, so it meets the delete of main
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 1, 4)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'mix', dry_run => true)
+----
+3	5	snapshot 4 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+4	6	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_visibility WHERE branch_id = 1 AND row_branch_id = 0
+
+# stand is branch 2 and continues from snapshot 4, it inlines a row at its snapshot 5 and deletes it at 6
+statement ok
+CALL ducklake_create_branch('dl', 'stand')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS stand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'stand', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO stand.t VALUES (50)
+
+statement ok
+DELETE FROM stand.t WHERE i = 50
+
+statement ok
+DETACH stand
+
+# moved is branch 3 and continues from snapshot 5, it inlines a row at its snapshot 6 and deletes it at 7
+statement ok
+CALL ducklake_create_branch('dl', 'moved')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moved', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO moved.t VALUES (60)
+
+statement ok
+DELETE FROM moved.t WHERE i = 60
+
+statement ok
+DETACH moved
+
+# by hand the snapshot 7 of moved ends the row 1 of main as well, in front of the flush of main
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 0, 0, 2, 3, 7)
+
+# main flushes its inlined rows at its snapshot 7, the end of moved on its row becomes a deletion row of the file
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	7	3
+
+# main cannot flush a row stand bore
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'stand', dry_run => true)
+----
+5	8	NULL
+6	9	NULL
+
+# by hand the snapshot 6 of stand ends the row 2 of main as well, behind the flush: the end stands and meets it
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility VALUES (1, 1, 0, 2, 2, 6)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'stand', dry_run => true)
+----
+5	8	NULL
+6	9	snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+
+statement error
+CALL ducklake_merge_branch('dl', 'stand')
+----
+attempting to merge branch "stand" - but its snapshot 6 meets snapshot 7 of main - attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+
+# the end of moved on the row of main stands no more, the merge moves it with the deletion rows of the file
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'moved', dry_run => true)
+----
+6	8	NULL
+7	9	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'moved')
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	9	0
+
+# main reads both deletes of the snapshot from its replayed snapshot 9 on
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 60]	[2]

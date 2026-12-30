@@ -1,0 +1,154 @@
+# name: test/sql/branches/branch_merge_inlined_open_attach.test
+# description: a merge lands in a transaction that is open on an attach of its branch and read no table of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 and m is table 3, each with an inlined row of main, f is table 2 with a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE dl.f (j INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+statement ok
+CREATE TABLE dl.m (k INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (5)
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_data_file
+----
+2	20
+
+# files is branch 1 and inlines a row of t into a table of its own
+statement ok
+CALL ducklake_create_branch('dl', 'files')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO files.t VALUES (60)
+
+# a read of a data file and of inlined rows of main through the attach reads no table of the branch
+statement ok
+BEGIN
+
+query I
+SELECT sum(j) FROM files.f
+----
+190
+
+query I
+SELECT list(k) FROM files.m
+----
+[5]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'files')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 60]
+
+statement ok
+DETACH files
+
+# used is branch 2 and its attach is the default database, whose name lookups read no table of the branch
+statement ok
+CALL ducklake_create_branch('dl', 'used')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS used (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'used', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO used.t VALUES (70)
+
+statement ok
+USE used
+
+statement ok
+CALL ducklake_merge_branch('dl', 'used')
+
+# the two part USE leaves the attach of the merged branch
+statement ok
+USE dl.main
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 60, 70]
+
+statement ok
+DETACH used
+
+# held and free are branches 3 and 4, each inlines a row of t into a table of its own
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO held.t VALUES (80)
+
+statement ok
+CALL ducklake_create_branch('dl', 'free')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS free (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'free', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO free.t VALUES (90)
+
+# a read of the table of held holds no table of free, the merge of free lands beside it
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM held.t
+----
+[1, 60, 70, 80]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'free')
+
+statement ok
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 60, 70, 90]
+
+statement ok
+DETACH free
+
+statement ok
+DETACH held

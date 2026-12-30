@@ -1,0 +1,47 @@
+# name: test/sql/settings/set_option_data_path_absolute_folder.test
+# description: set_option refuses a new data path while a schema or table has an absolute path below the stored one
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_absolute_folder.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/absolute_folder_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/absolute_folder_new', OVERRIDE_DATA_PATH true)
+
+# another writer can store such a path
+foreach entry schema table
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_{entry} SET path = '{DATA_PATH}/absolute_folder_old/own/', path_is_relative = false
+
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')
+----
+The data_path option cannot be set while a schema or table has an absolute path below the stored data path
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_{entry} SET path = 'own/', path_is_relative = true
+
+endloop
+
+query I
+SELECT value LIKE '%/absolute_folder_old/' FROM lake.options() WHERE option_name = 'data_path'
+----
+true
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')
