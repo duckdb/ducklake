@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_merge_ddl_inlined_rows.test
+# description: a merge moves inlined rows of a table that the branch altered behind them and refuses rows under columns main lacks
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table added exchanged renamed widened defaulted dropped
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER, b INTEGER DEFAULT 5)
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, 10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row into each table ahead of its changes
+foreach table added exchanged renamed widened defaulted dropped
+
+statement ok
+INSERT INTO dev.{table} VALUES (2, 20)
+
+endloop
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.exchanged RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dev.exchanged RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dev.exchanged RENAME COLUMN c TO b
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO other_name
+
+statement ok
+INSERT INTO dev.other_name VALUES (3, 30)
+
+statement ok
+ALTER TABLE dev.widened ALTER COLUMN a TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.defaulted ALTER COLUMN b SET DEFAULT 6
+
+statement ok
+INSERT INTO dev.defaulted (a) VALUES (3)
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TABLE dl.of_main (i INTEGER)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main reads the moved rows under the columns the branch gave its tables, inlined and flushed
+loop i 0 2
+
+query III
+SELECT a, b, c FROM dl.added ORDER BY ALL
+----
+1	10	7
+2	20	7
+
+query II
+SELECT a, b FROM dl.exchanged ORDER BY ALL
+----
+10	1
+20	2
+
+query II
+SELECT a, b FROM dl.other_name ORDER BY ALL
+----
+1	10
+2	20
+3	30
+
+query TII
+SELECT typeof(a), a, b FROM dl.widened ORDER BY ALL
+----
+BIGINT	1	10
+BIGINT	2	20
+
+query II
+SELECT a, b FROM dl.defaulted ORDER BY ALL
+----
+1	10
+2	20
+3	6
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement error
+FROM dl.dropped
+----
+Table with name dropped does not exist
+
+# made creates a table and changed adds a column ahead of their inlined rows
+statement ok
+CALL ducklake_create_branch('dl', 'made')
+
+statement ok
+CALL ducklake_create_branch('dl', 'changed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS made (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'made', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE made.n AS SELECT 1 AS i
+
+statement ok
+DETACH made
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS changed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'changed', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE changed.other_name ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO changed.other_name VALUES (4, 40, 400)
+
+statement ok
+DETACH changed
+
+foreach dry_run true false
+
+statement error
+CALL ducklake_merge_branch('dl', 'made', dry_run => {dry_run})
+----
+Cannot merge branch "made" yet, its inlined rows of table 8 do not have the columns main reads the table with
+
+statement error
+CALL ducklake_merge_branch('dl', 'changed', dry_run => {dry_run})
+----
+Cannot merge branch "changed" yet, its inlined rows of table 3 do not have the columns main reads the table with
+
+endloop
+
+# without the rows and the snapshots that read them the branch merges
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS changed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'changed', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM changed.other_name WHERE a = 4
+
+statement ok
+CALL ducklake_expire_snapshots('changed', older_than => now())
+
+statement ok
+DETACH changed
+
+statement ok
+CALL ducklake_merge_branch('dl', 'changed')
+
+query III
+SELECT a, b, c FROM dl.other_name ORDER BY ALL
+----
+1	10	NULL
+2	20	NULL
+3	30	NULL
+
+include test/template/branch_write_invariants.test_template
