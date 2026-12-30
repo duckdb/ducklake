@@ -49,13 +49,6 @@ INSERT INTO {branch}.t VALUES (2)
 
 endloop
 
-# a rebase needs a branch without inlined rows, the table of the branch stays
-statement ok
-DELETE FROM rebased.t WHERE i = 2
-
-statement ok
-CALL ducklake_expire_snapshots('rebased', versions => [7])
-
 query IT
 SELECT branch_id, table_name FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY branch_id
@@ -89,7 +82,7 @@ query IIII reader
 SELECT (SELECT count(*) FROM dropped.t), (SELECT count(*) FROM reset.t), (SELECT count(*) FROM merged.t),
        (SELECT count(*) FROM rebased.t)
 ----
-2	2	2	1
+2	2	2	2
 
 foreach call drop_branch('dl','dropped') reset_branch('dl','reset',version=>4) rebase_branch('dl','rebased') merge_branch('dl','merged')
 
@@ -129,12 +122,13 @@ SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
 ----
 [main, rebased, reset]
 
+# the table of the rebased branch moved with it, the others are gone
 query II
-SELECT (SELECT count(*) FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0),
-       (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables
+SELECT (SELECT list(table_name) FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT * FROM postgres_query('pg', 'SELECT string_agg(tablename, '','') FROM pg_tables
             WHERE schemaname = ''branch_held_inlined_tables'' AND tablename LIKE ''ducklake_inlined_data_1_3_%'''))
 ----
-0	0
+[ducklake_inlined_data_1_3_6]	ducklake_inlined_data_1_3_6
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

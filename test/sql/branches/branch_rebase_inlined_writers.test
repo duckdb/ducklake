@@ -1,0 +1,24 @@
+# name: test/sql/branches/branch_rebase_inlined_writers.test
+# description: commits of a branch that inline rows behind the call of a rebase, a writer and a reader open across one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+set variable writer_catalog meta
+
+include test/template/branch_rebase_inlined_writers.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

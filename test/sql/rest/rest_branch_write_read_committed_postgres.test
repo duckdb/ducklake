@@ -1,0 +1,72 @@
+# name: test/sql/rest/rest_branch_write_read_committed_postgres.test
+# description: A REST server refuses the commits to a branch whose metadata catalog reads at READ COMMITTED
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rest_lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# t holds a file of main, dev continues from it
+statement ok
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok
+INSERT INTO rest_lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# an attach of dev that names no access mode is read only where its metadata catalog reads at READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rest_lake_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT readonly FROM duckdb_databases() WHERE database_name = 'rest_lake_dev'
+----
+true
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake_dev'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a client at the branch learns it at its commit and removes the file that it wrote
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dev (BRANCH 'dev')
+
+statement error
+INSERT INTO dev.t VALUES (2)
+----
+Cannot write to "rest_lake_dev", which is attached in read-only mode
+
+# the branch reads its row and holds no snapshot of its own
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+----
+[1]	0	0
+
+statement ok
+DETACH dev
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

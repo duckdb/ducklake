@@ -36,7 +36,7 @@ CALL ducklake_rebase_branch('dl', '{word} key branch')
 statement ok con2
 INSERT INTO dl.t VALUES (2)
 
-# by hand the branch holds an inlined row, which the second attempt meets
+# by hand a table of main holds a row of the branch, which the second attempt meets
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 SELECT 1000, 1, 100, branch_id FROM meta.ducklake_branch WHERE branch_name = '{word} key branch'
@@ -51,7 +51,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nCannot rebase branch "\w+ key branch" yet, it holds inlined rows.*
+<REGEX>:.*transaction\.\nCannot rebase branch "\w+ key branch" yet, an inlined data table of main holds rows of the branch.*
 
 statement ok
 CALL disable_logging()

@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_merge_branch_flush_rules.test
+# description: what a branch that flushed its inlined rows meets on main: a flush lands, an ended row and a drop refuse
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# ta, tb, tc and td are the tables 1 to 4, each with two inlined rows of main, snapshots 1 to 8
+foreach name ta tb tc td
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name ta tb tc td
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+# the branches 1 to 5 are created at 9 to 13 and continue from 8 to 12
+foreach name ba bb1 bb2 bc bd
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+endloop
+
+# each branch inlines a row into its table and flushes it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ba (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'ba')
+
+statement ok
+INSERT INTO ba.ta VALUES (11), (12)
+
+statement ok
+CALL ducklake_flush_inlined_data('ba')
+
+statement ok
+DETACH ba
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bb1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'bb1')
+
+statement ok
+INSERT INTO bb1.tb VALUES (21)
+
+statement ok
+CALL ducklake_flush_inlined_data('bb1')
+
+statement ok
+DETACH bb1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bb2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'bb2')
+
+statement ok
+INSERT INTO bb2.tb VALUES (22)
+
+statement ok
+CALL ducklake_flush_inlined_data('bb2')
+
+statement ok
+DETACH bb2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'bc')
+
+statement ok
+INSERT INTO bc.tc VALUES (31)
+
+statement ok
+CALL ducklake_flush_inlined_data('bc')
+
+statement ok
+DETACH bc
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'bd')
+
+statement ok
+INSERT INTO bd.td VALUES (41)
+
+statement ok
+CALL ducklake_flush_inlined_data('bd')
+
+statement ok
+DETACH bd
+
+# main flushes its rows of ta at 14, ends an inlined row of tc at 15 and drops td at 16
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'ta')
+
+statement ok
+DELETE FROM dl.tc WHERE i = 1
+
+statement ok
+DROP TABLE dl.td
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inline_flush:1
+15	inlined_delete:3
+16	dropped_table:4
+
+# a flush of main moved rows of main alone, so a branch that flushed the same table lands beside it
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'ba',
+    dry_run => true)
+----
+9	17	{inlined_insert=[1]}	NULL	1
+10	18	{flushed_inlined=[1]}	NULL	0
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'ba')
+----
+9	17	1
+10	18	0
+
+# the two flushed files stand side by side
+query IIII
+SELECT data_file_id, record_count, row_id_start, partial_max FROM meta.ducklake_data_file WHERE table_id = 1
+ORDER BY ALL
+----
+5	2	2	17
+14	2	0	5
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.ta AT (VERSION => 16)), (SELECT list(i ORDER BY i) FROM dl.ta)
+----
+[1, 2]	[1, 2, 11, 12]
+
+# a merged branch leaves its flush in the list of main, a second branch that flushed the table lands behind it
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'bb1')
+----
+10	20	1
+11	21	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 21
+----
+21	inline_flush:2
+
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'bb2',
+    dry_run => true)
+----
+11	23	{inlined_insert=[2]}	NULL	1
+12	24	{flushed_inlined=[2]}	NULL	0
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'bb2')
+----
+11	23	1
+12	24	0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.tb
+----
+[1, 2, 21, 22]
+
+# an ended inlined row of main meets the snapshot that inlined, the flush itself meets nothing
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'bc',
+    dry_run => true)
+----
+12	26	{inlined_insert=[3]}	snapshot 15 of main - attempting to insert into table with index "3" - but another transaction has deleted inlined data from it	1
+13	27	{flushed_inlined=[3]}	NULL	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'bc')
+----
+Transaction conflict - attempting to merge branch "bc" - but its snapshot 12 meets snapshot 15 of main - attempting to insert into table with index "3" - but another transaction has deleted inlined data from it
+
+# a dropped table meets both
+query IITTI
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'bd',
+    dry_run => true)
+----
+13	26	{inlined_insert=[4]}	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has dropped it	1
+14	27	{flushed_inlined=[4]}	snapshot 16 of main - attempting to flush inline data with index "4" - but another transaction has dropped it	0
+
+statement error
+CALL ducklake_merge_branch('dl', 'bd')
+----
+Transaction conflict - attempting to merge branch "bd" - but its snapshot 13 meets snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has dropped it
+
+query T
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, bc, bd]
+
+statement ok
+DETACH dl

@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_rebase_inlined_failed_batch.test
+# description: a rebase whose batch fails at or behind the rename of an inlined data table leaves every table in place
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 and u is table 2, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row of t at its snapshot 3 and two rows of u at 4, each into a table of its own
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dev.u VALUES (50), (51)
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_3_1	3
+1	4	2	ducklake_inlined_data_2_4_1	4
+
+# by hand a table stands under the name the table of u takes, the batch fails behind the table of t
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_2_4_2 (x INTEGER)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_2_4_2
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_3_1	3
+1	4	2	ducklake_inlined_data_2_4_1	4
+
+query IIIIII
+SELECT (SELECT list(i) FROM meta.ducklake_inlined_data_1_3_1),
+    (SELECT list(j ORDER BY j) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT min(_ducklake_branch_id) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT max(_ducklake_begin_snapshot) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+[40]	[50, 51]	1	4	3	[0, 1]
+
+# by hand the changes row of the snapshot the rebase takes on main stands, the last statement of its batch fails
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 0)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Failed to commit DuckLake transaction
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4 AND branch_id = 0
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	1	ducklake_inlined_data_1_3_1	3
+1	4	2	ducklake_inlined_data_2_4_1	4
+
+query IIIIII
+SELECT (SELECT list(i) FROM meta.ducklake_inlined_data_1_3_1),
+    (SELECT list(j ORDER BY j) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT min(_ducklake_branch_id) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT max(_ducklake_begin_snapshot) FROM meta.ducklake_inlined_data_2_4_1),
+    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+[40]	[50, 51]	1	4	3	[0, 1]
+
+# without either the rebase lands and moves both tables
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4
+4	5
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+2	4	1	ducklake_inlined_data_1_3_2	3
+2	5	2	ducklake_inlined_data_2_4_2	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(i) FROM dev.t), (SELECT list(j ORDER BY j) FROM dev.u)
+----
+[40]	[50, 51]
+
+statement ok
+DETACH dev
