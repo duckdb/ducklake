@@ -1,0 +1,232 @@
+# name: test/sql/branches/branch_cherry_pick_range_one_commit.test
+# description: a pick with end_snapshot at its snapshot lands what the pick without it lands, for commits of every shape
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t holds a struct, a list and NULLs in two files
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a', {'a': 1, 'b': 'x'}, [1, 2]), (2, 'b', NULL, [NULL]),
+    (3, NULL, {'a': NULL, 'b': 'y'}, []), (4, 'd', {'a': 4, 'b': NULL}, NULL), (5, 'e', {'a': 5, 'b': 'e'}, [5]),
+    (6, 'f', NULL, NULL), (7, 'g', {'a': 7, 'b': 'g'}, [7, NULL])
+
+statement ok
+INSERT INTO lake.t VALUES (20, 'k', NULL, [20]), (21, 'l', NULL, [21]), (22, 'm', NULL, [22]), (23, 'n', NULL, [23])
+
+# dev and the twins one and two continue from snapshot 3 of main, so a commit of each of them has the same number
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'one', version => 3)
+
+statement ok
+CALL ducklake_create_branch('lake', 'two', version => 3)
+
+foreach branch_name dev one two
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 4 of dev, by ann, only inserts and 5 only deletes, a row of each file
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'three rows', extra_info => '{"ticket": 7}')
+
+statement ok
+INSERT INTO dev.t VALUES (30, 'r0', NULL, [30]), (31, NULL, NULL, NULL), (32, 'r2', {'a': NULL, 'b': NULL}, [NULL])
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.t WHERE i IN (4, 22)
+
+# 6 updates a row twice, updates and deletes a row, deletes a row and inserts its values, updates a row to its values
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'a1' WHERE i = 1
+
+statement ok
+UPDATE dev.t SET v = 'a2' WHERE i = 1
+
+statement ok
+UPDATE dev.t SET v = 'b1' WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+INSERT INTO dev.t VALUES (5, 'e', {'a': 5, 'b': 'e'}, [5])
+
+statement ok
+UPDATE dev.t SET v = v WHERE i = 23
+
+# the same commit holds a MERGE that updates a row and inserts a row, an update to NULLs and a delete of no row
+statement ok
+MERGE INTO dev.t USING (VALUES (6, 'f6'), (70, 'new70')) src(i, v) ON dev.t.i = src.i
+    WHEN MATCHED THEN UPDATE SET v = src.v WHEN NOT MATCHED THEN INSERT VALUES (src.i, src.v, NULL, NULL)
+
+statement ok
+UPDATE dev.t SET v = NULL, s = NULL WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+COMMIT
+
+# 7 updates a row that 4 inserted
+statement ok
+UPDATE dev.t SET v = 'r1' WHERE i = 31
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	inserted_into_table:1
+5	deleted_from_table:1
+6	inserted_into_table:1,deleted_from_table:1
+7	inserted_into_table:1,deleted_from_table:1
+
+# each commit lands on one without an end and on two with its own number as its end, the two calls return the same row
+query TTIII
+CALL ducklake_cherry_pick('one', 'dev', 4)
+----
+main	t	3	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('two', 'dev', 4, end_snapshot => 4)
+----
+main	t	3	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('one', 'dev', 5)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('two', 'dev', 5, end_snapshot => 5)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('one', 'dev', 6)
+----
+main	t	2	4	2
+
+query TTIII
+CALL ducklake_cherry_pick('two', 'dev', 6, end_snapshot => 6)
+----
+main	t	2	4	2
+
+# a commit that updates a row an earlier commit inserted is refused by both calls with one text
+statement error
+CALL ducklake_cherry_pick('one', 'dev', 7)
+----
+<REGEX>:.*snapshot 7 of branch "dev": it updates row 12 of table "t", which the attached branch does not hold\n
+
+statement error
+CALL ducklake_cherry_pick('two', 'dev', 7, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 7 of branch "dev": it updates row 12 of table "t", which the attached branch does not hold\n
+
+# the twins hold the rows of dev at 6 by value
+foreach branch_name one two
+
+query ITTT
+SELECT i, v, s, l FROM {branch_name}.t ORDER BY i
+----
+1	a2	{'a': 1, 'b': x}	[1, 2]
+3	NULL	{'a': NULL, 'b': y}	[]
+5	e	{'a': 5, 'b': e}	[5]
+6	f6	NULL	NULL
+7	NULL	NULL	[7, NULL]
+20	k	NULL	[20]
+21	l	NULL	[21]
+23	n	NULL	[23]
+30	r0	NULL	[30]
+31	NULL	NULL	NULL
+32	r2	{'a': NULL, 'b': NULL}	[NULL]
+70	new70	NULL	NULL
+
+# a row that main held and a call updated keeps its row id, the five inserted rows have five new row ids
+query T
+SELECT list(rowid ORDER BY rowid) FROM {branch_name}.t WHERE i NOT IN (5, 30, 31, 32, 70)
+----
+[0, 2, 5, 6, 7, 8, 10]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM {branch_name}.t WHERE i IN (5, 30, 31, 32, 70) AND rowid > 10
+----
+5	5
+
+# the feed of the three snapshots by change type, the rows by value and the row ids of the rows that kept theirs
+query ITTT
+SELECT snapshot_id, change_type, list(i ORDER BY i), list(rowid ORDER BY rowid) FILTER (change_type <> 'insert')
+FROM {branch_name}.table_changes('t', 4, 6) GROUP BY ALL ORDER BY ALL
+----
+4	insert	[30, 31, 32]	NULL
+5	delete	[4, 22]	[3, 9]
+6	delete	[2, 5]	[1, 4]
+6	insert	[5, 70]	NULL
+6	update_postimage	[1, 6, 7, 23]	[0, 5, 6, 10]
+6	update_preimage	[1, 6, 7, 23]	[0, 5, 6, 10]
+
+endloop
+
+# the changes rows of the twins are equal, each holds the list, the author, the message and the extra info of its call
+foreach branch_id 2 3
+
+query ITTTT
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
+WHERE branch_id = {branch_id} ORDER BY snapshot_id
+----
+4	inserted_into_table:1	ann	three rows	{"ticket": 7}
+5	deleted_from_table:1	NULL	NULL	NULL
+6	inserted_into_table:1,deleted_from_table:1	NULL	NULL	NULL
+
+endloop
+
+# dev at 6 reads the same rows
+query ITTT
+SELECT i, v, s, l FROM dev.t AT (VERSION => 6) ORDER BY i
+----
+1	a2	{'a': 1, 'b': x}	[1, 2]
+3	NULL	{'a': NULL, 'b': y}	[]
+5	e	{'a': 5, 'b': e}	[5]
+6	f6	NULL	NULL
+7	NULL	NULL	[7, NULL]
+20	k	NULL	[20]
+21	l	NULL	[21]
+23	n	NULL	[23]
+30	r0	NULL	[30]
+31	NULL	NULL	NULL
+32	r2	{'a': NULL, 'b': NULL}	[NULL]
+70	new70	NULL	NULL
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

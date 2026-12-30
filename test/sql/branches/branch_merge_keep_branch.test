@@ -1,0 +1,262 @@
+# name: test/sql/branches/branch_merge_keep_branch.test
+# description: a merge with keep_branch gives the name of its branch to a new branch at the snapshot of the merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => NULL)
+----
+The keep_branch option must be a non-null boolean
+
+# a dry run lists what it lists without the option and changes nothing
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'dev', keep_branch => true, dry_run => true)
+----
+3	4	{tables_inserted_into=[1]}	NULL	0
+
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'DEV', keep_branch => true)
+----
+3	4	{tables_inserted_into=[1]}	NULL	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+5	{branches_created=[dev], branches_merged=[dev]}
+
+# an attach of the branch that stayed open is refused as behind a rebase
+statement error
+FROM at_dev.t
+----
+The branch "dev" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+5	[1, 2, 3, 10]
+
+# the next commits of the branch write a file that holds snapshot ids for its rows and one that holds them for deletions
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+2	1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+CREATE TEMP TABLE branch_reads (v BIGINT, rows_at INTEGER[])
+
+loop v 5 11
+
+statement ok
+INSERT INTO branch_reads SELECT {v}, list(i ORDER BY i) FROM at_dev.t AT (VERSION => {v})
+
+endloop
+
+statement ok
+CREATE TEMP TABLE branch_files AS SELECT path FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO branch_files SELECT path FROM meta.ducklake_delete_file
+
+# main has not moved since the merge, so the commits keep their ids and no file is written again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', keep_branch => true)
+----
+6	6	0
+7	7	0
+8	8	0
+9	9	0
+10	10	0
+
+statement ok
+CREATE TEMP TABLE merged_files AS SELECT path FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO merged_files SELECT path FROM meta.ducklake_delete_file
+
+query I
+SELECT count(*) FROM merged_files WHERE path NOT IN (SELECT path FROM branch_files)
+----
+0
+
+loop v 5 11
+
+query I
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {v})) = (SELECT rows_at FROM branch_reads WHERE v = {v})
+----
+true
+
+endloop
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main commits before the third merge, the branch continues from the commits of both
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', keep_branch => true)
+----
+12	13
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+14	[3, 4, 10, 11, 12, 13]
+
+# a branch that was reset is kept as a branch of main, the reset is snapshot 15 of main
+statement ok
+INSERT INTO at_dev.t VALUES (14)
+
+statement ok
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 15)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', keep_branch => true)
+----
+15	16
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+6	dev	0	17
+
+# a branch without a commit moves to the snapshot of its merge, its id is above that of a branch dropped since
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'other')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => true)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+8	dev	0	20
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[3, 4, 10, 11, 12, 13, 14]
+
+# a branch of a branch and the branch it continues from are refused as without the option
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (16)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', keep_branch => true)
+----
+Cannot merge branch "kid" yet, a branch is merged into main
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => true)
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a merge without the option ends the branch, also behind a dry run with it in the same transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => true, dry_run => true)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => false)
+
+statement ok
+COMMIT
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl')
+----
+0	main

@@ -776,6 +776,23 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'own_base_reader'
 statement ok
 CALL truncate_duckdb_logs()
 
+# the branch option reads the name as the base does, the row that carries it now holds the first of the two commits
+query II own_steps
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('own_base_reader', 'main', branch => 'own_base')
+----
+2	2
+
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'OWN_BASE', branch => 'own_base')
+----
+30	5
+
+# where another branch is described the name stands for that row as the base too
+query II own_shared
+SELECT * FROM ducklake_shared_snapshot('own_base_reader', 'own_base', branch => 'main')
+----
+0	3
+
 # each transaction goes on and commits
 query I own_steps
 SELECT 42
@@ -909,6 +926,237 @@ shared_main	2
 shared_own	2
 NULL	2
 NULL	2
+
+# side commits its snapshot 4, the calls below describe it through the attach of another branch
+statement ok
+CALL ducklake_create_branch('dl', 'side', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.t VALUES (20)
+
+statement ok
+DETACH side
+
+# a call with the branch option waits across a move of the branch of its attach, of its base or of the one it describes
+foreach scene own listed other moved base kept merged gone
+
+statement ok
+CALL ducklake_create_branch('dl', 'named_{scene}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named_{scene} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'named_{scene}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO named_{scene}.t VALUES (10)
+
+statement ok
+DETACH named_{scene}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named_{scene}_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'named_{scene}')
+
+# a branch that continues from the commit of named_base keeps its row across a reset, without the name
+onlyif scene=kept
+statement ok
+CALL ducklake_create_branch('dl', 'named_base_child', from_branch => 'named_base')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_{scene}_reader', 'main', branch => 'side')
+----
+1	1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS ready) TO '{TEST_DIR}/{BASE_TEST_NAME}_ready_named_{scene}.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_named_{scene}.csv', 1, {wait})
+
+endloop
+
+# the option that names the branch of the attach is refused behind the steps, as the call without it
+onlyif threadid=0
+onlyif scene=own
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_own_reader', 'main', branch => 'named_own')
+----
+The branch "named_own" that DuckLake "named_own_reader" is attached at was reset: detach and attach it again
+
+# a call that describes side is refused once it lists its side without the row of the attach
+onlyif threadid=0
+onlyif scene=listed
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_listed_reader', 'main', branch => 'side')
+----
+The branch "named_listed" that DuckLake "named_listed_reader" is attached at was reset: detach and attach it again
+
+# behind that listing it reads side alone and answers
+onlyif threadid=0
+onlyif scene=other
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_other_reader', 'main', branch => 'side')
+----
+1	1
+
+# the listing behind the steps finds the name of side under another id
+onlyif threadid=0
+onlyif scene=moved
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_moved_reader', 'main', branch => 'side')
+----
+Branch "side" was reset by another connection: call the function again
+
+# main is described by the head behind the move of its base, the listing behind the steps refuses that base
+onlyif threadid=0
+onlyif scene=base
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_base_reader', 'side', branch => 'main')
+----
+Branch "side" was reset by another connection: call the function again
+
+# main is described by the head behind the reset of its base, whose old row stands without the name
+onlyif threadid=0
+onlyif scene=kept
+statement error
+SELECT count(*), count(snapshot_time)
+FROM ducklake_snapshots_since('named_kept_reader', 'named_base', branch => 'main')
+----
+Branch "named_base" was reset by another connection: call the function again
+
+# the commits a merge of the base gave main are not answered as those main made beside it
+onlyif threadid=0
+onlyif scene=merged
+statement error
+SELECT count(*), count(snapshot_time)
+FROM ducklake_snapshots_since('named_merged_reader', 'named_merged', branch => 'main')
+----
+The branch "named_merged" that DuckLake "named_merged_reader" is attached at was dropped
+
+# the listing behind the steps finds side gone, its commits are not answered as expired
+onlyif threadid=0
+onlyif scene=gone
+statement error
+SELECT count(*), count(snapshot_time) FROM ducklake_snapshots_since('named_gone_reader', 'main', branch => 'side')
+----
+A branch with the name "side" does not exist
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_ready_named_{scene}.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+onlyif scene=listed
+statement ok
+{arm}
+
+onlyif threadid=1
+skipif scene=listed
+statement ok
+{arm_side}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_named_{scene}.csv'
+
+# the move commits once the first listing of the call waits in listed, in the other scenes once the second one waits
+onlyif threadid=1
+onlyif scene=listed
+statement ok
+{began}
+
+onlyif threadid=1
+skipif scene=listed
+statement ok
+{began_side}
+
+onlyif threadid=1
+skipif scene=moved
+skipif scene=base
+skipif scene=kept
+skipif scene=merged
+skipif scene=gone
+statement ok
+CALL ducklake_rebase_branch('dl', 'named_{scene}')
+
+onlyif threadid=1
+onlyif scene=moved
+statement ok
+CALL ducklake_rebase_branch('dl', 'side')
+
+onlyif threadid=1
+onlyif scene=base
+statement ok
+CALL ducklake_rebase_branch('dl', 'side')
+
+onlyif threadid=1
+onlyif scene=kept
+statement ok
+CALL ducklake_reset_branch('dl', 'named_base', version => 2)
+
+onlyif threadid=1
+onlyif scene=merged
+statement ok
+CALL ducklake_merge_branch('dl', 'named_merged')
+
+onlyif threadid=1
+onlyif scene=gone
+statement ok
+CALL ducklake_drop_branch('dl', 'side')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the statements of the held call from the listing that waited on, a described branch is read by its head and its steps
+query T
+SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches'
+    WHEN query LIKE '%FULL JOIN%' THEN 'steps' WHEN query LIKE '%(SELECT MAX(snapshot_id) FROM %' THEN 'head'
+    ELSE 'read' END ORDER BY timestamp) = CASE '{scene}' WHEN 'own' THEN ['branches', 'steps', 'branches']
+    WHEN 'listed' THEN ['branches', 'branches'] ELSE ['branches', 'head', 'steps', 'branches'] END
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'named_{scene}_reader' AND timestamp > (
+    SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH named_{scene}_reader
+
+endloop
 
 # ducklake_tables_changed_since waits the same way across each move of its branch
 foreach event rebase reset drop merge
