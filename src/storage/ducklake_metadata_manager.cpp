@@ -4925,14 +4925,11 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 static constexpr idx_t MAX_COMPARED_LIST_VALUES = 10;
 //! Types that are compared as text need no casts, comparing this many of their values costs no more than a lookup
 static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
-//! The lists of one column that are looked up, as each one takes time and memory for the values of all of them
+//! The lists of one column that its CTE looks up, as each one takes time and memory for the values of all of them
 static constexpr idx_t MAX_LIST_LOOKUPS = 100;
 
 string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, CTERequirement &requirement,
                                                    const string &stats_alias) {
-	if (requirement.lookups.type.id() == LogicalTypeId::BLOB) {
-		return string();
-	}
 	string result;
 	try {
 		result = ListLookupCondition(values, requirement.lookups, stats_alias);
@@ -4959,13 +4956,16 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 	// DuckDB can repeat a list in several filters, with its values in another order
 	std::sort(constants.begin(), constants.end());
 	auto list = StringUtil::Join(constants, ", ");
-	if (list.find('\0') != string::npos) {
+	if (lookups.type.id() == LogicalTypeId::BLOB || list.find('\0') != string::npos) {
 		return string();
 	}
 	auto &lists = lookups.lists;
 	auto entry = std::find(lists.begin(), lists.end(), list);
 	auto index = NumericCast<idx_t>(entry - lists.begin());
 	if (entry == lists.end()) {
+		if (index == MAX_LIST_LOOKUPS) {
+			return string();
+		}
 		lists.push_back(std::move(list));
 	}
 	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
@@ -4976,7 +4976,6 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
                                                              CTERequirement &requirement, const string &stats_alias,
                                                              bool &complete) {
 	auto &referenced_stats = requirement.referenced_stats;
-	auto &lookups = requirement.lookups;
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -5040,9 +5039,12 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				return "false";
 			}
 			const auto max_compared_values =
-			    RequiresValueComparison(lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
-			if (values.size() > max_compared_values && lookups.lists.size() < MAX_LIST_LOOKUPS) {
-				return GenerateListFilter(values, requirement, stats_alias);
+			    RequiresValueComparison(requirement.lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
+			if (values.size() > max_compared_values) {
+				auto list_filter = GenerateListFilter(values, requirement, stats_alias);
+				if (!list_filter.empty()) {
+					return list_filter;
+				}
 			}
 			string result;
 			for (auto &value : values) {

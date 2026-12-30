@@ -157,10 +157,11 @@ EXPLAIN ANALYZE SELECT i FROM dl.t WHERE i > 680 AND (i IS NULL OR i % 2 = 0)
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
 
-# 110 lists, the last ten are compared value by value
+# 110 lists, the last ten are compared value by value, and the first list once more
 statement ok
 SET VARIABLE list_query = (
     SELECT 'SELECT i FROM dl.t WHERE ' || string_agg($$i IN ({below}, $$ || k || ')', ' OR ' ORDER BY k)
+        || $$ OR (i IN ({below}, -500) AND i < 0)$$
     FROM range(-500, 600, 10) r(k))
 
 query I rowsort
@@ -173,6 +174,11 @@ query II
 EXPLAIN ANALYZE FROM query(getvariable('list_query'))
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 3\s.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, ' BETWEEN ')) > 10 * 51 + 1
+----
+0
 
 query I
 DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})

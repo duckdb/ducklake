@@ -1625,8 +1625,8 @@ private:
 	                                            const string &stats_alias);
 	string GenerateListFilter(const vector<Value> &values, CTERequirement &requirement, const string &stats_alias);
 	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
-	//! the maximum reaches the minimum. The stats CTE finds this value for every list added to the lookups, in DuckDB
-	//! SQL. Empty when a value cannot be written.
+	//! the maximum reaches the minimum. In DuckDB SQL the stats CTE finds this value for every list added to the
+	//! lookups. Empty when the list cannot be looked up, its values are then compared one by one.
 	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
 	                                   const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
