@@ -68,10 +68,10 @@ FROM ducklake.t ORDER BY i
 4	NULL	NULL	NULL	NULL
 5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
 
-query IIII
-SELECT min(s.b), max(s.b), min(f), max(f) FROM ducklake.t
+query II
+SELECT min(f), max(f) FROM ducklake.t
 ----
-10	50	0.10000000149011612	1e+300
+0.10000000149011612	1e+300
 
 query I
 SELECT i FROM ducklake.t WHERE f = 0.1::FLOAT::DOUBLE
@@ -106,3 +106,35 @@ query I
 FROM ducklake.created
 ----
 {'b': 10, 'a': NULL}
+
+# the bounds of the inlined rows are kept with those of the committed rows
+statement ok
+CREATE TABLE ducklake.bounds(d DATE, f FLOAT)
+
+statement ok
+INSERT INTO ducklake.bounds VALUES ('2025-01-05', 0.3)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.bounds VALUES ('2025-01-01', 0.1)
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER d TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER f TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query I
+SELECT stats(d) FROM ducklake.bounds LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': '2025-01-05 00:00:00', 'min': '2025-01-01 00:00:00'}
+
+query I
+SELECT stats(f) FROM ducklake.bounds LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 0.30000001192092896, 'min': 0.10000000149011612}

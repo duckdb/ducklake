@@ -154,9 +154,10 @@ SELECT s.contains_null::BOOLEAN, s.min_value, s.max_value
 FROM ducklake_meta.ducklake_table_column_stats s
 JOIN ducklake_meta.ducklake_table t USING (table_id)
 JOIN ducklake_meta.ducklake_column c USING (table_id, column_id)
-WHERE t.table_name = 'l' AND c.column_name = 'b'
+WHERE t.table_name = 'l' AND c.column_name = 'b' ORDER BY column_id
 ----
-true	8	8
+false	42	42
+NULL	8	8
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')

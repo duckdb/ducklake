@@ -173,7 +173,7 @@ public:
 	void DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id, set<idx_t> new_deletes);
 	//! Casts the inlined rows to the columns of an altered table, rows that are appended later are cast to them too
 	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
-	//! Recompute the inlined column stats that deletes and casts left outdated
+	//! Recompute the inlined column stats that are outdated
 	void RecomputeOutdatedStats(DuckLakeTransaction &transaction);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);

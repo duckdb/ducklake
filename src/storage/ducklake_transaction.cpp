@@ -293,7 +293,6 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		casted_data->Append(append_state, casted_chunk);
 	}
 	inlined_data.data = std::move(casted_data);
-	inlined_data.outdated_stats = true;
 }
 
 static vector<LogicalType> GetColumnTypes(const DuckLakeFieldData &fields) {
@@ -304,25 +303,34 @@ static vector<LogicalType> GetColumnTypes(const DuckLakeFieldData &fields) {
 	return result;
 }
 
+//! Cast the rows of a statement that ends after another connection of its transaction altered the table
+static void CastToAlteredFields(ClientContext &context, DuckLakeInlinedData &new_data,
+                                const DuckLakeFieldData &fields) {
+	auto new_types = GetColumnTypes(fields);
+	if (new_data.data->Types() != new_types) {
+		CastInlinedData(context, new_data, new_types);
+		new_data.outdated_stats = true;
+	}
+	for (auto &entry : new_data.column_stats) {
+		// a field that was dropped and added again has another id
+		if (!fields.GetByFieldIndex(entry.first)) {
+			new_data.outdated_stats = true;
+		}
+	}
+}
+
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data) {
 	lock_guard<mutex> guard(lock);
 	auto altered = altered_fields.find(table_id);
 	if (altered != altered_fields.end()) {
-		// a statement of a shared transaction can end after another connection altered the table that it writes to
-		auto &fields = *altered->second;
-		CastInlinedData(context, *new_data, GetColumnTypes(fields));
-		for (auto &entry : new_data->column_stats) {
-			// a field that was dropped and added again has another id
-			if (!fields.GetByFieldIndex(entry.first)) {
-				new_data->outdated_stats = true;
-			}
-		}
+		CastToAlteredFields(context, *new_data, *altered->second);
 	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_inlined_data) {
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
+		// a REST group commit has the rows of clients that can have read different versions of the table
 		CastInlinedData(context, existing_data, new_data->data->Types());
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining
@@ -358,6 +366,13 @@ void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckL
 		}
 		CastInlinedData(context, inlined_data, merged_types);
 		CastInlinedData(context, inlined_data, new_types);
+		// the text of a FLOAT bound reads as another DOUBLE
+		for (auto &entry : inlined_data.column_stats) {
+			auto field_id = table.GetFieldId(entry.first);
+			if (field_id && field_id->Type().id() == LogicalTypeId::DOUBLE) {
+				entry.second.WidenFloatBounds();
+			}
+		}
 	}
 	altered_fields[table_id] = table.GetSharedFieldData();
 }
@@ -512,7 +527,7 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 			file.column_stats.insert(std::move(field_stats));
 		}
 	}
-	// the inlined rows get the same stats per leaf field
+	// the inlined rows get the same stats per leaf field, which the next inlined write merges into
 	if (entry->new_inlined_data) {
 		auto &inlined_data = *entry->new_inlined_data;
 		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count())) {
