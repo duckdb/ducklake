@@ -160,9 +160,9 @@ statement ok con1
 BEGIN
 
 query TTIII con1
-CALL ducklake_revert('lake', 23, end_snapshot => 24)
+CALL ducklake_revert('lake', 23, end_snapshot => 25)
 ----
-main	t	2	0	0
+main	t	3	0	0
 
 query TTIII con2
 CALL ducklake_revert('lake', 24)
