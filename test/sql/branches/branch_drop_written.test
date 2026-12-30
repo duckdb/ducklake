@@ -261,8 +261,10 @@ SELECT list(kind ORDER BY timestamp) FROM (
 	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
 	            WHEN query LIKE '%s.path_is_relative AS s_path_is_relative%' THEN 'table paths'
 	            WHEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') THEN 'batch'
-	            WHEN regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')
-	                THEN regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) || ' ids'
+	            WHEN regexp_matches(query, 'SELECT 0, table_id FROM \S+ducklake_table WHERE branch_id IN \(')
+	                THEN 'catalog ids'
+	            WHEN regexp_matches(query, 'SELECT \w+_id FROM \S+ducklake_\w+ WHERE \w+_id IN \(')
+	                THEN 'shared ids'
 	            WHEN regexp_matches(query, 'FROM \S+ducklake_(schema|table|column)\b') THEN 'catalog'
 	            END AS kind
 	FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -300,9 +302,9 @@ CALL disable_logging()
 # the two listings stand behind the head read of dev, nothing reads the head of main, its catalog or a table path
 query T
 SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'registrations', 'data files', 'delete files',
-           'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
+           'catalog ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, catalog ids, batch]
 
 # dev committed data alone, so the batch names no table of a child row and no option
 query T
@@ -551,10 +553,9 @@ CALL disable_logging()
 # the schema of the head of main does not hold the table, one statement behind the listings reads its path
 query T
 SELECT CASE WHEN counted() THEN drop_statements()
-            ELSE ['head', 'registrations', 'data files', 'delete files', 'table paths', 'table ids', 'partition ids',
-                  'sort ids', 'macro ids', 'batch'] END
+            ELSE ['head', 'registrations', 'data files', 'delete files', 'table paths', 'catalog ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table paths, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, table paths, catalog ids, batch]
 
 # that statement names the dropped table alone
 query T
@@ -641,9 +642,9 @@ CALL disable_logging()
 # the branch committed, so both listings run, they list nothing and the batch names no file table
 query T
 SELECT CASE WHEN counted() THEN drop_statements() ELSE ['head', 'registrations', 'data files', 'delete files',
-           'table ids', 'partition ids', 'sort ids', 'macro ids', 'batch'] END
+           'catalog ids', 'batch'] END
 ----
-[head, registrations, data files, delete files, table ids, partition ids, sort ids, macro ids, batch]
+[head, registrations, data files, delete files, catalog ids, batch]
 
 query TI
 SELECT CASE WHEN counted() THEN targets ELSE [] END, CASE WHEN counted() THEN scheduled ELSE 0 END

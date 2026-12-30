@@ -188,7 +188,7 @@ CALL disable_logging()
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
        count(*) FILTER (WHERE regexp_matches(
-           query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN'))
+           query, 'SELECT 0, table_id FROM \S+ducklake_table WHERE branch_id IN'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 0	0
