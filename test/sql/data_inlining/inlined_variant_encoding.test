@@ -49,14 +49,21 @@ SELECT count(*) FROM variants WHERE variant_bytes_to_variant(ducklake_encode_inl
 ----
 9
 
-# shredded VARIANT values in more than one vector
+# objects with different fields that are read from a shredded column
 statement ok
-COPY (SELECT {'a': (i / 10)::DECIMAL(18,9), 'b': [i::DECIMAL(6,2)]}::VARIANT AS v FROM range(3000) t(i)) TO '{TEST_DIR}/inlined_variant_encoding.parquet'
+COPY (
+	SELECT CASE i % 3 WHEN 0 THEN {'a': i::DECIMAL(18,9)}::VARIANT
+		WHEN 1 THEN {'b': [i::DECIMAL(6,2)], 'a': i::DECIMAL(18,9)}::VARIANT
+		ELSE {'c': i::DECIMAL(5,1), 'a': 'text'}::VARIANT END AS v
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/inlined_variant_encoding.parquet'
 
-query IIII
-SELECT count(*), count(*) FILTER (round_trip(v) = v), min(variant_structure(round_trip(v))::VARCHAR), max(variant_structure(round_trip(v))::VARCHAR) FROM '{TEST_DIR}/inlined_variant_encoding.parquet'
+query III rowsort
+SELECT variant_structure(round_trip(v))::VARCHAR AS types, count(*), count(*) FILTER (round_trip(v) = v) FROM '{TEST_DIR}/inlined_variant_encoding.parquet' GROUP BY types
 ----
-3000	3000	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}
+{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	1000	1000
+{'a': 'DECIMAL(18,9)'}	1000	1000
+{'a': VARCHAR, 'c': 'DECIMAL(5,1)'}	1000	1000
 
 # a decimal behind a value that is nested deeper than recursion can go
 query II
