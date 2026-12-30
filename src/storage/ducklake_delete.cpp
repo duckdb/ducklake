@@ -605,7 +605,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		global_state.total_deleted_count += sorted_deletes.size();
 		if (data_file_info.data_type == DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA) {
 			// deletes from transaction-local inlined data are directly deleted from the inlined data
-			transaction.DeleteFromLocalInlinedData(context, table, std::move(sorted_deletes));
+			transaction.DeleteFromLocalInlinedData(context, table.GetTableId(), std::move(sorted_deletes));
 		} else {
 			// deletes from inlined data are not written to a file but pushed directly into the metadata manager
 			transaction.AddNewInlinedDeletes(table.GetTableId(), Identifier(data_file_info.file.path),
