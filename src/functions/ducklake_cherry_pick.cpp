@@ -469,6 +469,17 @@ static void CheckRowsKnown(const DuckLakePickedCommit &commit, const DuckLakeTab
 	}
 }
 
+//! Fails where the inlined rows the commit changed are gone, DuckDB 1.4 lists no flush that finds only deleted rows
+static void CheckInlinedRowsKnown(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                  const DuckLakeTableEntry &table, bool deletes_rows) {
+	if (!transaction.GetMetadataManager().HoldsInlinedChanges(commit, table, deletes_rows)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit, StringUtil::Format("the rows it changed are no longer known, since DuckDB 1.4 flushed table "
+		                               "\"%s\" without listing it",
+		                               table.name.GetIdentifierName()));
+	}
+}
+
 //! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
@@ -869,6 +880,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
 			CheckInlinedDataTables(transaction, *commit, table);
+			CheckInlinedRowsKnown(transaction, *commit, table, changes.tables_deleted_inlined.count(table_id) > 0);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);

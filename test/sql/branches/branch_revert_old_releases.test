@@ -29,6 +29,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 9	compacted_table:1
 10	flushed_inlined:3
 11	deleted_from_table:1
+12	created_table:"main"."d",inserted_into_table:4
+13	inlined_insert:4
+14	inserted_into_table:4,deleted_from_table:4,inlined_delete:4
+15	inlined_insert:4
+16	inserted_into_table:4,inlined_delete:4
 
 # snapshot 2 deleted a row of r, the refusal names the first of two compactions behind it
 statement ok
@@ -50,18 +55,28 @@ the rows it changed are no longer known, since snapshot 10 flushed table "f" wit
 
 endloop
 
+# 14 updated every row of d and 16 the two of 15, a flush behind them found only the old versions and listed nothing
+foreach snapshot 13 14 15 16
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+the rows it changed are no longer known, since DuckDB 1.4 flushed table "d" without listing it
+
+endloop
+
 # the refused calls wrote nothing
 query I
 SELECT id FROM lake.current_snapshot()
 ----
-11
+16
 
 # a row inlined into f behind its flush
 statement ok
 INSERT INTO lake.f VALUES (8, 80)
 
 query TTIII
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 17)
 ----
 main	f	0	0	1
 

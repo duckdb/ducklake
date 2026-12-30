@@ -9991,6 +9991,36 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+bool DuckLakeMetadataManager::HoldsInlinedChanges(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table,
+                                                  bool deletes_rows) {
+	auto table_id = table.GetTableId();
+	// a flush writes its files behind the commit and dates them by their rows, a delete file by the first alone
+	auto query = StringUtil::Format(
+	    "SELECT 1 FROM %s WHERE table_id = %d AND %s >= {NEXT_FILE_ID} AND begin_snapshot <= {SNAPSHOT_ID}%s",
+	    deletes_rows ? DeleteFiles(table_id) : DataFiles(table_id), table_id.index,
+	    deletes_rows ? "delete_file_id" : "data_file_id",
+	    deletes_rows ? "" : " AND (begin_snapshot = {SNAPSHOT_ID} OR partial_max >= {SNAPSHOT_ID})");
+	auto col_names = InlinedColNames();
+	for (auto &inlined_table : table.GetInlinedDataTables()) {
+		query += StringUtil::Format(" UNION ALL SELECT 1 FROM %s inlined_data WHERE %s = {SNAPSHOT_ID}",
+		                            InlinedRowSource(inlined_table.table_name),
+		                            deletes_rows ? col_names.end_snapshot : col_names.begin_snapshot);
+	}
+	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
+	if (deletes_rows && !file_deletions.empty()) {
+		query += StringUtil::Format(
+		    " UNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE begin_snapshot = {SNAPSHOT_ID}", file_deletions);
+	}
+	if (transaction.GetCatalog().SupportsRowVisibility()) {
+		// the snapshots of a merged branch take the next file id of the merge, DuckDB 1.4 wrote none of them
+		query += " UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_remap "
+		         "WHERE new_snapshot_id = {SNAPSHOT_ID}";
+	}
+	auto result = Query(commit.snapshot, "SELECT EXISTS (" + query + ");");
+	result->ThrowIfError("Failed to read the inlined changes of a commit from DuckLake: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
                                                                           DuckLakeSnapshot snapshot,
                                                                           const DuckLakeBranchChain &chain) {
