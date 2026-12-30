@@ -14,10 +14,6 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
-# the scanner reads a listing table by table, each scan of the delete files is a statement of its own
-statement ok
-SET pg_enable_remote_pushdown = false
-
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 

@@ -36,7 +36,8 @@
         "test/sql/branches/branch_revert_failed_read.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
-        "test/sql/branches/branch_merge_failed_read.test"
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
     {
@@ -76,6 +77,7 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_unknown_publication.test",
+        "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
@@ -142,6 +144,17 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_target_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent_net_change_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_net_change_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_expiry_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_removed_file_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_open_transaction_sqlite.test",

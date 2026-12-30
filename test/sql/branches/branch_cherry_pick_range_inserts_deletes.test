@@ -1,0 +1,286 @@
+# name: test/sql/branches/branch_cherry_pick_range_inserts_deletes.test
+# description: a range of inserts and a range of deletes land as one commit each, on main and through a branch attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 3 of main, tgt is branch 2 and continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 4 and 6 of dev insert into t, 5 inserts into u, 7 and 8 delete rows of main from one file of t
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+INSERT INTO dev.u VALUES (1), (2)
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 3)
+
+# main commits on its own, its head is snapshot 6
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# the range of the three inserts returns a row per table and is one snapshot of main
+query TTIII
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 6) ORDER BY table_name
+----
+main	t	3	0	0
+main	u	2	0	0
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+7
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+4	d
+5	e
+10	x
+11	y
+12	z
+
+# the inserted rows have new row ids of main, which row holds which is the choice of the insert
+query TT
+SELECT (SELECT list(rowid ORDER BY rowid) FROM lake.t WHERE i >= 10), (SELECT list(rowid ORDER BY rowid) FROM lake.u)
+----
+[8, 9, 10]	[2, 3]
+
+query I
+SELECT k FROM lake.u ORDER BY k
+----
+1
+2
+
+# the snapshot lists both tables and holds no author, as the three commits hold none
+query TTT
+SELECT changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id = 7
+----
+inserted_into_table:1,inserted_into_table:2	NULL	NULL
+
+# its feed is the inserts of the three commits
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM lake.table_changes('t', 7, 7) ORDER BY i
+----
+7	insert	10	x
+7	insert	11	y
+7	insert	12	z
+
+query TT
+SELECT (SELECT list(rowid ORDER BY rowid) FROM lake.table_changes('t', 7, 7)),
+    (SELECT list(k ORDER BY k) FROM lake.table_changes('u', 7, 7) WHERE change_type = 'insert')
+----
+[8, 9, 10]	[1, 2]
+
+# the range of the two deletes removes the three rows main holds under their row ids, as one snapshot
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
+----
+main	t	0	0	3
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i < 10 ORDER BY rowid
+----
+3	4	d
+7	5	e
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	inserted_into_table:1,inserted_into_table:2
+8	deleted_from_table:1
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 8, 8) ORDER BY rowid
+----
+8	0	delete	1	a
+8	1	delete	2	b
+8	2	delete	3	c
+
+# a range that is rolled back leaves nothing
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 6) ORDER BY table_name
+----
+main	t	3	0	0
+main	u	2	0	0
+
+query I
+SELECT count(*) FROM lake.t
+----
+8
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+8	5
+
+# the same two ranges through the attach of tgt are the snapshots 5 and 6 of tgt
+query TTIII
+SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 6) ORDER BY table_name
+----
+main	t	3	0	0
+main	u	2	0	0
+
+query IT
+SELECT i, v FROM tgt.t ORDER BY i
+----
+1	a
+2	b
+3	c
+4	d
+10	x
+11	y
+12	z
+
+query TT
+SELECT (SELECT list(rowid ORDER BY rowid) FROM tgt.t WHERE i >= 10), (SELECT list(rowid ORDER BY rowid) FROM tgt.u)
+----
+[11, 12, 13]	[4, 5]
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 7, end_snapshot => 8)
+----
+main	t	0	0	3
+
+query IIT
+SELECT rowid, i, v FROM tgt.t WHERE i < 10 ORDER BY rowid
+----
+3	4	d
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+5	inserted_into_table:1,inserted_into_table:2
+6	deleted_from_table:1
+
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM tgt.table_changes('t', 5, 6) ORDER BY snapshot_id, i
+----
+5	insert	10	x
+5	insert	11	y
+5	insert	12	z
+6	delete	1	a
+6	delete	2	b
+6	delete	3	c
+
+query TT
+SELECT (SELECT list(rowid ORDER BY rowid) FROM tgt.table_changes('t', 5, 5)),
+    (SELECT list(rowid ORDER BY rowid) FROM tgt.table_changes('t', 6, 6))
+----
+[11, 12, 13]	[0, 1, 2]
+
+# the ranges through tgt wrote no snapshot of main, whose rows are what they were
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+8	5
+
+# old is branch 3 and continues from snapshot 2 of main, where t holds no row
+statement ok
+CALL ducklake_create_branch('lake', 'old', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+# a range across the fork of dev, the insert of main at 3 and the insert of dev at 4, is one snapshot of old
+query TTIII
+CALL ducklake_cherry_pick('old', 'dev', 3, end_snapshot => 4)
+----
+main	t	6	0	0
+
+query IT
+SELECT i, v FROM old.t ORDER BY i
+----
+1	a
+2	b
+3	c
+4	d
+10	x
+11	y
+
+query T
+SELECT list(rowid ORDER BY rowid) FROM old.t
+----
+[14, 15, 16, 17, 18, 19]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3
+----
+3	inserted_into_table:1
+
+# a range that inserts and deletes in one table is folded, main took the delete of 7 above and holds its row no longer
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 7 of branch "dev": it deletes row 0 of table "t", which the attached branch does not hold\n
+
+# dev reads what it read
+query IT
+SELECT i, v FROM dev.t ORDER BY i
+----
+4	d
+10	x
+11	y
+12	z
+
+# the row counters stand behind the rows of every branch, the record counts hold the rows main wrote
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	8	20
+2	2	6
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

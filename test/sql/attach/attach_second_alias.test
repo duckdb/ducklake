@@ -1,0 +1,206 @@
+# name: test/sql/attach/attach_second_alias.test
+# description: an ATTACH that names no metadata catalog takes the one of a DuckLake that has the DuckDB file attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+CALL enable_logging('QueryLog')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the path is spelled in another way and the type is named
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS second (META_TYPE 'duckdb')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS reader (READ_ONLY)
+
+query I
+SELECT regexp_extract(message, '__ducklake.*') FROM duckdb_logs WHERE message LIKE 'ATTACH OR REPLACE%'
+ORDER BY timestamp
+----
+__ducklake_metadata_lake" (STORAGE_VERSION 'latest', HIDDEN true)
+__ducklake_metadata_lake" (type 'duckdb', STORAGE_VERSION 'latest', HIDDEN true)
+__ducklake_metadata_lake" (READ_WRITE, STORAGE_VERSION 'latest', HIDDEN true)
+
+# the metadata database stays writable for the other aliases
+statement error
+INSERT INTO reader.t VALUES (2)
+----
+attached in read-only mode
+
+statement ok
+INSERT INTO second.t VALUES (2)
+
+query I
+SELECT list(i ORDER BY i) FROM reader.t
+----
+[1, 2]
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third (META_BLOCK_SIZE 16384)
+----
+database "lake" has the same metadata database and is attached without this META_BLOCK_SIZE - leave the option out
+
+# the name of the metadata catalog is taken for another DuckLake and free for the same one
+statement ok
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+----
+is already used by database "second" - attach this one with a METADATA_CATALOG of its own
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+foreach alias lake second reader
+
+statement ok
+DETACH {alias}
+
+endloop
+
+# READ_ONLY aliases have a metadata database each, one that is named is shared in any spelling of the path
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (READ_ONLY)
+
+query I
+SELECT max(snapshot_id) FROM __ducklake_metadata_second.ducklake_snapshot
+----
+2
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS named (READ_ONLY, METADATA_CATALOG '__ducklake_metadata_second')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third
+----
+Unique file handle conflict
+
+# beside the DuckLake of another METADATA_SCHEMA none is created unasked
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS two (METADATA_SCHEMA 'two', META_BLOCK_SIZE 16384)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS one
+----
+No DuckLake exists in the schema "main" of metadata catalog "__ducklake_metadata_two" - name the METADATA_SCHEMA
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS one (METADATA_SCHEMA 'one')
+
+# a META_ option is that of the metadata database, also where the alias that named it is gone
+statement ok
+DETACH two
+
+# the first alias that comes back is asked as every other one
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS two
+----
+No DuckLake exists in the schema "main" of metadata catalog "__ducklake_metadata_two" - name the METADATA_SCHEMA
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS two (METADATA_SCHEMA 'two', META_BLOCK_SIZE 262144)
+----
+database "one" has the same metadata database and is attached without this META_BLOCK_SIZE - leave the option out
+
+# one that names the metadata catalog is not asked
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS by_name (METADATA_CATALOG '__ducklake_metadata_two', META_BLOCK_SIZE 262144, METADATA_SCHEMA 'two')
+
+statement ok
+DETACH by_name
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS again (METADATA_SCHEMA 'two', META_BLOCK_SIZE 16384)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_schema.db' AS three (METADATA_SCHEMA 'three', META_BLOCK_SIZE 262144)
+----
+is attached without this META_BLOCK_SIZE
+
+# a path that leads to another file by now does not replace the metadata database under the other alias
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home_lake
+
+statement ok
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home_second
+
+statement ok
+DETACH home_lake
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_files'
+
+statement error
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home_lake
+----
+metadata catalog "__ducklake_metadata_home_lake" is already used by database "home_second"
+
+# a database that a plain ATTACH opened is not shared unasked
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (FORMAT csv, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS native_meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS native (METADATA_CATALOG 'native_meta')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS beside_native
+----
+Unique file handle conflict
+
+# the path of a metadata file that another file has replaced takes no metadata catalog, also under the first alias
+require notwindows
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS replaced
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS beside_replaced
+
+statement ok
+DETACH replaced
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_replaced' (
+    FORMAT csv, FILE_EXTENSION 'db', PER_THREAD_OUTPUT, OVERWRITE)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS third
+----
+Unique file handle conflict
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/data_0.db' AS replaced
+----
+metadata catalog "__ducklake_metadata_replaced" is already used by database "beside_replaced"
+
+# neither does a path whose file is gone
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_replaced/native.db' AS beside_native
+----
+Unique file handle conflict
+
+# a DuckLake in memory has no file to look at, it is attached where files are out of reach
+statement ok
+SET enable_external_access = false
+
+statement ok
+ATTACH 'ducklake::memory:' AS in_memory (DATA_PATH '{TEST_DIR}/attach_second_alias_memory')

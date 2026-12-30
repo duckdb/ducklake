@@ -187,22 +187,22 @@ A branch with the name "nope" does not exist
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_shared_snapshot'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 FROM ducklake_shared_snapshot('dl', base_branch => 'dev')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_snapshots_since'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 FROM ducklake_snapshots_since('dl', base_branch => 'dev')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 # a row function takes the schema and the table of a change feed, then the base, all four by position
 query TTT
@@ -682,6 +682,12 @@ SELECT (SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'kid')),
     (SELECT list(i ORDER BY i) FROM ducklake_table_changes_since('dl', 'main', 't', 'kid'))
 ----
 [3, 4, 5, 6, 7]	[2, 3]	0	[2, 3]
+
+# dev itself has no id before the commit of its reset, the refusal names the reset and ends the transaction
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+Branch "dev" is reset by this transaction and can be compared after its commit
 
 statement ok
 ROLLBACK

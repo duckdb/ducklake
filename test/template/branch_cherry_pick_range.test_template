@@ -1,0 +1,339 @@
+# The example of a range of picks on lake and meta, needs {DUCKLAKE_CONNECTION} and lake with inlining 0
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev, by ann, inserts three rows
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'load batch 7')
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+COMMIT
+
+# 4 updates a row that 3 inserted, 5 deletes a row that 3 inserted and a row of main
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i IN (12, 4)
+
+# 6, by bob, updates a row of main and 7 updates it again
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'bob', 'fix b')
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+# main commits on its own, its head is snapshot 4
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM dev.snapshots() WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}	ann	load batch 7
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL
+5	{tables_deleted_from=[1]}	NULL	NULL
+6	{tables_inserted_into=[1], tables_deleted_from=[1]}	bob	fix b
+7	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL
+
+# the two feeds of dev over its five commits, an update is a deletion and an insertion of one row id
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM dev.table_changes('t', 3, 7)
+ORDER BY snapshot_id, rowid, change_type DESC
+----
+3	4	insert	10	x
+3	5	insert	11	y
+3	6	insert	12	z
+4	5	update_preimage	11	y
+4	5	update_postimage	11	Y
+5	3	delete	4	d
+5	6	delete	12	z
+6	1	update_preimage	2	b
+6	1	update_postimage	2	B
+7	1	update_preimage	2	B
+7	1	update_postimage	2	BB
+
+# the removed rows of the range are the deletions without an earlier insertion of their row id in it
+query IIIT
+SELECT d.snapshot_id, d.rowid, d.i, d.v FROM ducklake_table_deletions('dev', 'main', 't', 3, 7) d
+ANTI JOIN ducklake_table_insertions('dev', 'main', 't', 3, 7) w ON w.rowid = d.rowid AND w.snapshot_id < d.snapshot_id
+ORDER BY d.rowid
+----
+6	1	2	b
+5	3	4	d
+
+# its written rows are the insertions without a later deletion of their row id in it
+query IIIT
+SELECT w.snapshot_id, w.rowid, w.i, w.v FROM ducklake_table_insertions('dev', 'main', 't', 3, 7) w
+ANTI JOIN ducklake_table_deletions('dev', 'main', 't', 3, 7) d ON d.rowid = w.rowid AND d.snapshot_id > w.snapshot_id
+ORDER BY w.rowid
+----
+7	1	2	BB
+3	4	10	x
+4	5	11	Y
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+10	5	e
+
+# the nine metadata tables that a commit of rows writes or reads its numbers from, as they stand ahead of the range
+foreach rows snapshot snapshot_changes data_file file_visibility delete_file delete_file_visibility
+
+statement ok
+CREATE TEMP TABLE {rows}_before AS FROM meta.ducklake_{rows}
+
+endloop
+
+foreach rows table_stats id_counter branch
+
+statement ok
+CREATE TEMP TABLE {rows}_before AS FROM meta.ducklake_{rows}
+
+endloop
+
+query II
+SELECT next_catalog_id, next_file_id FROM id_counter_before
+----
+2	10
+
+query III
+SELECT table_id, record_count, next_row_id FROM table_stats_before
+----
+1	5	11
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the loop of single calls is refused at its second call, 4 updates a row that the pick of 3 gave a new row id
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	3	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+<REGEX>:.*snapshot 4 of branch "dev": it updates row 5 of table "t", which the attached branch does not hold\n
+
+statement ok
+ROLLBACK
+
+# the range in a transaction that is rolled back is its dry run, the rows it would insert read under local row ids
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i < 10 ORDER BY rowid
+----
+0	1	a
+1	2	BB
+2	3	c
+10	5	e
+
+query ITI
+SELECT i, v, rowid >= 1000000000000000000 FROM lake.t WHERE i >= 10 ORDER BY i
+----
+10	x	true
+11	Y	true
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i ORDER BY i) FROM lake.t)
+----
+4	[1, 2, 3, 4, 5]
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+# the range of the five commits of dev is one commit of main, two rows inserted, one updated and one deleted
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+5
+
+# the updated row keeps row id 1 and the deleted row 3 is gone, the row that 3 inserted and 5 deleted never arrives
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i < 10 ORDER BY rowid
+----
+0	1	a
+1	2	BB
+2	3	c
+10	5	e
+
+# the two rows that dev inserted and kept arrive once with their last values under new row ids
+query IT
+SELECT i, v FROM lake.t WHERE i >= 10 ORDER BY i
+----
+10	x
+11	Y
+
+query T
+SELECT list(rowid ORDER BY rowid) FROM lake.t WHERE i >= 10
+----
+[12, 13]
+
+# the snapshot before the range reads the five rows it read
+query IIT
+SELECT rowid, i, v FROM lake.t AT (VERSION => 4) ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+10	5	e
+
+# dev reads its five rows, main holds them by value beside its own
+query IIT
+SELECT rowid, i, v FROM dev.t ORDER BY rowid
+----
+0	1	a
+1	2	BB
+2	3	c
+4	10	x
+5	11	Y
+
+# the snapshot lists an insert and a delete and carries the author and the message of the first commit that holds one
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM lake.snapshots() WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}	NULL	NULL
+4	{tables_inserted_into=[1]}	NULL	NULL
+5	{tables_inserted_into=[1], tables_deleted_from=[1]}	ann	load batch 7
+
+# its feed is the net change, the update and the delete under the row ids of the rows, the inserts under new ones
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 5, 5) WHERE change_type <> 'insert'
+ORDER BY rowid, change_type DESC
+----
+5	1	update_preimage	2	b
+5	1	update_postimage	2	BB
+5	3	delete	4	d
+
+query ITIT
+SELECT snapshot_id, change_type, i, v FROM lake.table_changes('t', 5, 5) WHERE change_type = 'insert' ORDER BY i
+----
+5	insert	10	x
+5	insert	11	Y
+
+query T
+SELECT list(rowid ORDER BY rowid) FROM lake.table_changes('t', 5, 5) WHERE change_type = 'insert'
+----
+[12, 13]
+
+# the range wrote one snapshot row and one changes row of main
+query IIIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot
+ANTI JOIN snapshot_before USING (branch_id, snapshot_id)
+----
+5	1	2	13	0
+
+query ITTTTI
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes ANTI JOIN snapshot_changes_before USING (branch_id, snapshot_id)
+----
+5	inserted_into_table:1,deleted_from_table:1	ann	load batch 7	NULL	0
+
+# a file with the new version of the updated row, which holds its row id, and a file with the two inserted rows
+query IIII
+SELECT data_file_id, table_id, record_count, row_id_start FROM meta.ducklake_data_file
+ANTI JOIN data_file_before USING (data_file_id) ORDER BY data_file_id
+----
+10	1	1	11
+11	1	2	12
+
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_file_visibility
+ANTI JOIN file_visibility_before USING (branch_id, data_file_id, snapshot_id, is_delete) ORDER BY data_file_id
+----
+0	10	5	add
+0	11	5	add
+
+# one delete file on the file of the fork with two positions, the old version of row 1 and row 3
+query IIII
+SELECT delete_file_id, table_id, data_file_id, delete_count FROM meta.ducklake_delete_file
+ANTI JOIN delete_file_before USING (delete_file_id)
+----
+12	1	0	2
+
+query IIIT
+SELECT branch_id, delete_file_id, snapshot_id, CASE WHEN is_delete THEN 'end' ELSE 'add' END
+FROM meta.ducklake_delete_file_visibility
+ANTI JOIN delete_file_visibility_before USING (branch_id, delete_file_id, snapshot_id, is_delete)
+----
+0	12	5	add
+
+# the file counter moved by the three files, the row counter by their three rows, the record count by the rows written
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+2	13
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	8	14
+
+# no row of the seven other tables is gone or changed, and no branch row was written
+foreach rows snapshot snapshot_changes data_file file_visibility delete_file delete_file_visibility branch
+
+query I
+SELECT count(*) FROM (FROM {rows}_before EXCEPT FROM meta.ducklake_{rows})
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM (FROM meta.ducklake_branch EXCEPT FROM branch_before)
+----
+0

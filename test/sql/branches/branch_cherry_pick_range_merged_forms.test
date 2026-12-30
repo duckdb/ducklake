@@ -1,0 +1,424 @@
+# name: test/sql/branches/branch_cherry_pick_range_merged_forms.test
+# description: a range beside an expiry of main or of its target branch, under the lenient policy and prepared
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 4 of main
+statement ok
+CREATE TABLE lake.t (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+statement ok
+UPDATE lake.t SET v = 'E' WHERE id = 5
+
+# dev continues from snapshot 4 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 5 inserts a row, 6 updates row 1, 7 deletes row 2, 8 inserts a row, 9 inserts a row and 10 deletes it
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'A' WHERE id = 1
+
+statement ok
+DELETE FROM dev.t WHERE id = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+statement ok
+DELETE FROM dev.t WHERE id = 12
+
+# 11 merges the files of dev
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+# 12 inserts a row and 13 updates it
+statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+statement ok
+UPDATE dev.t SET v = 'W' WHERE id = 13
+
+query I
+SELECT count(*) FROM lake.t
+----
+5
+
+# an expiry of main shares the statement of a range and its snapshot
+query TIIII
+SELECT p.table_name, p.rows_inserted, p.rows_updated, p.rows_deleted, e.snapshot_id
+FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p, ducklake_expire_snapshots('lake', versions => [2]) e
+----
+t	1	1	0	2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+----
+6	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 1, 3, 4, 5, 6]
+
+query T
+SELECT list((id, v) ORDER BY id) FROM lake.t
+----
+[(1, A), (2, b), (3, c), (4, d), (5, E), (10, x)]
+
+# and the transaction of a range
+statement ok
+BEGIN
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+[3]
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
+----
+main	t	1	0	1
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+----
+7	inserted_into_table:1,deleted_from_table:1,expired_snapshot:3
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 1, 4, 5, 6, 7]
+
+query T
+SELECT list((id, v) ORDER BY id) FROM lake.t
+----
+[(1, A), (3, c), (4, d), (5, E), (10, x), (11, y)]
+
+# under this policy a binder error leaves a transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a transaction that inserted and landed a range stays open behind the binder errors of a range and reads both
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 7)
+----
+Binder Error: The end_snapshot option must not be less than snapshot_id.
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => NULL)
+----
+Binder Error: The end_snapshot option must be a non-null integer.
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
+UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 9)
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+query T
+SELECT list((id, v) ORDER BY id) FROM lake.t
+----
+[(1, A), (3, c), (4, d), (5, E), (7, i), (10, x), (11, y), (13, W)]
+
+# a range whose net change is empty is an invalid input error and ends the transaction with its insert and its range
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
+----
+Invalid Input Error: Cannot cherry pick snapshot 9 of branch "dev": its range to snapshot 10 changed no rows
+
+statement error
+SELECT list(id ORDER BY id) FROM lake.t
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+# so does a range refused for the kind of a commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
+----
+<REGEX>:Invalid Input Error: .*snapshot 11 .*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+
+statement error
+SELECT 42
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+# and a range whose end names no commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (7, 'i')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 99)
+----
+Invalid Input Error: No snapshot found at version 99 of branch "dev"
+
+statement error
+SELECT 42
+----
+TransactionContext Error: Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the three commits landed nothing, the data path holds no file that no row names
+query TTI
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')),
+    (SELECT list(id ORDER BY id) FROM lake.t),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+[0, 1, 4, 5, 6, 7]	[1, 3, 4, 5, 10, 11]	0
+
+# the same range lands in a transaction of its own behind them
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+main	t	1	0	0
+
+query TTI
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')),
+    (SELECT list((id, v) ORDER BY id) FROM lake.t),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+[0, 1, 4, 5, 6, 7, 8]	[(1, A), (3, c), (4, d), (5, E), (10, x), (11, y), (13, W)]	0
+
+# u is table 2, src and tgt are the branches 2 and 3 and continue from its creation, snapshot 9 of main
+statement ok
+CREATE TABLE lake.u (id INTEGER)
+
+foreach name src tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 10 of src inserts into t, 11 updates a row of main, 12 inserts into u and 13 into t
+statement ok
+INSERT INTO src.t VALUES (20, 'm')
+
+statement ok
+UPDATE src.t SET v = 'C' WHERE id = 3
+
+statement ok
+INSERT INTO src.u VALUES (1)
+
+statement ok
+INSERT INTO src.t VALUES (21, 'n')
+
+# 10 and 11 of tgt are commits of its own
+statement ok
+INSERT INTO tgt.t VALUES (30, 'p')
+
+statement ok
+INSERT INTO tgt.t VALUES (31, 'q')
+
+# tgt expires a snapshot of its own in the transaction of a range onto it
+statement ok
+BEGIN
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('tgt', versions => [10])
+----
+[10]
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'src', 10, end_snapshot => 11)
+----
+main	t	1	1	0
+
+statement ok
+COMMIT
+
+# and in the statement of a range of two commits over two tables
+query TIIII
+SELECT p.table_name, p.rows_inserted, p.rows_updated, p.rows_deleted, e.snapshot_id
+FROM ducklake_cherry_pick('tgt', 'src', 12, end_snapshot => 13) p, ducklake_expire_snapshots('tgt', versions => [11]) e
+ORDER BY ALL
+----
+t	1	0	0	11
+u	1	0	0	11
+
+# each range shares its snapshot of tgt with the expiry
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+12	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_expired=[10]}
+13	{tables_inserted_into=[1, 2], snapshots_expired=[11]}
+
+# a range that is refused behind an expiry of its transaction lands nothing, the commit behind it takes the expiry back
+statement ok
+BEGIN
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('tgt', versions => [12])
+----
+[12]
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'src', 10, end_snapshot => 11)
+----
+<REGEX>:.*11 of branch "src": it updates row 2 of table "t", which the attached branch holds with other values\n
+
+statement ok
+COMMIT
+
+query TTT
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('tgt') WHERE snapshot_id > 9),
+    (SELECT list((id, v) ORDER BY id) FROM tgt.t), (SELECT list(id ORDER BY id) FROM tgt.u)
+----
+[12, 13]	[(1, A), (3, C), (4, d), (5, E), (10, x), (11, y), (13, W), (20, m), (21, n), (30, p), (31, q)]	[1]
+
+# a range that is prepared with its arguments binds again when it is executed behind a change of the schema of main
+statement ok
+PREPARE two AS SELECT * FROM ducklake_cherry_pick('lake', 'src', 12, end_snapshot => 13) ORDER BY table_name
+
+statement ok
+PREPARE whole AS SELECT * FROM ducklake_cherry_pick('lake', 'src', 10, end_snapshot => 11)
+
+# the range of the two inserting commits lands at each execution and is refused between them for the columns of u
+query TTIII
+EXECUTE two
+----
+main	t	1	0	0
+main	u	1	0	0
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN k INTEGER
+
+statement error
+EXECUTE two
+----
+<REGEX>:.*snapshot 12 of branch "src": the columns of table "u".*are not the columns it had at that snapshot\n
+
+statement ok
+ALTER TABLE lake.u DROP COLUMN k
+
+query TTIII
+EXECUTE two
+----
+main	t	1	0	0
+main	u	1	0	0
+
+# the range that updates a row of main lands as one commit and is refused behind its own landing
+query TTIII
+EXECUTE whole
+----
+main	t	1	1	0
+
+statement error
+EXECUTE whole
+----
+<REGEX>:.*11 of branch "src": it updates row 2 of table "t", which the attached branch holds with other values\n
+
+# main deletes the row and then adds a column to t, the range is refused for the row and then for the columns
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement error
+EXECUTE whole
+----
+<REGEX>:.*snapshot 11 of branch "src": it updates row 2 of table "t", which the attached branch does not hold\n
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN k INTEGER
+
+statement error
+EXECUTE whole
+----
+<REGEX>:.*snapshot 10 of branch "src": the columns of table "t".*are not the columns it had at that snapshot\n
+
+# each execution that landed is one snapshot of main with the net change of its range
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	{tables_inserted_into=[1, 2]}
+13	{tables_altered=[2]}
+14	{tables_altered=[2]}
+15	{tables_inserted_into=[1, 2]}
+16	{tables_inserted_into=[1], tables_deleted_from=[1]}
+17	{tables_deleted_from=[1]}
+18	{tables_altered=[1]}
+
+query TTI
+SELECT (SELECT list((id, v) ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u),
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+----
+[(1, A), (4, d), (5, E), (10, x), (11, y), (13, W), (20, m), (21, n), (21, n)]	[1, 1]	0
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

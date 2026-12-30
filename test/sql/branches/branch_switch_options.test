@@ -159,6 +159,21 @@ ATTACH OR REPLACE 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home (BRANCH 'main')
 statement ok
 CALL ducklake_switch_branch('home', 'main')
 
+# a metadata catalog that an alias took without naming it is not replaced from elsewhere, also behind a switch
+statement ok
+ATTACH 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home_second
+
+statement ok
+CALL ducklake_switch_branch('home_second', 'main')
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/elsewhere'
+
+statement error
+ATTACH OR REPLACE 'ducklake:~/{BASE_TEST_NAME}_home.db' AS home (BRANCH 'main')
+----
+metadata catalog "__ducklake_metadata_home" is already used by database "home_second"
+
 # another attach under the name would destroy an external resource that the alias owns, or lose one that it borrows
 statement ok
 CREATE MACRO recipe(argument) AS TABLE SELECT MAP {'id': 'r'} AS handle, 'ready' AS state,

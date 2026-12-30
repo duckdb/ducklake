@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_cherry_pick_range_encrypted.test
+# description: a range on an encrypted lake reads the files of the branch and writes encrypted files of its target
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and tgt branch 2, both continue from snapshot 2 of main
+foreach name dev tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 of dev inserts three rows, 4 updates one of them, 5 deletes one of them and a row of main
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i IN (12, 4)
+
+# 6 updates a row of main and 7 updates it again
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+# main commits on its own at 5
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# the range of the five commits of dev is snapshot 6 of main and through the attach of tgt snapshot 3 of tgt
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+# each target holds the net change, the updated row under its row id and the two inserted rows under new row ids
+query ITT
+SELECT (SELECT id FROM lake.current_snapshot()), list((IF(rowid < 11, rowid, NULL), i, v) ORDER BY i),
+    list(rowid ORDER BY rowid) FILTER (i >= 10)
+FROM lake.t
+----
+6	[(0, 1, a), (1, 2, BB), (2, 3, c), (10, 5, e), (NULL, 10, x), (NULL, 11, Y)]	[12, 13]
+
+query ITT
+SELECT (SELECT id FROM tgt.current_snapshot()), list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i),
+    list(rowid ORDER BY rowid) FILTER (i >= 10)
+FROM tgt.t
+----
+3	[(0, 1, a), (1, 2, BB), (2, 3, c), (NULL, 10, x), (NULL, 11, Y)]	[15, 16]
+
+# the feed of each snapshot is the net change, the update and the delete under the row ids of the rows
+foreach target,snapshot lake,6 tgt,3
+
+query ITIT
+SELECT IF(change_type = 'insert', NULL, rowid), change_type, i, v
+FROM {target}.table_changes('t', {snapshot}, {snapshot}) ORDER BY i, change_type
+----
+1	update_postimage	2	BB
+1	update_preimage	2	b
+3	delete	4	d
+NULL	insert	10	x
+NULL	insert	11	Y
+
+endloop
+
+# the two data files of each range carry keys of their own and the delete file of each range carries a key
+query II
+SELECT count(*), count(DISTINCT d.encryption_key) FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility v USING (data_file_id)
+WHERE (v.branch_id = 0 AND v.snapshot_id = 6) OR (v.branch_id = 2 AND v.snapshot_id = 3)
+----
+4	4
+
+query II
+SELECT count(*), count(d.encryption_key) FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE (v.branch_id = 0 AND v.snapshot_id = 6) OR (v.branch_id = 2 AND v.snapshot_id = 3)
+----
+2	2
+
+# no file of the lake is without a key
+query I
+SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE encryption_key IS NULL)
+    + (SELECT count(*) FROM meta.ducklake_delete_file WHERE encryption_key IS NULL)
+----
+0
+
+# new attaches of main and of tgt without the option read the rows through those keys
+foreach name dev tgt lake
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list((IF(rowid < 11, rowid, NULL), i, v) ORDER BY i) FROM lake.t
+----
+[(0, 1, a), (1, 2, BB), (2, 3, c), (10, 5, e), (NULL, 10, x), (NULL, 11, Y)]
+
+query T
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM tgt.t
+----
+[(0, 1, a), (1, 2, BB), (2, 3, c), (NULL, 10, x), (NULL, 11, Y)]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

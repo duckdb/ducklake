@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_attach_beside_main.test
+# description: main and a branch are attached beside each other on a DuckDB file with no metadata catalog named
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+query I
+FROM dev.t EXCEPT FROM lake.t
+----
+2
+
+statement ok
+INSERT INTO lake.t SELECT i + 10 FROM dev.t WHERE i = 2
+
+# the metadata database stays for the branch
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS again
+
+statement ok
+CALL ducklake_merge_branch('again', 'dev')
+
+# the alias of the merged branch moves to main
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM again.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1, 2, 12]	[1, 2, 12]
+
+# the last alias frees the file
+statement ok
+DETACH again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS meta
+
+include test/template/branch_write_invariants.test_template

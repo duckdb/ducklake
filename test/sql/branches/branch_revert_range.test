@@ -1,0 +1,182 @@
+# name: test/sql/branches/branch_revert_range.test
+# description: a revert undoes a range, a range takes commits with their reverts and both share a transaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# snapshot 1 creates a table, 2 inserts four rows, 3 creates dev, which continues from 2
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 3 to 5 of dev insert a row, update a row and delete a row, 6 and 7 insert a row each
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+# snapshot 4 of main is a range of three commits, 5 undoes the changes of the three
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+main	t	1	1	1
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	1	1
+
+query TI
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), not_inverse('t', 4, 5)
+----
+[1a, 2b, 3c, 4d]	0
+
+# 6 inserts a row and 7 undoes it
+statement ok
+INSERT INTO lake.t VALUES (20, 'm')
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+# tgt continues from snapshot 3 of main, a range of an insert and its revert changes no row there
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 6 of branch "main": its range to snapshot 7 changed no rows
+
+# a range that begins at a revert rests on the commit it undoes
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 7)
+----
+snapshot 5 of branch "main": it updates row 1 of table "t", which the attached branch holds with other values
+
+# a range of both leaves the rows of main, the updated row under its row id and the deleted one under a new one
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 7)
+----
+main	t	1	1	1
+
+query TT
+SELECT list(i || v ORDER BY i), list(i ORDER BY i) FILTER (rowid > 3) FROM tgt.t
+----
+[1a, 2b, 3c, 4d]	[4]
+
+# 9 of main updates the row that dev updates, a range of dev lands behind the revert of 9 in one transaction
+statement ok
+UPDATE lake.t SET v = 'M' WHERE i = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+snapshot 4 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	1	1	0
+
+statement ok
+COMMIT
+
+# both are snapshot 10
+query TIT
+SELECT change_type, i, v FROM lake.table_changes('t', 10, 10) ORDER BY ALL
+----
+insert	10	x
+update_postimage	2	B
+update_preimage	2	M
+
+# the revert of 10 undoes both
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	t	0	1	1
+
+query TI
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), not_inverse('t', 10, 11)
+----
+[1a, 2M, 3c, 4d]	0
+
+# the other order lands as well
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	1	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i) FROM lake.t)
+----
+12	[1a, 2b, 3c, 4d, 11y, 12z]
+
+# a revert takes no end, one statement holds a revert or a range
+statement error
+CALL ducklake_revert('lake', 9, end_snapshot => 10)
+----
+Binder Error: Invalid named parameter "end_snapshot" for function ducklake_revert
+
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+UNION ALL SELECT * FROM ducklake_revert('lake', 9)
+----
+Binder Error: ducklake_revert: one call per statement, call it again for the next commit
+
+include test/template/branch_write_invariants.test_template

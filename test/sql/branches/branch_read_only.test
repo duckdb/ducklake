@@ -94,6 +94,12 @@ CALL ducklake_cherry_pick('dev', NULL, -1)
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+# and ahead of the check of the end of a range, which stands below its start here
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 3, end_snapshot => 2)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # nor does it revert one, the refusal answers ahead of the branch attach and of the check of the snapshot
 statement error
 CALL ducklake_revert('dev', 1)
