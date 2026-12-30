@@ -463,9 +463,10 @@ static void CheckRowsKnown(const DuckLakePickedCommit &commit, const DuckLakeTab
 	if (rewrite != rewritten_tables.end()) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d %s table \"%s\" with "
+		    StringUtil::Format("the rows %s changed are no longer known, since snapshot %d %s table \"%s\" with "
 		                       "DuckDB 1.4 or older",
-		                       rewrite->second, action, table.name.GetIdentifierName()));
+		                       commit.range.empty() ? "it" : "its range", rewrite->second, action,
+		                       table.name.GetIdentifierName()));
 	}
 }
 

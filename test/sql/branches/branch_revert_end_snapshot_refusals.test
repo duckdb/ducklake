@@ -93,18 +93,18 @@ CALL ducklake_revert('lake', 8, end_snapshot => 10)
 main	t	1	0	0
 main	u	0	0	0
 
-# a range that only deleted lands again and its rows stand twice, one that wrote rows is refused by its first such row
-query TTIII rowsort
+# a second call is refused until the first one is undone
+statement error
 CALL ducklake_revert('lake', 8, end_snapshot => 10)
 ----
-main	t	1	0	0
-main	u	0	0	0
+Cannot revert snapshot 8 of branch "main": snapshot 11 has reverted snapshot 8 already
 
-query T
-SELECT list(i || v ORDER BY i) FROM lake.t
+query TTIII
+CALL ducklake_revert('lake', 11)
 ----
-[2a, 2a, 3b]
+main	t	0	0	1
 
+# a range that wrote rows is refused by the first of them that main does not hold as the range left it
 statement ok
 UPDATE lake.t SET v = 'c' WHERE i = 3
 

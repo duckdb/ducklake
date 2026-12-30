@@ -42,6 +42,11 @@ CALL ducklake_revert('lake', 7)
 ----
 Cannot revert snapshot 7 of branch "main": the rows it changed are no longer known, since snapshot 10 flushed table "f"
 
+statement error
+CALL ducklake_revert('lake', 6, end_snapshot => 8)
+----
+snapshot 6 of branch "main": the rows its range changed are no longer known, since snapshot 10 flushed table "f" with
+
 # the refused calls wrote nothing
 query I
 SELECT id FROM lake.current_snapshot()

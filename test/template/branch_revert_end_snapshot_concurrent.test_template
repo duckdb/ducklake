@@ -147,7 +147,53 @@ Invalid Input Error: No snapshot found at version 22 of branch "main"
 statement ok con1
 ROLLBACK
 
-# main holds the two reverts and what the other connection wrote
+# 23 to 26 delete a row each
+loop i 5 9
+
+statement ok
+DELETE FROM lake.t WHERE i = {i}
+
+endloop
+
+# of two connections that undo one commit the one that commits later ends, here the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 23, end_snapshot => 24)
+----
+main	t	2	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 24)
+----
+main	t	1	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 23 of branch main - but another transaction has reverted snapshot 24
+
+# and here the call of one commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 26)
+----
+main	t	1	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 25, end_snapshot => 26)
+----
+main	t	2	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 26 of branch main - but another transaction has reverted snapshot 26
+
+# main holds the reverts that landed and what the other connection wrote
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 14 ORDER BY snapshot_id
 ----
@@ -155,12 +201,18 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 16	{snapshots_expired=[8]}
 17	{snapshots_expired=[10]}
 18	{snapshots_expired=[9, 14]}
-19	{tables_deleted_from=[1]}
+19	{tables_deleted_from=[1], snapshots_reverted=[12, 13]}
 20	{tables_inserted_into=[2]}
-21	{tables_deleted_from=[1]}
+21	{tables_deleted_from=[1], snapshots_reverted=[3, 4]}
 22	{tables_inserted_into=[1]}
+23	{tables_deleted_from=[1]}
+24	{tables_deleted_from=[1]}
+25	{tables_deleted_from=[1]}
+26	{tables_deleted_from=[1]}
+27	{tables_inserted_into=[1], snapshots_reverted=[24]}
+28	{tables_inserted_into=[1], snapshots_reverted=[25, 26]}
 
 query T
 SELECT list(i ORDER BY i) FROM lake.t
 ----
-[5, 6, 7, 8, 9, 10, 11, 14, 22]
+[6, 7, 8, 9, 10, 11, 14, 22]

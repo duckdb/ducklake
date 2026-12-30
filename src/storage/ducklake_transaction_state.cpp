@@ -2268,8 +2268,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	for (auto &commit : picked_commits) {
-		if (commit.revert) {
-			changes_made.push_back("reverted_snapshot:" + to_string(commit.snapshot.snapshot_id));
+		for (auto id = commit.snapshot.snapshot_id; commit.revert && id <= commit.Last().snapshot.snapshot_id; id++) {
+			changes_made.push_back("reverted_snapshot:" + to_string(id));
 		}
 	}
 	SnapshotChangeInfo change_info;

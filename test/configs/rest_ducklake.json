@@ -1917,7 +1917,8 @@
         "test/sql/branches/branch_revert_end_snapshot_inlined.test",
         "test/sql/branches/branch_revert_end_snapshot_merge.test",
         "test/sql/branches/branch_revert_end_snapshot_older_files.test",
-        "test/sql/branches/branch_revert_end_snapshot_refusals.test"
+        "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_twice.test"
       ]
     }
   ]
