@@ -1,0 +1,30 @@
+# name: test/sql/add_files/add_files_relative_url.test
+# description: ducklake_add_data_files stores a relative path with a scheme as an absolute path
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require debug_fs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/add_files_relative_url', METADATA_CATALOG 'metadata')
+
+statement ok
+CREATE TABLE ducklake.test AS FROM 'data/parquet/float16.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'test', 'debugfs://data/parquet/float16.parquet')
+
+query I
+SELECT count(*) = (SELECT count(*) FROM 'data/parquet/float16.parquet') FROM ducklake.test
+----
+true
+
+query I
+SELECT replace(path, '\', '/') LIKE 'debugfs://%/data/parquet/float16.parquet' FROM metadata.ducklake_data_file
+----
+true
