@@ -141,16 +141,18 @@ static hugeint_t LoadDecimal(const_data_ptr_t value, uint32_t width) {
 	}
 }
 
-//! Appends a decimal with the given width, from the payload of one whose width is implied by its digits
-static void AppendDecimal(string &blob, const_data_ptr_t payload, uint8_t width) {
+//! Appends a decimal with its stored width, from the payload of one whose width is implied by its digits
+static void AppendDecimal(string &blob, const_data_ptr_t payload, uint8_t stored_width) {
 	const auto implied_width = VarintDecode<uint32_t>(payload);
 	const auto scale = VarintDecode<uint32_t>(payload);
 	const auto value = LoadDecimal(payload, implied_width);
-	if (width == 0 || width > Decimal::MAX_WIDTH_INT128 || width < scale ||
-	    Hugeint::Abs(value) >= Hugeint::POWERS_OF_TEN[width]) {
-		throw InvalidInputException("Corrupt DuckLake - a decimal of an inlined VARIANT does not fit its width %d",
-		                            width);
+	if (stored_width == 0 || stored_width > Decimal::MAX_WIDTH_INT128 || stored_width < scale) {
+		throw InvalidInputException("Corrupt DuckLake - an inlined VARIANT has a decimal with width %d and scale %d",
+		                            stored_width, scale);
 	}
+	// DuckDB does not check the digits of a decimal from a file or from Arrow, so there can be more than its width
+	const auto fits = Hugeint::Abs(value) < Hugeint::POWERS_OF_TEN[stored_width];
+	const auto width = fits ? stored_width : implied_width;
 	VariantBuilderAppendVarint(blob, width);
 	VariantBuilderAppendVarint(blob, scale);
 	switch (VariantDecimalPhysicalType(width)) {
@@ -223,7 +225,8 @@ struct InlinedVariantSource {
 		if (value_size == size) {
 			return false;
 		}
-		if (value_size + decimals != size) {
+		// bytes after the widths are skipped, a newer version can add them
+		if (value_size + decimals > size) {
 			throw InvalidInputException(
 			    "Corrupt DuckLake - an inlined VARIANT does not hold the widths of its decimals");
 		}

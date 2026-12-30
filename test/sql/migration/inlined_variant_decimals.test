@@ -43,8 +43,8 @@ DETACH ducklake
 
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_variant_decimals.db' AS ducklake (
-	DATA_PATH '{TEST_DIR}/inlined_variant_decimals', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
-	DATA_INLINING_ROW_LIMIT 10
+	DATA_PATH '{TEST_DIR}/inlined_variant_decimals', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE
 )
 
 statement ok
@@ -60,7 +60,7 @@ SELECT id, v::VARCHAR FROM ducklake.t ORDER BY id
 5	1.500000000
 6	2.500000000
 
-query I
-SELECT variant_typeof(v) FROM ducklake.t WHERE id = 6
+query II
+SELECT variant_typeof(v), (SELECT value FROM ducklake_meta.ducklake_metadata WHERE key = 'version') FROM ducklake.t WHERE id = 6
 ----
-DECIMAL(18, 9)
+DECIMAL(18, 9)	2.0-dev1

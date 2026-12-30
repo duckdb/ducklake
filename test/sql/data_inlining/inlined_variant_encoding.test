@@ -66,29 +66,33 @@ SELECT right(hex(b), 2), ducklake_encode_inlined_variant(ducklake_decode_inlined
 ----
 12	true
 
-# older versions store no widths, 1.23 has three digits
-query II
-SELECT variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B000000'))), variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B00000012')))
+# 1.23 from an older version that stores no width, with a width, and with a byte that this version does not know
+query III
+SELECT variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B000000'))),
+	variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B00000012'))),
+	variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B00000012FF')))
 ----
-DECIMAL(3, 2)	DECIMAL(18, 2)
+DECIMAL(3, 2)	DECIMAL(18, 2)	DECIMAL(18, 2)
 
-foreach width 00 01 02 27
+# a decimal from a file or from Arrow can have more digits than its width
+query II
+SELECT v, variant_typeof(v) FROM (SELECT ducklake_decode_inlined_variant(unhex('01000020027B00000002')) AS v)
+----
+1.23	DECIMAL(3, 2)
+
+# no width, less than the scale and more than 38
+foreach width 00 01 27
 
 statement error
 SELECT ducklake_decode_inlined_variant(unhex('01000020027B000000{width}'))
 ----
-a decimal of an inlined VARIANT does not fit its width
+an inlined VARIANT has a decimal with width
 
 endloop
 
-# one width for two decimals and three widths for two decimals
+# one width for two decimals
 statement error
 SELECT ducklake_decode_inlined_variant(unhex(left(hex(ducklake_encode_inlined_variant([1.5, 2.5]::VARIANT)), -2)))
-----
-an inlined VARIANT does not hold the widths of its decimals
-
-statement error
-SELECT ducklake_decode_inlined_variant(ducklake_encode_inlined_variant([1.5, 2.5]::VARIANT) || '\x02'::BLOB)
 ----
 an inlined VARIANT does not hold the widths of its decimals
 
