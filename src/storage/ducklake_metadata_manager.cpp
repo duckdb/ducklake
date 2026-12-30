@@ -9964,6 +9964,14 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
+//! Whether DuckDB 1.3.0 to 1.3.2 or 1.4.0 to 1.4.5 created the lake, their flushes drop rows without a record
+static bool CreatedByOldRelease(const DuckLakeCatalog &catalog) {
+	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6",
+	                                               "DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
+	                                               "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	return CREATED_BY.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+}
+
 map<idx_t, SnapshotChangeInformation>
 DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -9972,13 +9980,14 @@ SELECT snapshot_id, changes_made, previous_id
 FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
 WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
-	OR changes_made LIKE '%%compacted_table:%%' OR changes_made LIKE '%%flushed_inlined:%%';)",
+	OR changes_made LIKE '%%compacted_table:%%';)",
 	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
 	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
 	map<idx_t, SnapshotChangeInformation> changes;
 	for (auto &row : *result) {
 		auto other_id = row.GetValue<idx_t>(0);
-		if (other_id > snapshot_id && row.GetValue<idx_t>(2) + 1 != other_id) {
+		if (other_id > snapshot_id && row.GetValue<idx_t>(2) + 1 != other_id &&
+		    CreatedByOldRelease(transaction.GetCatalog())) {
 			// an expiry ahead of version 2.0 removed the changes of its snapshot
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit,
@@ -9991,34 +10000,34 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
-bool DuckLakeMetadataManager::HoldsInlinedChanges(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table,
-                                                  bool deletes_rows) {
-	auto table_id = table.GetTableId();
-	// a flush writes its files behind the commit and dates them by their rows, a delete file by the first alone
-	auto query = StringUtil::Format(
-	    "SELECT 1 FROM %s WHERE table_id = %d AND %s >= {NEXT_FILE_ID} AND begin_snapshot <= {SNAPSHOT_ID}%s",
-	    deletes_rows ? DeleteFiles(table_id) : DataFiles(table_id), table_id.index,
-	    deletes_rows ? "delete_file_id" : "data_file_id",
-	    deletes_rows ? "" : " AND (begin_snapshot = {SNAPSHOT_ID} OR partial_max >= {SNAPSHOT_ID})");
-	auto col_names = InlinedColNames();
-	for (auto &inlined_table : table.GetInlinedDataTables()) {
-		query += StringUtil::Format(" UNION ALL SELECT 1 FROM %s inlined_data WHERE %s = {SNAPSHOT_ID}",
-		                            InlinedRowSource(inlined_table.table_name),
-		                            deletes_rows ? col_names.end_snapshot : col_names.begin_snapshot);
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id) {
+	auto &catalog = transaction.GetCatalog();
+	if (!CreatedByOldRelease(catalog)) {
+		return false;
 	}
+	// DuckDB 1.4 opens no catalog that a later release wrote to, these list a flush and a compaction by other names
+	auto marks = StringUtil::Format(R"(
+SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= {SNAPSHOT_ID}%s
+AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'), 'inline_flush|merge_adjacent|rewrite_delete'))",
+	                                BranchLineageFilter(commit.chain));
+	vector<Identifier> inlined_tables;
+	if (catalog.SupportsRowVisibility()) {
+		// the migration to 2.0 keeps no inlined data table
+		inlined_tables.emplace_back("ducklake_inlined_data_tables");
+	}
+	// DuckDB 1.4 inlines no deletion of a row in a file
 	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
-	if (deletes_rows && !file_deletions.empty()) {
-		query += StringUtil::Format(
-		    " UNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE begin_snapshot = {SNAPSHOT_ID}", file_deletions);
+	if (!file_deletions.empty()) {
+		inlined_tables.push_back(file_deletions);
 	}
-	if (transaction.GetCatalog().SupportsRowVisibility()) {
-		// the snapshots of a merged branch take the next file id of the merge, DuckDB 1.4 wrote none of them
-		query += " UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_remap "
-		         "WHERE new_snapshot_id = {SNAPSHOT_ID}";
+	for (auto &inlined_table : inlined_tables) {
+		marks += StringUtil::Format(
+		    "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE begin_snapshot <= {SNAPSHOT_ID}%s", inlined_table,
+		    BirthChainFilter(catalog.SupportsRowVisibility(), commit.chain, ""));
 	}
-	auto result = Query(commit.snapshot, "SELECT EXISTS (" + query + ");");
-	result->ThrowIfError("Failed to read the inlined changes of a commit from DuckLake: ");
-	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
+	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
+	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

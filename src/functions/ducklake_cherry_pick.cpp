@@ -456,26 +456,25 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
-//! Fails where DuckDB 1.4 or older rewrote the table behind the commit, it kept no record of the rows a commit changed
-static void CheckRowsKnown(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table,
-                           const map<TableIndex, idx_t> &rewritten_tables, const char *action) {
-	auto rewrite = rewritten_tables.find(table.GetTableId());
-	if (rewrite != rewritten_tables.end()) {
+//! Fails where DuckDB 1.4 or older compacted the table behind the commit, it kept no record of the rows it moved
+static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
+	auto compaction = commit.compacted_tables.find(table.GetTableId());
+	if (compaction != commit.compacted_tables.end()) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d %s table \"%s\" with "
+		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d compacted table \"%s\" with "
 		                       "DuckDB 1.4 or older",
-		                       rewrite->second, action, table.name.GetIdentifierName()));
+		                       compaction->second, table.name.GetIdentifierName()));
 	}
 }
 
-//! Fails where the inlined rows the commit changed are gone, DuckDB 1.4 lists no flush that finds only deleted rows
-static void CheckInlinedRowsKnown(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                  const DuckLakeTableEntry &table, bool deletes_rows) {
-	if (!transaction.GetMetadataManager().HoldsInlinedChanges(commit, table, deletes_rows)) {
+//! Fails where a flush by DuckDB 1.4 or older can be behind the commit, it drops deleted rows and may not be listed
+static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                 const DuckLakeTableEntry &table) {
+	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId())) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("the rows it changed are no longer known, since DuckDB 1.4 flushed table "
-		                               "\"%s\" without listing it",
+		    commit, StringUtil::Format("it changed inlined rows of table \"%s\" and a flush by DuckDB 1.4 or older can "
+		                               "have dropped some of them",
 		                               table.name.GetIdentifierName()));
 	}
 }
@@ -876,11 +875,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
-		CheckRowsKnown(*commit, table, commit->compacted_tables, "compacted");
+		CheckNotCompacted(*commit, table);
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
-			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
 			CheckInlinedDataTables(transaction, *commit, table);
-			CheckInlinedRowsKnown(transaction, *commit, table, changes.tables_deleted_inlined.count(table_id) > 0);
+			CheckInlinedRowsKept(transaction, *commit, table);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);
