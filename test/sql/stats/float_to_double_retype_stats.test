@@ -257,9 +257,12 @@ ALTER TABLE dl.q ALTER COLUMN v TYPE DOUBLE
 statement ok
 COMMIT
 
+statement ok
+SET VARIABLE q_value = (SELECT v FROM dl.q)
+
 query I
-SELECT v BETWEEN s.min_value::DOUBLE AND s.max_value::DOUBLE
-FROM dl.q, __ducklake_metadata_dl.ducklake_table_column_stats s
+SELECT getvariable('q_value') BETWEEN s.min_value::DOUBLE AND s.max_value::DOUBLE
+FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'q'
 ----
