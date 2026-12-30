@@ -22,7 +22,8 @@
     {
       "reason": "Sets the memory limit of the client for a view of the metadata catalog, a Quack server runs the view under its own",
       "paths": [
-        "test/sql/branches/branch_merge_failed_listing.test"
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     },
     {
@@ -264,7 +265,8 @@
         "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
-        "test/sql/partitioning/postgres_identity_partition_lookup.test"
+        "test/sql/partitioning/postgres_identity_partition_lookup.test",
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test"
       ]
     },
     {
@@ -532,7 +534,8 @@
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
-        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test",
+        "test/sql/branches/branch_merge_inlined_retried.test"
       ]
     },
     {
@@ -732,6 +735,12 @@
       "paths": [
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_rebase_statements.test"
+      ]
+    },
+    {
+      "reason": "Reads a sequence of the metadata catalog with nextval, a Quack client looks up tables and views there alone",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_table_gone.test"
       ]
     }
   ]

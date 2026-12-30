@@ -1,0 +1,176 @@
+# name: test/sql/branches/branch_merge_inlined_file_delete.test
+# description: a merge moves the deletion rows a branch inlined for rows of data files, of a file of main and of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# table 1 with a data file of 20 rows, table 2 without a row
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range, 'main' FROM range(20)
+
+# dev forks main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# 4 of dev deletes a row of the file of main, 5 updates one, 6 writes a file of dev and 7 deletes a row of it
+statement ok
+DELETE FROM at_dev.t WHERE i = 3
+
+statement ok
+UPDATE at_dev.t SET v = 'dev' WHERE i = 4
+
+statement ok
+INSERT INTO at_dev.o SELECT 100 + range FROM range(20)
+
+statement ok
+DELETE FROM at_dev.o WHERE i = 107
+
+statement ok
+DETACH at_dev
+
+# the deletion rows of dev stand in the shared tables of main under its id
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	3	4	1
+0	4	5	1
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+7	7	1
+
+# main commits 5 behind the fork, so the four snapshots of dev land two higher
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6
+5	7
+6	8
+7	9
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{inlined_delete=[1]}
+7	{inlined_insert=[1], inlined_delete=[1]}
+8	{tables_inserted_into=[2]}
+9	{inlined_delete=[2]}
+10	{branches_merged=[dev]}
+
+# the deletion rows are rows of main at the replayed snapshots, the table of dev for its update is gone
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
+----
+0	3	6	0
+0	4	7	0
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_2" ORDER BY ALL
+----
+7	9	0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query IT
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE i < 6) FROM dl.t
+----
+19	[0, 1, 2, 4, 5]
+
+query IT
+SELECT rowid, v FROM dl.t WHERE i = 4
+----
+4	dev
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 107) FROM dl.o
+----
+19	0
+
+# each replayed snapshot reads what the snapshot of dev read
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 5)
+----
+20
+
+query IT
+SELECT count(*), list(v) FILTER (WHERE i = 4) FROM dl.t AT (VERSION => 6)
+----
+19	[main]
+
+query IT
+SELECT count(*), list(v) FILTER (WHERE i = 4) FROM dl.t AT (VERSION => 7)
+----
+19	[dev]
+
+query I
+SELECT count(*) FROM dl.o AT (VERSION => 8)
+----
+20
+
+query I
+SELECT count(*) FROM dl.o AT (VERSION => 9)
+----
+19
+
+# the change feed of main tells the deletes at the replayed snapshots
+query I
+SELECT i FROM ducklake_table_deletions('dl', 'main', 't', 6, 7) ORDER BY i
+----
+3
+4
+
+query I
+SELECT i FROM ducklake_table_deletions('dl', 'main', 'o', 9, 9)
+----
+107
+
+# a flush of main writes them into delete files as its own
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1"), (SELECT count(*) FROM meta."ducklake_inlined_delete_2")
+----
+0	0
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.o)
+----
+19	19
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 5)
+----
+20

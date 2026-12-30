@@ -90,11 +90,14 @@ SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDE
 cut	5	6
 head	6	7
 
-# the merge is refused while the table of dev holds a row version
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+# the plan of a merge takes dev with the row version its table holds
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-it holds inlined rows
+4	5	{inlined_insert=[1], tags_dropped=[base]}	NULL
+5	6	{inlined_delete=[1]}	NULL
+6	7	{inlined_delete=[1], tags_created=[cut]}	NULL
+7	8	{tags_created=[head]}	NULL
 
 # an expiry of dev removes the versions of its inlined row, the tagged snapshots stay
 statement ok

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_merge_statements.test
-# description: a merge through main lists the registrations of its branch and probes and drops the tables it registered
+# description: a merge through main lists the registrations of its branch and probes, copies and drops its tables
 # group: [branches]
 
 require ducklake
@@ -78,7 +78,8 @@ CREATE MACRO merge_log(branch, branch_table) AS TABLE
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
                         '\S+ducklake_inlined_data_tables WHERE branch_id IN \(0, ' || branch || '\);')) AS listings,
        count(*) FILTER (WHERE regexp_matches(query, 'SELECT EXISTS \(SELECT 1 FROM \S+"' || branch_table ||
-                        '" WHERE "_ducklake_branch_id" = ' || branch || '\);')) AS branch_probes,
+                        '"\), EXISTS \(SELECT 1 FROM \S+"' || branch_table || '" WHERE "_ducklake_branch_id" IS ' ||
+                        'NULL OR "_ducklake_branch_id" <> ' || branch || ' OR ')) AS branch_probes,
        count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+_\d+')) AS branch_tables,
        count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS batches
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
@@ -145,28 +146,46 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-statement error
-CALL ducklake_merge_branch('dl', 'live')
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'live')
 ----
-Cannot merge branch "live" yet, it holds inlined rows
+6	9	NULL	0
 
 statement ok
 CALL disable_logging()
 
-# the refused call listed the registrations of live, probed its table and sent no batch
+# the call and the attempt of the commit list the registrations of live and probe its table, the attempt reads its
+# stats and its batch names it
 query IIII
 SELECT * FROM merge_log(2, 'ducklake_inlined_data_1_3_2')
 ----
-1	1	1	0
+2	2	4	1
+
+# the batch copies the rows of live into the table of main, then drops the table of live and deletes its registration
+query IIII
+SELECT len(regexp_extract_all(query, 'INSERT INTO \S+"ducklake_inlined_data_1_1" \([^)]+\) SELECT [^;]+ FROM ' ||
+                              '\S+"ducklake_inlined_data_1_3_2" WHERE "_ducklake_branch_id" = 2;')),
+       len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_3_2";')),
+       len(regexp_extract_all(query, 'DELETE FROM \S+ducklake_inlined_data_tables WHERE branch_id = 2;')),
+       strpos(query, '"ducklake_inlined_data_1_3_2" WHERE') < strpos(query, 'DROP TABLE IF EXISTS')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
+----
+1	1	1	true
 
 query I
 {table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
 ----
-1
+0
+
+query II
+SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
+----
+true	[40, 41]
 
 # by hand a branch at the head of main, a state no creation by the function reaches
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (9, 'hand', 0, 8)
+INSERT INTO meta.ducklake_branch VALUES (9, 'hand', 0, 10)
 
 statement ok
 DETACH dl
@@ -180,7 +199,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot,
     (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
 FROM meta.ducklake_branch WHERE branch_name = 'hand'
 ----
-9	hand	0	8	8
+9	hand	0	10	10
 
 # hand inlines three rows, ends one and flushes, its table stands empty
 statement ok
@@ -199,16 +218,16 @@ CALL ducklake_flush_inlined_data('hand')
 query II
 SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM hand.t
 ----
-true	[90, 92]
+true	[40, 41, 90, 92]
 
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 9
 ----
-9	9	1	ducklake_inlined_data_1_3_9	3
+9	11	1	ducklake_inlined_data_1_4_9	4
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_1_3_9
+SELECT count(*) FROM meta.ducklake_inlined_data_1_4_9
 ----
 0
 
@@ -225,48 +244,43 @@ query IITI
 SELECT source_snapshot, snapshot, conflict, rewritten_files FROM ducklake_merge_branch('dl', 'hand')
 ORDER BY source_snapshot
 ----
-9	9	NULL	0
-10	10	NULL	0
 11	11	NULL	0
+12	12	NULL	0
+13	13	NULL	0
 
 statement ok
 CALL disable_logging()
 
 # the call and the attempt of the commit list the registrations of hand and probe its table
 query IIII
-SELECT * FROM merge_log(9, 'ducklake_inlined_data_1_3_9')
+SELECT * FROM merge_log(9, 'ducklake_inlined_data_1_4_9')
 ----
 2	2	3	1
 
 # the batch drops the table of hand once, behind the delete of its snapshots and in front of its other deletes
 query IT
-SELECT len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_3_9";')),
+SELECT len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_4_9";')),
        regexp_extract_all(split_part(query, 'DROP TABLE IF EXISTS', 1), 'DELETE FROM \S+?(\w+)"? WHERE \S+ = 9;', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
 ----
 1	[ducklake_snapshot]
 
-# the merged branch left no registration and no table, the table of live stands
+# the merged branch left no registration and no table
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
 ----
 0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_4_9{table_count_end}
 ----
 0
-
-query I
-{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
-----
-1
 
 query II
 SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t
 ----
-true	[90, 92]
+true	[40, 41, 90, 92]
 
 statement ok
 DETACH dl

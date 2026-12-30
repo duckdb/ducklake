@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test
+# description: an out of memory error of the second listing behind a missed table of a merged branch ends the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 with an inlined row of main, dev is branch 1 and inlines a row at its snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# by hand what a drop of dev leaves between two reads of an attempt, the table of dev is gone
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_2_1
+
+# a view in the place of the branch table counts its reads and fills a list from its second read on
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT branch_rows.* FROM meta.ducklake_branch_rows branch_rows,
+    (SELECT nextval('meta.listings') AS listing) listings,
+    LATERAL (SELECT len(list(i)) AS filled
+             FROM range(CASE WHEN listings.listing >= 2 THEN 200000000 ELSE 1 END) t(i)) blown
+WHERE blown.filled >= 0
+
+statement ok
+SET memory_limit = '100MB'
+
+# the second listing does not fit and that error is told
+statement error con1
+COMMIT
+----
+<REGEX>:(?s).*for conflict resolution:.*(could not|failed to) allocate.*
+
+# the refusal was final before the second listing ran, no attempt followed its error
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+RESET memory_limit
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# nothing of the merge landed
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+# with dev in every listing the table that is gone refuses the merge
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 is registered and does not exist
