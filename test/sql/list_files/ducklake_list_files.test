@@ -126,3 +126,18 @@ statement error
 SELECT COUNT(*) FROM ducklake_list_files('ducklake', 'test', snapshot_version => 2, snapshot_time => NOW())
 ----
 not both
+
+# more files than an output chunk holds
+statement ok
+CREATE TABLE ducklake.many_files(part_key INT);
+
+statement ok
+ALTER TABLE ducklake.many_files SET PARTITIONED BY (part_key);
+
+statement ok
+INSERT INTO ducklake.many_files FROM range(2049);
+
+query II
+SELECT COUNT(*), COUNT(DISTINCT data_file) FROM ducklake_list_files('ducklake', 'many_files')
+----
+2049	2049
