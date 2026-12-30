@@ -1,0 +1,202 @@
+# name: test/sql/branches/branch_merge_inlined_move.test
+# description: a merge moves the inlined rows of a branch into the inlined data table of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines 40 at its snapshot 3 and 41 and 42 at its snapshot 4, into a table of its own
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dev.t VALUES (41), (42)
+
+statement ok
+DETACH dev
+
+# a table is counted by its name on the server, the listing of a client is the catalog it loaded last
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# main inlines 4 at its snapshot 4, it has moved two snapshots since the fork
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	5	NULL
+4	6	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main reads the rows of the branch beside its own, each under the row id the branch gave it
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	40
+4	41
+5	42
+6	4
+
+# they are rows of main in its inlined data table, born at the snapshots the replay gave their commits
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+0	2	1	0
+1	2	2	0
+2	2	3	0
+3	5	40	0
+4	6	41	0
+5	6	42	0
+6	4	4	0
+
+# the registration and the table of the branch went with the branch
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query I
+{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+----
+0
+
+query I
+SELECT list(branch_name) FROM meta.ducklake_branch
+----
+[main]
+
+# at a replayed snapshot main reads what the branch held there of its own rows, beside its own
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)),
+       (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4, 40]
+
+# the change feed holds a moved row as an insertion of its replayed snapshot
+query IIT
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 5, 7) ORDER BY ALL
+----
+5	insert	40
+6	insert	41
+6	insert	42
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	inlined_insert:1
+6	inlined_insert:1
+7	merged_branch:"dev"
+
+# the next insert of main lands in the same table, a flush writes the moved rows to a data file with the others
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+8
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	40
+4	41
+5	42
+6	4
+7	5
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)
+----
+[1, 2, 3, 4, 40, 41, 42]
+
+# next is branch 2 and continues from snapshot 9, its row moves into the same table of main
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO next.t VALUES (50)
+
+statement ok
+DETACH next
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'next')
+----
+10	11	NULL
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1
+----
+8	11	50	0
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 40, 41, 42, 50]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+9	9

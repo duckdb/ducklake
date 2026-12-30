@@ -1,0 +1,65 @@
+# name: test/sql/settings/set_option_data_path_double_slash.test
+# description: set_option stores the new paths of moved files below a data path with a doubled slash
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_double_slash.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# DuckDB writes without the second slash, so the file of the table is stored with its absolute path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}//double_slash_old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+SET VARIABLE old_file = (SELECT filename FROM lake.t)
+
+statement ok
+DETACH lake
+
+# this attach spells the folder in another way than the catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/double_slash_old', OVERRIDE_DATA_PATH true)
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/double_slash_old/Added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/double_slash_old/Added.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}//double_slash_new', OVERRIDE_DATA_PATH true, DATA_INLINING_ROW_LIMIT 0)
+
+# the insert creates the folder that the older files are copied to
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('old_file'))) TO (replace(getvariable('old_file'), 'double_slash_old', 'double_slash_new')) (FORMAT BLOB)
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/double_slash_new/Added.parquet'
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}//double_slash_new')
+
+query II
+SELECT i, filename LIKE '%double_slash_new%' FROM lake.t ORDER BY i
+----
+1	true
+2	true
+3	true
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0

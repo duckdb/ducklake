@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"commit_errors": [
-    {"pattern": "holds inlined rows", "retryable": false, "hint": "a hint of the rule"}]}')
+    {"pattern": "holds rows of the branch", "retryable": false, "hint": "a hint of the rule"}]}')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -46,4 +46,4 @@ SELECT 1000, 1, 100, branch_id FROM meta.ducklake_branch WHERE branch_name = 'de
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nCannot merge branch "dev" yet, it holds inlined rows.*
+<REGEX>:.*transaction\.\nCannot merge branch "dev" yet, an inlined data table of main holds rows of the branch.*

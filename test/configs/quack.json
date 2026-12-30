@@ -22,7 +22,8 @@
     {
       "reason": "Sets the memory limit of the client for a view of the metadata catalog, a Quack server runs the view under its own",
       "paths": [
-        "test/sql/branches/branch_merge_failed_listing.test"
+        "test/sql/branches/branch_merge_failed_listing.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     },
     {
@@ -258,7 +259,8 @@
         "test/sql/branches/branch_write_inlined_file_delete_postgres.test",
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
-        "test/sql/partitioning/postgres_identity_partition_lookup.test"
+        "test/sql/partitioning/postgres_identity_partition_lookup.test",
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test"
       ]
     },
     {
@@ -280,6 +282,11 @@
       "paths": [
         "test/sql/delete/delete_legacy_missing_mapping_after_rename_add_files.test",
         "test/sql/rewrite_data_files/test_rewrite_many_non_candidate_files.test",
+        "test/sql/settings/set_option_data_path_absolute_folder.test",
+        "test/sql/settings/set_option_data_path_added_spelling.test",
+        "test/sql/settings/set_option_data_path_dot_parts.test",
+        "test/sql/settings/set_option_data_path_other_file.test",
+        "test/sql/settings/set_option_data_path_other_store.test",
         "test/sql/stats/json_bounds_other_type.test",
         "test/sql/stats/nan_column_stats_missing_max.test",
         "test/sql/stats/nan_column_stats_missing_min.test",
@@ -333,7 +340,8 @@
       "reason": "set_option writes its ducklake_metadata row eagerly instead of staging it for commit like every other change, so a ROLLBACK leaves the row behind on quack, where each metadata statement runs on the server outside the local transaction. Rolled-back DDL is unaffected - that is only written at commit.",
       "paths": [
         "test/sql/stats/skip_stats_columns_transaction.test",
-        "test/sql/compaction/compaction_failed_statement_rollback.test"
+        "test/sql/compaction/compaction_failed_statement_rollback.test",
+        "test/sql/settings/set_option_data_path_rollback.test"
       ]
     },
     {
@@ -518,7 +526,8 @@
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
-        "test/sql/branches/branch_merge_replay_delete_files_retried.test"
+        "test/sql/branches/branch_merge_replay_delete_files_retried.test",
+        "test/sql/branches/branch_merge_inlined_retried.test"
       ]
     },
     {
@@ -687,6 +696,12 @@
       "paths": [
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_rebase_statements.test"
+      ]
+    },
+    {
+      "reason": "Reads a sequence of the metadata catalog with nextval, a Quack client looks up tables and views there alone",
+      "paths": [
+        "test/sql/branches/branch_merge_inlined_table_gone.test"
       ]
     }
   ]

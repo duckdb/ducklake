@@ -1,0 +1,182 @@
+# name: test/sql/branches/branch_merge_inlined_new_table.test
+# description: a merge creates the inlined data table of main where main has none for the rows of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main inlines nothing: t is table 1 with a data file, u is table 2 and x is table 3 without a row
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.x (k INTEGER)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+0
+
+# dev is branch 1 and continues from snapshot 4, a second attach of main loads its catalog in front of the merge
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_open (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dl_open.t
+----
+3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row of t at its snapshot 5 and two rows of u at 6, each commit creates a table of the branch
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+INSERT INTO dev.u VALUES (7, 'a'), (9, 'b')
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	5	1	ducklake_inlined_data_1_4_1	4
+1	6	2	ducklake_inlined_data_2_5_1	5
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	6	NULL
+6	7	NULL
+
+# the merge registered and created one table of main for each data table, at the version its data table was created with
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+# the replayed commits keep the versions they raised, the snapshot of the merge raises none
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	3
+6	4
+7	5
+8	5
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1
+----
+3	6	40	0
+
+query IIIII
+SELECT * FROM meta.ducklake_inlined_data_2_2 ORDER BY ALL
+----
+0	7	7	a	0
+1	7	9	b	0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(s ORDER BY j) FROM dl.u)
+----
+[1, 2, 3, 40]	[a, b]
+
+# the attach that loaded its catalog in front of the merge reads the new tables
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl_open.t), (SELECT list(s ORDER BY j) FROM dl_open.u)
+----
+[1, 2, 3, 40]	[a, b]
+
+# an attach of main that inlines writes its next row of t into the table the merge created
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_inline (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl_inline.t VALUES (5)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 5, 40]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+2
+
+# next is branch 2, main creates a table behind its fork, so the merge lands above a schema version of main
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO next.x VALUES (1)
+
+statement ok
+INSERT INTO next.u VALUES (11, 'c')
+
+statement ok
+DETACH next
+
+statement ok
+CREATE TABLE dl.w (m INTEGER)
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'next')
+----
+2
+
+# the row of x lands in a new table of main, the row of u in the table main holds for u
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+3	ducklake_inlined_data_3_3	3
+
+query III
+SELECT (SELECT list(k) FROM dl.x), (SELECT list(s ORDER BY j) FROM dl.u), (SELECT count(*) FROM dl.w)
+----
+[1]	[a, b, c]	0
+
+query II
+SELECT (SELECT list(k) FROM dl_open.x), (SELECT list(s ORDER BY j) FROM dl_open.u)
+----
+[1]	[a, b, c]

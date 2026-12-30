@@ -38,6 +38,10 @@ struct DuckLakeCommitContext {
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined tables of the catalog, cleared for deleted branches, and the tables the given branches registered
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
+	//! Whether a registered inlined data table exists
+	std::function<bool(const Identifier &)> registered_inlined_table_exists;
+	//! The inlined data table of main that takes the inlined rows a merge moves for a table
+	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Deletes the child rows, options and name maps under the ids that only the given branches name
@@ -257,6 +261,8 @@ struct DuckLakeConflictChecks {
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;
+	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
+	bool flush_meets_every_inlined_delete = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };
@@ -395,6 +401,15 @@ public:
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
 	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                            const describe_macro_call_t &describe_macro_call = nullptr);
+	//! Reads the inlined data tables a replayed branch registered and refuses the rows its merge or rebase leaves
+	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
+	                                    const std::function<bool(const Identifier &)> &table_exists,
+	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! Refuses a merge where a table its branch registered was bound at other columns than main reads
+	static void
+	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
+	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
+	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main
@@ -428,6 +443,9 @@ public:
 	                          DuckLakeCommitState &commit_state) const;
 	//! A rewritten delete file replaces its predecessor, a merged one also the delete file of main it stands in for
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
+	                            DuckLakeCommitState &commit_state);
+	//! The inlined rows of the merged branch become rows of the inlined data tables of main
+	string MergedInlinedRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            DuckLakeCommitState &commit_state);
 	//! The table stats of main take in the data files the merged branch added and ended
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
@@ -611,6 +629,8 @@ public:
 	map<idx_t, idx_t> merged_kept_commits;
 	//! The tables whose stats the merges of the commit attempt changed
 	set<TableIndex> merged_stats_tables;
+	//! The inlined data tables of main that took the rows the merges of the attempt moved, by their data table
+	map<TableIndex, vector<Identifier>> merged_inlined_targets;
 	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction
