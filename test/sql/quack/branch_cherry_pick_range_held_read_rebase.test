@@ -105,7 +105,7 @@ statement ok
 CREATE MACRO rounds(n) AS ([{'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r1'},
     {'held': 'ducklake_branch', 'read': 18, 'rebased': 'r2'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'r3'},
-    {'held': 'ducklake_snapshot', 'read': 19, 'rebased': 'dev4'},
+    {'held': 'ducklake_snapshot', 'read': 35, 'rebased': 'dev4'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'dev5'},
     {'held': 'ducklake_data_file', 'read': 16, 'rebased': 'dev6'},
     {'held': 'ducklake_snapshot_changes', 'read': 1, 'rebased': 'r7'},
@@ -119,7 +119,8 @@ CREATE MACRO kind_of(query) AS CASE
     WHEN contains(query, 'ducklake_commit(') THEN 'server commit'
     WHEN regexp_matches(query, 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS') THEN 'listing'
     WHEN contains(query, 'SELECT data.data_file_id, ') THEN 'file list'
-    WHEN contains(query, 'SELECT changes.snapshot_id') THEN 'rewrites'
+    WHEN contains(query, 'SELECT changes.snapshot_id') THEN 'compactions'
+    WHEN query LIKE '%FROM %ducklake_snapshot WHERE snapshot_id IN (%' THEN 'snapshot'
     WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
     WHEN contains(query, 'SELECT c.snapshot_id, c.branch_id, c.changes_made') THEN 'commits'
     WHEN contains(query, 'ducklake_column col') THEN 'columns'
@@ -276,15 +277,19 @@ CALL ducklake_cherry_pick('r8', 'dev8', 12, end_snapshot => 13)
 ----
 main	r8	2	1	1
 
-# the eleventh listing waits, those behind it name no file of the source and the call answers a torn net change
+# the eleventh listing waits, the look at the snapshot behind it finds none and the call is told of the rebase
 onlyif threadid=0&&round=6
-query TTIII
+statement error
 CALL ducklake_cherry_pick('r6', 'dev6', 12, end_snapshot => 13)
 ----
-main	r6	3	1	1
+<REGEX>:.*cherry pick snapshot 12 of branch dev6 - but another transaction has dropped, reset or merged the branch\n
 
 # an error of this kind ends the transaction under either policy, its commit is a rollback
 onlyif threadid=0&&round=1
+statement ok
+COMMIT
+
+onlyif threadid=0&&round=6
 statement ok
 COMMIT
 
@@ -310,18 +315,12 @@ onlyif threadid=0&&round=4
 statement ok
 COMMIT
 
-# an attempt behind the rebase of the source finds no picked snapshot, no row of a torn net change lands
+# an attempt behind the rebase of the source finds no picked snapshot, no row of the range lands
 onlyif threadid=0&&round=5
 statement error
 COMMIT
 ----
 <REGEX>:.*cherry pick snapshot 12 of branch dev5 - but another transaction has removed the snapshot\n
-
-onlyif threadid=0&&round=6
-statement error
-COMMIT
-----
-<REGEX>:.*cherry pick snapshot 12 of branch dev6 - but another transaction has removed the snapshot\n
 
 # the rebase of a branch the range does not name fails the first batch alone, the attempt behind it lands the range
 onlyif threadid=0&&round=8
@@ -350,12 +349,12 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the read of a round stands around the commit of the rebase, rounds 1 and 9 list no file behind it
+# the read of a round stands around the commit of the rebase, rounds 1, 6 and 9 list no file behind it
 onlyif round=1
 query TT
 FROM beside_rebase('r1')
 ----
-listing 1	[rewrites, branch rows, snapshot rows, branch rows, branch rows, branch rows]
+listing 1	[snapshot, branch rows, snapshot rows, branch rows, branch rows, branch rows]
 
 onlyif round=2
 query TT
@@ -381,13 +380,11 @@ FROM beside_rebase('r5')
 ----
 id counter 1	[row ids, batch, rollback, head, snapshot rows]
 
-# the reads that belong to a listing are left out in round 6
 onlyif round=6
 query TT
-SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows', 'table names'))
 FROM beside_rebase('r6')
 ----
-listing 11	[listing, listing, file list, file list, file list, head, snapshot rows]
+listing 11	[snapshot, head, branch rows, snapshot rows, branch rows]
 
 onlyif round=7
 query TT
@@ -405,7 +402,7 @@ onlyif round=9
 query TT
 FROM beside_rebase('r9')
 ----
-listing 1	[rewrites, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
+listing 1	[snapshot, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
 
 # the attempts of a commit ran on the loop of the client
 query I

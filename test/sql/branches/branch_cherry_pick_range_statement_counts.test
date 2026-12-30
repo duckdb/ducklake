@@ -21,6 +21,7 @@ CREATE MACRO logged_kinds() AS TABLE SELECT count(*) AS statements,
     count(*) FILTER (contains(query, 'SELECT earlier.data_file_id, ')) AS earlier_delete_files,
     count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertion_listings,
     count(*) FILTER (contains(query, 'SELECT mapping_id, table_id, type, column_id, source_name,')) AS name_maps,
+    count(*) FILTER (contains(query, 'ducklake_snapshot WHERE snapshot_id IN (')) AS snapshot_looks,
     count(*) FILTER (contains(query, 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot'))
         AS branch_rows,
     count(*) FILTER (contains(query, 'SELECT tablename FROM pg_catalog.pg_tables')
@@ -32,9 +33,9 @@ statement ok
 CREATE MACRO asks_server() AS (SELECT count(*) FROM duckdb_databases()
     WHERE database_name = 'meta' AND type IN ('postgres', 'quack'))
 
-# on Quack a branch attach lists the branch rows again behind each file listing, the other catalogs of a range do not
+# on Quack a look at the snapshot stands behind each file listing, a branch attach lists the branch rows again as well
 statement ok
-CREATE MACRO rechecks_branch() AS (SELECT count(*) FROM duckdb_databases()
+CREATE MACRO rechecks() AS (SELECT count(*) FROM duckdb_databases()
     WHERE database_name = 'meta' AND type = 'quack')
 
 # t is table 1 with one data file, f and g are the tables 2 and 3, u is table 4 with the data files 3 and 4
@@ -161,13 +162,13 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-# the statements without the requests for the tables of the server, the listings by kind and those requests by catalog
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 6 * asks_server()
+# the statements without the requests for the tables of the server and the looks, the listings by kind, then those two
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 6 * asks_server(), snapshot_looks = 16 * rechecks()
 FROM logged_kinds()
 ----
-39	6	6	7	0	true
+39	6	6	7	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -193,12 +194,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 6 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 6 * asks_server(), snapshot_looks = 16 * rechecks()
 FROM logged_kinds()
 ----
-33	6	0	7	0	true
+33	6	0	7	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -225,12 +226,13 @@ statement ok
 ROLLBACK
 
 # on a branch attach Postgres and Quack ask twice more, the branch rows come twice, on Quack behind sixteen listings too
-query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+query IIIIITTT
+SELECT statements - server_tables - snapshot_looks - branch_rows, deletion_listings, earlier_delete_files,
+    insertion_listings, name_maps, server_tables = 8 * asks_server(), snapshot_looks = 16 * rechecks(),
+    branch_rows = 2 + 16 * rechecks()
 FROM logged_kinds()
 ----
-48	6	0	7	13	true	true
+48	6	0	7	13	true	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -256,12 +258,13 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+query IIIIITTT
+SELECT statements - server_tables - snapshot_looks - branch_rows, deletion_listings, earlier_delete_files,
+    insertion_listings, name_maps, server_tables = 8 * asks_server(), snapshot_looks = 16 * rechecks(),
+    branch_rows = 2 + 16 * rechecks()
 FROM logged_kinds()
 ----
-35	6	0	7	0	true	true
+35	6	0	7	0	true	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -295,12 +298,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 2 * asks_server(), snapshot_looks = 5 * rechecks()
 FROM logged_kinds()
 ----
-13	2	2	0	0	true
+13	2	2	0	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -326,12 +329,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 2 * asks_server(), snapshot_looks = 5 * rechecks()
 FROM logged_kinds()
 ----
-13	2	2	0	0	true
+13	2	2	0	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -357,12 +360,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 2 * asks_server(), snapshot_looks = 5 * rechecks()
 FROM logged_kinds()
 ----
-11	2	0	0	0	true
+11	2	0	0	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -388,12 +391,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 2 * asks_server(), snapshot_looks = 5 * rechecks()
 FROM logged_kinds()
 ----
-12	2	0	0	0	true
+12	2	0	0	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -429,12 +432,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIITT
+SELECT statements - server_tables - snapshot_looks, deletion_listings, earlier_delete_files, insertion_listings,
+    name_maps, server_tables = 2 * asks_server(), snapshot_looks = 5 * rechecks()
 FROM logged_kinds()
 ----
-11	2	0	0	0	true
+11	2	0	0	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()

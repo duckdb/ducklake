@@ -16,7 +16,7 @@ endloop
 statement ok
 CREATE TABLE lake.p AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) v(id, v)
 
-# tgt is branch 1 and dev branch 2, both continue from snapshot 5 of main, the youngest fork of the lake
+# tgt is branch 1 and dev branch 2, both continue from snapshot 5 of main
 foreach name tgt dev
 
 statement ok
@@ -39,7 +39,7 @@ UPDATE lake.{table} SET v = v WHERE id IN (4, 9)
 
 endloop
 
-# 6 to 9 of tgt do the same with t2 and t4, a merge of files takes what its target wrote above the youngest fork
+# 6 to 9 of tgt do the same with t2 and t4, a merge of files leaves out the first file of a table, which has deletes
 foreach table t2 t4
 
 statement ok
@@ -159,27 +159,19 @@ CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 ----
 main	t3	0	0	2
 
-# a commit that deletes from the files its transaction read first ends, one that deletes from the merged file lands
-statement maybe con1
+# the range deletes from the files its transaction read first, which the merge ended, and every catalog refuses it
+statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to delete from file with index "9" - but another transaction has compacted it\n
 
-# main holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
-query I
-SELECT count(*) = 2 * (14 - (SELECT id FROM lake.current_snapshot())) FROM lake.t3 WHERE id IN (3, 4)
+# main holds both rows of the range, its last snapshot is the merge
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t3 WHERE id IN (3, 4)
 ----
-true
+2	13
 
-# a DuckDB file, SQLite and Postgres delete from the files their transaction read first, Quack from the files of now
-query I
-SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
-    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
-FROM lake.t3 WHERE id IN (3, 4)
-----
-true
-
-# main deletes the two rows where they stand, every catalog goes on from the same rows and the same file ids
+# main deletes the two rows itself
 statement ok
 DELETE FROM lake.t3 WHERE id IN (3, 4)
 
@@ -219,24 +211,15 @@ CALL ducklake_cherry_pick('tgt', 'dev', 12, end_snapshot => 13)
 ----
 main	t4	0	0	2
 
-statement maybe con1
+statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to delete from file with index "17" - but another transaction has compacted it\n
 
-# tgt holds both rows of the range or neither, it lost them exactly when it holds the snapshot of the range
-query I
-SELECT count(*) = 2 * (12 - (SELECT id FROM tgt.current_snapshot())) FROM tgt.t4 WHERE id IN (3, 4)
+query II
+SELECT count(*), (SELECT id FROM tgt.current_snapshot()) FROM tgt.t4 WHERE id IN (3, 4)
 ----
-true
-
-# the catalogs split as they do with main as the target
-query I
-SELECT count(*) = 2 * (SELECT count(*) FROM duckdb_databases()
-    WHERE database_name = 'meta' AND type IN ('duckdb', 'sqlite', 'postgres'))
-FROM tgt.t4 WHERE id IN (3, 4)
-----
-true
+2	11
 
 statement ok
 DELETE FROM tgt.t4 WHERE id IN (3, 4)

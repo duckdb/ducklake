@@ -943,6 +943,7 @@
         "test/sql/quack/branch_cherry_pick_range_failed_call_flush.test",
         "test/sql/quack/branch_cherry_pick_range_held_read.test",
         "test/sql/quack/branch_cherry_pick_range_held_read_commits.test",
+        "test/sql/quack/branch_cherry_pick_range_held_read_expiry.test",
         "test/sql/quack/branch_cherry_pick_range_held_read_rebase.test",
         "test/sql/quack/branch_cherry_pick_range_onto_branch_beside_source.test",
         "test/sql/quack/branch_cherry_pick_range_onto_branch_concurrent.test",
