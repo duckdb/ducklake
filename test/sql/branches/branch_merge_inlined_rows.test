@@ -109,12 +109,12 @@ VALUES (100, 5, 100, 8)
 statement error
 CALL ducklake_merge_branch('dl', 'own')
 ----
-Cannot merge branch "own" yet, it holds inlined rows
+Cannot merge branch "own" yet, an inlined data table of main holds rows of the branch
 
 statement error
 CALL ducklake_merge_branch('dl', 'own', dry_run => true)
 ----
-Cannot merge branch "own" yet, it holds inlined rows
+Cannot merge branch "own" yet, an inlined data table of main holds rows of the branch
 
 query II
 SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'own'), (SELECT list(i ORDER BY i) FROM dl.t)

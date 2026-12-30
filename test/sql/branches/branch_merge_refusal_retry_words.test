@@ -57,7 +57,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nCannot merge branch "(conflict|unique|concurrent|primary) key branch" yet, it holds inlined rows.*
+<REGEX>:.*transaction\.\nCannot merge branch "(conflict|unique|concurrent|primary) key branch" yet, an inlined data table of main holds rows of the branch.*
 
 statement ok
 CALL disable_logging()

@@ -1,0 +1,62 @@
+# name: test/sql/settings/set_option_data_path_moved_files.test
+# description: A cleanup keeps an added file that moved with the data path once set_option stored the new data path
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_moved_files.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/moved_files_old' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/moved_files_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/moved_files_old/data_0.parquet')
+
+statement ok
+DETACH lake
+
+# the folder is moved: the file is in the new one
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/moved_files_new' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+# and no longer in the old one
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/set_option_data_path_moved_files_other.db' AS other (DATA_PATH '{DATA_PATH}/moved_files_old')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/moved_files_new', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/moved_files_new')
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+CHECKPOINT lake
+
+# the only copy of the file is still there
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/moved_files_new/*.parquet')
+----
+1
+
+query I
+SELECT i FROM lake.t
+----
+7
