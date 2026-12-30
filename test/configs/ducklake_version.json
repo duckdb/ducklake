@@ -697,6 +697,7 @@
         "test/sql/branches/branch_merge_into_parent_delete_files.test",
         "test/sql/branches/branch_merge_into_parent_dry_run.test",
         "test/sql/branches/branch_merge_into_parent_empty.test",
+        "test/sql/branches/branch_merge_into_parent_flush.test",
         "test/sql/branches/branch_merge_into_parent_hand_rows.test",
         "test/sql/branches/branch_merge_into_parent_inherited_deletions.test",
         "test/sql/branches/branch_merge_into_parent_keep_branch.test",

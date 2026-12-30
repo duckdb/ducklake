@@ -330,13 +330,27 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'd
 ----
 Cannot merge branch "kid" yet, it holds inlined rows
 
-# behind a flush of kid the merge is refused too, the creation of kid is a commit of dev above the fork
+# a flush of kid moves with it, the creation of kid is a commit of dev above the fork
 statement ok
 CALL ducklake_flush_inlined_data('at_kid')
 
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev') ORDER BY ALL
 ----
-<REGEX>:.*Cannot merge branch "kid" yet, branch "dev" has committed since snapshot 3, which the branch continues from, and snapshot 6 of the branch flushed inlined data\s*
+4	5
+5	6
+6	7
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 20, 21]
 
 include test/template/branch_write_invariants.test_template

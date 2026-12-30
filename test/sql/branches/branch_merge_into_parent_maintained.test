@@ -281,9 +281,9 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_rewri
 statement ok
 DETACH at_rewritten
 
-# with a flush written by hand into the list of its snapshot 21 the branch is refused, its creation is a commit of dev
+# with a compaction written by hand into the list of its snapshot 21 the branch is refused, its creation is a commit of dev
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1'
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1'
 WHERE branch_id = 6 AND snapshot_id = 21
 
 include test/template/branch_lake_state.test_template
@@ -291,7 +291,7 @@ include test/template/branch_lake_state.test_template
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev')
 ----
-<REGEX>:.*Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 17, which the branch continues from, and snapshot 21 of the branch flushed inlined data\s*
+<REGEX>:.*Cannot merge branch "rewritten" yet, branch "dev" has committed since snapshot 17, which the branch continues from, and snapshot 21 of the branch lists a compaction of an older version\s*
 
 include test/template/branch_lake_state.test_template
 
