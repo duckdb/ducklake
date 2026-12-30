@@ -72,7 +72,7 @@ v	true
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
-inserted_into_table:1,deleted_from_table:1,altered_table:1
+inserted_into_table:1,deleted_from_table:1,altered_table:1,reverted_snapshot:3
 
 # a revert of that revert writes the NULLs of snapshot 3 again, ahead of the ALTER that takes them
 statement error

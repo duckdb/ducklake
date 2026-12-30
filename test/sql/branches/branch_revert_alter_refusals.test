@@ -185,9 +185,9 @@ statement ok
 DROP TABLE lake.r
 
 statement error
-CALL ducklake_revert('lake', 14)
+CALL ducklake_revert('lake', 15)
 ----
-Invalid Input Error: Cannot revert snapshot 14 of branch "main": table 6 does not exist on the attached branch
+Invalid Input Error: Cannot revert snapshot 15 of branch "main": table 6 does not exist on the attached branch
 
 statement error
 CALL ducklake_revert('lake', 24)

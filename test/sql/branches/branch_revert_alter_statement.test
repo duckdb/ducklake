@@ -117,7 +117,7 @@ SELECT i, v FROM lake.t ORDER BY i
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
 ----
-inserted_into_table:1,altered_table:1
+inserted_into_table:1,altered_table:1,reverted_snapshot:5
 
 # an ALTER of the calling transaction alters the table since the commit as one of a later commit does
 statement ok

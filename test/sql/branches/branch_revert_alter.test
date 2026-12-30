@@ -75,7 +75,7 @@ main	t	0	0	0
 
 endloop
 
-# the table shows what it showed behind snapshot 4, each revert lists what a typed ALTER lists
+# the table shows what it showed behind snapshot 4, each revert lists what a typed ALTER lists and the snapshot it undid
 query TTTTTT
 FROM shown()
 ----
@@ -85,8 +85,16 @@ main	a table	k	NULL	NULL	false
 
 query TI
 SELECT changes_made, count(*) FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 GROUP BY changes_made
+ORDER BY max(snapshot_id)
 ----
-altered_table:1	14
+altered_table:1	7
+altered_table:1,reverted_snapshot:11	1
+altered_table:1,reverted_snapshot:10	1
+altered_table:1,reverted_snapshot:9	1
+altered_table:1,reverted_snapshot:8	1
+altered_table:1,reverted_snapshot:7	1
+altered_table:1,reverted_snapshot:6	1
+altered_table:1,reverted_snapshot:5	1
 
 # a revert is reverted like another commit, 18 renamed the column back and 17 dropped the NOT NULL
 statement ok
@@ -182,7 +190,7 @@ a schema	NULL	n	NULL	NULL	false
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 23
 ----
-altered_table:1,altered_table:3
+altered_table:1,altered_table:3,reverted_snapshot:22
 
 # the rows of snapshot 2 stand through all of it
 query ITI
