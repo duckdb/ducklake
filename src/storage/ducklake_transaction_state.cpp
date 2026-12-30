@@ -970,6 +970,8 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 	RemoveMergedFiles();
 	merge_refused = false;
 	for (auto &merge : branch_merges) {
+		// a file is written again under the options of its table
+		PublishMergedTableOptions(merge, context);
 		if (merge.snapshot_offset == 0) {
 			continue;
 		}
@@ -3845,8 +3847,8 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 	return result;
 }
 
-void DuckLakeTransactionState::ReadMergedTableOptions(const DuckLakeBranchMerge &merge,
-                                                      const DuckLakeCommitContext &context) {
+void DuckLakeTransactionState::PublishMergedTableOptions(const DuckLakeBranchMerge &merge,
+                                                         const DuckLakeCommitContext &context) const {
 	bool created_table = false;
 	for (auto &snapshot : merge.snapshots) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
@@ -3863,13 +3865,15 @@ void DuckLakeTransactionState::ReadMergedTableOptions(const DuckLakeBranchMerge 
 	auto options = context.conflict_query_executor(
 	    DuckLakeMetadataManager::MergedTableOptionsQuery(merge.source, merge.branch.parent_id.GetIndex()));
 	options->ThrowIfError("Failed to read the table options of a merged branch from DuckLake: ");
+	vector<DuckLakeConfigOption> table_options;
 	for (auto &row : *options) {
 		DuckLakeConfigOption option;
 		option.option.key = row.GetValue<string>(0);
 		option.option.value = row.GetValue<string>(1);
 		option.table_id = TableIndex(row.GetValue<idx_t>(2));
-		committed_table_options.push_back(std::move(option));
+		table_options.push_back(std::move(option));
 	}
+	context.set_table_options(table_options);
 }
 
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
@@ -3887,7 +3891,6 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	} else {
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
 		result += MergedInlinedRowsSql(merge, context, commit_state);
-		ReadMergedTableOptions(merge, context);
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;

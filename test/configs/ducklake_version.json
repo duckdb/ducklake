@@ -1278,6 +1278,7 @@
         "test/sql/branches/branch_ddl_name_maps.test",
         "test/sql/branches/branch_merge_ddl_tables.test",
         "test/sql/branches/branch_merge_table_options.test",
+        "test/sql/branches/branch_merge_created_table_options.test",
         "test/sql/branches/branch_rebase_ddl_tables.test",
         "test/sql/branches/branch_reset_ddl_tables.test",
         "test/sql/branches/branch_ddl_expiry.test",

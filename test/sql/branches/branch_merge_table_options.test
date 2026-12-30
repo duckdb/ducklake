@@ -97,11 +97,11 @@ SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_
 ----
 ZSTD
 
-# the merge of a branch that created a table reads the options once, neither the rebase nor the other merge does
+# the rebase and the merge of a branch that created a table read the options once, the other merge does not
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE contains(query, 'ducklake_metadata') AND contains(query, 'scope_id')
 ----
-1
+2
 
 include test/template/branch_write_invariants.test_template
