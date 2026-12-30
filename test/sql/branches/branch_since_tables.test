@@ -18,12 +18,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 query TT
 SELECT parameters, parameter_types FROM duckdb_functions() WHERE function_name = 'ducklake_tables_changed_since'
 ----
-[catalog, base_branch]	[VARCHAR, VARCHAR]
+[catalog, base_branch, branch]	[VARCHAR, VARCHAR, VARCHAR]
 
 statement error
 SELECT table_id FROM ducklake_tables_changed_since('dl', base_branch => 'main')
 ----
-Invalid named parameter "base_branch"
+No function matches
 
 # the id, the names at the head and at the shared snapshot, the two marks and seven counts of snapshots
 query TT
@@ -535,6 +535,26 @@ FROM ducklake_tables_changed_since('dev', 'main')
 9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
 13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
 19	main	fc	NULL	NULL	false	false	0	0	1	0	1	0	1
+
+# the attach of main answers the same rows for dev by its name, ren is named as the chain of dev reads it there too
+query ITTTTTTIIIIIII
+SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
+    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
+FROM ducklake_tables_changed_since('dl', 'main', branch => 'dev')
+----
+8	main	m	NULL	NULL	false	false	0	0	2	1	0	1	4
+9	main	idle	NULL	NULL	false	false	0	0	0	0	1	0	1
+13	main	ren	NULL	NULL	false	false	0	0	1	0	0	0	1
+19	main	fc	NULL	NULL	false	false	0	0	1	0	1	0	1
+
+# the attach at dev answers what main changed since the two parted, by the names the chain of main reads
+query ITTTTI
+SELECT table_id, schema_name, table_name, previous_table_name, dropped, snapshots
+FROM ducklake_tables_changed_since('dev', 'dev', branch => 'main') WHERE table_id IN (6, 13, 29)
+----
+6	main	sw2	sw1	false	1
+13	main	ren2	ren	true	2
+29	s.n	deep	NULL	false	2
 
 statement ok
 DETACH dev

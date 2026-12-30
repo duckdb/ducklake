@@ -224,6 +224,7 @@
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
         "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
