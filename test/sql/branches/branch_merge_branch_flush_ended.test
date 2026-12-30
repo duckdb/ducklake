@@ -1,0 +1,154 @@
+# name: test/sql/branches/branch_merge_branch_flush_ended.test
+# description: a merge of a branch that flushed its inlined rows and then ended the flushed file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# u and z are the tables 1 and 2, the creation is snapshot 3 and dev continues from 2
+statement ok
+CREATE TABLE dl.u (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev inlines rows at 3 and 4, updates one at 5 and flushes at 6: a data file and a delete file for the ended version
+statement ok
+INSERT INTO dev.u VALUES (41, 'a'), (42, 'a')
+
+statement ok
+INSERT INTO dev.u VALUES (43, 'b')
+
+statement ok
+UPDATE dev.u SET s = 'u' WHERE i = 42
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+# at 7 an attach without inlining deletes every row, which ends the flushed file above its delete file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+DELETE FROM dev.u
+
+statement ok
+DETACH dev
+
+# at 8 it inlines a row again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.u VALUES (44, 'c')
+
+query IIII
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+3	3	1	0
+3	7	1	1
+
+query II
+SELECT delete_count, coalesce(partial_max, 5) FROM meta.ducklake_delete_file
+----
+1	5
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, u_rows VARCHAR)
+
+foreach v 3 4 5 6 7 8
+
+statement ok
+INSERT INTO want SELECT {v} + 3, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dev.u AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 3 AS snapshot_id, rowid AS r, change_type, i, s
+FROM ducklake_table_changes('dev', 'main', 'u', 3, 8)
+
+query I
+SELECT count(*) FROM want_changes
+----
+9
+
+statement ok
+DETACH dev
+
+# main commits 4 and 5, so the merge replays the six snapshots of the branch three snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+3	6	1
+4	7	0
+5	8	1
+6	9	0
+7	10	0
+8	11	0
+
+# the ended file and its delete file are written again all the same, the two events land at the replayed snapshots
+query IIII
+SELECT data_file_id, snapshot_id, branch_id, is_delete::INTEGER FROM meta.ducklake_file_visibility ORDER BY ALL
+----
+3	6	0	0
+3	10	0	1
+
+# a deletion vector of one snapshot stores no snapshot and is dated by its event
+query III
+SELECT delete_count, coalesce(partial_max, snapshot_id), snapshot_id FROM meta.ducklake_delete_file
+JOIN meta.ducklake_delete_file_visibility USING (delete_file_id)
+----
+1	8	8
+
+foreach v 6 7 8 9 10 11
+
+query I
+SELECT (SELECT u_rows FROM want WHERE v = {v}) IS NOT DISTINCT FROM (SELECT list({'r': rowid, 'i': i, 's': s}
+    ORDER BY rowid, i)::VARCHAR FROM dl.u AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
+    FROM ducklake_table_changes('dl', 'main', 'u', 6, 11))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 'u', 3, 12) EXCEPT ALL SELECT * FROM want_changes))
+----
+0	0
+
+query T
+SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.u
+----
+[{'r': 3, 'i': 44, 's': c}]
+
+statement ok
+DETACH dl

@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rebase_inlined_rows_concurrent.test
-# description: on a SQLite catalog in WAL mode a rebase is refused at its commit when its branch inlined a row meanwhile
+# description: on a SQLite catalog in WAL mode a branch got a row in an inlined data table of main during its rebase
 # group: [branches]
 
 require ducklake

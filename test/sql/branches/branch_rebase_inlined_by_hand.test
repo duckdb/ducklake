@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_rebase_inlined_by_hand.test
+# description: a rebase moves a table of its branch without a row and refuses inlined rows and tables it cannot move
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# by hand a row of main, then a row of a snapshot dev does not hold itself, stand in the table of dev
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_2_1 VALUES (90, 3, 90, 0)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_2_1 SET _ducklake_branch_id = 1, _ducklake_begin_snapshot = 2 WHERE i = 90
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_2_1 holds a row that is not a row of the branch above its fork
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1 WHERE i = 90
+
+# by hand a table of main holds a row of dev
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 VALUES (91, 3, 91, 1)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev" yet, an inlined data table of main holds rows of the branch
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, an inlined data table of main holds rows of the branch
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE i = 91
+
+# by hand dev registers a table that does not exist
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_1', 1, 3, 1)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_1_1 is registered and does not exist
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev", its inlined data table ducklake_inlined_data_1_1_1 is registered and does not exist
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1_1'
+
+# no refused call moved a row or a table
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+    (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch)
+----
+3	[0, 1]
+
+# by hand its table holds no row any more, the table moves with its registration
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2_1
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4	NULL
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	4	1	ducklake_inlined_data_1_2_2	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (41)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 41]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
+----
+1	1
+
+statement ok
+DETACH dev
