@@ -324,6 +324,16 @@ structure DropBranchRequest {
     branch_id: UInt64
 }
 
+/// Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
+///
+/// A commit to a branch needs it, at any place in `requests`. An older server refuses a commit with it.
+structure VerifyCatalogRequest {
+    /// The `catalog_token` that `config` returned.
+    /// The commit fails with a `400` if another DuckLake or branch is served under the prefix by now.
+    @required
+    catalog_token: String
+}
+
 /// How a commit is retried on conflicts.
 structure RetryConfig {
     /// The number of retries.
