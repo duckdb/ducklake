@@ -483,11 +483,13 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 
 set<pair<idx_t, idx_t>>
 DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                            const vector<pair<idx_t, idx_t>> &targets) {
+                                            const vector<pair<idx_t, idx_t>> &targets,
+                                            const vector<string> &stretches) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
+	filters.insert(filters.end(), stretches.begin(), stretches.end());
 	auto result =
 	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
 	                                StringUtil::Join(filters, " OR ")));
@@ -542,6 +544,19 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	return snapshots;
 }
 
+void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
+                                                  vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
+	auto snapshots = PickedSnapshots(commit);
+	if (commit.range.empty()) {
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		return;
+	}
+	// a range reads from the snapshot before its first commit to its last commit over the chain of its branch
+	stretches.push_back(StringUtil::Format("(snapshot_id >= %llu AND snapshot_id <= %llu AND (%s))",
+	                                       snapshots.back().second, commit.Last().snapshot.snapshot_id,
+	                                       commit.chain.Predicate("")));
+}
+
 void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
                                                        const set<pair<idx_t, idx_t>> &existing) {
 	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
@@ -551,6 +566,9 @@ void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommi
 			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
 		}
 	}
+	for (auto &later : commit.range) {
+		CheckPickedSnapshotRows(later, existing);
+	}
 }
 
 void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const {
@@ -558,11 +576,11 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		return;
 	}
 	vector<pair<idx_t, idx_t>> targets;
+	vector<string> stretches;
 	for (auto &commit : picked_commits) {
-		auto snapshots = PickedSnapshots(commit);
-		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		AddPickedSnapshots(commit, targets, stretches);
 	}
-	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, targets, stretches);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
 	}
@@ -626,7 +644,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		}
 	}
 	dropped_branch_keys = DroppedBranchKeys(context, branches, deleted_branches, deleted_branch_holds_snapshot);
-	if (!new_branches.empty() || !rebased_branches.empty()) {
+	if (!new_branches.empty() || !rebased_branches.empty() || keeps_merged_branch) {
 		next_branch_id = AllocateBranchIds(context, branches);
 		// the rows of a rebased branch go to a new branch, which takes an id behind the created ones
 		auto moved_to = next_branch_id + new_branches.size();
@@ -4440,6 +4458,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
+		} else if (keeps_merged_branch) {
+			auto kept = merge.branch;
+			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
+			created_branches.push_back(std::move(kept));
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {

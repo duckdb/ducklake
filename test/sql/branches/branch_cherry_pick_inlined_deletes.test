@@ -69,12 +69,46 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
 
-# main deletes a row of that file and updates another inlined, a pick onto the branch reads each of the two rows once
+# main deletes a row of that file and updates another inlined, a range of both and a pick of each read a row once
 statement ok
 DELETE FROM lake.old WHERE i = 2
 
 statement ok
 UPDATE lake.old SET v = 30 WHERE i = 3
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('created') + 4, end_snapshot => getvariable('created') + 5)
+----
+main	old	0	1	1
+
+statement ok
+ROLLBACK
+
+# main then removes the file by its name, a range over that commit too keeps the version of the updated row
+statement ok
+SET VARIABLE data_file = (SELECT DISTINCT filename FROM lake.old WHERE i > 3)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 'old', getvariable('data_file'))
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('created') + 4, end_snapshot => getvariable('created') + 6)
+----
+main	old	0	1	17
+
+query III
+SELECT rowid, i, v FROM later.old
+----
+3	3	30
+
+statement ok
+ROLLBACK
 
 query TTIII
 CALL ducklake_cherry_pick('later', 'main', getvariable('created') + 4)

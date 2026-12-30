@@ -39,6 +39,8 @@ struct DuckLakeOptions {
 	bool create_if_not_exists = true;
 	bool automatic_migration = false;
 	bool hide_metadata_catalog = true;
+	//! Whether the ATTACH names no metadata catalog and takes the one of another DuckLake
+	bool takes_metadata_catalog = false;
 	unique_ptr<BoundAtClause> at_clause;
 	case_insensitive_map_t<Value> metadata_parameters;
 	option_map_t config_options;

@@ -94,6 +94,12 @@ CALL ducklake_cherry_pick('dev', NULL, -1)
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+# and ahead of the check of the end of a range, which stands below its start here
+statement error
+CALL ducklake_cherry_pick('dev', 'dev', 3, end_snapshot => 2)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # the listing shows every branch of the catalog
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')

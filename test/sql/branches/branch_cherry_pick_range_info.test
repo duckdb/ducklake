@@ -1,0 +1,388 @@
+# name: test/sql/branches/branch_cherry_pick_range_info.test
+# description: a range gives its snapshot the info of its commits in their order and shares a transaction as a pick
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev holds no info and 4 an extra info alone, 5 is by ann and 6 by bob with an extra info
+statement ok
+INSERT INTO dev.t VALUES (3, 'c')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', NULL, NULL, extra_info => 'only extra')
+
+statement ok
+INSERT INTO dev.t VALUES (4, 'd')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'first')
+
+statement ok
+INSERT INTO dev.t VALUES (5, 'e')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'bob', 'second', extra_info => '{"ticket": 7}')
+
+statement ok
+INSERT INTO dev.t VALUES (6, 'f')
+
+statement ok
+COMMIT
+
+# 7 holds a message alone, 8 and 9 hold no info
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', NULL, 'no author')
+
+statement ok
+INSERT INTO dev.t VALUES (7, 'g')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (8, 'h')
+
+statement ok
+INSERT INTO dev.t VALUES (9, 'i')
+
+query ITTT
+SELECT snapshot_id, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	NULL	NULL	NULL
+4	NULL	NULL	only extra
+5	ann	first	NULL
+6	bob	second	{"ticket": 7}
+7	NULL	no author	NULL
+8	NULL	NULL	NULL
+9	NULL	NULL	NULL
+
+# snapshot 4 of main is the range to bob, it takes the three of ann, the first commit with an author or a message
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 6)
+----
+main	t	4	0	0
+
+# 5 is a range without an author and a message, it takes the extra info of the first commit that holds one
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+# 6 starts at bob and takes his three, 7 starts at a message alone, which counts as an author does
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+----
+main	t	3	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
+----
+main	t	2	0	0
+
+# 8 is a range of commits without any info
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+main	t	2	0	0
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}	ann	first	NULL
+5	{tables_inserted_into=[1]}	NULL	NULL	only extra
+6	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
+7	{tables_inserted_into=[1]}	NULL	no author	NULL
+8	{tables_inserted_into=[1]}	NULL	NULL	NULL
+
+# a message the transaction set before the range stays
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'me', 'mine')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+statement ok
+COMMIT
+
+# a message the transaction sets behind the range replaces the one of its commits
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'late', 'after', extra_info => 'mine too')
+
+statement ok
+COMMIT
+
+# a range and a pick share a transaction and a snapshot, the extra info of the range stays behind a pick without info
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+# the three of ann replace the extra info a commit before her gave, in the range and behind a pick
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
+----
+main	t	2	0	0
+
+statement ok
+COMMIT
+
+# an author of the pick stays ahead of the range of bob, the extra info of a range is replaced by the pick of bob
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t	2	0	0
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+# behind the extra info of a pick a range passes its two commits without an author and takes the three of ann
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+main	t	3	0	0
+
+statement ok
+COMMIT
+
+# each of the seven transactions is one snapshot of main
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 9 ORDER BY snapshot_id
+----
+9	{tables_inserted_into=[1]}	me	mine	NULL
+10	{tables_inserted_into=[1]}	late	after	mine too
+11	{tables_inserted_into=[1]}	NULL	NULL	only extra
+12	{tables_inserted_into=[1]}	ann	first	NULL
+13	{tables_inserted_into=[1]}	ann	first	NULL
+14	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
+15	{tables_inserted_into=[1]}	ann	first	NULL
+
+# the rows of a snapshot are those of its range and its pick
+query IT
+SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 11, 15) GROUP BY snapshot_id ORDER BY snapshot_id
+----
+11	[3, 4, 8]
+12	[4, 5, 8]
+13	[5, 6, 7]
+14	[3, 4, 6]
+15	[3, 4, 4, 5]
+
+# where a commit message is required, a range counts when one of its commits holds an author or a message
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+Commit Information for the snapshot is required but has not been provided
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+main	t	3	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
+----
+main	t	3	0	0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'me', 'option off')
+
+statement ok
+CALL lake.set_option('require_commit_message', false)
+
+statement ok
+COMMIT
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id >= 16 ORDER BY snapshot_id
+----
+16	{tables_inserted_into=[1]}	ann	first	NULL
+17	{tables_inserted_into=[1]}	NULL	no author	NULL
+
+# a refused range ends the transaction with the insert it held, its commit lands nothing
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (100, 'mine')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t WHERE i = 100)
+----
+17	0
+
+# so does a refused range behind a range of the same transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+statement ok
+COMMIT
+
+# a merge of the branch behind a range of its transaction is refused when it is called, as behind a pick
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+Cannot merge branch "dev", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# main holds the rows of its seventeen snapshots and nothing of the three transactions
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+17	41
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

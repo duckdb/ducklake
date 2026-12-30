@@ -468,12 +468,14 @@ public:
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
+	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
-	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
-	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the bound commit, with an end its range as well, over the chain of its branch, fails unless it is picked
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
@@ -496,6 +498,8 @@ public:
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -524,6 +528,8 @@ public:
 	bool FileIsDropped(DataFileIndex file_id) const;
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
+	//! Whether the files of the table may have changed since the running query was planned
+	bool FilesMayHaveChanged(TableIndex table_id) const;
 
 	string GenerateUUID() const;
 	static string GenerateUUIDv7();
@@ -622,6 +628,8 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
 	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,
@@ -640,8 +648,8 @@ private:
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
 	//! Fails when the expiry time has passed at the start of the transaction
 	void CheckSnapshotTagExpiry(const string &name, const Value &expires_at) const;
-	//! Fails when a tag written on a branch names a snapshot the branch inherits
-	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const;
+	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
+	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
@@ -677,6 +685,8 @@ private:
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	//! Whether the metadata transaction was ever released, as later reads can show newer commits
+	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;

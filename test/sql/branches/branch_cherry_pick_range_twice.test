@@ -1,0 +1,174 @@
+# name: test/sql/branches/branch_cherry_pick_range_twice.test
+# description: behind a range a later range, the range again and a pick land or are refused by the rows the range left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev inserts three rows, 4 updates one of them, 5 deletes one of them and a row of main
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+UPDATE dev.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM dev.t WHERE i IN (12, 4)
+
+# 6 updates a row of main and 7 updates it again
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+UPDATE dev.t SET v = 'BB' WHERE i = 2
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# the first night brings the five commits over as snapshot 5 of main, its transaction names the range in its message
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'nightly', 'dev 3..7')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+statement ok
+COMMIT
+
+# nothing records a range, the message is what a script finds the snapshot of a range by
+query I
+SELECT snapshot_id FROM ducklake_snapshots('lake') WHERE commit_message = 'dev 3..7'
+----
+5
+
+# the next day dev commits 8, an update of a row the range inserted, 9, an update of a row of main, and 10, a delete
+statement ok
+UPDATE dev.t SET v = 'X' WHERE i = 10
+
+statement ok
+UPDATE dev.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# the range from 8 is refused whole and names 8, the row has another row id on main, a pick of 8 answers the same
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 4 of table "t", which the attached branch does not hold\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*snapshot 8 of branch "dev": it updates row 4 of table "t", which the attached branch does not hold\n
+
+# the range from 9 changes a row the first range left alone and a row main held before it, it is snapshot 6 of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
+----
+main	t	0	1	1
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i < 10 ORDER BY rowid
+----
+1	2	BB
+2	3	C
+10	5	e
+
+query TT
+SELECT list(i || v ORDER BY i), list(rowid ORDER BY rowid) FROM lake.t WHERE i >= 10
+----
+[10x, 11Y]	[12, 13]
+
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM lake.snapshots() WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{tables_inserted_into=[1], tables_deleted_from=[1]}	nightly	dev 3..7
+6	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL
+
+# the first range a second time is refused, 5 is its first commit that finds a row main does not hold as it was
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold\n
+
+# a commit of inserts alone lands a second time, main holds its rows beside the rows of the range
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	3	0	0
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i, v
+----
+2	BB
+3	C
+5	e
+10	x
+10	x
+11	Y
+11	y
+12	z
+
+# so does a range of inserts alone, the rows of the snapshots 11 and 12 of dev stand on main twice
+statement ok
+INSERT INTO dev.t VALUES (20, 'p')
+
+statement ok
+INSERT INTO dev.t VALUES (21, 'q')
+
+loop call 0 2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+----
+main	t	2	0	0
+
+endloop
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM lake.t WHERE i >= 10
+----
+[10, 10, 11, 11, 12, 20, 20, 21, 21]	9	9
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1,deleted_from_table:1
+6	inserted_into_table:1,deleted_from_table:1
+7	inserted_into_table:1
+8	inserted_into_table:1
+9	inserted_into_table:1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

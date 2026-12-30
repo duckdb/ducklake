@@ -939,6 +939,171 @@ SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2, 4,
 ----
 0	0
 
+# dev12 is the branch 21, 9 inlines two rows, 10 updates one and a row of a file, 11 deletes the other and a file row
+statement ok
+CALL ducklake_create_branch('lake', 'dev12', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev12', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO src.t VALUES (600, 'small'), (601, 'small')
+
+statement ok
+UPDATE src.t SET v = 'range' WHERE i IN (45, 600)
+
+statement ok
+DELETE FROM src.t WHERE i IN (46, 601)
+
+# a range lists the inlined data tables of its chain for each of its thirteen scans, a listing reads the schema versions
+statement ok
+FROM on_server(hold_reads('ducklake_schema_versions'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 11)
+----
+main	t	1	1	1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+13
+
+# main deletes a row of the range inside the seventh listing
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 11)
+----
+main	t	1	1	1
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*insert into table with index "1" - but another transaction has deleted inlined data from it.*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+DELETE FROM other.t WHERE i = 46
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev12 flushes inside the seventh listing of a range of its first two commits, which lands whole
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 10)
+----
+main	t	2	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('src')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# 13 inlines a row, 14 updates it and a row of a file, dev12 expires 13 inside a listing, the range lands what it read
+statement ok
+INSERT INTO src.t VALUES (602, 'small')
+
+statement ok
+UPDATE src.t SET v = 'range' WHERE i IN (49, 602)
+
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 13, end_snapshot => 14)
+----
+main	t	1	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('src', versions => [13])
+----
+13
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_schema_versions'))
+
+# main holds the rows of the two ranges that landed, the updated ones under their row ids, and none of the first
+query TI
+SELECT list((IF(rowid < 60, rowid, NULL), i, v) ORDER BY i), count(DISTINCT rowid) FROM lake.t
+WHERE i IN (45, 46, 49) OR i >= 600
+----
+[(45, 45, range), (49, 49, range), (NULL, 600, range), (NULL, 601, small), (NULL, 602, range)]	5
+
+statement ok
+DETACH src
+
 # every file under the data path is one that a row of the catalog names
 statement ok
 SET VARIABLE file_rows = (SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM ducklake_data_file)

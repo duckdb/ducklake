@@ -208,7 +208,7 @@ SELECT (list(pick_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed(
 ----
 [head of dev, branch rows, branch rows, commit, picked snapshots]
 
-# where the catalog shows the commits of others the commit lists the branch rows once more ahead of its reads
+# where the catalog shows concurrent commits the call checks its attached branch behind the file listing
 query I
 SELECT (list(read ORDER BY timestamp))[:{row_checks}] = (['branch rows'])[:{row_checks}]
 FROM (SELECT pick_read(query) AS read, timestamp FROM duckdb_logs_parsed('DuckLakeMetadata')

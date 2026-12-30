@@ -1,0 +1,175 @@
+# name: test/sql/branches/branch_cherry_pick_range_beside_scan.test
+# description: a range is refused beside a scan through its attach, a scan at a snapshot and the change feed stay
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 3 to 5 of dev insert a row, update a row of main and delete a row of main
+statement ok
+INSERT INTO dev.t VALUES (5, 5, 'e')
+
+statement ok
+UPDATE dev.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM dev.t WHERE id = 4
+
+# the snapshots 4 and 5 of main insert a row each behind the fork
+statement ok
+INSERT INTO lake.t VALUES (10, 10, 'x')
+
+statement ok
+INSERT INTO lake.t VALUES (11, 11, 'y')
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+5
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	3	c
+4	4	d
+10	10	x
+11	11	y
+
+# a scan of a table through the attach of main shares no statement with a range onto main, in either order
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM lake.t t, p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM p, lake.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# nothing landed, main holds its head and its rows
+query I
+SELECT id FROM lake.current_snapshot()
+----
+5
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	3	c
+4	4	d
+10	10	x
+11	11	y
+
+# a scan through the attach of dev shares no statement with a range of main onto dev, in either order
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('dev', 'main', 4, end_snapshot => 5))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM dev.t t, p GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+WITH p AS (SELECT * FROM ducklake_cherry_pick('dev', 'main', 4, end_snapshot => 5))
+SELECT p.rows_updated, list((t.rowid, t.a) ORDER BY t.rowid) FROM p, dev.t t GROUP BY ALL
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# nothing landed onto dev, its head is its own last commit and no row of the two inserts of main stands in it
+query I
+SELECT id FROM dev.current_snapshot()
+----
+5
+
+query IIT
+SELECT id, a, s FROM dev.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	30	c
+5	5	e
+
+# a scan of main at a snapshot reads the rows of that snapshot and shares the statement
+statement ok
+BEGIN
+
+query IT
+SELECT p.rows_updated, list((t.id, t.a) ORDER BY t.id)
+FROM lake.t t AT (VERSION => 5), ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5) p GROUP BY ALL
+----
+1	[(1, 1), (2, 2), (3, 3), (4, 4), (10, 10), (11, 11)]
+
+# the range landed whole
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	30	c
+5	5	e
+10	10	x
+11	11	y
+
+statement ok
+ROLLBACK
+
+# the change feed of main reads its two commits behind the fork and shares the statement
+query IIITI
+SELECT p.rows_updated, f.snapshot_id, f.rowid, f.change_type, f.id
+FROM lake.table_changes('t', 4, 5) f, ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5) p ORDER BY ALL
+----
+1	4	6	insert	10
+1	5	7	insert	11
+
+# the range landed whole as one commit of main, each row stands once
+query I
+SELECT id FROM lake.current_snapshot()
+----
+6
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	30	c
+5	5	e
+10	10	x
+11	11	y
+
+# the one landing snapshot lists the inserts and the deletes of the net change
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
+----
+inserted_into_table:1,deleted_from_table:1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -78,6 +78,13 @@ SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('d
 5	{branches_created=[dev]}	0
 6	{tables_inserted_into=[1]}	0
 
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+ORDER BY ALL
+----
+5	{tables_inserted_into=[1]}	1
+6	{tables_deleted_from=[2]}	1
+
 statement ok
 COMMIT
 
@@ -91,6 +98,14 @@ query ITI
 SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'dev') ORDER BY ALL
 ----
 7	{branches_created=[dev], branches_dropped=[dev]}	0
+
+# the listing by name reads the commits of dev where the rebase put them
+query ITI
+SELECT snapshot_id, changes::VARCHAR, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+ORDER BY ALL
+----
+7	{tables_inserted_into=[1]}	2
+8	{tables_deleted_from=[2]}	2
 
 query I
 SELECT count(*) FROM ducklake_table_changes_since('dl', 'main', 't', 'dev')
