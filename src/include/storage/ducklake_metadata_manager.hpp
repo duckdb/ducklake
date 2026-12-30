@@ -1616,6 +1616,12 @@ private:
 	virtual string GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
+	string GenerateListFilter(const vector<Value> &values, const LogicalType &type,
+	                          unordered_set<string> &referenced_stats, const string &stats_alias);
+	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
+	//! the maximum reaches the minimum. Empty when a value cannot be written.
+	virtual string ListLookupCondition(const vector<Value> &values, const LogicalType &type, const string &min_value,
+	                                   const string &max_value, const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
 	                                      const string &stats_alias, bool &complete);
 

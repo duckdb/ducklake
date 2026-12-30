@@ -228,6 +228,22 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 	return string();
 }
 
+string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values, const LogicalType &type,
+                                                    const string &min_value, const string &max_value, const string &) {
+	string list;
+	for (auto &value : values) {
+		auto constant = CastValueToTarget(value, type);
+		if (constant.empty()) {
+			return string();
+		}
+		list += (list.empty() ? "" : ", ") + constant;
+	}
+	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
+	// a subquery without references to the file is evaluated once
+	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)", list, list_type);
+	return StringUtil::Format("(%s)[WIDTH_BUCKET(%s, %s)] >= %s", sorted_list, max_value, sorted_list, min_value);
+}
+
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
     : DuckLakeMetadataManager(transaction) {
 }

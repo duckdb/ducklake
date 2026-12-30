@@ -4916,6 +4916,53 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 	return GenerateConstantFilter(comparison_type, constant, type, referenced_stats, stats_alias);
 }
 
+//! The database plans and evaluates every comparison on its own, so a longer IN list is searched once per file instead
+static constexpr idx_t MAX_COMPARED_LIST_VALUES = 10;
+
+string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, const LogicalType &type,
+                                                   unordered_set<string> &referenced_stats, const string &stats_alias) {
+	if (type.id() == LogicalTypeId::BLOB) {
+		return string();
+	}
+	vector<Value> bounded_values;
+	for (auto &value : values) {
+		// min and max bound the values that are not NaN, files with NaN are kept for the whole column filter
+		if (!type.IsFloating() || !Value::IsNan(value.GetValue<double>())) {
+			bounded_values.push_back(value);
+		}
+	}
+	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), type, StatsCastType::MIN);
+	auto max_value = CastStatsToTarget(StatsColumn(stats_alias, "max_value"), type, StatsCastType::MAX);
+	string result;
+	try {
+		result = ListLookupCondition(bounded_values, type, min_value, max_value, stats_alias);
+	} catch (ConversionException &) {
+		// LCOV_EXCL_START
+		// a timestamp outside the range its type can print
+		return string();
+		// LCOV_EXCL_STOP
+	}
+	if (result.empty() || result.find('\0') != string::npos) {
+		return string();
+	}
+	referenced_stats.insert("min_value");
+	referenced_stats.insert("max_value");
+	return result;
+}
+
+string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, const LogicalType &type,
+                                                    const string &min_value, const string &max_value,
+                                                    const string &stats_alias) {
+	// numbers and infinity only have a common type as text
+	auto list =
+	    StringUtil::Join(values, ", ", [](const Value &value) { return SQLString::ToString(value.ToString()); });
+	auto list_type = RequiresValueComparison(type) ? type.ToString() : "VARCHAR";
+	return StringUtil::Format("%s.data_file_id IN (SELECT data_file_id FROM %s ASOF JOIN "
+	                          "(SELECT UNNEST(CAST([%s] AS %s[])) AS listed_value) ON %s >= listed_value "
+	                          "WHERE listed_value >= %s)",
+	                          stats_alias, stats_alias, list, list_type, max_value, min_value);
+}
+
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
                                                              unordered_set<string> &referenced_stats,
                                                              const string &stats_alias, bool &complete) {
@@ -4963,7 +5010,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			    !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
 				return string();
 			}
-			string result;
+			vector<Value> values;
 			for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
 				auto &child = *op_expr.GetChildren()[i];
 				if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
@@ -4973,7 +5020,14 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				if (constant_value.IsNull()) {
 					return string();
 				}
-				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, constant_value);
+				values.push_back(constant_value);
+			}
+			if (values.size() > MAX_COMPARED_LIST_VALUES) {
+				return GenerateListFilter(values, type ? *type : values[0].type(), referenced_stats, stats_alias);
+			}
+			string result;
+			for (auto &value : values) {
+				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, value);
 				if (next_filter.empty()) {
 					return string();
 				}
@@ -5232,7 +5286,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 }
 
 bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
-	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
+	// DuckDB plans the stats joins well when it inlines the CTEs, and it materializes the ones that are read twice
 	return false;
 }
 
