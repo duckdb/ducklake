@@ -223,19 +223,24 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'expired',
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
 
-# the snapshot 10 of a branch is none of main
+# a branch holds a snapshot 10 of its own, its file is the first that a later release writes behind snapshot 16
 statement ok
 CALL ducklake_create_branch('lake', 'ops', version => 9)
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS ops (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'expired',
-    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, BRANCH 'ops')
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ops', DATA_INLINING_ROW_LIMIT 0, BRANCH 'ops')
 
 statement ok
 INSERT INTO ops.k VALUES (6, 60)
 
 statement ok
 DETACH ops
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed
 
 # no entry tells which table snapshot 10 flushed, so the insert into f and the delete of k ahead of it are refused
 foreach snapshot 6 4
