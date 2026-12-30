@@ -9,9 +9,25 @@ require parquet
 # written by DuckDB 1.4.4, whose rewrite and flush keep no record of the deletes they applied or left out
 unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the stored files are read where they are, a flush and a merge write new ones to the test directory
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/compacted_behind_deletes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
 # the reverts inline the few rows they write
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH 'data/old_ducklake/compacted_behind_deletes',
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
 
 # 9 rewrites r, 10 flushes f, every other commit inserts, updates or deletes rows of a table
@@ -52,7 +68,7 @@ statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 5)
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH 'data/old_ducklake/compacted_behind_deletes',
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
 
 statement ok
@@ -252,6 +268,10 @@ ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
 
 statement ok
 UPDATE old.ducklake_metadata SET value = 'DuckDB 7dbb2e646f' WHERE key = 'created_by'
+
+# a commit that adds a file without rows by name leaves a NULL list
+statement ok
+UPDATE old.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id = 11
 
 statement ok
 DETACH old
