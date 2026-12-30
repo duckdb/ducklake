@@ -9964,14 +9964,16 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
-map<idx_t, SnapshotChangeInformation> DuckLakeMetadataManager::ReadReverts(const DuckLakeBranchChain &chain,
-                                                                           idx_t last_snapshot_id) {
+map<idx_t, SnapshotChangeInformation>
+DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakeBranchChain &chain, idx_t last_snapshot_id) {
 	auto result = Query(StringUtil::Format(R"(
 SELECT snapshot_id, changes_made
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes
-WHERE snapshot_id <= %llu%s AND changes_made LIKE '%%reverted_snapshot:%%';)",
+WHERE snapshot_id <= %llu%s
+	AND (changes_made LIKE '%%reverted_snapshot:%%' OR changes_made LIKE '%%compacted_table:%%'
+		OR changes_made LIKE '%%flushed_inlined:%%');)",
 	                                       last_snapshot_id, BranchLineageFilter(chain)));
-	result->ThrowIfError("Failed to read the reverts from DuckLake: ");
+	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
 	map<idx_t, SnapshotChangeInformation> changes;
 	for (auto &row : *result) {
 		// the quoted names of the changes are parsed, so a table name cannot spoof a kind

@@ -456,6 +456,19 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
+//! Fails where DuckDB 1.4 or older rewrote the table behind the commit, it kept no record of the rows a commit changed
+static void CheckRowsKnown(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table,
+                           const map<TableIndex, idx_t> &rewritten_tables, const char *action) {
+	auto rewrite = rewritten_tables.find(table.GetTableId());
+	if (rewrite != rewritten_tables.end()) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit,
+		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d %s table \"%s\" with "
+		                       "DuckDB 1.4 or older",
+		                       rewrite->second, action, table.name.GetIdentifierName()));
+	}
+}
+
 //! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
@@ -852,6 +865,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
+		CheckRowsKnown(*commit, table, commit->compacted_tables, "compacted");
+		if (changes.tables_deleted_inlined.count(table_id) > 0) {
+			CheckRowsKnown(*commit, table, commit->flushed_tables, "flushed");
+		}
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
 		}

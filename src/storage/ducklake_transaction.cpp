@@ -3067,7 +3067,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 
 void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
-	auto commits = GetMetadataManager().ReadReverts(commit.chain, GetSnapshot().snapshot_id);
+	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit.chain, GetSnapshot().snapshot_id);
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {
@@ -3081,6 +3081,14 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
+		if (other_id > snapshot_id) {
+			for (auto &table_id : entry->second.tables_compacted) {
+				commit.compacted_tables[table_id] = other_id;
+			}
+			for (auto &table_id : entry->second.tables_flushed_live_rows) {
+				commit.flushed_tables[table_id] = other_id;
+			}
+		}
 		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end()) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
 			continue;
