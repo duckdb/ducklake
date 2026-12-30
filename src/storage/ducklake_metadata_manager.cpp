@@ -10062,7 +10062,7 @@ map<idx_t, SnapshotChangeInformation>
 DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	auto result = Query(StringUtil::Format(R"(
-SELECT snapshot_id, changes_made, previous_id
+SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
 FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
 WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
