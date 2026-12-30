@@ -111,22 +111,25 @@ FROM ducklake.created
 
 # the bounds of the inlined rows are kept with those of the committed rows
 statement ok
-CREATE TABLE ducklake.bounds(d DATE, f FLOAT)
+CREATE TABLE ducklake.bounds(d DATE, f FLOAT, s STRUCT(a INTEGER, b INTEGER))
 
 statement ok
-INSERT INTO ducklake.bounds VALUES ('2025-01-05', 0.3)
+INSERT INTO ducklake.bounds VALUES ('2025-01-05', 0.3, {'a': 1, 'b': 10})
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO ducklake.bounds VALUES ('2025-01-01', 0.1)
+INSERT INTO ducklake.bounds VALUES ('2025-01-01', 0.1, {'a': 2, 'b': 20})
 
 statement ok
 ALTER TABLE ducklake.bounds ALTER d TYPE TIMESTAMP
 
 statement ok
 ALTER TABLE ducklake.bounds ALTER f TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER s TYPE STRUCT(a INTEGER)
 
 statement ok
 COMMIT

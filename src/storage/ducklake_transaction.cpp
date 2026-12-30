@@ -374,15 +374,22 @@ void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckL
 		}
 		CastInlinedData(context, inlined_data, merged_types);
 		CastInlinedData(context, inlined_data, new_types);
-		for (auto &entry : inlined_data.column_stats) {
-			auto old_field = old_table.GetFieldId(entry.first);
-			auto new_field = table.GetFieldId(entry.first);
-			if (old_field && old_field->Type().id() == LogicalTypeId::FLOAT && new_field &&
+		auto &column_stats = inlined_data.column_stats;
+		for (auto entry = column_stats.begin(); entry != column_stats.end();) {
+			auto old_field = old_table.GetFieldId(entry->first);
+			auto new_field = table.GetFieldId(entry->first);
+			if (!new_field) {
+				// the field was dropped
+				entry = column_stats.erase(entry);
+				continue;
+			}
+			if (old_field && old_field->Type().id() == LogicalTypeId::FLOAT &&
 			    new_field->Type().id() == LogicalTypeId::DOUBLE) {
 				// the text of a FLOAT bound reads as another DOUBLE
-				entry.second.type = LogicalType::FLOAT;
-				entry.second.WidenFloatBounds();
+				entry->second.type = LogicalType::DOUBLE;
+				entry->second.CastBoundsFrom(LogicalType::FLOAT);
 			}
+			entry++;
 		}
 	}
 	altered_fields[table_id] = table.GetSharedFieldData();
@@ -469,13 +476,6 @@ void LocalTableChanges::RecomputeOutdatedStats(DuckLakeTransaction &transaction)
 	}
 }
 
-static void RemoveFieldStats(map<FieldIndex, DuckLakeColumnStats> &column_stats, const DuckLakeFieldId &field_id) {
-	column_stats.erase(field_id.GetFieldIndex());
-	for (auto &child_id : field_id.Children()) {
-		RemoveFieldStats(column_stats, *child_id);
-	}
-}
-
 void LocalTableChanges::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                     const LogicalType &new_column_type, FieldIndex new_field_index,
                                                     const Value &default_value) {
@@ -548,8 +548,7 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 }
 
 void LocalTableChanges::RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                         LogicalIndex removed_column_index,
-                                                         const DuckLakeFieldId &field_id) {
+                                                         LogicalIndex removed_column_index) {
 	lock_guard<mutex> guard(lock);
 	auto entry = Find(table_id);
 	if (!entry) {
@@ -581,9 +580,6 @@ void LocalTableChanges::RemoveColumnFromLocalInlinedData(ClientContext &context,
 	for (auto &chunk : existing.Chunks(column_ids)) {
 		new_data->Append(append_state, chunk);
 	}
-
-	// Remove stats for the dropped field and all its children
-	RemoveFieldStats(table_changes.new_inlined_data->column_stats, field_id);
 
 	table_changes.new_inlined_data->data = std::move(new_data);
 }
@@ -3893,9 +3889,8 @@ void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, Ta
 }
 
 void DuckLakeTransaction::RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                           LogicalIndex removed_column_index,
-                                                           const DuckLakeFieldId &field_id) {
-	state->local_changes.RemoveColumnFromLocalInlinedData(context, table_id, removed_column_index, field_id);
+                                                           LogicalIndex removed_column_index) {
+	state->local_changes.RemoveColumnFromLocalInlinedData(context, table_id, removed_column_index);
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> DuckLakeTransaction::GetInlinedDeletes(TableIndex table_id,
