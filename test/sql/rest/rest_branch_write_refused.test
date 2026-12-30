@@ -27,12 +27,13 @@ include test/template/rest_branch_setup.test_template
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
-# the client refuses what an attach at a branch refuses, each with the text of that attach
+# the client refuses a schema change, which a direct attach of the branch makes
 statement error
 CREATE TABLE dev.x (i INTEGER)
 ----
-A DuckLake attached at a branch does not support schema changes yet
+A DuckLake attached at a branch does not support schema changes yet: run the statement on a direct attach of the branch
 
+# and what every attach at a branch refuses, each with the text of that attach
 statement error
 CALL dev.set_option('parquet_compression', 'zstd')
 ----
@@ -173,7 +174,7 @@ FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "
 GROUP BY ALL ORDER BY ALL
 ----
 1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
-2	501	A DuckLake attached at a branch does not support schema changes yet
+2	501	A DuckLake attached at a branch does not support schema changes yet: run the statement on a direct attach of the branch
 
 # so are a new branch, a dropped branch and a branch that one commit creates and drops beside a file
 query III

@@ -419,6 +419,8 @@ public:
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
 	[[noreturn]] void ThrowUnsupportedBranchWrites() const;
+	//! Refuses the schema changes of a REST client at a branch, which writes data alone
+	void VerifySchemaChange() const;
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;

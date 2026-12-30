@@ -211,22 +211,63 @@ SELECT (SELECT count(*) FROM history('{branch}_client')),
 
 endloop
 
-# a client at a branch writes nothing
+# a client at a branch changes no schema
 statement ok
-SET VARIABLE writes = ['CREATE SCHEMA dev_client.x', 'DROP SCHEMA dev_client.d CASCADE',
-    'CREATE TABLE dev_client.x (i INTEGER)', 'ALTER TABLE dev_client.t ADD COLUMN x INTEGER',
-    'COMMENT ON TABLE dev_client.t IS ''client''', 'DROP TABLE dev_client.t',
-    'CREATE VIEW dev_client.x AS SELECT 1 AS i', 'DROP VIEW dev_client.v', 'CREATE MACRO dev_client.x(i) AS i',
-    'DROP MACRO dev_client.f', 'INSERT INTO dev_client.t VALUES (8, ''h'', 9)']
+SET VARIABLE changes = ['CREATE SCHEMA dev_client.x', 'DROP SCHEMA dev_client.d CASCADE',
+    'CREATE TABLE dev_client.x (i INTEGER)', 'CREATE TABLE dev_client.x AS SELECT 1 AS i',
+    'ALTER TABLE dev_client.t ADD COLUMN x INTEGER', 'COMMENT ON TABLE dev_client.t IS ''client''',
+    'DROP TABLE dev_client.t', 'CREATE VIEW dev_client.x AS SELECT 1 AS i', 'DROP VIEW dev_client.v',
+    'CREATE MACRO dev_client.x(i) AS i', 'DROP MACRO dev_client.f']
 
-foreach write <variable:writes>
+foreach change <variable:changes>
 
 statement error
-{write}
+{change}
 ----
-which is attached in read-only mode
+does not support schema changes yet: run the statement on a direct attach of the branch
 
 endloop
+
+# it writes rows into the tables that dev altered and created, as the snapshots 20 to 22
+statement ok
+INSERT INTO dev_client.t VALUES (8, 'h', 9), (9, 'i', 10)
+
+statement ok
+UPDATE dev_client.t SET w = 11 WHERE i = 8
+
+statement ok
+INSERT INTO dev_client.d.c DEFAULT VALUES
+
+foreach lake dev dev_client
+
+query TI
+SELECT (SELECT list(t ORDER BY i) FROM {lake}.t WHERE i > 6), (SELECT k FROM {lake}.d.c)
+----
+[{'i': 7, 'u': g, 'w': 8}, {'i': 8, 'u': h, 'w': 11}, {'i': 9, 'u': i, 'w': 10}]	5
+
+endloop
+
+# a transaction of the client that wrote into t fails once dev has altered the table
+statement ok reader
+BEGIN
+
+statement ok reader
+INSERT INTO dev_client.t VALUES (10, 'j', 12)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN w
+
+statement error reader
+COMMIT
+----
+another transaction has altered it
+
+query I
+SELECT list(t ORDER BY i) FROM dev_client.t WHERE i > 7
+----
+[{'i': 8, 'u': h}, {'i': 9, 'u': i}]
+
+include test/template/branch_write_invariants.test_template
 
 statement ok
 DETACH dev_client
