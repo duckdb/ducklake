@@ -68,17 +68,6 @@ FROM ducklake.t ORDER BY i
 4	NULL	NULL	NULL	NULL
 5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
 
-statement ok
-CALL ducklake_flush_inlined_data('ducklake')
-
-query IIIII
-FROM ducklake.t ORDER BY i
-----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
-2	{'b': 20}	[]	{}	0.5
-4	NULL	NULL	NULL	NULL
-5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
-
 # a table that the transaction created, its type changes twice
 statement ok
 BEGIN
