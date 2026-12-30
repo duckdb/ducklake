@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_into_parent_empty.test
-# description: a branch without a commit and one whose first snapshot expired, each merged into a branch other than main
+# description: a branch without a commit is merged into a branch other than main
 # group: [branches]
 
 require ducklake
@@ -74,68 +74,5 @@ query I
 SELECT count(*) FROM meta.ducklake_snapshot_remap
 ----
 0
-
-# kid is created again with the id 3, continues from snapshot 4 of dev, commits its 5 and 6 and expires its 5 at its 7
-statement ok
-CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
-
-statement ok
-INSERT INTO at_kid.t VALUES (20)
-
-statement ok
-INSERT INTO at_kid.t VALUES (21)
-
-statement ok
-CALL ducklake_expire_snapshots('at_kid', versions => [5])
-
-statement ok
-DETACH at_kid
-
-# the call lists the three changes rows of kid as kid holds them
-query IIT
-SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
-----
-5	6	{tables_inserted_into=[1]}
-6	7	{tables_inserted_into=[1]}
-7	8	{snapshots_expired=[5]}
-
-# dev holds a copy of each changes row and the two snapshot rows kid still held, the copy of the expiry names none
-statement ok
-CREATE TEMP TABLE changes_rows AS
-SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
-
-query IITT
-SELECT c.snapshot_id, s.snapshot_id, c.changes_made, c.changes_made IS NOT DISTINCT FROM k.changes_made
-FROM changes_rows c
-LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id
-LEFT JOIN changes_rows k ON k.branch_id = 3 AND k.snapshot_id = c.snapshot_id - 1
-WHERE c.branch_id = 1 AND c.snapshot_id > 5 ORDER BY c.snapshot_id
-----
-6	NULL	inserted_into_table:1	true
-7	7	inserted_into_table:1	true
-8	8	NULL	false
-
-# the record holds the snapshots that moved
-query IIIII
-SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
-ORDER BY ALL
-----
-1	7	3	6	7
-1	7	3	7	8
-
-# dev reads the rows of both commits, the snapshot kid expired is no version of dev
-query II
-SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7))
-----
-[1, 2, 3, 10, 20, 21]	[1, 2, 3, 10, 20, 21]
-
-statement error
-SELECT * FROM at_dev.t AT (VERSION => 6)
-----
-No snapshot found at version 6
 
 include test/template/branch_write_invariants.test_template

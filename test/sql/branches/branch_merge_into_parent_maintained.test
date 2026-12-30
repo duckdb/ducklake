@@ -82,6 +82,14 @@ ORDER BY snapshot_id
 7	inserted_into_table:1
 8	NULL
 
+# the record holds the two snapshots that moved and none for the one the branch expired
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+1	5	2	5	7
+1	5	2	6	8
+
 # dev holds no snapshot 6 and reads by version what it read at its 3 and the rows of both commits at its head
 statement error
 SELECT * FROM at_dev.t AT (VERSION => 6)

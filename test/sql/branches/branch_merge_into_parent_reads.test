@@ -222,35 +222,4 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id 
 11	{branches_created=[late]}
 12	{snapshots_expired=[4, 5, 6]}
 
-# late commits its snapshots 9 and 10, expires its 9 at its 11 and merges behind snapshot 12 of dev
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late')
-
-statement ok
-INSERT INTO at_late.t VALUES (30)
-
-statement ok
-INSERT INTO at_late.t VALUES (31)
-
-statement ok
-CALL ducklake_expire_snapshots('at_late', versions => [9])
-
-statement ok
-DETACH at_late
-
-query IITTI
-SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev')
-----
-9	13	{tables_inserted_into=[1]}	NULL	0
-10	14	{tables_inserted_into=[1]}	NULL	0
-11	15	{snapshots_expired=[9]}	NULL	0
-
-# the snapshot late expired is no snapshot of dev, a creation from dev cannot name it
-statement error
-CALL ducklake_create_branch('dl', 'gone', from_branch => 'dev', version => 13)
-----
-No snapshot found at version 13 of branch "dev"
-
 include test/template/branch_write_invariants.test_template

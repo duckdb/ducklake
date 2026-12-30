@@ -124,6 +124,18 @@ SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'd
 ----
 Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
 
+# by hand kid holds no changes row for its snapshot 8, what kid changed there cannot be compared with dev
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 99 WHERE branch_id = 3 AND snapshot_id = 8
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid", it holds no changes row for 1 of its 4 snapshots since snapshot 6, which it continues from, so what they changed cannot be compared with branch "dev"
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 3 WHERE branch_id = 99
+
 include test/template/branch_lake_state.test_template
 
 # the plan and the refused call wrote no row of the metadata catalog and no file

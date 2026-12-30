@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_create_from_branch_beside_maintenance.test
-# description: a creation under a branch beside a merge, a rewrite, an expiry and a flush of that branch
+# description: a creation under a branch beside a merge, a rewrite and an expiry of that branch
 # group: [branches]
 
 require ducklake
