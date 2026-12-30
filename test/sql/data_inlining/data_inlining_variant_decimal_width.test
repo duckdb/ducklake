@@ -84,17 +84,18 @@ statement ok
 CREATE TABLE ducklake.columns (s STRUCT(v VARIANT), l VARIANT[], m MAP(VARIANT, VARIANT))
 
 statement ok
-INSERT INTO ducklake.columns VALUES (
+INSERT INTO ducklake.columns VALUES (NULL, NULL, NULL), (
 	{'v': 1::DECIMAL(32,1)}, [2::DECIMAL(34,1)::VARIANT, NULL, 3::DECIMAL(9,1)::VARIANT], MAP {4::DECIMAL(10,1)::VARIANT: 5::DECIMAL(13,1)::VARIANT}
 )
 
-query III
+query III rowsort
 SELECT s, l, m FROM ducklake.columns
 ----
+NULL	NULL	NULL
 {'v': 1.0}	[2.0, NULL, 3.0]	{4.0=5.0}
 
 query IIIII
-SELECT variant_typeof(s.v), variant_typeof(l[1]), variant_typeof(l[3]), variant_typeof(map_keys(m)[1]), variant_typeof(map_values(m)[1]) FROM ducklake.columns
+SELECT variant_typeof(s.v), variant_typeof(l[1]), variant_typeof(l[3]), variant_typeof(map_keys(m)[1]), variant_typeof(map_values(m)[1]) FROM ducklake.columns WHERE s IS NOT NULL
 ----
 DECIMAL(32, 1)	DECIMAL(34, 1)	DECIMAL(9, 1)	DECIMAL(10, 1)	DECIMAL(13, 1)
 

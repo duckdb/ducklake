@@ -163,8 +163,8 @@ static string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value
 	case LogicalTypeId::VARIANT: {
 		if (!use_native_type) {
 			// LCOV_EXCL_START
-			throw InternalException("VARIANT values must be encoded as Parquet Variant blobs before being "
-			                        "inlined in this catalog type");
+			throw InternalException(
+			    "VARIANT values must be encoded as blobs before being inlined in this catalog type");
 			// LCOV_EXCL_STOP
 		}
 		return value.ToSQLString();
