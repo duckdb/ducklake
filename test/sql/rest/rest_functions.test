@@ -44,6 +44,12 @@ SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 1
 
+# the data path is changed on the server
+statement error
+CALL dl.set_option('data_path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+----
+DuckLake REST catalogs do not support changing the data path
+
 # table info
 query III
 SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dl')
