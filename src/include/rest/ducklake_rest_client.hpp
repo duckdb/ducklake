@@ -45,6 +45,8 @@ public:
 	const string &CatalogToken() const {
 		return catalog_token;
 	}
+	//! The server does not know the token of a branch, so it answers for whatever it serves
+	[[noreturn]] static void ThrowOlderServer(const string &branch_name);
 
 	//! The client has another view of the data path than the server: paths are mapped between the two
 	void SetPathMapping(string client_path, string server_path);

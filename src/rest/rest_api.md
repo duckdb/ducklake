@@ -142,9 +142,9 @@ served under a prefix of its own: clients that are attached to a prefix keep wha
 another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
 commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
 `catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
-and the options carry no token and are answered for the catalog that is served.
-An older server ignores the token of a read and refuses a commit that carries one. A
-client at `main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
+and the options carry no token and are answered for the catalog that is served. An older server ignores the token of a
+read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one. A client at
+`main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
 its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
 backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
@@ -1675,6 +1675,7 @@ A snapshot with its catalog and statistics.
 | Field | Type | Description |
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) | The snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` of the request, which a server that is too old to verify it does not return. |
 | `catalog` | [`CatalogInfo`](#cataloginfo) (optional) | The catalog of the snapshot. |
 | `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables of the snapshot. |
 

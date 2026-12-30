@@ -1097,6 +1097,8 @@ struct RESTSetSortedBy : public RESTAlteration {
 struct RESTSnapshotData {
 	//! The snapshot.
 	DuckLakeSnapshot snapshot;
+	//! The `catalog_token` of the request, which a server that is too old to verify it does not return.
+	string catalog_token;
 	//! The catalog of the snapshot.
 	unique_ptr<DuckLakeCatalogInfo> catalog;
 	//! The statistics of the tables of the snapshot.

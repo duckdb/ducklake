@@ -140,6 +140,8 @@ private:
 	unique_ptr<QueryResult> ReadCachedInlinedRows(RESTInlinedRowsKind kind, DuckLakeSnapshot start_snapshot,
 	                                              DuckLakeSnapshot snapshot, const string &inlined_table_name,
 	                                              const vector<string> &columns_to_read);
+	//! An older server ignores the token of a client at a branch and answers with what it serves
+	RESTSnapshotData VerifySnapshotData(RESTSnapshotData response);
 	RESTSnapshotData GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog, bool include_stats);
 	//! Scans the files of a table, the response has the files of all pages of the scan
 	RESTSelectResponse SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,

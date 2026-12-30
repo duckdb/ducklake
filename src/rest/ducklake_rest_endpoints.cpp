@@ -193,6 +193,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
                             RESTSnapshotData &result) {
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
+	result.catalog_token = includes.catalog_token;
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
 	bool include_catalog =
 	    includes.include_catalog || (includes.cached_metadata_version.IsValid() &&

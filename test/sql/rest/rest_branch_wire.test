@@ -790,6 +790,18 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/
 
 endloop
 
+# a read of a snapshot returns the token of its request, which an older server leaves out
+foreach read latest? at?unit=version&value=9&
+
+query II
+SELECT status, (response->'$.catalog_token')::VARCHAR = '{dev_token}'
+FROM ducklake_rest_request('{rest_server}', 'GET',
+    '/v1/rest_lake_dev/snapshots/{read}catalog_token=' || url_encode('{dev_token}'::JSON->>'$'), '')
+----
+200	true
+
+endloop
+
 # the snapshots, the file events and the rows of main ahead of the commits to the branch
 statement ok rest_db:rest_server_con
 CREATE MACRO lake_state() AS (SELECT md5(string_agg(row_text, chr(10) ORDER BY row_text)) FROM (
