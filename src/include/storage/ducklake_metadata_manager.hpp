@@ -120,8 +120,6 @@ struct FilterSQLResult {
 	string where_conditions;
 	//! Ordered by column field index so the generated SQL does not depend on hash iteration order
 	map<idx_t, CTERequirement> required_ctes;
-	//! The lists of the conditions so far by column field index, which move to the CTEs with the last condition
-	map<idx_t, StatsListLookups> list_lookups;
 	//! The columns with a filter the conditions do not express completely
 	set<idx_t> unexpressed_columns;
 
@@ -1629,7 +1627,8 @@ private:
 	string GenerateListFilter(const vector<Value> &values, unordered_set<string> &referenced_stats,
 	                          StatsListLookups &lookups, const string &stats_alias);
 	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
-	//! the maximum reaches the minimum. Empty when a value cannot be written.
+	//! the maximum reaches the minimum. The stats CTE finds this value for every list added to the lookups, in DuckDB
+	//! SQL. Empty when a value cannot be written.
 	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
 	                                   const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,

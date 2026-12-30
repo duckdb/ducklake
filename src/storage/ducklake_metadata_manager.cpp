@@ -5120,7 +5120,9 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
 	unordered_set<string> referenced_stats;
-	auto &lookups = result.list_lookups[column_filter.column_field_index];
+	// a copy, so that a condition that is left out adds no lists
+	auto entry = result.required_ctes.find(column_filter.column_field_index);
+	auto lookups = entry == result.required_ctes.end() ? StatsListLookups() : entry->second.lookups;
 	lookups.type = column_filter.column_type;
 	complete = true;
 	auto filter_condition =
@@ -5179,6 +5181,7 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	}
 
 	AddCTERequirement(result.required_ctes, column_filter.column_field_index, referenced_stats);
+	result.required_ctes.at(column_filter.column_field_index).lookups = std::move(lookups);
 	return condition;
 }
 
@@ -5243,9 +5246,6 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 		conditions += condition;
 	}
 
-	for (auto &entry : result.required_ctes) {
-		entry.second.lookups = std::move(result.list_lookups.at(entry.first));
-	}
 	result.where_conditions = conditions;
 	return result;
 }
