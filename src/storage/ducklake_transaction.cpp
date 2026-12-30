@@ -2830,9 +2830,9 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                              verb, committed.name);
 	}
 	if (rebase && committed.parent_id.GetIndex() != 0) {
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
-		                              "and it has to continue from main",
-		                              verb, committed.name, "rebased onto the head of main");
+		throw NotImplementedException("Cannot rebase branch \"%s\" yet, a branch is rebased onto the head of main, on "
+		                              "a DuckLake attached at main, and it has to continue from main",
+		                              committed.name);
 	}
 	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
 	if (!rebase && target) {
