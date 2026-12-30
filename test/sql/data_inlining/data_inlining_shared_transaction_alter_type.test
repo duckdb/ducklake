@@ -46,6 +46,9 @@ statement ok
 INSERT INTO ducklake.t0 VALUES (1, {'a': 1, 'b': 10})
 
 statement ok
+INSERT INTO ducklake.t3 VALUES (2, {'a': 2, 'b': 20})
+
+statement ok
 SET VARIABLE txid = share_transaction()
 
 set variable txid <variable:txid>
@@ -61,7 +64,7 @@ INSERT INTO ducklake.t{threadid} SELECT 2, {'a': 2, 'b': 20} WHERE wait_for('t{t
 
 onlyif threadid=3
 statement ok
-UPDATE ducklake.t3 SET s = {'a': 2, 'b': 20} WHERE wait_for('t3 altered')
+UPDATE ducklake.t3 SET s = {'a': s.a, 'b': s.b + 1} WHERE wait_for('t3 altered')
 
 onlyif threadid=4
 query IIII
@@ -104,7 +107,7 @@ onlyif threadid=4
 statement ok
 SELECT write_log('t2 altered')
 
-# the running statement is an UPDATE of a committed row
+# the running statement is an UPDATE of a committed row and of a row of the transaction
 onlyif threadid=4
 statement ok
 ALTER TABLE ducklake.t3 ALTER s TYPE STRUCT(b INTEGER)
@@ -147,9 +150,10 @@ FROM ducklake.t2 ORDER BY i
 2	{'a': 2, 'b': 20}
 
 query II
-FROM ducklake.t3
+FROM ducklake.t3 ORDER BY i
 ----
-1	{'b': 20}
+1	{'b': 11}
+2	{'b': 21}
 
 # the stats cover the rows of all statements
 query II
@@ -164,6 +168,11 @@ SELECT min(i), max(i) FROM ducklake.t1
 
 query II
 SELECT min(i), max(i) FROM ducklake.t2
+----
+1	2
+
+query II
+SELECT min(i), max(i) FROM ducklake.t3
 ----
 1	2
 

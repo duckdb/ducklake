@@ -1,0 +1,60 @@
+# name: test/sql/data_inlining/data_inlining_transaction_local_alter_type_timestamptz.test
+# description: inlined rows keep their instant when their transaction changes the column to TIMESTAMPTZ
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_type_timestamptz', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(ts TIMESTAMP, s STRUCT(ts TIMESTAMP))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES ('2020-01-01 00:00:00', {'ts': '2020-01-01 00:00:00'})
+
+statement ok
+ALTER TABLE ducklake.t ALTER ts TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(ts TIMESTAMPTZ)
+
+query II
+SELECT ts, s.ts FROM ducklake.t
+----
+2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+
+statement ok
+COMMIT
+
+query II
+SELECT ts, s.ts FROM ducklake.t
+----
+2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+
+statement ok
+SET TimeZone = 'UTC'
+
+query II
+SELECT ts, s.ts FROM ducklake.t
+----
+2020-01-01 05:00:00+00	2020-01-01 05:00:00+00
+
+query I
+SELECT count(*) FROM ducklake.t WHERE ts = TIMESTAMPTZ '2020-01-01 05:00:00+00'
+----
+1
