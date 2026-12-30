@@ -1,0 +1,40 @@
+# name: test/sql/stats/file_list_read_committed_postgres.test
+# description: each scan lists the files again when another attach opened the metadata catalog at READ COMMITTED
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS opener (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# names no level, so it reads at the level of opener
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE shared.events AS SELECT i AS id, i % 2 AS kind FROM range(10) t(i)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT * FROM shared.events WHERE kind = 1 LIMIT 1 OFFSET 2
+----
+5	1
+
+# a flush can move inlined rows to a new file between the plan and the scan
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+3

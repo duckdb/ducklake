@@ -237,6 +237,17 @@ FROM ducklake_snapshots_since('dl', NULL)
 ----
 DuckLake 1.1 does not support branches
 
+# and ahead of the branch option
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+DuckLake 1.1 does not support branches
+
 statement error
 FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
 ----

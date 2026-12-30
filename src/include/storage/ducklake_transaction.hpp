@@ -468,6 +468,8 @@ public:
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
+	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick or a revert, resolves the chain its commit is read over and returns the commit unread
@@ -496,6 +498,8 @@ public:
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -524,6 +528,8 @@ public:
 	bool FileIsDropped(DataFileIndex file_id) const;
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
+	//! Whether the files of the table may have changed since the running query was planned
+	bool FilesMayHaveChanged(TableIndex table_id) const;
 
 	string GenerateUUID() const;
 	static string GenerateUUIDv7();
@@ -646,8 +652,8 @@ private:
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
 	//! Fails when the expiry time has passed at the start of the transaction
 	void CheckSnapshotTagExpiry(const string &name, const Value &expires_at) const;
-	//! Fails when a tag written on a branch names a snapshot the branch inherits
-	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const;
+	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
+	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
@@ -683,6 +689,8 @@ private:
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	//! Whether the metadata transaction was ever released, as later reads can show newer commits
+	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;

@@ -610,6 +610,8 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
 	bool merge_refused = false;
+	//! Whether the name of the merged branch goes to a new branch at the snapshot of the merge
+	bool keeps_merged_branch = false;
 	//! The commits this transaction picked from branches or reverted
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks and reverts whose steps began to run and that this transaction has not recorded, by function

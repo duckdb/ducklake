@@ -1027,6 +1027,7 @@ void DuckLakeTransaction::Rollback() {
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight.clear();
+	state->keeps_merged_branch = false;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1086,6 +1087,7 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		metadata_transaction_ever_released = true;
 	}
 }
 
@@ -1162,6 +1164,11 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
 	       removed_scheduled_files || HasPickedCommits();
+}
+
+void DuckLakeTransaction::KeepMergedBranch() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->keeps_merged_branch = true;
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1321,6 +1328,10 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->merged_branches) {
 		changes.merged_branches.insert(branch.name);
+		if (state->keeps_merged_branch) {
+			// the name goes to a new row, a compaction beside the merge conflicts with it as with any creation
+			changes.created_branches.insert(branch.name);
+		}
 	}
 	for (auto &branch : state->rebased_branches) {
 		// a rebase ends the row of the branch and gives its name to a new row
@@ -2369,9 +2380,23 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
-void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
-	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
-		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) {
+	if (!ducklake_catalog.OnBranch() || tag.snapshot_branch_id == ducklake_catalog.AttachedBranchId()) {
+		return;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	VerifyAttachedBranchRowIn(branches);
+	// a branch without a name holds the commits a reset kept, no expiry can commit on it
+	auto owner = DuckLakeBranchChain::FindBranch(branches, tag.snapshot_branch_id);
+	if (owner && owner->name.empty()) {
+		return;
+	}
+	// every expiry keeps the snapshots a branch of the chain continues from
+	DuckLakeBranchSegment tagged {tag.snapshot_branch_id, tag.snapshot_id};
+	auto &segments = ducklake_catalog.AttachedChain().Segments();
+	if (std::find(segments.begin(), segments.end(), tagged) == segments.end()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch or "
+		                            "one it continues from");
 	}
 }
 
@@ -3181,6 +3206,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
 	return state->dropped_branches;
 }
 
+bool DuckLakeTransaction::ResetsBranch(const string &name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->ResetsBranch(name);
+}
+
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return GetSnapshotTagsInternal();
@@ -3919,6 +3949,11 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 		return true;
 	}
 	return state->tables_deleted_from.find(table_id) != state->tables_deleted_from.end();
+}
+
+bool DuckLakeTransaction::FilesMayHaveChanged(TableIndex table_id) const {
+	return HasAnyLocalChanges(table_id) || metadata_transaction_ever_released ||
+	       metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
 }
 
 bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,

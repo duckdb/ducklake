@@ -150,6 +150,7 @@
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/stats/table_stats_statements_postgres.test",
+        "test/sql/stats/file_list_read_committed_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
@@ -233,6 +234,7 @@
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
         "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
@@ -388,9 +390,9 @@
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
-        "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_unknown_publication.test",
+        "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test"
       ]
     },
@@ -694,15 +696,15 @@
       ]
     },
     {
-      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_range_failed_call_flush.test covers the catalog",
-      "paths": [
-        "test/sql/branches/branch_cherry_pick_range_failed_call_files.test"
-      ]
-    },
-    {
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_revert_failed_call_flush.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_revert_failed_call_files.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_range_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_range_failed_call_files.test"
       ]
     },
     {

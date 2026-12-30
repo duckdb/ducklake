@@ -215,8 +215,9 @@ idx_t DuckLakeBranchChain::OwnerOf(idx_t snapshot_id) const {
 	return SegmentOf(snapshot_id).branch_id;
 }
 
-DuckLakeBranchSide::DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p)
-    : chain(std::move(chain_p)), after_snapshot(after_snapshot_p), last_snapshot(last_snapshot_p) {
+DuckLakeBranchSide::DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t base_id_p, idx_t after_snapshot_p,
+                                       idx_t last_snapshot_p)
+    : chain(std::move(chain_p)), base_id(base_id_p), after_snapshot(after_snapshot_p), last_snapshot(last_snapshot_p) {
 }
 
 string DuckLakeBranchSide::Predicate() const {

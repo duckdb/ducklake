@@ -202,6 +202,28 @@ FROM ducklake_table_changes_since('dl', 'main', 't', 'unforked')
 ----
 Corrupt DuckLake - branch 23 has a parent but no parent snapshot
 
+# the branch option names the branch that is described, two branches of another root share a snapshot of that root
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'isle', branch => 'isle2')
+----
+11	1
+
+# two roots are refused with both names, a root without a snapshot and a corrupt chain with their own texts
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'isle')
+----
+Branch "main" shares no snapshot with branch "isle"
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'island')
+----
+Branch "island" holds no snapshot
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'orphan')
+----
+Corrupt DuckLake - branch 29 in the chain of branch 20 does not exist
+
 # a row by hand that continues from below zero answers that number
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (24, 'under', 0, -5)

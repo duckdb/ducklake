@@ -1029,3 +1029,268 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 statement ok
 DETACH dev
+
+# a call that names a branch the attach is not at reads the head of its chain and lists the branches again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+# the head read of the chain of dev
+statement ok
+CREATE TEMP MACRO reads_head_of_dev(query) AS query LIKE '%FROM %ducklake_snapshot%WHERE ((branch_id = 0 AND ' ||
+    'snapshot_id <= 2) OR branch_id = 1) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE ' ||
+    '(branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1);%'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'low', branch => 'dev')
+----
+0	1
+
+statement ok
+CALL disable_logging()
+
+# the branches are listed twice and the head of the chain of dev is read once, no statement reads steps
+query III
+SELECT count(*) FILTER (WHERE lists_branches(query)), count(*) FILTER (WHERE reads_head_of_dev(query)),
+    count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1	0
+
+# the head of the attach, the listing, the head of dev, the listing behind it
+query I
+FROM logged_steps(2)
+----
+[head, branches, head, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'low', branch => 'dev')
+----
+2	0
+
+statement ok
+CALL disable_logging()
+
+# the steps are read under the predicate of the chain of dev, above the shared snapshot up to the head of dev
+query IIII
+SELECT count(*) FILTER (WHERE lists_branches(query)), count(*) FILTER (WHERE reads_head_of_dev(query)),
+    count(*) FILTER (WHERE reads_steps(query,
+        '((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1) AND snapshot_id > 1 AND snapshot_id <= 2')),
+    count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1	1	1
+
+# the listing behind the steps is the last statement
+query I
+FROM logged_steps(2)
+----
+[head, branches, head, steps, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query ITI
+SELECT table_id, table_name, snapshots FROM ducklake_tables_changed_since('dl', 'low', branch => 'dev')
+----
+1	t	1
+
+statement ok
+CALL disable_logging()
+
+# for the changed tables of dev the listing stands behind the version rows of the tables
+query I
+FROM logged_table_steps()
+----
+[head, branches, head, steps, schemas, tables, branches]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_tables_changed_since('dl', 'main', branch => 'dev')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# and behind the steps where dev has none against main
+query I
+FROM logged_table_steps()
+----
+[head, branches, head, steps, branches]
+
+# in a transaction that has read its head the two calls send three and four statements
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'low', branch => 'dev')
+----
+0	1
+
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dl', 'low', branch => 'dev')
+----
+[2]
+
+statement ok
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+query I
+FROM logged_steps(2)
+----
+[branches, head, branches, branches, head, steps, branches]
+
+# the option that names the attached branch sends what the call without it sends
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'MAIN')
+----
+0	2
+
+statement ok
+CALL disable_logging()
+
+query I
+FROM logged_steps(2)
+----
+[head, branches]
+
+# a NULL option is refused ahead of every statement
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'low', branch => NULL)
+----
+The branch option must be a non-null string.
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'low', branch => 'nope')
+----
+A branch with the name "nope" does not exist
+
+statement ok
+CALL disable_logging()
+
+# an unknown name is refused behind the listing, no statement reads the chain of a branch or steps
+query III
+SELECT count(*) FILTER (WHERE lists_branches(query)) > 0, count(*) FILTER (WHERE query LIKE '%snapshot_id <= %'),
+    count(*) FILTER (WHERE query LIKE '%FULL JOIN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0	0
+
+statement ok
+DETACH dl
+
+# on the attach of a branch the option that names it sends what the call without it sends
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', READ_ONLY)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dev', 'low', branch => 'DEV')
+----
+2	0
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
+query I
+FROM logged_steps(2)
+----
+[head, branches, branches, steps]
+
+# where reads show concurrent commits the row of dev is listed once behind the steps
+onlyif catalog=quack
+query I
+FROM logged_steps(2)
+----
+[head, branches, branches, steps, branches]
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(snapshot_id) FROM ducklake_snapshots_since('dev', 'low', branch => 'main')
+----
+[2, 3, 4, 5, 6]
+
+statement ok
+CALL disable_logging()
+
+# a call that names another branch lists that branch and its base once more behind its steps, on every catalog
+query I
+FROM logged_steps(2)
+----
+[head, branches, branches, head, steps, branches]
+
+statement ok
+DETACH dev
