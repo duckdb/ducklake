@@ -73,7 +73,7 @@ add	9	2
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
-inserted_into_table:2,deleted_from_table:1,deleted_from_table:2
+inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,reverted_snapshot:3
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.w1 ORDER BY rowid
@@ -192,11 +192,11 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 7
 ORDER BY snapshot_id
 ----
-7	deleted_from_table:1
-8	inserted_into_table:1
+7	deleted_from_table:1,reverted_snapshot:6
+8	inserted_into_table:1,reverted_snapshot:7
 9	created_branch:"dev"
 10	inserted_into_table:1
-11	deleted_from_table:1
+11	deleted_from_table:1,reverted_snapshot:10
 
 statement ok
 DETACH dev

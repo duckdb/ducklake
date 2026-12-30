@@ -266,7 +266,7 @@ RESET default_transaction_invalidation_policy
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
 ----
-9	inserted_into_table:1,deleted_from_table:1
+9	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:7
 
 query IT
 SELECT i, v FROM lake.t WHERE i > 29 ORDER BY i

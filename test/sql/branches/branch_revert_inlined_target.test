@@ -111,10 +111,10 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
 ----
-6	deleted_from_table:1,inlined_insert:1
-7	deleted_from_table:1,inlined_insert:1
-8	inlined_insert:1
-9	deleted_from_table:1
+6	deleted_from_table:1,inlined_insert:1,reverted_snapshot:5
+7	deleted_from_table:1,inlined_insert:1,reverted_snapshot:4
+8	inlined_insert:1,reverted_snapshot:3
+9	deleted_from_table:1,reverted_snapshot:2
 
 # the feed of every revert is the inverse of the feed of its commit
 query IIII
@@ -154,7 +154,7 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
-10	inlined_insert:1
+10	inlined_insert:1,reverted_snapshot:9
 
 statement ok
 DETACH inlining

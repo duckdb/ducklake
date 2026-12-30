@@ -174,7 +174,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 21 ORDER BY snapshot_id
 ----
 21	inserted_into_table:5
-22	deleted_from_table:5
+22	deleted_from_table:5,reverted_snapshot:21
 
 statement ok
 DETACH lake

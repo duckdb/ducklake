@@ -99,13 +99,13 @@ ORDER BY snapshot_id
 ----
 3	{{listed_insert}=[1], {listed_delete}=[1]}	ann	load batch 7	NULL
 4	{{listed_insert}=[1]}	NULL	NULL	NULL
-5	{{listed_insert}=[1], {listed_delete}=[1]}	NULL	NULL	NULL
+5	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[3]}	NULL	NULL	NULL
 
 query ITTTTI
 SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
 FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
-5	{insert_kind}:1,{delete_kind}:1	NULL	NULL	NULL	0
+5	{insert_kind}:1,{delete_kind}:1,reverted_snapshot:3	NULL	NULL	NULL	0
 
 # its feed is the feed of snapshot 3 with the images exchanged, the row that stands again under its new row id
 query IITIT
@@ -133,11 +133,11 @@ FROM meta.ducklake_table_stats WHERE table_id = 1
 statement ok
 SET VARIABLE files_behind_revert = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# a second revert of snapshot 3 is refused by the row it updated and writes nothing
+# a second revert of snapshot 3 is refused while the first one stands and writes nothing
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-revert snapshot 3 of branch "main": it updated row 2 of table "t", which the attached branch holds with other values
+Cannot revert snapshot 3 of branch "main": snapshot 5 has reverted snapshot 3 already
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()),
@@ -200,8 +200,8 @@ query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM lake.snapshots() WHERE snapshot_id >= 5
 ORDER BY snapshot_id
 ----
-5	{{listed_insert}=[1], {listed_delete}=[1]}	NULL	NULL	NULL
-6	{{listed_insert}=[1], {listed_delete}=[1]}	pdet	Revert snapshot 5	{"reverts": 5}
+5	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[3]}	NULL	NULL	NULL
+6	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[5]}	pdet	Revert snapshot 5	{"reverts": 5}
 
 # main reads the values of snapshot 4 again, the rows snapshot 3 had inserted under new row ids
 query IIT

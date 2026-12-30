@@ -158,13 +158,14 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 2	1
 
-# what a statement of a call reads, the statement itself when it is none of the three reads
+# what a statement of a call reads, the statement itself when it is none of these reads
 statement ok
 CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %'
         THEN 'snapshot rows ' || array_to_string(regexp_extract_all(query, 'snapshot_id = (\d+)', 1), ' ')
+    WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
     ELSE query END
 
 # a call for a number above the head reads the head of main and nothing else
@@ -184,7 +185,7 @@ SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLa
 ----
 [head of main]
 
-# a call that its list refuses reads its commit and its two snapshot rows, and the two rows again behind the refusal
+# a call that its list refuses reads its commit, its two snapshot rows and the reverts, behind it the two rows again
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -202,7 +203,7 @@ CALL disable_logging()
 query T
 SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-[head of main, commit, snapshot rows 5 4, snapshot rows 5 4]
+[head of main, commit, snapshot rows 5 4, reverts, snapshot rows 5 4]
 
 # snapshot 0 has no snapshot before it, behind its refusal the call reads its own snapshot row alone
 statement ok
@@ -369,7 +370,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 12	inserted_into_table:1
 13	expired_snapshot:11
 14	inserted_into_table:1
-15	deleted_from_table:1
+15	deleted_from_table:1,reverted_snapshot:14
 
 # snapshot 16 deletes a row of a file inlined, snapshot 17 flushes that deletion and nothing else
 statement ok

@@ -96,8 +96,8 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 11 ORDER BY ALL
 ----
-12	inserted_into_table:1,deleted_from_table:1,deleted_from_table:3
-13	deleted_from_table:1,deleted_from_table:3
+12	inserted_into_table:1,deleted_from_table:1,deleted_from_table:3,reverted_snapshot:6
+13	deleted_from_table:1,deleted_from_table:3,reverted_snapshot:7,reverted_snapshot:8
 
 query IIT
 SELECT rowid, i, v FROM lake.t WHERE i IN (7, 8) OR i > 29 ORDER BY rowid
@@ -281,7 +281,7 @@ RESET default_transaction_invalidation_policy
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
 ----
-14	deleted_from_table:1
+14	deleted_from_table:1,reverted_snapshot:11
 
 query III
 SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()
