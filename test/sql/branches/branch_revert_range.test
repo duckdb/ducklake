@@ -145,7 +145,7 @@ SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), not_inverse('t', 10, 11)
 ----
 [1a, 2M, 3c, 4d]	0
 
-# the other order lands as well
+# the other order lands as well, snapshot 7 of main is not the one of dev
 statement ok
 BEGIN
 
@@ -153,6 +153,11 @@ query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
 ----
 main	t	2	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	1	0	0
 
 query TTIII
 CALL ducklake_revert('lake', 9)
@@ -165,7 +170,7 @@ COMMIT
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i) FROM lake.t)
 ----
-12	[1a, 2b, 3c, 4d, 11y, 12z]
+12	[1a, 2b, 3c, 4d, 11y, 12z, 20m]
 
 # one statement holds a revert or a range
 statement error
