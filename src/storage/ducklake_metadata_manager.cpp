@@ -4952,12 +4952,16 @@ string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, 
 string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
                                                     const string &stats_alias) {
 	// numbers and infinity only have a common type as text
-	auto list =
-	    StringUtil::Join(values, ", ", [](const Value &value) { return SQLString::ToString(value.ToString()); });
+	vector<string> constants;
+	for (auto &value : values) {
+		constants.push_back(SQLString::ToString(value.ToString()));
+	}
+	// DuckDB can repeat a list in several filters, with its values in another order
+	std::sort(constants.begin(), constants.end());
+	auto list = StringUtil::Join(constants, ", ");
 	if (list.find('\0') != string::npos) {
 		return string();
 	}
-	// DuckDB can repeat a list in several filters
 	auto &lists = lookups.lists;
 	auto entry = std::find(lists.begin(), lists.end(), list);
 	auto index = NumericCast<idx_t>(entry - lists.begin());

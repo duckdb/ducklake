@@ -104,6 +104,17 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_spl
 ----
 0
 
+# DuckDB repeats this list with its values in another order, it is looked up once
+query I
+SELECT i FROM dl.t WHERE f IN (147.5, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009)
+----
+590
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'list_1')
+----
+0
+
 # 50 values below every file
 foreach below '-701','-702','-703','-704','-705','-706','-707','-708','-709','-710','-711','-712','-713','-714','-715','-716','-717','-718','-719','-720','-721','-722','-723','-724','-725','-726','-727','-728','-729','-730','-731','-732','-733','-734','-735','-736','-737','-738','-739','-740','-741','-742','-743','-744','-745','-746','-747','-748','-749','-750'
 
