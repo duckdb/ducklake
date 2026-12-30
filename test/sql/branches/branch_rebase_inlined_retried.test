@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_rebase_inlined_retried.test
+# description: a rebase whose first batch lost against main names its inlined data tables anew in the next
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 at the schema version 1, dev is branch 1 and continues from snapshot 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40), (41)
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	2	1	ducklake_inlined_data_1_2_1	2
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+2	3
+
+# behind the call dev deletes a row it bore, and main raises its schema version at its snapshot 3
+statement ok con2
+DELETE FROM dev.t WHERE i = 41
+
+statement ok con2
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# each batch holds one rename, the second one to the schema version main has raised meanwhile, and none drops the table
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'RENAME TO \W*ducklake_inlined_data_1_2_2\W')),
+    count(*) FILTER (WHERE regexp_matches(query, 'RENAME TO \W*ducklake_inlined_data_1_3_2\W')),
+    count(*) FILTER (WHERE regexp_matches(query, 'DROP TABLE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	0
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	4	1	ducklake_inlined_data_1_3_2	3
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_2 ORDER BY ALL
+----
+0	4	40	2
+1	4	41	2
+
+query IIIIII
+SELECT * FROM meta.ducklake_inlined_data_visibility
+----
+1	1	2	4	2	5
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT count(*) FROM dev.u)
+----
+[40, 41]	[40]	0
+
+statement ok
+DETACH dev

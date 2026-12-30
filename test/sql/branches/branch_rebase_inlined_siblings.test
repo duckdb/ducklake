@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_rebase_inlined_siblings.test
+# description: branches with inlined rows of one table are rebased by connections that commit at once, each takes its id
+# group: [branches]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 100
+
+statement ok
+SET ducklake_retry_backoff = 2.0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the branches take the ids 1 to 4, the inlined table of each stands at schema version 2
+loop i 1 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'b{i}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b{i} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b{i}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO b{i}.t VALUES (10 + {i})
+
+statement ok
+DETACH b{i}
+
+endloop
+
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_2_1
+2	ducklake_inlined_data_1_2_2
+3	ducklake_inlined_data_1_2_3
+4	ducklake_inlined_data_1_2_4
+
+# whichever commits first, each takes an id of its own
+concurrentloop i 1 5
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'b{i}')
+
+endloop
+
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+5	ducklake_inlined_data_1_2_5
+6	ducklake_inlined_data_1_2_6
+7	ducklake_inlined_data_1_2_7
+8	ducklake_inlined_data_1_2_8
+
+loop i 1 5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b{i} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b{i}', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) = [1, 10 + {i}] FROM b{i}.t
+----
+true
+
+statement ok
+DETACH b{i}
+
+endloop

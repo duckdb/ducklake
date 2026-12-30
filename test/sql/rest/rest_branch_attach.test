@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_attach.test
-# description: A REST client attaches at the branch that the catalog under its prefix is attached at, read only
+# description: A REST client attaches at the branch that the catalog under its prefix is attached at
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -86,6 +86,7 @@ ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'other')
 The DuckLake REST server serves branch "dev" under "rest_lake_dev", not branch "other": a branch is served under a prefix of its own
 
 # an attach at main reads the metadata, an attach at a branch lists the branches and checks its branch in each request
+# the first one at the branch reads the commit that the branch continues from and the uuid of the first schema
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -116,6 +117,8 @@ SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed(
 ----
 ducklake_metadata
 ducklake_metadata
+ducklake_snapshot
+ducklake_schema
 ducklake_branch
 ducklake_metadata
 ducklake_branch
@@ -127,21 +130,17 @@ ducklake_branch
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
 
-# the client reads what the attachment of the server at the branch reads, and it is read only
+# the client reads what the attachment of the server at the branch reads, it is writable and attaches as READ_WRITE
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
 ----
-[43]	true
+[43]	false
 
-statement error
-INSERT INTO dev.t VALUES (45)
-----
-which is attached in read-only mode
-
-statement error
+statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS writer (BRANCH 'dev', READ_WRITE)
-----
-A DuckLake attached at a branch does not support writes through a REST catalog yet
+
+statement ok
+DETACH writer
 
 # the catalog is named by the option as well, and the branch in another case
 statement ok
@@ -191,7 +190,7 @@ ATTACH OR REPLACE 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev')
 ----
-[43]	true
+[43]	false
 
 # with the URL of the attachment and another branch the catalog at the branch refuses, the attachment stays
 statement ok
@@ -222,7 +221,7 @@ SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake',
 statement error
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-The Arrow stream has 15 columns instead of 14
+The Arrow stream has 18 columns instead of 14
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake',
@@ -246,7 +245,7 @@ statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 
-# the transaction reads on, its snapshot 3 is the one of main now, and its next table of files fails
+# the transaction lists the snapshots of main now, its next scan is refused
 query I
 SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 ----
@@ -255,10 +254,16 @@ SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The Arrow stream has 14 columns instead of 15
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 statement ok
 COMMIT
+
+# a merge of files carries no token and the server would merge the files of main, the client refuses it itself
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+Maintaining a branch through a DuckLake REST server is not supported yet
 
 statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',

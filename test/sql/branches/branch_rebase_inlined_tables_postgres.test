@@ -1,0 +1,248 @@
+# name: test/sql/branches/branch_rebase_inlined_tables_postgres.test
+# description: on Postgres a rebase beside a commit, an open update and an open expiry of its branch, which it moves
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rebase_inlined_tables CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_inlined_tables', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev is branch 1 and continues from snapshot 3, it commits through a metadata catalog of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_inlined_tables', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# a session waits here until a condition holds in the server, a sequence that was called tells a step
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE branch_rebase_inlined_tables.wait_until(condition TEXT)
+LANGUAGE plpgsql SET search_path = branch_rebase_inlined_tables AS $f$
+DECLARE holds BOOLEAN;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXECUTE condition INTO holds;
+        IF holds THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''never met: %'', condition;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_rebase_inlined_tables.commit_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_rebase_inlined_tables.expiry_ran')
+
+# the changes row of the second commit of dev, the last statement of its batch, waits until the rebase waits for it
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_rebase_inlined_tables.hold_commit() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''branch_rebase_inlined_tables.commit_began'') = 1 THEN
+        CALL branch_rebase_inlined_tables.wait_until($c$SELECT EXISTS (
+            SELECT 1 FROM pg_locks w JOIN pg_locks h USING (pid) WHERE w.locktype = ''transactionid'' AND NOT w.granted
+                AND h.relation = ''ducklake_snapshot''::regclass AND h.mode = ''RowExclusiveLock'')$c$);
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_commit
+    BEFORE INSERT ON branch_rebase_inlined_tables.ducklake_snapshot_changes
+    FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NOT NULL)
+    EXECUTE FUNCTION branch_rebase_inlined_tables.hold_commit()')
+
+concurrentloop threadid 0 2
+
+# that commit holds the inlined table and the id counter, the rebase waits for the counter ahead of the table
+onlyif threadid=0
+statement ok
+INSERT INTO dev.t VALUES (41)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL branch_rebase_inlined_tables.wait_until(''SELECT is_called FROM commit_began'')')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+endloop
+
+statement ok
+DETACH dev
+
+# the commit landed at 5, the next attempt of the rebase moved it with the commit before it
+query IIT
+SELECT branch_id, snapshot_id, changes_made
+FROM meta.branch_rebase_inlined_tables.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4	inlined_insert:1
+1	5	inlined_insert:1
+1	6	NULL
+2	5	inlined_insert:1
+2	6	inlined_insert:1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_inlined_tables', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.u VALUES (7)
+
+# an open update has read the inlined table, which a rebase does not wait for
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE dev.t SET i = 42 WHERE i = 41
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+DETACH dev
+
+# the call sent again took the update with it
+query IIII
+SELECT _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id, i
+FROM meta.branch_rebase_inlined_tables.ducklake_inlined_data_1_3_3 ORDER BY ALL
+----
+3	7	3	40
+3	8	4	41
+3	9	4	42
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_inlined_tables', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.u VALUES (8)
+
+concurrentloop threadid 0 2
+
+# an open expiry has deleted a snapshot of dev, its commit deletes the row version that snapshot alone reads
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [8])
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'DO $s$ BEGIN PERFORM nextval(''branch_rebase_inlined_tables.expiry_ran''); END $s$')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'CALL branch_rebase_inlined_tables.wait_until($c$SELECT EXISTS (
+    SELECT 1 FROM pg_locks w JOIN pg_locks h USING (pid) WHERE w.locktype = ''transactionid'' AND NOT w.granted
+        AND h.relation = ''ducklake_snapshot''::regclass AND h.mode = ''RowExclusiveLock'')$c$)')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL branch_rebase_inlined_tables.wait_until(''SELECT is_called FROM expiry_ran'')')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+endloop
+
+statement ok
+DETACH dev
+
+# the snapshot of the expiry moved with the branch, the gap it left stays
+query IT
+SELECT snapshot_id, changes_made
+FROM meta.branch_rebase_inlined_tables.ducklake_snapshot_changes c WHERE branch_id = 4
+    AND EXISTS (FROM meta.branch_rebase_inlined_tables.ducklake_snapshot s
+                WHERE s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id) ORDER BY ALL
+----
+9	inlined_insert:1
+11	inlined_insert:1,inlined_delete:1
+12	NULL
+
+query IIII
+SELECT _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id, i
+FROM meta.branch_rebase_inlined_tables.ducklake_inlined_data_1_3_4 ORDER BY ALL
+----
+4	9	3	40
+4	11	4	42
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_rebase_inlined_tables', METADATA_CATALOG 'meta_dev', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM dev.t),
+    (SELECT list(j ORDER BY j) FROM dev.u)
+----
+[1, 2, 3, 40]	[1, 2, 3, 40, 42]	[7, 8]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_rebase_inlined_tables CASCADE')
