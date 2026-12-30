@@ -68,6 +68,16 @@ FROM ducklake.t ORDER BY i
 4	NULL	NULL	NULL	NULL
 5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
 
+query IIII
+SELECT min(s.b), max(s.b), min(f), max(f) FROM ducklake.t
+----
+10	50	0.10000000149011612	1e+300
+
+query I
+SELECT i FROM ducklake.t WHERE f = 0.1::FLOAT::DOUBLE
+----
+1
+
 # a table that the transaction created, its type changes twice
 statement ok
 BEGIN
@@ -83,6 +93,11 @@ ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b INTEGER)
 
 statement ok
 ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b BIGINT, c INTEGER)
+
+query I
+FROM ducklake.created
+----
+{'b': 10, 'c': NULL}
 
 statement ok
 COMMIT

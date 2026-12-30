@@ -272,9 +272,9 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		return;
 	}
 	if (existing_types.size() != new_types.size()) {
-		throw TransactionException("Transaction conflict - cannot insert rows of %llu columns into a table that was "
-		                           "altered to have %llu columns",
-		                           existing_types.size(), new_types.size());
+		throw TransactionException(
+		    "Transaction conflict - attempting to insert into a table - but another connection of "
+		    "the transaction has added or dropped a column of it");
 	}
 	auto casted_data = DuckLakeInlinedData::CreateCollection(context, new_types);
 	ColumnDataAppendState append_state;
@@ -303,6 +303,7 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 	if (altered != altered_types.end()) {
 		// a statement of a shared transaction can end after another connection altered the table that it writes to
 		CastInlinedData(context, *new_data, altered->second);
+		new_data->outdated_stats = true;
 	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_inlined_data) {
@@ -338,7 +339,7 @@ void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckL
 		auto &inlined_data = *table_changes->new_inlined_data;
 		// structs without a common field cannot be cast, so the rows get the fields of both types in between
 		auto merged_types = inlined_data.data->Types();
-		for (idx_t col_idx = 0; col_idx < new_types.size(); col_idx++) {
+		for (idx_t col_idx = 0; col_idx < MinValue(merged_types.size(), new_types.size()); col_idx++) {
 			merged_types[col_idx] = LogicalType::DefaultForceMaxLogicalType(merged_types[col_idx], new_types[col_idx]);
 		}
 		CastInlinedData(context, inlined_data, merged_types);
@@ -497,7 +498,7 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 			file.column_stats.insert(std::move(field_stats));
 		}
 	}
-	// the inlined rows get the same stats per leaf field, which the next inlined write merges into
+	// the inlined rows get the same stats per leaf field
 	if (entry->new_inlined_data) {
 		auto &inlined_data = *entry->new_inlined_data;
 		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count())) {

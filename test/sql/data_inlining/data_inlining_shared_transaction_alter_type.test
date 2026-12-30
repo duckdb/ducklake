@@ -13,11 +13,12 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_alter_type', DATA_INLINING_ROW_LIMIT 10)
 
-statement ok
-CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+loop i 0 3
 
 statement ok
-CREATE TABLE ducklake.u(i INTEGER, s STRUCT(a INTEGER))
+CREATE TABLE ducklake.t{i}(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+endloop
 
 # the log carries the signals between the connections
 statement ok
@@ -39,7 +40,104 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO ducklake.t VALUES (1, {'a': 1, 'b': 10})
+INSERT INTO ducklake.t0 VALUES (1, {'a': 1, 'b': 10})
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid<3
+statement ok
+INSERT INTO ducklake.t{threadid} SELECT 2, {'a': 2, 'b': 20} WHERE wait_for('t{threadid} altered')
+
+onlyif threadid=3
+query III
+SELECT wait_for('waits for t0 altered'), wait_for('waits for t1 altered'), wait_for('waits for t2 altered')
+----
+true	true	true
+
+# a field is dropped
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.t0 ALTER s TYPE STRUCT(b INTEGER)
+
+onlyif threadid=3
+statement ok
+SELECT write_log('t0 altered')
+
+# a field is added
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.t1 ALTER s TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+onlyif threadid=3
+statement ok
+SELECT write_log('t1 altered')
+
+# a field is dropped and added back, so it has another id
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.t2 ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.t2 ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif threadid=3
+statement ok
+INSERT INTO ducklake.t2 VALUES (1, {'a': 1, 'b': 10})
+
+onlyif threadid=3
+statement ok
+SELECT write_log('t2 altered')
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+INSERT INTO ducklake.t0 VALUES (3, {'b': 30})
+
+statement ok
+INSERT INTO ducklake.t1 VALUES (3, {'a': 3, 'b': 30, 'c': 300})
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.t0 ORDER BY i
+----
+1	{'b': 10}
+2	{'b': 20}
+3	{'b': 30}
+
+query II
+FROM ducklake.t1 ORDER BY i
+----
+2	{'a': 2, 'b': 20, 'c': NULL}
+3	{'a': 3, 'b': 30, 'c': 300}
+
+query II
+FROM ducklake.t2 ORDER BY i
+----
+1	{'a': 1, 'b': 10}
+2	{'a': 2, 'b': 20}
+
+query II
+SELECT min(s.b), max(s.b) FROM ducklake.t2
+----
+10	20
+
+# the rows do not fit the altered tables, one has another column and the struct of the other keeps no field
+statement ok
+BEGIN
 
 statement ok
 SET VARIABLE txid = share_transaction()
@@ -52,101 +150,40 @@ statement ok
 JOIN TRANSACTION '{txid}'
 
 onlyif threadid=0
-statement ok
-INSERT INTO ducklake.t SELECT 2, {'a': 2, 'b': 20} WHERE wait_for('t altered')
+statement error
+INSERT INTO ducklake.t0 SELECT 4, {'b': 40} WHERE wait_for('column added')
+----
+Transaction conflict - attempting to insert into a table - but another connection of the transaction has added or dropped a column of it
 
 onlyif threadid=1
-statement ok
-INSERT INTO ducklake.u SELECT 2, {'a': 2} WHERE wait_for('u altered')
+statement error
+INSERT INTO ducklake.t1 SELECT 4, {'a': 4, 'b': 40, 'c': 400} WHERE wait_for('fields replaced')
+----
+STRUCT to STRUCT cast must have at least one matching member
 
 onlyif threadid=2
 query II
-SELECT wait_for('waits for t altered'), wait_for('waits for u altered')
+SELECT wait_for('waits for column added'), wait_for('waits for fields replaced')
 ----
 true	true
 
 onlyif threadid=2
 statement ok
-ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b INTEGER)
+ALTER TABLE ducklake.t0 ADD COLUMN x INTEGER
 
 onlyif threadid=2
 statement ok
-SELECT write_log('t altered')
+ALTER TABLE ducklake.t1 ALTER s TYPE STRUCT(d INTEGER)
 
 onlyif threadid=2
 statement ok
-ALTER TABLE ducklake.u ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+COMMIT
 
 onlyif threadid=2
 statement ok
-SELECT write_log('u altered')
+SELECT write_log('column added'), write_log('fields replaced')
 
-statement ok
-COMMIT
-
-endloop
-
-statement ok
-INSERT INTO ducklake.t VALUES (3, {'b': 30})
-
-statement ok
-INSERT INTO ducklake.u VALUES (3, {'a': 3, 'b': 30})
-
-statement ok
-COMMIT
-
-query II
-FROM ducklake.t ORDER BY i
-----
-1	{'b': 10}
-2	{'b': 20}
-3	{'b': 30}
-
-query II
-FROM ducklake.u ORDER BY i
-----
-2	{'a': 2, 'b': NULL}
-3	{'a': 3, 'b': 30}
-
-# the rows lack a column that was added meanwhile
-statement ok
-BEGIN
-
-statement ok
-SET VARIABLE txid = share_transaction()
-
-set variable txid <variable:txid>
-
-concurrentloop threadid 0 2
-
-statement ok
-JOIN TRANSACTION '{txid}'
-
-onlyif threadid=0
-statement error
-INSERT INTO ducklake.u SELECT 4, {'a': 4, 'b': 40} WHERE wait_for('column added')
-----
-Transaction conflict - cannot insert rows of 2 columns into a table that was altered to have 3 columns
-
-onlyif threadid=1
-query I
-SELECT wait_for('waits for column added')
-----
-true
-
-onlyif threadid=1
-statement ok
-ALTER TABLE ducklake.u ADD COLUMN x INTEGER
-
-onlyif threadid=1
-statement ok
-COMMIT
-
-onlyif threadid=1
-statement ok
-SELECT write_log('column added')
-
-onlyif threadid=0
+onlyif threadid<2
 statement ok
 ROLLBACK
 
@@ -159,6 +196,6 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT count(*) FROM ducklake.u
+SELECT count(*) FROM ducklake.t0
 ----
-2
+3
