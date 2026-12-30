@@ -67,16 +67,12 @@ DELETE FROM under.t WHERE i = 3
 statement ok
 CALL ducklake_expire_snapshots('under', versions => [9])
 
-# a merge and a rebase need a branch without inlined rows, the table of the branch stays
-foreach branch,version merged,6 rebased,7
+# a rebase needs a branch without inlined rows, the table of the branch stays
+statement ok
+DELETE FROM rebased.t WHERE i = 2
 
 statement ok
-DELETE FROM {branch}.t WHERE i = 2
-
-statement ok
-CALL ducklake_expire_snapshots('{branch}', versions => [{version}])
-
-endloop
+CALL ducklake_expire_snapshots('rebased', versions => [7])
 
 query IT
 SELECT branch_id, table_name FROM meta.branch_held_inlined_tables.ducklake_inlined_data_tables
@@ -113,14 +109,14 @@ query IIIII reader
 SELECT (SELECT count(*) FROM dropped.t), (SELECT count(*) FROM reset.t), (SELECT count(*) FROM merged.t),
        (SELECT count(*) FROM rebased.t), (SELECT count(*) FROM under.t)
 ----
-2	2	1	1	2
+2	2	2	1	2
 
 foreach call drop_branch('dl','dropped') reset_branch('dl','reset',version=>4) rebase_branch('dl','rebased') merge_branch('dl','merged') merge_branch('dl','under',into_branch=>'base')
 
 statement error
 CALL ducklake_{call}
 ----
-<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+<REGEX>:.*transaction\.\nAnother transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
 
 endloop
 
@@ -164,7 +160,7 @@ SELECT (SELECT count(*) FROM meta.branch_held_inlined_tables.ducklake_inlined_da
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1]
+[1, 2]
 
 foreach branch dropped reset merged rebased base under
 

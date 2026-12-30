@@ -1,0 +1,51 @@
+# name: test/sql/settings/set_option_data_path_dot_parts.test
+# description: A cleanup keeps a moved file whose stored path has a parent folder part below the old folder
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_dot_parts.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/dot_parts_old' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/dot_parts_old', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/dot_parts_old/data_0.parquet')
+
+# DuckDB 1.5.6 stores the path as the call spells it
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{TEST_DIR}/dot_parts_old/sub/../data_0.parquet'
+
+statement ok
+DETACH lake
+
+# the file is moved, the empty folder is not
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/dot_parts_new' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/dot_parts_new', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/dot_parts_new')
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/dot_parts_new/*.parquet')
+----
+1

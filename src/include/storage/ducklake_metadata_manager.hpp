@@ -410,6 +410,9 @@ public:
 	//! The columns of the snapshot tables keyed by branch and snapshot, from 2.0 on
 	static string BranchedSnapshotTableColumns();
 	static string BranchedSnapshotChangesTableColumns();
+	virtual string GetColumnMappingTableStatement();
+	//! The columns of the column mapping table keyed by mapping_id, from 2.0 on
+	static string KeyedColumnMappingTableColumns();
 	virtual string GetSchemaTableStatement();
 	virtual string GetTableTableStatement();
 	virtual string GetViewTableStatement();
@@ -634,6 +637,9 @@ public:
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
+	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
+	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
+	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -795,7 +801,9 @@ public:
 	virtual bool ListsInlinedDeletionTables() const {
 		return false;
 	}
-	virtual unordered_set<string> ListInlinedDeletionTables();
+	unordered_set<string> ListInlinedDeletionTables();
+	//! The tables of the metadata schema whose names begin with the prefix, asked of the server where it lists them
+	virtual unordered_set<string> ListMetadataTables(const string &prefix);
 	static unordered_set<string> ReadTableNames(QueryResult &result);
 	//! The inlined data tables main and the branches registered, each with the id of its table
 	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> ReadInlinedTableRegistrations(const vector<idx_t> &branch_ids);
@@ -817,6 +825,12 @@ public:
 	//! Drops an inlined data table of main with its registration
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name,
 	                                  bool row_visibility);
+	//! The inlined data table that takes new rows of a table, the current one or one the batch creates
+	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+	                                  const DuckLakeTableSchemaVersions &schema_versions,
+	                                  optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+	                                  const vector<DuckLakeTableInfo> &new_tables, bool schema_changes,
+	                                  bool raises_schema_version, bool &new_schema_version, string &batch_query);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);
 	//! The name of an inlined data table, a branch other than main ends it with its id
@@ -1152,10 +1166,18 @@ public:
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(const DuckLakeBranchChain &rows);
 	//! The statements that tell whether an inlined data table holds a row of the segment, one per group of tables
-	static vector<string> BranchInlinedRowsQueries(const DuckLakeInlinedTables &inlined_tables,
+	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads,
 	                                               const DuckLakeBranchSegment &rows);
-	//! Whether an inlined data table of the catalog holds a row of the segment
-	bool BranchHoldsInlinedRows(const DuckLakeBranchSegment &rows);
+	//! The statement that tells whether a table of a branch holds a row, and one that is no row of it above its fork
+	static string MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork);
+	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered
+	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
+	                                           idx_t branch_id);
+	//! The inlined data table of main for the inlined rows a merge moves, a new one begins at first_snapshot
+	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
+	                               string &batch_query);
+	//! Whether a registered inlined data table exists
+	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
 	static string LiveDataFileCountQuery(TableIndex table_id);
 	//! A branch to merge with the rows its lineage holds above the branch it merges into, its head not read yet
@@ -1269,6 +1291,19 @@ public:
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
 	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
+	//! The column mapping table against its rebuild with the key on mapping_id, probed so an interrupted one resumes
+	struct V2_0ColumnMapping {
+		bool has_table = false;
+		bool has_rebuild = false;
+		bool has_old = false;
+	};
+	V2_0ColumnMapping ProbeV2_0ColumnMapping();
+	//! The first batch of the rebuild, which takes the column mapping table away by name and commits
+	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
+	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
+	static string V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping);
+	//! Refuses the mappings the key cannot hold, a mapping_id that is NULL or appears more than once
+	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;
@@ -1367,6 +1402,7 @@ public:
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
+		V2_0ColumnMapping mapping;
 		V2_0FileRanges ranges;
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
@@ -1384,8 +1420,8 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
-	//! Verifies the inlined step, a refused catalog gets its first batch moved back and attaches at its version
-	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
+	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and keeps its version
+	void VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
 	bool HasMetadataColumn(const string &table, const string &column);
@@ -1496,10 +1532,14 @@ protected:
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
-	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! An exact name keeps its case, its backslashes and its query string
+	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                         bool exact_name = false);
 	//! The canonical paths of the files the metadata or an open transaction refers to
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
+	void UpdateMovedFilePaths(bool as_spelled = false);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

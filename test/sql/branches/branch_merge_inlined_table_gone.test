@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_merge_inlined_table_gone.test
+# description: a merge whose commit misses a table of its branch is told the drop of the branch its second listing shows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 with an inlined row of main, dev is branch 1 and inlines a row at its snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main commits behind the call, the first attempt of the merge loses to that snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# by hand what a drop of dev leaves between two reads of an attempt, the table of dev is gone
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_2_1
+
+# the first listing of the branches shows dev and every later one misses it
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS
+SELECT branch_rows.* FROM meta.ducklake_branch_rows branch_rows, (SELECT nextval('meta.listings') AS listing) listings
+WHERE branch_rows.branch_id <> 1 OR listings.listing = 1
+
+# the commit is told the drop and not the table it misses
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+# the attempt listed the branches twice
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# nothing of the merge landed
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2]
+
+# with dev in every listing the table that is gone refuses the merge
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", its inlined data table ducklake_inlined_data_1_2_1 is registered and does not exist
