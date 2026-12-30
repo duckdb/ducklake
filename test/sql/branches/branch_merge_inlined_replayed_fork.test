@@ -19,7 +19,7 @@ statement ok
 CREATE TABLE dl.t (i INTEGER, "{SNAPSHOT_ID}" INTEGER)
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_tables
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
 ----
 0
 

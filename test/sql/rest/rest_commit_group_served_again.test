@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_commit_group_served_again.test
-# description: Group commits of one prefix share a snapshot only if they arrived under the same served branch
+# description: Group commits that wait while their prefix is served at another branch or their branch is reset
 # group: [rest]
 
 require ducklake
@@ -52,10 +52,10 @@ concurrentloop i 0 2
 statement ok
 SET VARIABLE body = (SELECT body FROM commits WHERE i = {i})
 
-# the second is sent a second later, behind a serve of the prefix at dev and with the alias attached at main again
+# the second is sent three seconds later, behind a serve of the prefix at dev and with the alias attached at main again
 onlyif i=1
 statement ok
-SELECT sleep_ms(1000)
+SELECT sleep_ms(3000)
 
 onlyif i=1
 statement ok
@@ -98,6 +98,87 @@ query I
 SELECT list(i ORDER BY i) FROM lake.t
 ----
 [10]
+
+# dev is served under a prefix of its own, a client commits a file to it as the snapshot 2 of dev
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_dev', port := regexp_extract('{rest_server}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}_dev' AS client (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO client.t VALUES (20)
+
+statement ok
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=lake_dev&branch=dev', ''))
+
+set variable verify_dev <variable:verify_value>
+
+# two group commits of the client wait while dev is reset, a third commit comes in behind the reset and releases them
+statement ok
+SET ducklake_debug_rest_commit_hold=3
+
+concurrentloop i 0 3
+
+onlyif i<2
+statement ok
+SET SESSION ducklake_rest_group_commit=true
+
+onlyif i<2
+statement error
+INSERT INTO client.t VALUES (21 + {i})
+----
+The branch "dev" that DuckLake "lake_dev" is attached at was reset: detach and attach it again
+
+onlyif i=2
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=2
+statement ok
+CALL ducklake_reset_branch('lake', 'dev', version => 1)
+
+onlyif i=2
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/lake_dev/transactions/group-commit',
+    '{"requests": [{verify_dev}, {"insert_files": {"table_id": 1, "files": []}}]}')
+----
+400	The branch "dev" that DuckLake "lake_dev" is attached at was reset: detach and attach it again
+
+endloop
+
+statement ok
+SET ducklake_debug_rest_commit_hold=0
+
+# the client removed the files of both commits, the file of the snapshot 2 is left and the reset scheduled it
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')),
+    (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion)
+----
+1	1
+
+# dev has its name, its fork and its data path again, attached and served anew it is another branch for the client
+statement ok
+DETACH lake_dev
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_dev', port := regexp_extract('{rest_server}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement error
+INSERT INTO client.t VALUES (23)
+----
+The DuckLake REST server serves another DuckLake or branch under "lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+statement ok
+DETACH client
 
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
