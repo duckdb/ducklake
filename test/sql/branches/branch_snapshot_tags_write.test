@@ -96,16 +96,16 @@ set variable stray_tag_rows <variable:stray_tag_rows>
 # the state of the lake is recorded here and after every statement dev is refused
 include test/template/branch_lake_state.test_template
 
-# a tag written on a branch names a snapshot of that branch, dev has none before its first commit
+# a tag written on a branch names a snapshot of that branch or one it continues from, here snapshot 8
 statement error
-CALL ducklake_create_tag('dev', 'start')
+CALL ducklake_create_tag('dev', 'start', version => 7)
 ----
 A snapshot tag written on a branch can only name a snapshot of that branch
 
 include test/template/branch_lake_state.test_template
 
 statement error
-CALL ducklake_replace_tag('dev', 'moved')
+CALL ducklake_replace_tag('dev', 'moved', version => 7)
 ----
 A snapshot tag written on a branch can only name a snapshot of that branch
 
@@ -545,11 +545,11 @@ SELECT * FROM dl.t AT (VERSION => 'start')
 ----
 No snapshot tag with the name "start" exists, nor does a branch
 
-# with commits of its own dev is still refused a tag row that names an inherited snapshot, the fork or one below it
+# with commits of its own dev is still refused a tag row that names a snapshot below the fork
 include test/template/branch_lake_state.test_template
 
 statement error
-CALL ducklake_create_tag('dev', 'pick', version => 8)
+CALL ducklake_create_tag('dev', 'pick', version => 7)
 ----
 A snapshot tag written on a branch can only name a snapshot of that branch
 
@@ -563,7 +563,7 @@ A snapshot tag written on a branch can only name a snapshot of that branch
 include test/template/branch_lake_state.test_template
 
 statement error
-CALL ducklake_replace_tag('dev', 'row', version => 8)
+CALL ducklake_replace_tag('dev', 'row', version => 7)
 ----
 A snapshot tag written on a branch can only name a snapshot of that branch
 
@@ -1201,9 +1201,9 @@ SELECT list(i ORDER BY i) FROM kid.t AT (VERSION => 'leaf')
 
 include test/template/branch_lake_state.test_template
 
-# kid is refused a tag row that names a snapshot of dev or of main
+# kid is refused a tag row that names a snapshot of dev below its fork or a snapshot of main
 statement error
-CALL ducklake_create_tag('kid', 'twig', version => 26)
+CALL ducklake_create_tag('kid', 'twig', version => 25)
 ----
 A snapshot tag written on a branch can only name a snapshot of that branch
 

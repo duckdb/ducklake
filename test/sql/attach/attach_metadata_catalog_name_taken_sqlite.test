@@ -54,3 +54,15 @@ query I
 SELECT id FROM lake_c.t
 ----
 3
+
+# a DuckLake in another SQLite file has a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_pre.sqlite' AS lake_d
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/name_taken_other.sqlite' AS lake_e (DATA_PATH '{TEST_DIR}/name_taken_sqlite_e/')
+
+query I
+SELECT id FROM lake_d.t
+----
+3

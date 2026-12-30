@@ -1,0 +1,96 @@
+# A transaction describes a branch by the branch option across a commit and the drop of that branch, needs dl with meta
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# the first statement of con1 describes dev through the attach of main
+statement ok con1
+BEGIN
+
+query II con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+3	1
+
+# con2 commits snapshot 4 of dev
+statement ok con2
+INSERT INTO at_dev.t VALUES (11)
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one state it describes dev as its first read found it
+skipif catalog=quack
+query II con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+3	1
+
+# where reads show concurrent commits each call reads the head of dev anew
+onlyif catalog=quack
+query II con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+3	1
+4	1
+
+endloop
+
+# con2 drops dev
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one state both functions answer for the dropped branch
+skipif catalog=quack
+query II con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+3	1
+
+skipif catalog=quack
+query II con1
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
+----
+0	2
+
+# where reads show concurrent commits the call lists the branches of the moment and finds no dev
+onlyif catalog=quack
+statement error con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+A branch with the name "dev" does not exist
+
+endloop
+
+statement ok con1
+ROLLBACK
+
+# the next transaction of con1 finds no branch of the name
+statement error con1
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+A branch with the name "dev" does not exist
+
+statement error con1
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
+----
+A branch with the name "dev" does not exist

@@ -1,0 +1,265 @@
+# name: test/sql/branches/branch_cherry_pick_range_then_merge.test
+# description: a merge of a branch behind a range between it and main lands only where the commits beside it only insert
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# upd is branch 1 and continues from snapshot 2 of main, 3 and 4 insert a row each and 5 updates a row of main
+statement ok
+CALL ducklake_create_branch('lake', 'upd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upd (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'upd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO upd.t VALUES (10, 'x')
+
+statement ok
+INSERT INTO upd.t VALUES (11, 'y')
+
+statement ok
+UPDATE upd.t SET v = 'B' WHERE i = 2
+
+statement ok
+DETACH upd
+
+# the range of the two inserts is snapshot 4 of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'upd', 3, end_snapshot => 4)
+----
+main	t	2	0	0
+
+# the merge of upd is refused by the update outside the range, its plan names the commit, nothing lifts it
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
+ORDER BY source_snapshot
+----
+3	5	NULL
+4	6	NULL
+5	7	snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('lake', 'upd')
+----
+<REGEX>:.*snapshot 5 meets snapshot 4 of main - attempting to delete from table with index "1".*has inserted into it\n
+
+# cut is branch 2 and continues from snapshot 4, its snapshot 5 inserts two rows and 6 deletes one of them
+statement ok
+CALL ducklake_create_branch('lake', 'cut')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS cut (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'cut', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO cut.t VALUES (20, 'p'), (21, 'q')
+
+statement ok
+DELETE FROM cut.t WHERE i = 21
+
+statement ok
+DETACH cut
+
+# the net change of both is one inserted row, snapshot 6 of main lists an insert alone
+query TTIII
+CALL ducklake_cherry_pick('lake', 'cut', 5, end_snapshot => 6)
+----
+main	t	1	0	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
+----
+6	inserted_into_table:1
+
+# the merge of cut is refused by the delete of the row that never reached main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'cut', dry_run => true)
+ORDER BY source_snapshot
+----
+5	7	NULL
+6	8	snapshot 6 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('lake', 'cut')
+----
+<REGEX>:.*snapshot 6 meets snapshot 6 of main - attempting to delete from table with index "1".*has inserted into it\n
+
+# ins is branch 3 and continues from snapshot 6, its snapshots 7 and 8 insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'ins')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO ins.t VALUES (30, 'r')
+
+statement ok
+INSERT INTO ins.t VALUES (31, 's')
+
+statement ok
+DETACH ins
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 7, end_snapshot => 8)
+----
+main	t	2	0	0
+
+# a branch that only inserted is merged behind its range, main holds its rows twice
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins') ORDER BY source_snapshot
+----
+7	9	NULL
+8	10	NULL
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM lake.t WHERE i >= 30
+----
+[30, 30, 31, 31]	4
+
+# one is branch 4 and continues from snapshot 11 of main, the merge, the snapshots 13 and 14 of main insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (40, 't')
+
+statement ok
+INSERT INTO lake.t VALUES (41, 'u')
+
+# one takes the two inserts of main as its snapshot 12 and is merged, main only inserted since its fork
+query TTIII
+CALL ducklake_cherry_pick('one', 'main', 13, end_snapshot => 14)
+----
+main	t	2	0	0
+
+statement ok
+DETACH one
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'one') ORDER BY source_snapshot
+----
+12	15	NULL
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM lake.t WHERE i >= 40
+----
+[40, 40, 41, 41]	4
+
+# two and three are the branches 5 and 6 and continue from snapshot 16 of main, the merge
+statement ok
+CALL ducklake_create_branch('lake', 'two')
+
+statement ok
+CALL ducklake_create_branch('lake', 'three', version => 16)
+
+foreach branch_name two three
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the snapshots 19 and 20 of main insert a row each, 21 updates a row
+statement ok
+INSERT INTO lake.t VALUES (50, 'v')
+
+statement ok
+INSERT INTO lake.t VALUES (51, 'w')
+
+statement ok
+UPDATE lake.t SET v = 'A' WHERE i = 1
+
+# two takes the two inserts of main, three takes the update as well, each as its snapshot 17
+query TTIII
+CALL ducklake_cherry_pick('two', 'main', 19, end_snapshot => 20)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('three', 'main', 19, end_snapshot => 21)
+----
+main	t	2	1	0
+
+statement ok
+DETACH two
+
+statement ok
+DETACH three
+
+# the merge of two is refused by the update of main outside its range, the insert of two meets it
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'two', dry_run => true)
+----
+17	snapshot 21 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'two')
+----
+<REGEX>:.*snapshot 17 meets snapshot 21 of main - attempting to insert into table with index "1".*has deleted from it\n
+
+# the merge of three is refused as well, its update meets the first insert of main since the fork
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'three', dry_run => true)
+----
+17	snapshot 19 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('lake', 'three')
+----
+<REGEX>:.*snapshot 17 meets snapshot 19 of main - attempting to delete from table with index "1".*has inserted into it\n
+
+# the four branches whose merge is refused stand, main holds the two merges and no row of a refused one
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('lake') ORDER BY branch_id
+----
+0	main
+1	upd
+2	cut
+5	two
+6	three
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inserted_into_table:1
+10	inserted_into_table:1
+11	merged_branch:"ins"
+12	created_branch:"one"
+13	inserted_into_table:1
+14	inserted_into_table:1
+15	inserted_into_table:1
+16	merged_branch:"one"
+17	created_branch:"two"
+18	created_branch:"three"
+19	inserted_into_table:1
+20	inserted_into_table:1
+21	inserted_into_table:1,deleted_from_table:1
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

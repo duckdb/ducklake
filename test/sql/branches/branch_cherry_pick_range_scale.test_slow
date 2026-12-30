@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_cherry_pick_range_scale.test_slow
+# description: a range of 2000 commits of a branch reads them in one statement and commits behind one read of their rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev is branch 1 and continues from snapshot 1 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the 2000 commits of dev insert a row each, they are its snapshots 2 to 2001
+loop i 0 2000
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+query II
+SELECT min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+2	2001
+
+statement ok
+CREATE TEMP TABLE dev_rows AS SELECT rowid AS row_id, i FROM dev.t
+
+# the range of all of them in a transaction, the metadata statements of its call are logged
+statement ok
+BEGIN
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 2001)
+----
+main	t	2000	0	0
+
+statement ok
+CALL disable_logging()
+
+# the call reads the commits in one statement, from the snapshot before the first of them to the last
+query II
+SELECT count(*), count(*) FILTER (contains(query, 'WHERE c.snapshot_id >= 1 AND c.snapshot_id <= 2001 AND (')
+    AND contains(query, '(c.branch_id = 0 AND c.snapshot_id <= 1) OR c.branch_id = 1)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'SELECT c.snapshot_id, c.branch_id, c.changes_made')
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the commit reads the snapshot rows of the range once, as one stretch that begins at the snapshot before it
+query II
+SELECT count(*), count(*) FILTER (contains(query, 'WHERE (snapshot_id >= 1 AND snapshot_id <= 2001 AND (')
+    AND contains(query, '(branch_id = 0 AND snapshot_id <= 1) OR branch_id = 1))'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SELECT snapshot_id, branch_id FROM ')
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the read of the commits returns a row for each commit and for the snapshot before the first, so does the stretch
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes c
+WHERE c.snapshot_id >= 1 AND c.snapshot_id <= 2001 AND ((c.branch_id = 0 AND c.snapshot_id <= 1) OR c.branch_id = 1)
+----
+2001
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot
+WHERE (snapshot_id >= 1 AND snapshot_id <= 2001 AND ((branch_id = 0 AND snapshot_id <= 1) OR branch_id = 1))
+----
+2001
+
+# the range is one snapshot of main
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+
+# main holds the rows of dev by value, each under a new row id of its own
+query IIIIII
+SELECT count(*), count(DISTINCT rowid), min(rowid), max(rowid),
+    (SELECT count(*) FROM (SELECT i FROM lake.t EXCEPT ALL SELECT i FROM dev_rows)),
+    (SELECT count(*) FROM (SELECT i FROM dev_rows EXCEPT ALL SELECT i FROM lake.t))
+FROM lake.t
+----
+2000	2000	2000	3999	0	0
+
+query III
+SELECT count(*), min(row_id), max(row_id) FROM dev_rows
+----
+2000	0	1999
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

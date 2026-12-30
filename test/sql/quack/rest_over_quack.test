@@ -36,3 +36,22 @@ query I
 SELECT list(i ORDER BY i) FROM direct.t
 ----
 [1, 2, 3]
+
+# a catalog at a snapshot refuses an option ahead of the statement that sets it, which Quack commits by itself
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_snapshot (METADATA_CATALOG 'meta_at_snapshot', SNAPSHOT_VERSION 1)
+
+statement ok
+SET VARIABLE snapshot_uri = (SELECT listen_uri FROM ducklake_rest_serve('at_snapshot'))
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request(getvariable('snapshot_uri'), 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}]}')
+----
+400	Cannot write to "at_snapshot", which is attached in read-only mode
+
+query I
+SELECT count(*) FROM ducklake_options('direct') WHERE option_name = 'parquet_compression'
+----
+0
