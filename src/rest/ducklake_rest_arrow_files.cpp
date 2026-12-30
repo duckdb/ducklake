@@ -219,6 +219,30 @@ ArrowColumn<ENTRY> NumberListColumn(const char *name, CONTAINER ENTRY::*member, 
 	    });
 }
 
+//! A column of the rows of a file that were deleted inline with the snapshots that deleted them, NULL if it has none
+template <class ENTRY>
+ArrowColumn<ENTRY> InlinedDeletionsColumn(const char *name, unordered_map<idx_t, idx_t> ENTRY::*member) {
+	return Column<VectorListType<InlinedDeletionRow>, ENTRY>(
+	    name, LogicalType::LIST(InlinedDeletionType()),
+	    [member](VectorWriter<VectorListType<InlinedDeletionRow>> &writer, const ENTRY &entry) {
+		    WriteList(writer, entry.*member, true, [](VectorWriter<InlinedDeletionRow> &element, const auto &deletion) {
+			    element.WriteValue([&](auto &row_id, auto &deleted_in) {
+				    row_id.WriteValue(deletion.first);
+				    deleted_in.WriteValue(deletion.second);
+			    });
+		    });
+	    },
+	    [member](const RowValue<VectorListType<InlinedDeletionRow>> &value, ENTRY &entry) {
+		    if (!value.IsValid()) {
+			    return;
+		    }
+		    auto &deletions = entry.*member;
+		    for (auto child : value.GetChildValues()) {
+			    deletions.emplace(child.GetChildValue<0>().GetValue(), child.GetChildValue<1>().GetValue());
+		    }
+	    });
+}
+
 //===--------------------------------------------------------------------===//
 // Files
 //===--------------------------------------------------------------------===//
@@ -394,6 +418,9 @@ vector<ArrowColumn<DuckLakeFileListEntry>> FileListColumns(bool branch_columns) 
 	if (branch_columns) {
 		auto columns = FileListColumns(false);
 		columns.push_back(NumberColumn("delete_snapshot_filter_max", &ENTRY::delete_snapshot_filter_max));
+		columns.push_back(NumberColumn("delete_file_id", &ENTRY::delete_file_id));
+		columns.push_back(NumberColumn("delete_file_begin_snapshot", &ENTRY::delete_file_begin_snapshot));
+		columns.push_back(InlinedDeletionsColumn("inherited_inlined_deletions", &ENTRY::inherited_inlined_deletions));
 		return columns;
 	}
 	return {NumberColumn("data_file_id", &ENTRY::data_file_id),
@@ -431,29 +458,6 @@ vector<ArrowColumn<DuckLakeFileListExtendedEntry>> ExtendedColumns() {
 //===--------------------------------------------------------------------===//
 // DeleteScanEntry
 //===--------------------------------------------------------------------===//
-ArrowColumn<DuckLakeDeleteScanEntry> InlinedDeletionsColumn() {
-	return Column<VectorListType<InlinedDeletionRow>, DuckLakeDeleteScanEntry>(
-	    "inlined_file_deletions", LogicalType::LIST(InlinedDeletionType()),
-	    [](VectorWriter<VectorListType<InlinedDeletionRow>> &writer, const DuckLakeDeleteScanEntry &entry) {
-		    WriteList(writer, entry.inlined_file_deletions, true,
-		              [](VectorWriter<InlinedDeletionRow> &element, const auto &deletion) {
-			              element.WriteValue([&](auto &row_id, auto &deleted_in) {
-				              row_id.WriteValue(deletion.first);
-				              deleted_in.WriteValue(deletion.second);
-			              });
-		              });
-	    },
-	    [](const RowValue<VectorListType<InlinedDeletionRow>> &value, DuckLakeDeleteScanEntry &entry) {
-		    if (!value.IsValid()) {
-			    return;
-		    }
-		    for (auto child : value.GetChildValues()) {
-			    entry.inlined_file_deletions.emplace(child.GetChildValue<0>().GetValue(),
-			                                         child.GetChildValue<1>().GetValue());
-		    }
-	    });
-}
-
 //! The earlier delete files of a deletion, NULL if it has none
 ArrowColumn<DuckLakeDeleteScanEntry> EarlierDeleteFilesColumn() {
 	return Column<VectorListType<EarlierDeleteFileRow>, DuckLakeDeleteScanEntry>(
@@ -499,7 +503,7 @@ vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_colum
 	        NumberColumn("start_snapshot", &ENTRY::start_snapshot),
 	        NumberColumn("end_snapshot", &ENTRY::end_snapshot),
 	        NumberColumn("file_id", &ENTRY::file_id),
-	        InlinedDeletionsColumn()};
+	        InlinedDeletionsColumn("inlined_file_deletions", &ENTRY::inlined_file_deletions)};
 }
 
 } // namespace

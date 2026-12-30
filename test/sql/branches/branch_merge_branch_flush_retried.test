@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_branch_flush_retried.test
+# description: a merge of a branch that flushed writes its files again for the head a second commit attempt lands at
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t and o are the tables 1 and 2, t holds an inlined row of main at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'm')
+
+# the creation is snapshot 4, dev is branch 1 and continues from 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev inlines two rows at 4, updates one at 5, deletes the other at 6 and flushes at 7
+statement ok
+INSERT INTO dev.t VALUES (41, 'a'), (42, 'a')
+
+statement ok
+UPDATE dev.t SET s = 'u' WHERE i = 42
+
+statement ok
+DELETE FROM dev.t WHERE i = 41
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 4 5 6 7
+
+statement ok
+INSERT INTO want SELECT {v}, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+DETACH dev
+
+# main commits its snapshot 5 on another table
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the call plans the merge above snapshot 5 of main, then main commits its snapshot 6
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	1
+5	7	1
+6	8	0
+7	9	0
+
+statement ok con2
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the first attempt wrote both files for the head it began at and failed on the snapshot main had taken
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+2
+
+# the files of the first attempt are gone, the second left one data file and one delete file
+query II
+SELECT count(*) FILTER (WHERE NOT contains(file, '-delete')), count(*) FILTER (WHERE contains(file, '-delete'))
+FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') EXCEPT SELECT file FROM files_before)
+----
+1	1
+
+# the branch landed behind the commit of main, three snapshots up, and its files hold its snapshots three up
+query IIII
+SELECT f.data_file_id, record_count, partial_max, snapshot_id FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility USING (data_file_id)
+----
+3	3	8	7
+
+query III
+SELECT data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file
+----
+3	2	9
+
+foreach v 4 5 6 7
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v} + 3))
+----
+true
+
+endloop
+
+query T
+SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid)::VARCHAR FROM dl.t
+----
+[{'r': 0, 'i': 1, 's': m}, {'r': 2, 'i': 42, 's': u}]
+
+statement ok
+DETACH dl

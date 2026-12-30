@@ -75,13 +75,6 @@ void DuckLakeInitializer::Initialize() {
 		// a remote metadata server has no metadata database to attach or migrate
 		LoadExistingDuckLake(transaction);
 		ResolveAttachedChain(transaction.GetMetadataManager());
-		if (catalog.OnBranch()) {
-			// a REST client at a branch is read only
-			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
-				catalog.ThrowUnsupportedOnBranch("writes through a REST catalog");
-			}
-			catalog.GetAttached().SetReadOnlyDatabase();
-		}
 		if (options.at_clause) {
 			transaction.GetSnapshot();
 		}

@@ -99,14 +99,18 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 	auto response = make_shared_ptr<RESTInlinedRowsResponse>();
 	response->projection = projection;
 	if (inlined_data) {
+		response->row_count = inlined_data->rows.rows->Count();
 		response->rows = make_shared_ptr<RESTCachedInlinedRows>();
 		response->rows->rows = std::move(*inlined_data);
 	}
 	lock_guard<mutex> guard(lock);
 	auto &entries = responses[key];
 	for (auto &existing : entries) {
+		if (existing->row_count != response->row_count) {
+			response->rows_changed = true;
+		}
 		if (existing->projection.Covers(projection)) {
-			// a scan that ran at the same time has the columns already
+			// an earlier scan, or one that ran at the same time, has the columns already
 			return response;
 		}
 	}
