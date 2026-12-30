@@ -37,6 +37,11 @@ SELECT id, s FROM lake.t WHERE starts_with(s, 'M')
 ----
 2	MANGO
 
+query II
+SELECT id, s FROM lake.t WHERE s IN ('MANGO', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9')
+----
+2	MANGO
+
 statement ok
 CREATE TABLE lake.o (s VARCHAR)
 

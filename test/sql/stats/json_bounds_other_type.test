@@ -148,6 +148,11 @@ SELECT id FROM lake.json_bounds WHERE c IS NULL
 ----
 5
 
+query I
+SELECT id FROM lake.json_bounds WHERE c IS NULL AND (id = 5 OR c IN ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'))
+----
+5
+
 statement ok
 DELETE FROM lake.json_bounds WHERE c > '3'
 
