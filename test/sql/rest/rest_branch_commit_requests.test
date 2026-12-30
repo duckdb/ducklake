@@ -507,4 +507,34 @@ SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('rest_lake'
 ----
 [Dev, beside, child, group0, group1, main, same]
 
+# a change of any kind is refused where the metadata database is writable, at a snapshot and beside a writer
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (SNAPSHOT_VERSION 3)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+----
+400	Cannot write to "rest_lake", which is attached in read-only mode
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS writer
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (READ_ONLY)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
+----
+400	Cannot write to "rest_lake", which is attached in read-only mode
+
 include test/template/rest_teardown.test_template

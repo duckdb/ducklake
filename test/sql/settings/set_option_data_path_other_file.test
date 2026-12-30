@@ -1,0 +1,58 @@
+# name: test/sql/settings/set_option_data_path_other_file.test
+# description: set_option keeps the stored path of a file when its path leads to another file in the new folder
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_other_file.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/other_file_old' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/other_file_old', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/other_file_old/data_0.parquet')
+
+# a link in the old folder leads to the folder of the file
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{TEST_DIR}/other_file_old/link/../data_0.parquet'
+
+# a file that waits for its deletion has its size in the row as well
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start, file_size_bytes)
+SELECT 100, '{TEST_DIR}/other_file_old/link/../link/data_0.parquet', false, now(), file_size_bytes FROM meta.ducklake_data_file
+
+statement ok
+DETACH lake
+
+# the link is a folder in the new one, so the same path leads to a file of another size
+statement ok
+COPY (SELECT range AS i FROM range(1000)) TO '{DATA_PATH}/other_file_new' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/other_file_new/link' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/other_file_new', OVERRIDE_DATA_PATH true, METADATA_CATALOG 'meta')
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/other_file_new')
+
+query I
+SELECT path LIKE '%/other_file_old/link/../data_0.parquet' FROM meta.ducklake_data_file
+----
+true
+
+query I
+SELECT path LIKE '%/other_file_new/%' FROM meta.ducklake_files_scheduled_for_deletion
+----
+true

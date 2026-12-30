@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_cherry_pick_range_create_from_branch.test
+# description: a range of picks crosses the fork of a branch created from a branch, not the snapshot that creation left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+foreach branch dev tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 3 of dev inserts a row, 4 updates it and one of main
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'y' WHERE i IN (1, 10)
+
+# kid continues from snapshot 4 of dev, its creation leaves snapshot 5 on dev, 6 deletes a row and 7 inserts one
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'z')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 5 of kid deletes a row of main and 6 updates the row that 3 of dev inserted
+statement ok
+DELETE FROM kid.t WHERE i = 3
+
+statement ok
+UPDATE kid.t SET v = 'k' WHERE i = 10
+
+# the snapshot the creation left refuses a range as its first commit, as its last and between two others
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 5, end_snapshot => 6)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it holds the change created_branch:"kid", only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it holds the change created_branch:"kid", only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 3, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it holds the change created_branch:"kid", only inserts
+
+# a range that begins behind it lands
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t	1	0	1
+
+# so does one of kid from the commits of dev to its own, the row 10 arrives in its last form
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'kid', 3, end_snapshot => 6)
+----
+main	t	1	1	1
+
+query T
+SELECT list(i || v ORDER BY i) FROM tgt.t
+----
+[1y, 4d, 10k, 11z]
+
+statement ok
+DETACH kid
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('lake', 'kid')
+
+# the merge of dev copies its snapshots 3 to 7 to main as 7 to 11, the copy of that snapshot lists no change
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	inserted_into_table:1
+8	inserted_into_table:1,deleted_from_table:1
+9	NULL
+10	deleted_from_table:1
+11	inserted_into_table:1
+12	merged_branch:"dev"
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 11)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 9 of branch "main": its change list is empty\n
+
+include test/template/branch_write_invariants.test_template

@@ -1092,12 +1092,16 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 ----
 61	tip	7	2
 
-query III
+query II
 SELECT (SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 2),
-    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7 AND snapshot_id = 2),
     (SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 17)
 ----
-0	1	{branches_created=[tip], branches_dropped=[tip], snapshots_expired=[2]}
+0	{branches_created=[tip], branches_dropped=[tip], snapshots_expired=[2]}
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 7 AND snapshot_id = 2
+----
+1
 
 # moved to a snapshot of main tip no longer continues from dev, the same transaction drops dev
 statement ok

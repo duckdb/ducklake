@@ -250,6 +250,20 @@ FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
 statement ok
 DETACH dev
 
+# the listing by name gives the ids that a pick takes, no attach at dev is needed
+statement ok
+SET VARIABLE picked = (SELECT min(snapshot_id) FROM ducklake_snapshots_since('lake', 'main', branch => 'dev'))
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', getvariable('picked'))
+----
+main	t	2	0	0
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots_since('lake', 'main', branch => 'dev')
+----
+[3, 4]
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

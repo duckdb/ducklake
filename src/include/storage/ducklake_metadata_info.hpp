@@ -683,7 +683,7 @@ struct DuckLakeFileListEntry {
 	shared_ptr<DuckLakeCommittedInlinedRows> inlined_rows;
 };
 
-//! An earlier delete file of the view, dating the rows an undated chosen file copied from it
+//! An earlier delete file of the view, dating the rows the chosen file copied from it
 struct DuckLakeEarlierDeleteFile {
 	DuckLakeFileData file;
 	//! The begin of the file, the date of its rows when it carries none
@@ -696,7 +696,9 @@ struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
 	DuckLakeFileData previous_delete_file;
-	//! The earlier files dating the rows an undated chosen file copied, read on a branch when it begins in the range
+	//! Whether the files before the delete file date the rows it copied, also where it holds dates of its own
+	bool dated_by_earlier_files = false;
+	//! The earlier files dating the rows the chosen file copied, read on a branch when it begins in the range
 	vector<DuckLakeEarlierDeleteFile> earlier_delete_files;
 	idx_t row_count;
 	optional_idx row_id_start;
@@ -710,7 +712,7 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx start_snapshot;
 	//! The end of the snapshot range for filtering
 	optional_idx end_snapshot;
-	//! The cap of the previous delete file's segment, unset on main and for a file of the attached branch
+	//! The last date of the previous delete file that counts, unset on main and for a file of the attached branch
 	optional_idx previous_delete_snapshot_max;
 	//! The bound of the rows of an inherited partial data file, its rows past it were never visible
 	optional_idx row_snapshot_max;
@@ -897,11 +899,22 @@ struct DuckLakePickedCommit {
 	bool snapshot_expired = false;
 	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
 	optional_idx previous_branch_id;
-	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
+	//! Whether the call found the snapshot rows of the commit, of its range and of the snapshot before it
 	bool snapshots_found = false;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
+	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
+	vector<DuckLakePickedCommit> range;
+
+	//! The last commit of the call
+	const DuckLakePickedCommit &Last() const {
+		return range.empty() ? *this : range.back();
+	}
+	//! The commit of the call that holds the snapshot
+	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
+		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
 };
 
 //! A column or a nested field of a table as its column row holds it
