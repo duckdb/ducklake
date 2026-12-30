@@ -1,0 +1,54 @@
+# name: test/sql/settings/set_option_data_path_other_store.test
+# description: set_option stores the new path of a file under another name of its store, not that of a file in another store
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_other_store.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/other_store', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/other_store/a.parquet'
+
+statement ok
+COPY (SELECT 3 AS i) TO '{DATA_PATH}/other_store/b.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/other_store/a.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/other_store/b.parquet')
+
+# as if the folder came from a bucket
+statement ok
+UPDATE meta.ducklake_data_file SET path = 's3a://bucket/lake/a.parquet' WHERE path LIKE '%/a.parquet'
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'https://bucket/lake/b.parquet' WHERE path LIKE '%/b.parquet'
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 's3://bucket/lake/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/other_store', OVERRIDE_DATA_PATH true, METADATA_CATALOG 'meta')
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/other_store')
+
+query II
+SELECT parse_filename(path), path LIKE '%/other_store/%' FROM meta.ducklake_data_file WHERE NOT path_is_relative ORDER BY ALL
+----
+a.parquet	true
+b.parquet	false
