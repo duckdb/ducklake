@@ -116,12 +116,16 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_inserted_inlined;
 	set<TableIndex> tables_deleted_inlined;
 	set<TableIndex> tables_flushed_inlined;
+	//! The flushed tables of which DuckDB 1.4 or older dropped the deleted rows
+	set<TableIndex> tables_flushed_live_rows;
 	case_insensitive_set_t created_snapshot_tags;
 	case_insensitive_set_t dropped_snapshot_tags;
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid
+	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);

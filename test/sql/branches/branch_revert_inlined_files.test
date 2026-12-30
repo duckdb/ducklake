@@ -89,8 +89,8 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 ----
 6	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2
 7	inserted_into_table:3,deleted_from_table:3,inlined_insert:3,inlined_delete:3
-8	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2
-9	inserted_into_table:3,deleted_from_table:3,inlined_delete:3
+8	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2,reverted_snapshot:6
+9	inserted_into_table:3,deleted_from_table:3,inlined_delete:3,reverted_snapshot:7
 
 # the row of b that was updated keeps row id 6, the two rows that stand again have the new row ids 26 and 27
 query IIII

@@ -321,7 +321,7 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
-# a prepared revert binds again at each EXECUTE, its second run reads what the first wrote in the transaction
+# a prepared revert binds again at each EXECUTE, its second run meets the first one of the transaction
 statement ok
 PREPARE undo AS SELECT * FROM ducklake_revert(?, ?)
 
@@ -336,7 +336,7 @@ main	t	0	0	1
 statement error
 EXECUTE undo('lake', 2)
 ----
-Cannot revert snapshot 2 of branch "main": it inserted row 3 of table "t", which the attached branch does not hold
+Cannot revert snapshot 2 of branch "main": this transaction has reverted snapshot 2 already
 
 statement ok
 ROLLBACK
@@ -392,7 +392,7 @@ query ITTT
 SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4
 ORDER BY snapshot_id
 ----
-5	deleted_from_table:1	pdet	undo the load
+5	deleted_from_table:1,reverted_snapshot:2	pdet	undo the load
 
 query IT
 SELECT i, v FROM lake.t ORDER BY i

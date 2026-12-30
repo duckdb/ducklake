@@ -18,6 +18,7 @@ enum class ChangeType {
 	INSERTED_INTO_TABLE_INLINED,
 	DELETED_FROM_TABLE_INLINED,
 	FLUSHED_INLINE_DATA_FOR_TABLE,
+	FLUSHED_LIVE_ROWS_FOR_TABLE,
 	ALTERED_TABLE,
 	ALTERED_VIEW,
 	COMPACTED_TABLE,
@@ -32,7 +33,8 @@ enum class ChangeType {
 	CREATED_BRANCH,
 	DROPPED_BRANCH,
 	MERGED_BRANCH,
-	EXPIRED_SNAPSHOT
+	EXPIRED_SNAPSHOT,
+	REVERTED_SNAPSHOT
 };
 
 constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
@@ -56,14 +58,15 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::REWRITE_DELETE), "rewrite_delete"},
     {static_cast<uint32_t>(ChangeType::INSERTED_INTO_TABLE_INLINED), "inlined_insert"},
     {static_cast<uint32_t>(ChangeType::DELETED_FROM_TABLE_INLINED), "inlined_delete"},
-    {static_cast<uint32_t>(ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE), "flushed_inlined"},
+    {static_cast<uint32_t>(ChangeType::FLUSHED_LIVE_ROWS_FOR_TABLE), "flushed_inlined"},
     {static_cast<uint32_t>(ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE), "inline_flush"},
     {static_cast<uint32_t>(ChangeType::CREATED_SNAPSHOT_TAG), "created_tag"},
     {static_cast<uint32_t>(ChangeType::DROPPED_SNAPSHOT_TAG), "dropped_tag"},
     {static_cast<uint32_t>(ChangeType::CREATED_BRANCH), "created_branch"},
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
     {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
-    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
+    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"},
+    {static_cast<uint32_t>(ChangeType::REVERTED_SNAPSHOT), "reverted_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
 struct TableChange {
@@ -175,6 +178,7 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
+		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;
@@ -241,8 +245,17 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			result.merged_branches.insert(DuckLakeUtil::ParseQuotedValue(entry.change_value, pos));
 			break;
 		}
+		case ChangeType::FLUSHED_LIVE_ROWS_FOR_TABLE: {
+			TableIndex table_id(StringUtil::ToUnsigned(entry.change_value));
+			result.tables_flushed_inlined.insert(table_id);
+			result.tables_flushed_live_rows.insert(table_id);
+			break;
+		}
 		case ChangeType::EXPIRED_SNAPSHOT:
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
+			break;
+		case ChangeType::REVERTED_SNAPSHOT:
+			result.reverted_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
 		default:
 			ChangedTables(result, entry.change_type).insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));

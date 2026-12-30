@@ -270,20 +270,21 @@ tu	update_postimage	2	3	30	c
 tu	update_preimage	1	2	120	B
 tu	update_preimage	2	3	130	C
 
-# the commit of lake lists three tables it inserted into and three it deleted from, no author and no message
-query IIIITT
+# the commit of lake lists three tables it inserted into, three it deleted from and its commit, no author and no message
+query IIITTT
 SELECT snapshot_id, len(regexp_extract_all(changes_made, 'inserted_into_table:')),
        len(regexp_extract_all(changes_made, 'deleted_from_table:')),
-       length(regexp_replace(changes_made, '(inserted_into_table|deleted_from_table):\d+,?', '', 'g')),
+       regexp_replace(changes_made, '(inserted_into_table|deleted_from_table):\d+,?', '', 'g'),
        author, commit_message
 FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
-4	3	3	0	NULL	NULL
+4	3	3	reverted_snapshot:2	NULL	NULL
 
-# it is the list of the pick of twin
+# ahead of the reverted snapshot it is the list of the pick of twin
 query I
 SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
-       = (SELECT changes_made FROM twin_meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0)
+       = (SELECT changes_made || ',reverted_snapshot:2' FROM twin_meta.ducklake_snapshot_changes
+          WHERE snapshot_id = 5 AND branch_id = 0)
 ----
 true
 

@@ -41,6 +41,7 @@ class DuckLakeTransaction;
 struct DuckLakeRetryConfig;
 struct DuckLakeMetadataProfile;
 struct TransactionChangeInformation;
+struct SnapshotChangeInformation;
 class BoundAtClause;
 class SQLStatement;
 class FileSystem;
@@ -955,6 +956,9 @@ public:
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
+	//! The changes of the reverts and of the compactions and flushes of DuckDB 1.4 or older a chain holds to a snapshot
+	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakeBranchChain &chain,
+	                                                                idx_t last_snapshot_id);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);

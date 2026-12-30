@@ -407,9 +407,9 @@ main	b	0	1	0
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 20 ORDER BY snapshot_id
 ----
-21	deleted_from_table:1,deleted_from_table:4
-22	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3
-23	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2
+21	deleted_from_table:1,deleted_from_table:4,reverted_snapshot:17
+22	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3,reverted_snapshot:16
+23	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,reverted_snapshot:15
 
 # main reads no row as the three commits wrote it, neither a new version of 15 or 16 nor a row of 17
 query TIII

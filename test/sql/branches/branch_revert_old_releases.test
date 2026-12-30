@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_revert_old_releases.test
+# description: a revert is refused where DuckDB 1.4 compacted the table behind the commit or flushed rows it had deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, which kept no record of the commits whose deletes a rewrite applied or a flush left out
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the reverts inline the few rows they write
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH 'data/old_ducklake/compacted_behind_deletes',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+# 9 rewrites r, 10 flushes f, every other commit inserts, updates or deletes rows of a table
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 0 ORDER BY snapshot_id
+----
+1	created_table:"main"."r",inserted_into_table:1
+2	deleted_from_table:1
+3	created_table:"main"."k",inserted_into_table:2
+4	deleted_from_table:2
+5	created_table:"main"."f",inserted_into_table:3
+6	inlined_insert:3
+7	inserted_into_table:3,deleted_from_table:3,inlined_delete:3
+8	inlined_insert:3
+9	compacted_table:1
+10	flushed_inlined:3
+11	deleted_from_table:1
+
+# snapshot 2 deleted a row of r
+statement error
+CALL ducklake_revert('lake', 2)
+----
+<REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
+
+# snapshot 7 updated an inlined row of f and a row of a file
+statement error
+CALL ducklake_revert('lake', 7)
+----
+Cannot revert snapshot 7 of branch "main": the rows it changed are no longer known, since snapshot 10 flushed table "f"
+
+# the refused calls wrote nothing
+query I
+SELECT id FROM lake.current_snapshot()
+----
+11
+
+# snapshot 8 inserted a row of f, a flush keeps the snapshot of each inserted row
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	f	0	0	1
+
+# no snapshot compacted k, and r was compacted ahead of snapshot 11
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	k	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	r	1	0	0
+
+query TT
+SELECT 'f', list((i, v) ORDER BY i) FROM lake.f UNION ALL
+SELECT 'k', list((i, v) ORDER BY i) FROM lake.k UNION ALL
+SELECT 'r', list((i, v) ORDER BY i) FROM lake.r ORDER BY 1
+----
+f	[(1, 11), (2, 20), (3, 30), (4, 40), (5, 51), (6, 60)]
+k	[(1, 10), (2, 20), (3, 30), (4, 40)]
+r	[(1, 10), (3, 30), (4, 40)]
+
+statement ok
+DETACH lake

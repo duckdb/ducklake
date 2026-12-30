@@ -233,14 +233,14 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 15	{tables_deleted_from=[2]}
 16	{tables_inserted_into=[2], tables_deleted_from=[2]}
 17	{tables_deleted_from=[2]}
-18	{tables_deleted_from=[2]}
+18	{tables_deleted_from=[2], snapshots_reverted=[8]}
 19	{tables_deleted_from=[3]}
 20	{tables_inserted_into=[3]}
-21	{tables_inserted_into=[3]}
+21	{tables_inserted_into=[3], snapshots_reverted=[10]}
 22	{tables_inserted_into=[4]}
 23	{tables_inserted_into=[4], tables_deleted_from=[4]}
 24	{tables_inserted_into=[3]}
-25	{tables_deleted_from=[2]}
+25	{tables_deleted_from=[2], snapshots_reverted=[9]}
 
 # the rows of the tables by row id
 query IT

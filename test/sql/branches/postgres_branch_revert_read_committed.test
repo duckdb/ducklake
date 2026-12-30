@@ -230,7 +230,7 @@ query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
 4	{tables_inserted_into=[1]}
-5	{tables_inserted_into=[1], tables_deleted_from=[1]}
+5	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[3]}
 
 # an attach that names READ COMMITTED on a metadata catalog opened at the default level reads at that level and reverts
 query TTIII
@@ -297,5 +297,5 @@ SELECT rowid, i, v FROM own.t ORDER BY rowid
 query IT
 SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id > 8 ORDER BY snapshot_id
 ----
-9	inlined_delete:1
-10	inserted_into_table:1
+9	inlined_delete:1,reverted_snapshot:7
+10	inserted_into_table:1,reverted_snapshot:8

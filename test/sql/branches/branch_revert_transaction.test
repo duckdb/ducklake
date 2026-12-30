@@ -189,7 +189,7 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
-10	inserted_into_table:1,deleted_from_table:1
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4
 
 query TTI
 FROM lake_state()
@@ -201,11 +201,11 @@ SELECT not_inverse('t', 4, 10)
 ----
 0
 
-# a second revert of the snapshot reads its two rows and is refused by the check of its rows
+# a second revert of the snapshot reads its two rows and is refused by the first one
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-revert snapshot 4 of branch "main": it updated row 2 of table "t", which the attached branch holds with other values
+Cannot revert snapshot 4 of branch "main": snapshot 10 has reverted snapshot 4 already
 
 # an expiry of the reverted snapshot behind the call keeps it as well
 statement ok
@@ -231,7 +231,7 @@ SELECT not_inverse('t', 9, 11)
 statement error
 CALL ducklake_revert('lake', 9)
 ----
-revert snapshot 9 of branch "main": it inserted row 10 of table "t", which the attached branch does not hold
+Cannot revert snapshot 9 of branch "main": snapshot 11 has reverted snapshot 9 already
 
 # an expiry that names the two and another snapshot returns that one alone and shares the commit
 statement ok
@@ -274,9 +274,9 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
-11	deleted_from_table:1
-12	deleted_from_table:1,expired_snapshot:2
-13	deleted_from_table:1
+11	deleted_from_table:1,reverted_snapshot:9
+12	deleted_from_table:1,expired_snapshot:2,reverted_snapshot:8
+13	deleted_from_table:1,reverted_snapshot:7,reverted_snapshot:5
 
 query TTI
 FROM lake_state()
@@ -342,9 +342,9 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 13 ORDER BY snapshot_id
 ----
 14	inserted_into_table:1
-15	deleted_from_table:1
+15	deleted_from_table:1,reverted_snapshot:14
 16	inserted_into_table:1
-17	deleted_from_table:1
+17	deleted_from_table:1,reverted_snapshot:16
 
 # an expiry by time behind a call removes every snapshot but the head and the two of the call
 statement ok
@@ -380,7 +380,7 @@ query IT
 SELECT snapshot_id, regexp_replace(changes_made, '(,expired_snapshot:\d+)+', ',expired')
 FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17
 ----
-18	deleted_from_table:1,expired
+18	deleted_from_table:1,expired,reverted_snapshot:6
 
 query TTI
 FROM lake_state()
@@ -391,7 +391,7 @@ FROM lake_state()
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-revert snapshot 6 of branch "main": it inserted row 7 of table "t", which the attached branch does not hold
+Cannot revert snapshot 6 of branch "main": snapshot 18 has reverted snapshot 6 already
 
 # snapshot 19 deletes a row, its revert writes the row to a file
 statement ok
