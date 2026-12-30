@@ -1174,7 +1174,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		// an older server refuses a commit with a request that it does not know
 		AddRequest<RESTVerifyCatalogRequest>(requests).catalog_token = catalog_token;
 	}
-	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
+	// deletes go ahead of the catalog changes, which can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
 	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
