@@ -644,7 +644,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		}
 	}
 	dropped_branch_keys = DroppedBranchKeys(context, branches, deleted_branches, deleted_branch_holds_snapshot);
-	if (!new_branches.empty() || !rebased_branches.empty()) {
+	if (!new_branches.empty() || !rebased_branches.empty() || keeps_merged_branch) {
 		next_branch_id = AllocateBranchIds(context, branches);
 		// the rows of a rebased branch go to a new branch, which takes an id behind the created ones
 		auto moved_to = next_branch_id + new_branches.size();
@@ -4458,6 +4458,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
+		} else if (keeps_merged_branch) {
+			auto kept = merge.branch;
+			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
+			created_branches.push_back(std::move(kept));
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
