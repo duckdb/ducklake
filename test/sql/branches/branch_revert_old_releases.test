@@ -400,15 +400,6 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
 
-# the time of 7 counts microseconds, that of 8 behind it does not, and 8 changed no row of the table k of 7
-statement ok
-UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2' WHERE snapshot_id = 7
-
-statement error
-CALL ducklake_revert('lake', 7, end_snapshot => 8)
-----
-snapshot 8 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
-
 # a pick of the same commit asks for no mark
 statement ok
 CALL ducklake_create_branch('lake', 'qa', version => 3)
@@ -430,6 +421,15 @@ statement error
 CALL ducklake_revert('lake', 4)
 ----
 a flush by DuckDB 1.4 or older can have dropped inlined rows of table "k" that it changed
+
+# the time of 7 counts microseconds, that of 8 behind it does not, and 8 changed no row of the table k of 7
+statement ok
+UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2' WHERE snapshot_id = 7
+
+statement error
+CALL ducklake_revert('lake', 7, end_snapshot => 8)
+----
+snapshot 8 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
 
 # the clock of a later release counts microseconds
 statement ok
