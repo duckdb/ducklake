@@ -1,0 +1,595 @@
+# name: test/sql/branches/branch_since_named_branch.test
+# description: the branch option of ducklake_snapshots_since and ducklake_shared_snapshot names the described branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b')
+
+# dev continues from snapshot 2 of main and feat from snapshot 4, the head of main is 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'c')
+
+statement ok
+CALL ducklake_create_branch('dl', 'feat', version => 4)
+
+statement ok
+UPDATE dl.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# dev commits its snapshots 3 and 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10, 'd1'), (11, 'd2')
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+# feat commits its snapshots 5 to 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_feat (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feat', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_feat.t VALUES (20, 'f1')
+
+statement ok
+UPDATE at_feat.t SET v = 'F' WHERE i = 3
+
+statement ok
+DELETE FROM at_feat.t WHERE i = 2
+
+# both functions keep their columns with the option
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT branch_id, snapshot_id
+    FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev'))
+----
+branch_id	BIGINT
+snapshot_id	BIGINT
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT snapshot_id, snapshot_time, schema_version, changes, author,
+    commit_message, commit_extra_info, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev'))
+----
+snapshot_id	BIGINT
+snapshot_time	TIMESTAMP WITH TIME ZONE
+schema_version	BIGINT
+changes	MAP(VARCHAR, VARCHAR[])
+author	VARCHAR
+commit_message	VARCHAR
+commit_extra_info	VARCHAR
+branch_id	BIGINT
+
+# the attach of main describes dev against main as the attach of dev does
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
+----
+0	2
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+0	2
+
+query IIT
+SELECT snapshot_id, branch_id, changes FROM ducklake_snapshots_since('dl', 'main', branch => 'dev') ORDER BY snapshot_id
+----
+3	1	{tables_inserted_into=[1]}
+4	1	{tables_deleted_from=[1]}
+
+# the listing of the attach of dev is copied by a statement of its own
+statement ok
+CREATE TEMP TABLE of_dev AS SELECT snapshot_id, snapshot_time, schema_version, changes, author, commit_message,
+    commit_extra_info, branch_id FROM ducklake_snapshots_since('at_dev', 'main')
+
+# the option answers its two steps and no other, in all eight columns
+query III
+SELECT (SELECT count(*) FROM of_dev),
+    (SELECT count(*) FROM (SELECT snapshot_id, snapshot_time, schema_version, changes, author, commit_message,
+        commit_extra_info, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev') EXCEPT FROM of_dev)),
+    (SELECT count(*) FROM (FROM of_dev EXCEPT SELECT snapshot_id, snapshot_time, schema_version, changes, author,
+        commit_message, commit_extra_info, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')))
+----
+2	0	0
+
+# dev against feat, a pair of which the attach holds neither branch
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'feat', branch => 'dev')
+----
+0	2
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'feat')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'feat', branch => 'dev') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_dev', 'feat') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+# feat against dev, its side crosses main above the snapshot dev continues from
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'feat')
+----
+0	2
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_feat', 'dev')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev', branch => 'feat') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	2
+6	2
+7	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_feat', 'dev') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	2
+6	2
+7	2
+
+# feat against main
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'feat')
+----
+0	4
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_feat', 'main')
+----
+0	4
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'feat') ORDER BY snapshot_id
+----
+5	2
+6	2
+7	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_feat', 'main') ORDER BY snapshot_id
+----
+5	2
+6	2
+7	2
+
+# one branch under both names shares its head and holds no step
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'dev')
+----
+1	4
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev')
+----
+1	4
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev', branch => 'dev')
+----
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_dev', 'dev')
+----
+
+# the option that names the branch of the attach is the call without it, the name in any case
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'main')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev', branch => 'MAIN') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	0
+6	0
+7	0
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_dev', 'main', branch => 'DEV') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+# the side follows the two names and not the attach, the attach of feat describes dev
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_feat', 'main', branch => 'dev')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_feat', 'main', branch => 'dev') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+# against the branch of that attach the option answers the side the call without it leaves out
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_feat', 'feat', branch => 'dev')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_feat', 'feat', branch => 'dev') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+# the attach of a branch describes main up to the head of main, above the snapshot the branch continues from
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev', branch => 'main')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('at_dev', 'dev', branch => 'main') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	0
+6	0
+7	0
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'main', branch => 'main')
+----
+0	7
+
+# the name of the option is looked up as the base is, in any case
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'DeV')
+----
+0	2
+
+# NULL and the empty name are refused, a number is cast to a name that no branch has
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => NULL)
+----
+The branch option must be a non-null string.
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => '')
+----
+Branch name cannot be NULL or empty
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 2)
+----
+A branch with the name "2" does not exist
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'nope')
+----
+A branch with the name "nope" does not exist
+
+# of two unknown names the base is told
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'no_base', branch => 'nope')
+----
+A branch with the name "no_base" does not exist
+
+# the names are looked up when the call is bound
+statement error
+DESCRIBE SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'nope')
+----
+A branch with the name "nope" does not exist
+
+# a row function and the macro over the row functions take no branch option
+statement error
+SELECT i FROM ducklake_table_insertions_since('dl', 'main', 't', 'main', branch => 'dev')
+----
+Invalid named parameter "branch" for function ducklake_table_insertions_since
+
+statement error
+SELECT i FROM ducklake_table_changes_since('dl', 'main', 't', 'main', branch => 'dev')
+----
+Macro ducklake_table_changes_since() does not support the supplied arguments
+
+# bare and rst continue from snapshot 6 of main, rst commits its snapshots 7 to 9
+statement ok
+CALL ducklake_create_branch('dl', 'bare', version => 6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'rst', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_rst.t VALUES (30, 'r1')
+
+statement ok
+INSERT INTO at_rst.t VALUES (31, 'r2')
+
+statement ok
+DELETE FROM at_rst.t WHERE i = 30
+
+statement ok
+DETACH at_rst
+
+# a branch without a commit shares the snapshot it continues from and holds no step against main or itself
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'bare')
+----
+0	6
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'bare', branch => 'bare')
+----
+0	6
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'bare')
+----
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'bare', branch => 'bare')
+----
+
+# against dev its side is the snapshots of main above 2 up to the one it continues from
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'bare')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev', branch => 'bare') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	0
+6	0
+
+# a reset of rst to its snapshot 8 moves the name to a new id that continues from the old one
+statement ok
+CALL ducklake_reset_branch('dl', 'rst', version => 8)
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'rst')
+----
+0	6
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'rst') ORDER BY snapshot_id
+----
+7	4
+8	4
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'rst', branch => 'rst')
+----
+4	8
+
+# the next commit of rst is a step of its new id
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_rst.t VALUES (32, 'r3')
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'rst') ORDER BY snapshot_id
+----
+7	4
+8	4
+9	5
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'rst', branch => 'rst')
+----
+5	9
+
+# against dev the side of rst crosses main, its old id and its new one
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => 'rst')
+----
+0	2
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'dev', branch => 'rst') ORDER BY snapshot_id
+----
+3	0
+4	0
+5	0
+6	0
+7	4
+8	4
+9	5
+
+# a branch its transaction creates is refused as such a base is, the refusal ends the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'fresh')
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+# a branch its transaction drops is unknown
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'bare')
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'bare')
+----
+A branch with the name "bare" does not exist
+
+statement ok
+ROLLBACK
+
+# a branch its transaction drops and creates again is one it creates
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'bare')
+
+statement ok
+CALL ducklake_create_branch('dl', 'bare')
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'bare')
+----
+Branch "bare" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+# a branch its transaction resets is refused as reset
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'rst', version => 8)
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'rst')
+----
+Branch "rst" is reset by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+# m continues from the head of main and commits one insert
+statement ok
+CALL ducklake_create_branch('dl', 'm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_m (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_m.t VALUES (40, 'm1')
+
+statement ok
+DETACH at_m
+
+# a branch its transaction merges is described as before the merge until the commit
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'm')
+----
+11	12
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'm')
+----
+0	10
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'm')
+----
+11	6
+
+statement ok
+COMMIT
+
+# the commit of the merge drops the branch
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'm')
+----
+A branch with the name "m" does not exist
+
+# a snapshot tag named like a branch leaves the option at the branch, a tag alone names no branch
+statement ok
+CALL ducklake_create_tag('dl', 'dev', version => 4)
+
+statement ok
+CALL ducklake_create_tag('dl', 'v1', version => 2)
+
+query II
+SELECT snapshot_id, branch_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev') ORDER BY snapshot_id
+----
+3	1
+4	1
+
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'v1')
+----
+A branch with the name "v1" does not exist
+
+# an expired step of the described branch lists without its time, the expiry is one more step of that branch
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [3])
+----
+3
+
+query IITT
+SELECT snapshot_id, branch_id, snapshot_time IS NULL, changes
+FROM ducklake_snapshots_since('dl', 'main', branch => 'dev') ORDER BY snapshot_id
+----
+3	1	true	{tables_inserted_into=[1]}
+4	1	false	{tables_deleted_from=[1]}
+5	1	false	{snapshots_expired=[3]}
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
+----
+0	2
+
+# main is branch 0 with no name in its row too
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_id = 0
+
+query II
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev', branch => 'main')
+----
+0	2
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = 'main' WHERE branch_id = 0
+
+include test/template/branch_write_invariants.test_template

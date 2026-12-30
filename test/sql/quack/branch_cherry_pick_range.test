@@ -1,0 +1,28 @@
+# name: test/sql/quack/branch_cherry_pick_range.test
+# description: on Quack a range of picks beside a commit of main ends or lands whole in the attempt that reads it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a call of a client reads what is committed when it runs, no attempt of a range reads before a commit that landed
+set variable stale_attempts 0
+
+include test/template/branch_cherry_pick_range_concurrent.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,490 @@
+# Ranges onto a branch beside commits, a reset and a drop of it on lake and meta, needs {branch_meta}, {stale_attempts}
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the snapshots 1 and 2 create a table of four rows each, a table has the id of its snapshot, its file that id less one
+loop k 1 3
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) v(id, v)
+
+endloop
+
+# side is table 3
+statement ok
+CREATE TABLE lake.side (id INTEGER)
+
+# tgt is branch 1 and dev branch 2, both continue from snapshot 3 of main
+foreach name tgt dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 4 of tgt writes two rows of t1 again with the values they have and 5 deletes one, file 2 is its own and holds row 2
+statement ok
+UPDATE tgt.t1 SET v = v WHERE id IN (2, 3)
+
+statement ok
+DELETE FROM tgt.t1 WHERE id = 2
+
+# 4 and 5 of dev delete a row of t1 each
+statement ok
+DELETE FROM dev.t1 WHERE id = 3
+
+statement ok
+DELETE FROM dev.t1 WHERE id = 4
+
+# 6 and 7 insert a row into t2 each
+statement ok
+INSERT INTO dev.t2 VALUES (10, 'x')
+
+statement ok
+INSERT INTO dev.t2 VALUES (11, 'y')
+
+# the logged reads of the snapshot rows a range rests on, by the bounds and the chain of the stretch they name
+statement ok
+CREATE MACRO snapshot_reads(bounds, chain) AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'SELECT snapshot_id, branch_id FROM ')
+    AND contains(query, 'ducklake_snapshot WHERE (' || bounds || ' AND (' || chain || '))'))
+
+# the files under the data path beyond the data files, the delete files and the scheduled files the catalog counted
+statement ok
+CREATE MACRO unnamed_files() AS (SELECT count(*) - getvariable('data_file') - getvariable('delete_file')
+    - getvariable('files_scheduled_for_deletion') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# con1 calls each range in a transaction, no statement of such a transaction reads a table of meta ahead of the call
+
+# tgt inserts into the table a range of deletes removes rows of, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+main	t1	0	0	2
+
+statement ok
+INSERT INTO tgt.t1 VALUES (5, 'e')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t1)
+----
+6	[(1, a), (3, c), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt deletes another row of the data file the range deletes from, the commit ends at that file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+main	t1	0	0	2
+
+statement ok
+DELETE FROM tgt.t1 WHERE id = 1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "0" - but another transaction has deleted from it\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t1)
+----
+7	[(3, c), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt rewrites its own file, which the range deletes row 2 from, the commit ends at that file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+main	t1	0	0	2
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('tgt', 't1', delete_threshold => 0)
+----
+t1	1	1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "2" - but another transaction has compacted it\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t1)
+----
+8	[(3, c), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt updates a row the range deletes ahead of the call, whose check refuses the range
+statement ok con1
+BEGIN
+
+statement ok
+UPDATE tgt.t1 SET v = 'q' WHERE id = 3
+
+statement error con1
+CALL ducklake_cherry_pick('tgt', 'dev', 4, end_snapshot => 5)
+----
+<REGEX>:.*snapshot 4 of branch "dev": it deletes row 2 of table "t1".*attached branch holds with other values\n
+
+statement ok con1
+ROLLBACK
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t1)
+----
+9	[(3, q), (4, d), (5, e)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt inserts into another table, the range lands in the attempt behind that commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+INSERT INTO tgt.side VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# every attempt reads the snapshot rows of the range as one stretch, the one that lands behind the stale ones
+query I
+SELECT snapshot_reads('snapshot_id >= 5 AND snapshot_id <= 7',
+    '(branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2') - 1
+----
+{stale_attempts}
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+11	[(1, a), (2, b), (3, c), (4, d), (10, x), (11, y)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# the same range of inserts is committed first behind the call, both land and their rows stand once more each
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+13	[(1, a), (2, b), (3, c), (4, d), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt inserts into the table a range of inserts writes, the range lands beside it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+INSERT INTO tgt.t2 VALUES (5, 'e')
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+15	[(1, a), (2, b), (3, c), (4, d), (5, e), (10, x), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y), (11, y)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt deletes a row of the table a range of inserts writes, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+DELETE FROM tgt.t2 WHERE id = 1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "2" - but another transaction has deleted from it\n
+
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+16	[(2, b), (3, c), (4, d), (5, e), (10, x), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y), (11, y)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt adds a column to the table the range inserts into, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+ALTER TABLE tgt.t2 ADD COLUMN c INTEGER
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "2" - but another transaction has altered it\n
+
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT count(*) FROM tgt.t2)
+----
+17	12
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# without that column the table has the columns of dev again
+statement ok
+ALTER TABLE tgt.t2 DROP COLUMN c
+
+# tgt holds its own commits and the ranges that landed, a range that ended left no snapshot
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1], tables_deleted_from=[1]}
+5	{tables_deleted_from=[1]}
+6	{tables_inserted_into=[1]}
+7	{tables_deleted_from=[1]}
+8	{rewrite_delete=[1]}
+9	{tables_inserted_into=[1], tables_deleted_from=[1]}
+10	{tables_inserted_into=[3]}
+11	{tables_inserted_into=[2]}
+12	{tables_inserted_into=[2]}
+13	{tables_inserted_into=[2]}
+14	{tables_inserted_into=[2]}
+15	{tables_inserted_into=[2]}
+16	{tables_deleted_from=[2]}
+17	{tables_altered=[2]}
+18	{tables_altered=[2]}
+
+# tgt is reset to its fork behind the call of a range onto it, the commit ends with the text of a reset
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+CALL ducklake_reset_branch('lake', 'tgt', version => 3)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tgt" that DuckLake "tgt" is attached at was reset: detach and attach it again\n
+
+# a call through that attach ends at its first read of the branch
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+The branch "tgt" that DuckLake "tgt" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH tgt
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# a new attach of the name reads the fork, no row of a range and no commit of tgt
+query IT
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
+----
+3	[(1, a), (2, b), (3, c), (4, d)]
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# tgt is dropped behind the call of a range onto it, the commit ends with the text of a drop
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+main	t2	2	0	0
+
+statement ok
+CALL ducklake_drop_branch('lake', 'tgt')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "tgt" that DuckLake "tgt" is attached at was dropped\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
+----
+The branch "tgt" that DuckLake "tgt" is attached at was dropped
+
+statement ok
+DETACH tgt
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0

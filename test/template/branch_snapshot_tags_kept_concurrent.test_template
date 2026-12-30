@@ -1,0 +1,139 @@
+# A tag of a branch on a snapshot no expiry removes, open beside an expiry, a drop and a rebase, the host attaches dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# dev continues from snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+# start is open on snapshot 3 of main while an expiry of main takes what it can
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'start')
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+[0, 1, 2]
+
+statement ok con1
+COMMIT
+
+loop i 10 13
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+# the reset keeps the snapshots 4 to 6 of dev on a row without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.t VALUES (21)
+
+# good is open on snapshot 5 while an expiry of dev takes what it can, the commit lands behind the expiry
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'good', version => 5)
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('dev', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+----
+[7]
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT tag_name, snapshot_id, created_snapshot_id, snapshot_time IS NULL FROM ducklake_tags('dev') ORDER BY tag_name
+----
+good	5	10	false
+start	3	4	false
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'start')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'good'))
+----
+[1, 2]	[1, 2, 10]
+
+# late is open on snapshot 4 while a drop of dev removes the kept snapshots with the branch
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dev', 'late', version => 4)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con1
+COMMIT
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag
+----
+0
+
+# base is open on the snapshot of main that side continues from while a rebase moves side to a newer one
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('side', 'base')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'side')
+
+statement error con1
+COMMIT
+----
+The branch "side" that DuckLake "side" is attached at was reset: detach and attach it again
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag
+----
+0

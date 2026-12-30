@@ -454,11 +454,16 @@ SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM 
 ----
 9	[1, 2, 3, 4, 50, 51, 70, 71, 80, 81, 99]	[2, 3, 4, 5, 6]
 
-query III
+query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)),
-    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.t)
+    (SELECT list(i ORDER BY i) FROM dev.d AT (VERSION => 5))
 ----
-[1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]	[1, 2, 3, 4]
+[1, 2, 3, 4, 50, 51]	[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
 
 # twin has the id 4 and continues from snapshot 8 of main, it commits its snapshot 9
 statement ok
@@ -669,11 +674,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query III
-SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
-    (SELECT list(i ORDER BY i) FROM dl.t)
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
-12	[1, 2, 3, 4]	[1, 2, 3, 4]
+12	[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4]
 
 # dev commits its snapshot 13 under the id 7, a writer reads that head in a transaction that stays open
 statement ok
@@ -724,11 +733,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{writer_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-query III
-SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t),
-    (SELECT list(i ORDER BY i) FROM dl.t)
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)
 ----
-15	[1, 2, 3, 4, 123]	[1, 2, 3, 4, 123]
+15	[1, 2, 3, 4, 123]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 123]
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
