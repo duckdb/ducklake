@@ -125,27 +125,21 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'high')
 ----
 No snapshot tag with the name "high" exists, nor does a branch
 
-# the snapshots up to 8 are snapshots of the row without a name, the new row holds none before its first commit
+# dev writes no tag that names snapshot 2 of main, a new expiry time or a move of a tag writes one as well
 statement error
-CALL ducklake_create_tag('dev', 'high')
+CALL ducklake_create_tag('dev', 'again', version => 2)
 ----
-A snapshot tag written on a branch can only name a snapshot of that branch
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
 
 statement error
-CALL ducklake_create_tag('dev', 'again', version => 4)
+CALL ducklake_set_tag_expiry('dev', 'gone', NULL)
 ----
-A snapshot tag written on a branch can only name a snapshot of that branch
-
-# a new expiry time or a move of a tag is a new row, which would name a snapshot of the row without a name
-statement error
-CALL ducklake_set_tag_expiry('dev', 'low', NULL)
-----
-A snapshot tag written on a branch can only name a snapshot of that branch
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
 
 statement error
-CALL ducklake_replace_tag('dev', 'low', version => 8)
+CALL ducklake_replace_tag('dev', 'low', version => 2)
 ----
-A snapshot tag written on a branch can only name a snapshot of that branch
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 2), (SELECT id FROM dev.current_snapshot())
@@ -175,11 +169,11 @@ high	10	11
 low	4	5
 mv	4	7
 
-# behind its commits the new row still cannot tag snapshot 8, a snapshot of the row without a name
+# behind its commits the new row still cannot tag snapshot 2 of main
 statement error
-CALL ducklake_create_tag('dev', 'again', version => 8)
+CALL ducklake_create_tag('dev', 'again', version => 2)
 ----
-A snapshot tag written on a branch can only name a snapshot of that branch
+A snapshot tag written on a branch can only name a snapshot of that branch or one it continues from
 
 # it moves a tag of the old row to a snapshot of its own and can then set its expiry time, its snapshots 13 and 14
 statement ok

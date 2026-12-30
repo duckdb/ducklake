@@ -1,0 +1,208 @@
+# name: test/sql/branches/branch_cherry_pick_range_undated_cumulative.test
+# description: a pick and a range of picks date a removed row by the first undated cumulative delete file that holds it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+# u has the data files 0 and 2, t has the data file 1
+statement ok
+CREATE TABLE lake.u AS SELECT k FROM range(1, 5) r(k)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+INSERT INTO lake.u VALUES (5), (6), (7)
+
+# the targets one and two continue from snapshot 4 of main
+foreach branch_name one two
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch_name}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the snapshots 7, 8 and 11 update a row of t each, 9 and 10 delete a row of each data file of u
+statement ok
+UPDATE lake.t SET v = 'A' WHERE i = 1
+
+statement ok
+UPDATE lake.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM lake.u WHERE k IN (1, 5)
+
+statement ok
+DELETE FROM lake.u WHERE k IN (2, 6)
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+# DuckLake 0.3 wrote a new delete file for each of them, with every row removed so far and no snapshot id in it
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+loop n 1 4
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos FROM range({n}) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + 10 * data_file_id + {n}, table_id, data_file_id,
+    '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet', false, 'parquet', {n}, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet'),
+    (VALUES (2, 0), (1, 1), (2, 2)) f(table_id, data_file_id)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1011, 7, false), (0, 1, 1011, 8, true), (0, 1, 1012, 8, false),
+    (0, 1, 1012, 11, true), (0, 1, 1013, 11, false),
+    (0, 2, 1001, 9, false), (0, 2, 1001, 10, true), (0, 2, 1002, 10, false),
+    (0, 2, 1021, 9, false), (0, 2, 1021, 10, true), (0, 2, 1022, 10, false)
+
+# the file of 8 names the row that 7 updated as well, the range updates both rows
+query TTIII
+CALL ducklake_cherry_pick('one', 'main', 7, end_snapshot => 8)
+----
+main	t	0	2	0
+
+query IIT
+SELECT rowid, i, v FROM one.t ORDER BY i
+----
+0	1	A
+1	2	B
+2	3	c
+3	4	d
+
+query TTIII
+CALL ducklake_cherry_pick('one', 'main', 9, end_snapshot => 10)
+----
+main	u	0	0	4
+
+query I
+SELECT list(k ORDER BY k) FROM one.u
+----
+[3, 4, 7]
+
+# 12 writes the file of 11 again with a snapshot id for each row, the rows that 7 and 8 updated have the id 11 there
+statement ok
+UPDATE lake.t SET v = 'D' WHERE i = 4
+
+# dev continues from snapshot 11 of main and its own 12 does the same, three continues from 4 as the other targets do
+foreach branch_name,snapshot dev,11 three,4
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch_name}', version => {snapshot})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+UPDATE dev.t SET v = 'D' WHERE i = 4
+
+foreach source,target main,two dev,three
+
+# a pick of 8 leaves the row alone that 7 updated
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('{target}', '{source}', 8)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM {target}.t ORDER BY i
+----
+0	1	a
+1	2	B
+2	3	c
+3	4	d
+
+statement ok
+ROLLBACK
+
+# so does a range from 8 on
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM ducklake_cherry_pick('{target}', '{source}', 8, end_snapshot => 12) ORDER BY table_name
+----
+main	t	0	3	0
+main	u	0	0	4
+
+query IIT
+SELECT rowid, i, v FROM {target}.t ORDER BY i
+----
+0	1	a
+1	2	B
+2	3	C
+3	4	D
+
+statement ok
+ROLLBACK
+
+# a range from 9 on leaves the rows alone that 7 and 8 updated, two files name the first of them ahead of it
+statement ok
+BEGIN
+
+query TTIII
+SELECT * FROM ducklake_cherry_pick('{target}', '{source}', 9, end_snapshot => 12) ORDER BY table_name
+----
+main	t	0	2	0
+main	u	0	0	4
+
+query IIT
+SELECT rowid, i, v FROM {target}.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	C
+3	4	D
+
+statement ok
+ROLLBACK
+
+query TTIII
+SELECT * FROM ducklake_cherry_pick('{target}', '{source}', 7, end_snapshot => 12) ORDER BY table_name
+----
+main	t	0	4	0
+main	u	0	0	4
+
+query IIT
+SELECT rowid, i, v FROM {target}.t ORDER BY i
+----
+0	1	A
+1	2	B
+2	3	C
+3	4	D
+
+endloop

@@ -200,6 +200,14 @@ ORDER BY snapshot_id
 1	4	inserted_into_table:1,deleted_from_table:1
 1	5	inserted_into_table:1,delete_attempted_on_table:1
 
+# the listing by name on the attach of main gives both commits, the second with the delete its transaction tried
+query IIT
+SELECT snapshot_id, branch_id, changes::VARCHAR FROM ducklake_snapshots_since('lake', 'main', branch => 'dev')
+ORDER BY snapshot_id
+----
+4	1	{tables_inserted_into=[1], tables_deleted_from=[1]}
+5	1	{tables_inserted_into=[1], tables_delete_attempted=[1]}
+
 # a new attach of dev reads the same rows
 statement ok
 DETACH dev

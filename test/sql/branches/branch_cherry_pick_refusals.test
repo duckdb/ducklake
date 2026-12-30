@@ -1361,10 +1361,15 @@ CREATE TABLE lake.q (k INTEGER, p STRUCT(a INTEGER), d INTERVAL)
 statement ok
 INSERT INTO lake.q VALUES (1, {'a': 1}, INTERVAL 1 DAY), (2, {'a': 2}, INTERVAL 2 DAY)
 
-query II
-SELECT (SELECT id FROM lake.current_snapshot()), (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q')
+query I
+SELECT id FROM lake.current_snapshot()
 ----
-22	4
+22
+
+query I
+SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q'
+----
+4
 
 statement ok
 SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 4)

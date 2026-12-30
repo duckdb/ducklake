@@ -1,0 +1,872 @@
+# name: test/sql/branches/branch_cherry_pick_range_refusals.test
+# description: a cherry pick with end_snapshot refuses a range whole with the text a pick of the commit it names answers
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+CREATE TABLE lake.gone (k INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev is branch 1 and continues from snapshot 4 of main, tgt is branch 2 and continues from snapshot 5
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 5 and 6 of dev insert into t and 7 deletes a row of main from it
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'y')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# 8 and 9 insert into u, 10 and 11 into gone
+loop k 8 10
+
+statement ok
+INSERT INTO dev.u VALUES ({k})
+
+endloop
+
+loop k 10 12
+
+statement ok
+INSERT INTO dev.gone VALUES ({k})
+
+endloop
+
+# 12 merges the two files that 5 and 6 wrote
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 't')
+----
+t	2	1
+
+# 13 to 21 insert a row each into t
+loop k 13 22
+
+statement ok
+INSERT INTO dev.t VALUES ({k}, 'z')
+
+endloop
+
+# 22 expires 17, 23 inserts a row and expires 20, 24 inserts a row
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [17])
+----
+17
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (23, 'z')
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [20])
+----
+20
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (24, 'z')
+
+# 25 deletes a row from the file that 12 wrote, 26 rewrites that file, 27 inserts a row
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+t	1	1
+
+statement ok
+INSERT INTO dev.t VALUES (27, 'z')
+
+# 28 and 29 are commits by hand that hold no row, 28 lists a delete from u and the list of 29 is empty, 30 inserts a row
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 28 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(2) r(k) WHERE branch_id = 1 AND snapshot_id = 27
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (28, 'deleted_from_table:2', NULL, NULL, NULL, 1),
+    (29, '', NULL, NULL, NULL, 1)
+
+statement ok
+INSERT INTO dev.t VALUES (30, 'z')
+
+# 31 inserts a row and 32 deletes it, 33 deletes the row of 30, 34 and 35 are commits by hand whose lists are NULL
+statement ok
+INSERT INTO dev.t VALUES (31, 'z')
+
+statement ok
+DELETE FROM dev.t WHERE i = 31
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 34 + k, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM meta.ducklake_snapshot, range(2) r(k) WHERE branch_id = 1 AND snapshot_id = 33
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (34, NULL, NULL, NULL, NULL, 1), (35, NULL, NULL, NULL, NULL, 1)
+
+# snapshot 14 of dev loses its two rows by hand, as an expiry of an older build removed them
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 14
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 14
+
+# main inserts into u at 7 and 9, creates a tag at 8 and a branch at 10, alters u at 11 and drops gone at 12
+statement ok
+INSERT INTO lake.u VALUES (7)
+
+statement ok
+CALL ducklake_create_tag('lake', 'v1')
+
+statement ok
+INSERT INTO lake.u VALUES (9)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN w INTEGER
+
+statement ok
+DROP TABLE lake.gone
+
+# the expiry of snapshot 2 of main, which every branch holds, is snapshot 13
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2])
+----
+2
+
+# an attach of main that inlines inserts a row into u at 14 and flushes it at 15, main inserts into u at 16
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO inl.u VALUES (14, NULL)
+
+query TTI
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('inl')
+----
+main	u	1
+
+statement ok
+DETACH inl
+
+statement ok
+INSERT INTO lake.u VALUES (16, NULL)
+
+# root is branch 4 by hand, it has no parent, so its snapshots 0 and 1 are its own and its lineage holds no column of t
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (4, 'root', NULL, NULL)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) VALUES (0, NOW(), 0, 1, 0, 4), (1, NOW(), 0, 1, 0, 4)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (0, 'inserted_into_table:1', NULL, NULL, NULL, 4),
+    (1, 'inserted_into_table:1', NULL, NULL, NULL, 4)
+
+# the commits of dev that do not only insert
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND (changes_made IS NULL OR changes_made NOT IN ('inserted_into_table:1', 'inserted_into_table:2',
+    'inserted_into_table:3'))
+ORDER BY snapshot_id
+----
+7	deleted_from_table:1
+12	merge_adjacent:1
+22	expired_snapshot:17
+23	inserted_into_table:1,expired_snapshot:20
+25	deleted_from_table:1
+26	rewrite_delete:1
+28	deleted_from_table:2
+29	(empty)
+32	deleted_from_table:1
+33	deleted_from_table:1
+34	NULL
+35	NULL
+
+# the commits of main that tgt does not hold
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	created_branch:"tgt"
+7	inserted_into_table:2
+8	created_tag:"v1"
+9	inserted_into_table:2
+10	created_branch:"side"
+11	altered_table:2
+12	dropped_table:3
+13	expired_snapshot:2
+14	inlined_insert:2
+15	inline_flush:2
+16	inserted_into_table:2
+
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id < 2
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+1	[5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
+
+# what the catalog and the data path hold ahead of the calls
+foreach rows snapshot snapshot_changes data_file delete_file file_visibility files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows}_before = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the option is a number that is not NULL and not below zero
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => NULL)
+----
+<REGEX>:Binder Error: The end_snapshot option must be a non-null integer.\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+# a bad snapshot is told ahead of a bad end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', NULL, end_snapshot => -1)
+----
+Binder Error: Snapshot identifier cannot be NULL
+
+# an end below the start is refused ahead of the listing of the branches, so a name that is no branch answers it too
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 5)
+----
+<REGEX>:Binder Error: The end_snapshot option must not be less than snapshot_id.\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'nope', 6, end_snapshot => 5)
+----
+<REGEX>:Binder Error: The end_snapshot option must not be less than snapshot_id.\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'nope', 5, end_snapshot => 6)
+----
+<REGEX>:Invalid Input Error: A branch with the name "nope" does not exist\n
+
+# the option is given once, another name is none of the function
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6, end_snapshot => 6)
+----
+Binder Error: Duplicate named argument "end_snapshot" in 'ducklake_cherry_pick'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, through => 6)
+----
+Binder Error: Invalid named parameter "through" for function ducklake_cherry_pick
+
+# a statement holds one call, a range beside a pick is refused as two picks are
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p, ducklake_cherry_pick('lake', 'dev', 13) q
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# the checks of a second call stand at its bind and answer first, main altered the table that commit 8 of dev wrote
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*snapshot 8 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n.*
+
+# a statement that deletes rows of the lake scans its target, so a range inside it is refused beside that scan
+statement error
+DELETE FROM lake.t WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# so is a range inside an UPDATE and as the source of a MERGE
+statement error
+UPDATE lake.t SET v = 'z'
+WHERE i IN (SELECT rows_inserted FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p ON lake.t.i = 1
+    WHEN MATCHED THEN UPDATE SET v = 'z'
+----
+Binder Error: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a planned range shares no statement with a flush, a compaction or a ducklake_remove_data_files call, in either order
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p,
+    ducklake_flush_inlined_data('lake') f
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+# a join with a rewrite that finds no file to write has no row, its plan holds neither call and nothing is picked
+query T
+SELECT p.table_name FROM ducklake_rewrite_data_files('lake', 't') r,
+    ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p
+----
+
+# a union with that rewrite plans the range and is refused, so is a join with a merge of files
+statement error
+SELECT table_name FROM ducklake_rewrite_data_files('lake', 't')
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT p.table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p,
+    ducklake_merge_adjacent_files('lake') m
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+statement ok
+SET VARIABLE fork_file = (SELECT filename FROM lake.t WHERE i = 1)
+
+# so is a union with a ducklake_remove_data_files call
+statement error
+SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('fork_file'))
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+Binder Error: ducklake_cherry_pick: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# a statement runs a range once, below the recursive term of a recursive CTE the call ends the statement as it starts
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL
+    SELECT n + 1 FROM r, ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_cherry_pick: a statement runs the call once, call it in a statement of its own
+
+# a start above the head names no commit, as a pick of it does
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 99)
+----
+<REGEX>:Invalid Input Error: No snapshot found at version 99 of branch "dev"\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 99, end_snapshot => 100)
+----
+<REGEX>:Invalid Input Error: No snapshot found at version 99 of branch "dev"\n
+
+# a start that main holds and whose snapshot row is gone is told as expired, with an end and without one
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 2 of branch "dev": the snapshot was expired\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 6)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 2 of branch "dev": the snapshot was expired\n
+
+# so is a start of the branch that the branch expired
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17, end_snapshot => 18)
+----
+Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired
+
+# a start at the snapshot dev and main share or below it is held already, the first snapshot of the lake among them
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 6)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 6)
+----
+Cannot cherry pick snapshot 3 of branch "dev": the attached branch holds it already
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 0, end_snapshot => 6)
+----
+Cannot cherry pick snapshot 0 of branch "dev": the attached branch holds it already
+
+# an attach of a branch holds the snapshots of main up to its fork
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 5 of branch "main": the attached branch holds it already
+
+# a start behind a snapshot that the branch expired is refused as a pick of it is
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+Cannot cherry pick snapshot 18 of branch "dev": snapshot 17, the snapshot before it, was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 18, end_snapshot => 19)
+----
+Invalid Input Error: Cannot cherry pick snapshot 18 of branch "dev": snapshot 17, the snapshot before it, was expired
+
+# so is a start behind the number without a row, ahead of an end that names no commit
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+Cannot cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15, end_snapshot => 99)
+----
+<REGEX>:.*cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired\n
+
+# an end above the head names no commit
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 99)
+----
+<REGEX>:Invalid Input Error: No snapshot found at version 99 of branch "dev"\n
+
+# the end is told ahead of an expired snapshot inside the range
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+# an expired snapshot inside the range is named, the first of two
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16, end_snapshot => 18)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16, end_snapshot => 21)
+----
+Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired
+
+# a number without a changes row names no commit, as the start, inside the range and as its end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+No snapshot found at version 14 of branch "dev"
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 15)
+----
+No snapshot found at version 14 of branch "dev"
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13, end_snapshot => 15)
+----
+<REGEX>:Invalid Input Error: No snapshot found at version 14 of branch "dev"\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13, end_snapshot => 14)
+----
+No snapshot found at version 14 of branch "dev"
+
+# the snapshot rows of the range are told ahead of its kinds, 12 holds a merge of files
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 16)
+----
+No snapshot found at version 14 of branch "dev"
+
+# a commit of maintenance refuses the range as its first commit and inside it, the entry of its list is named
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
+----
+<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+
+# so does the commit of an expiry, of two such commits the first of the range is named
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 22, end_snapshot => 24)
+----
+Cannot cherry pick snapshot 22 of branch "dev": it holds the change expired_snapshot:17, only inserts
+
+# of a commit that holds rows and another kind the entry of the other kind is named
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23, end_snapshot => 24)
+----
+Cannot cherry pick snapshot 23 of branch "dev": it holds the change expired_snapshot:20, only inserts
+
+# a rewrite refuses the range as its last commit and as its first, behind an insert into t and a delete from it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24, end_snapshot => 26)
+----
+Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 26, end_snapshot => 27)
+----
+Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+
+# a tag and a branch of main refuse a range of main onto tgt, the range names its first commit of another kind
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 10)
+----
+Invalid Input Error: Cannot cherry pick snapshot 8 of branch "main": it holds the change created_tag:"v1", only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 9)
+----
+Cannot cherry pick snapshot 6 of branch "main": it holds the change created_branch:"tgt", only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 12)
+----
+Cannot cherry pick snapshot 10 of branch "main": it holds the change created_branch:"side", only inserts
+
+# so do an ALTER, an inlined insert and a flush of main, each the first commit of its range
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
+----
+Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
+----
+Cannot cherry pick snapshot 14 of branch "main": it holds the change inlined_insert:2, only inserts
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
+----
+Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
+
+# a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its change list is empty\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 28, end_snapshot => 29)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+
+# a pick of it alone changed no rows, also with its own number as the end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 34)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": it changed no rows\n
+
+# by hand 29, 34 and 35 list a delete that removed no row
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'delete_attempted_on_table:1'
+    WHERE branch_id = 1 AND snapshot_id IN (29, 34, 35)
+
+# a range of such commits alone changed no rows, the text names its first commit and its end
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its range to snapshot 35 changed no rows\n
+
+# so did a range whose commits by hand list a delete and hold no row, a pick of one of them keeps its own reason
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 28, end_snapshot => 29)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 28 of branch "dev": its range to snapshot 29 changed no rows\n
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 28)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 28 of branch "dev": it changed no rows\n
+
+# and a range whose one row lived inside it, 31 inserts the row that 32 deletes
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 32)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 31 of branch "dev": its range to snapshot 32 changed no rows\n
+
+# the kinds are told ahead of the tables, 11 inserts into the table main dropped
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 13)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+
+# a table that main dropped and a table that main altered refuse the range, the text names its first commit
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
+----
+<REGEX>:Invalid Input Error: Cannot.*snapshot 10 of branch "dev": table 3 does not exist on the attached branch\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns of table "u" on the attached branch
+
+# snapshots 8 and 9 alone insert into u, the text names the first commit of the range, which deletes from t
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
+----
+<REGEX>:.*snapshot 7 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n
+
+# the first snapshot of a branch without a parent has none before it, a range from it is told the columns as its pick is
+statement error
+CALL ducklake_cherry_pick('lake', 'root', 0)
+----
+<REGEX>:.*snapshot 0 of branch "root": the columns of table "t".*are not the columns it had at that snapshot\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'root', 0, end_snapshot => 1)
+----
+<REGEX>:.*snapshot 0 of branch "root": the columns of table "t".*are not the columns it had at that snapshot\n
+
+# a range that inserts into a table and deletes from it is folded, here each call is rolled back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+main	t	1	0	1
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7)
+----
+main	t	2	0	1
+
+statement ok
+ROLLBACK
+
+# a row the range removes that main does not hold refuses it, the text names 33, the commit that found the row
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached branch does not hold\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 33)
+----
+<REGEX>:.*snapshot 33 of branch "dev": it deletes row 18 of table "t", which the attached branch does not hold\n
+
+# a range names the first of its commits that finds a row main does not hold, the row of 33 has the lower row id
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 32 of branch "dev": it deletes row 19 of table "t", which the attached branch does not hold\n
+
+# a statement that describes, explains or prepares a call binds it and raises the refusals of the bind
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 5)
+----
+Binder Error: The end_snapshot option must not be less than snapshot_id.
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+statement error
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 16, end_snapshot => 18)
+----
+Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired
+
+statement error
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
+----
+Cannot cherry pick snapshot 10 of branch "dev": table 3 does not exist on the attached branch
+
+statement error
+PREPARE refused AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 99)
+----
+No snapshot found at version 99 of branch "dev"
+
+# a prepared range binds when it is executed
+statement ok
+PREPARE range_prepared AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', ?, end_snapshot => ?)
+
+statement error
+EXECUTE range_prepared(6, 5)
+----
+Binder Error: The end_snapshot option must not be less than snapshot_id.
+
+statement error
+EXECUTE range_prepared(13, 15)
+----
+No snapshot found at version 14 of branch "dev"
+
+# a range of rows that is described or explained is bound and writes nothing
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6))
+----
+schema_name	VARCHAR
+table_name	VARCHAR
+rows_inserted	BIGINT
+rows_updated	BIGINT
+rows_deleted	BIGINT
+
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick.*
+
+# so is a range that inserts into a table and deletes from it, its plan holds the check and the write of new versions
+query II
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+logical_opt	<REGEX>:.*Ducklake Cherry Pick.*Ducklake Cherry Pick Check.*Ducklake Cherry Pick Update.*
+
+# no call wrote a snapshot, a row of the catalog or a file
+query I
+SELECT id FROM lake.current_snapshot()
+----
+16
+
+foreach rows snapshot snapshot_changes data_file delete_file file_visibility files_scheduled_for_deletion
+
+query I
+SELECT count(*) = getvariable('{rows}_before') FROM meta.ducklake_{rows}
+----
+true
+
+endloop
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+true
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(k ORDER BY k) FROM lake.u)
+----
+[1, 2, 3, 4]	[7, 9, 14, 16]
+
+query I
+SELECT list(i ORDER BY i) FROM tgt.t
+----
+[1, 2, 3, 4]
+
+# the first two commits of dev are a range that lands
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+# a commit that lists a table and holds no row of it and one that lists such a delete pass, the range around them lands
+query TTIII
+SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30) ORDER BY table_name
+----
+main	t	2	0	0
+main	u	0	0	0
+
+# its snapshot holds the rows of 27 and 30 and lists the delete from u as one that removed no row
+query T
+SELECT list(i ORDER BY i) FROM tgt.t
+----
+[1, 2, 3, 4, 27, 30]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+6	inserted_into_table:1,delete_attempted_on_table:2
+
+# the file of snapshot 30 numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
+statement ok
+SET VARIABLE local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 1 AND snapshot_id = 30 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id = getvariable('local_file')
+
+# the range of the two deletes names 33, its commit that removes the row of that file
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
+----
+<REGEX>:.*snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id\n
+
+# so does a range that wrote the row itself
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 30, end_snapshot => 33)
+----
+Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id
+
+# the files of 27 and 30 both number their row 10^18, a range over them must not take one of the two rows for the other
+statement ok
+SET VARIABLE other_local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE branch_id = 1 AND snapshot_id = 27 AND NOT is_delete)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000
+    WHERE data_file_id IN (getvariable('local_file'), getvariable('other_local_file'))
+
+statement ok
+INSERT INTO dev.t VALUES (36, 'z')
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 36)
+----
+Invalid Input Error: Cannot cherry pick snapshot 33 of branch "dev": row 1000000000000000000 of table "t" has a transaction local row id
+
+# the two files number their rows from 17 and 18 again
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 17 WHERE data_file_id = getvariable('other_local_file')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 18 WHERE data_file_id = getvariable('local_file')
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

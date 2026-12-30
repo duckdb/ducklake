@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_cherry_pick_range_empty_change_list.test
+# description: a range of picks is refused at a commit of DuckDB 1.3 that inlined its rows and listed no change
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+# the snapshots 3 and 6 inline a row of t, 4 writes a file of u and 5 a file of t
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO lake.t VALUES (2), (3), (4)
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+# by hand 3 and 6 list no change, as DuckDB 1.3 wrote them
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id IN (3, 6)
+
+# the migration to 2.0 converts no inlined rows, the flush writes them to a file first
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id BETWEEN 3 AND 6
+ORDER BY snapshot_id
+----
+3	NULL
+4	inserted_into_table:2
+5	inserted_into_table:1
+6	NULL
+
+statement ok
+CALL ducklake_create_branch('lake', 'tgt', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# 3 is the first commit of a range whose other commit wrote u alone
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 3, end_snapshot => 4)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 3 of branch "main": its change list is empty\n
+
+# 6 is the last commit of a range inside t
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 6)
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 6 of branch "main": its change list is empty\n
+
+# the commits between the two are a range that lands, a comma at the end of the list of 4 is no entry
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2,' WHERE snapshot_id = 4
+
+query TTIII
+SELECT * FROM ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5) ORDER BY table_name
+----
+main	t	3	0	0
+main	u	3	0	0
