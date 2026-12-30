@@ -4923,6 +4923,8 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 
 //! A longer IN list is looked up once per file, which costs as much as comparing about this many values
 static constexpr idx_t MAX_COMPARED_LIST_VALUES = 10;
+//! Types that are compared as text need no casts, comparing this many of their values costs no more than a lookup
+static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
 //! The lists of one column that are looked up, as each one takes time and memory for the values of all of them
 static constexpr idx_t MAX_LIST_LOOKUPS = 100;
 
@@ -5032,7 +5034,9 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			if (values.empty()) {
 				return "false";
 			}
-			if (values.size() > MAX_COMPARED_LIST_VALUES && lookups.lists.size() < MAX_LIST_LOOKUPS) {
+			const auto max_compared_values =
+			    RequiresValueComparison(lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
+			if (values.size() > max_compared_values && lookups.lists.size() < MAX_LIST_LOOKUPS) {
 				return GenerateListFilter(values, referenced_stats, lookups, stats_alias);
 			}
 			string result;

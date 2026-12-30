@@ -148,8 +148,14 @@ SELECT id FROM lake.json_bounds WHERE c IS NULL
 ----
 5
 
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT id FROM lake.json_bounds WHERE c IS NULL AND (id = 5 OR c IN ('
+        || string_agg('''' || i || '''', ', ') || '))'
+    FROM range(60) r(i))
+
 query I
-SELECT id FROM lake.json_bounds WHERE c IS NULL AND (id = 5 OR c IN ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'))
+FROM query(getvariable('list_query'))
 ----
 5
 
