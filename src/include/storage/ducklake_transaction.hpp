@@ -528,6 +528,8 @@ public:
 	bool FileIsDropped(DataFileIndex file_id) const;
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
+	//! Whether the files of the table may have changed since the running query was planned
+	bool FilesMayHaveChanged(TableIndex table_id) const;
 
 	string GenerateUUID() const;
 	static string GenerateUUIDv7();
@@ -683,6 +685,8 @@ private:
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	//! Whether the metadata transaction was ever released, as later reads can show newer commits
+	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
