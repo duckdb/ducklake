@@ -566,6 +566,8 @@ public:
 	void AdvanceColumnsWithValues(idx_t from_snapshot, idx_t to_snapshot, optional_ptr<const set<TableIndex>> changed);
 	void ForgetColumnsWithValues(const set<TableIndex> &table_ids);
 
+	//! Marks the stats as used, keeps them until the transaction ends and evicts those no longer read
+	void UseStatsVersion(DuckLakeTransaction &transaction, idx_t next_file_id);
 	//! Invalidate the cached table stats entry for a given stats cache key.
 	void InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id);
 	//! Invalidate the cached table stats entries of this DuckLake for the given next file ids.
@@ -648,7 +650,6 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Mark the version as used and evict those no longer read that no transaction holds
 	void UseSchemaVersion(idx_t schema_version, const string &key, const shared_ptr<ObjectCacheEntry> &entry);
-	void UseStatsVersion(DuckLakeTransaction &transaction, idx_t next_file_id);
 	//! Requires cache_entries_lock
 	TrackedStatsVersion &TrackStatsVersion(idx_t next_file_id);
 	//! Requires cache_entries_lock

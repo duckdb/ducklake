@@ -3467,6 +3467,8 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		// the stats cached for it may be the only ones as of the snapshot, a later load can read newer ones
+		ducklake_catalog.UseStatsVersion(*this, snapshot->next_file_id);
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
