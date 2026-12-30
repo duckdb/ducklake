@@ -152,9 +152,9 @@ RESET preserve_insertion_order
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
-10	inserted_into_table:1,deleted_from_table:1
-11	deleted_from_table:1
-12	deleted_from_table:1
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4
+11	deleted_from_table:1,reverted_snapshot:9
+12	deleted_from_table:1,reverted_snapshot:8
 
 query TTI
 FROM lake_state()

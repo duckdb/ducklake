@@ -57,7 +57,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 1
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10
 ----
-deleted_from_table:1
+deleted_from_table:1,reverted_snapshot:5
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
@@ -104,7 +104,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 2
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
 ----
-inserted_into_table:2
+inserted_into_table:2,reverted_snapshot:6
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid
@@ -148,7 +148,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 3
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
 ----
-inserted_into_table:3,deleted_from_table:3
+inserted_into_table:3,deleted_from_table:3,reverted_snapshot:7
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
@@ -206,7 +206,7 @@ FROM meta.ducklake_table_stats WHERE table_id = 4
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
 ----
-inserted_into_table:4,deleted_from_table:4
+inserted_into_table:4,deleted_from_table:4,reverted_snapshot:8
 
 # the updated row reads its old values under row id 5, the deleted row stands again under the new row id 10
 query IIIT

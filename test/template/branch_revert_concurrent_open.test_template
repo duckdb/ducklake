@@ -28,7 +28,7 @@ CREATE TABLE lake.u AS SELECT * FROM (VALUES (1, 10), (2, 20)) v(id, a)
 statement ok
 UPDATE lake.u SET a = 200 WHERE id = 2
 
-# two connections revert one insert, the one that commits later ends by the file of the rows
+# two connections revert one commit, the one that commits later ends, of an insert
 statement ok con1
 BEGIN
 
@@ -45,9 +45,9 @@ main	t	0	0	2
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to delete from file with index "1" - but another transaction has deleted from it
+Transaction conflict - attempting to revert snapshot 2 of branch main - but another transaction has reverted snapshot 2
 
-# of an update by the table
+# of an update
 statement ok con1
 BEGIN
 
@@ -64,9 +64,9 @@ main	u	0	1	0
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to insert into table with index "3" - but another transaction has deleted from it
+attempting to revert snapshot 10 of branch main - but another transaction has reverted snapshot 10
 
-# of a delete both land, the row stands twice
+# and of a delete, whose rows would stand twice
 statement ok con1
 BEGIN
 
@@ -80,8 +80,10 @@ CALL ducklake_revert('lake', 6)
 ----
 main	d	1	0	0
 
-statement ok con1
+statement error con1
 COMMIT
+----
+attempting to revert snapshot 6 of branch main - but another transaction has reverted snapshot 6
 
 # a revert that commits first ends the open transaction of a writer, by the side of the rule the writer stands on
 statement ok con2
@@ -144,14 +146,14 @@ CALL ducklake_revert('lake', 4)
 ----
 it inserted row 8 of table "t", which the attached branch holds with other values
 
-# a revert of another connection ahead of the call is not in its rows either, that of a delete lands beside it
+# a revert of another connection ahead of the call is not in its rows either, the commit ends beside it
 statement ok con1
 BEGIN
 
 query I con1
 SELECT count(*) FROM lake.d
 ----
-5
+4
 
 query TTIII con2
 CALL ducklake_revert('lake', 8)
@@ -163,27 +165,156 @@ CALL ducklake_revert('lake', 8)
 ----
 main	d	1	0	0
 
-statement ok con1
+statement error con1
 COMMIT
+----
+attempting to revert snapshot 8 of branch main - but another transaction has reverted snapshot 8
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
-11	{tables_deleted_from=[1]}
-12	{tables_inserted_into=[3], tables_deleted_from=[3]}
-13	{tables_inserted_into=[2]}
-14	{tables_inserted_into=[2]}
-15	{tables_deleted_from=[1]}
-16	{tables_inserted_into=[2]}
-17	{tables_inserted_into=[1], tables_deleted_from=[1]}
-18	{tables_inserted_into=[2]}
-19	{tables_inserted_into=[2]}
+11	{tables_deleted_from=[1], snapshots_reverted=[2]}
+12	{tables_inserted_into=[3], tables_deleted_from=[3], snapshots_reverted=[10]}
+13	{tables_inserted_into=[2], snapshots_reverted=[6]}
+14	{tables_deleted_from=[1], snapshots_reverted=[3]}
+15	{tables_inserted_into=[2], snapshots_reverted=[7]}
+16	{tables_inserted_into=[1], tables_deleted_from=[1]}
+17	{tables_inserted_into=[2], snapshots_reverted=[8]}
 
 query TT
 SELECT 't', list((rowid, id, a) ORDER BY rowid) FROM lake.t UNION ALL
 SELECT 'd', list((rowid, id, id * 10) ORDER BY rowid) FROM lake.d UNION ALL
 SELECT 'u', list((rowid, id, a) ORDER BY rowid) FROM lake.u ORDER BY 1
 ----
-d	[(3, 4, 40), (4, 5, 50), (5, 1, 10), (6, 1, 10), (7, 2, 20), (8, 3, 30), (9, 3, 30)]
+d	[(3, 4, 40), (4, 5, 50), (5, 1, 10), (6, 2, 20), (7, 3, 30)]
 t	[(0, 1, 10), (1, 2, 20), (2, 3, 30), (3, 4, 40), (8, 31, 311), (9, 32, 320)]
 u	[(0, 1, 10), (1, 2, 20)]
+
+# 18 reverts snapshot 13, its own revert would let 13 stand again and ends beside another revert of snapshot 6
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	d	0	0	1
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	d	1	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 6)
+----
+main	d	1	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 18 of branch main - but another transaction has reverted snapshot 6
+
+# 20 reverts snapshot 19, a revert of snapshot 6 ends beside the revert of 20 that lets 19 stand again
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	d	0	0	1
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 6)
+----
+main	d	1	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 20)
+----
+main	d	1	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 6 of branch main - but another transaction has reverted snapshot 20
+
+# two connections that revert commits of two tables both land
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 12)
+----
+main	u	0	1	0
+
+statement ok con2
+INSERT INTO lake.d VALUES (6)
+
+query TTIII con2
+CALL ducklake_revert('lake', 22)
+----
+main	d	0	0	1
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	{tables_deleted_from=[2], snapshots_reverted=[13]}
+19	{tables_inserted_into=[2], snapshots_reverted=[6]}
+20	{tables_deleted_from=[2], snapshots_reverted=[19]}
+21	{tables_inserted_into=[2], snapshots_reverted=[20]}
+22	{tables_inserted_into=[2]}
+23	{tables_deleted_from=[2], snapshots_reverted=[22]}
+24	{tables_inserted_into=[3], tables_deleted_from=[3], snapshots_reverted=[12]}
+
+query TT
+SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 'u', list(a ORDER BY id) FROM lake.u ORDER BY 1
+----
+d	[1, 2, 3, 4, 5]
+u	[10, 200]
+
+# 26 to 29 delete a row each, a transaction that reverts 27, 28 and 29 ends beside one that reverts 26 and 28
+statement ok
+CREATE TABLE lake.e AS FROM range(1, 6) r(id)
+
+loop k 1 5
+
+statement ok
+DELETE FROM lake.e WHERE id = {k}
+
+endloop
+
+statement ok con1
+BEGIN
+
+loop k 27 30
+
+statement ok con1
+CALL ducklake_revert('lake', {k})
+
+endloop
+
+statement ok con2
+BEGIN
+
+foreach k 26 28
+
+statement ok con2
+CALL ducklake_revert('lake', {k})
+
+endloop
+
+statement ok con2
+COMMIT
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 28 of branch main - but another transaction has reverted snapshot 28
+
+query I
+SELECT list(id ORDER BY id) FROM lake.e
+----
+[1, 3, 5]

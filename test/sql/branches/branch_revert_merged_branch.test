@@ -99,9 +99,9 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
 ORDER BY snapshot_id
 ----
-9	deleted_from_table:2
-10	inserted_into_table:1,deleted_from_table:1
-11	deleted_from_table:1
+9	deleted_from_table:2,reverted_snapshot:7
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:6
+11	deleted_from_table:1,reverted_snapshot:5
 
 # main reads the rows it held at the fork under their row ids
 query IIT
@@ -139,7 +139,7 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
 ----
-12	deleted_from_table:1,created_branch:"beside"
+12	deleted_from_table:1,created_branch:"beside",reverted_snapshot:3
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

@@ -102,6 +102,19 @@ static void PushNameChangeList(vector<Value> &change_keys, vector<Value> &change
 	change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(list_values)));
 }
 
+static void PushSnapshotChangeList(vector<Value> &change_keys, vector<Value> &change_values,
+                                   const set<idx_t> &snapshot_ids, const char *key) {
+	if (snapshot_ids.empty()) {
+		return;
+	}
+	vector<Value> list_values;
+	for (auto &snapshot_id : snapshot_ids) {
+		list_values.emplace_back(std::to_string(snapshot_id));
+	}
+	change_keys.emplace_back(key);
+	change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(list_values)));
+}
+
 Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) {
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made);
 	vector<Value> change_keys;
@@ -156,14 +169,8 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
-	if (!other_changes.expired_snapshots.empty()) {
-		vector<Value> expired;
-		for (auto &snapshot_id : other_changes.expired_snapshots) {
-			expired.emplace_back(std::to_string(snapshot_id));
-		}
-		change_keys.emplace_back("snapshots_expired");
-		change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(expired)));
-	}
+	PushSnapshotChangeList(change_keys, change_values, other_changes.expired_snapshots, "snapshots_expired");
+	PushSnapshotChangeList(change_keys, change_values, other_changes.reverted_snapshots, "snapshots_reverted");
 
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(change_keys),
 	                  std::move(change_values));

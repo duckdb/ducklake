@@ -48,9 +48,9 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
-10	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2
-11	deleted_from_table:1,expired_snapshot:1
-12	deleted_from_table:1,expired_snapshot:10
+10	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2,reverted_snapshot:4
+11	deleted_from_table:1,expired_snapshot:1,reverted_snapshot:8
+12	deleted_from_table:1,expired_snapshot:10,reverted_snapshot:7
 
 query TTI
 FROM lake_state()
@@ -178,7 +178,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 15	created_table:"main"."u"
 16	inserted_into_table:1
 17	inserted_into_table:2
-18	deleted_from_table:1
+18	deleted_from_table:1,reverted_snapshot:16
 
 query TTI
 FROM lake_state()

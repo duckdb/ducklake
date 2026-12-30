@@ -170,7 +170,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 13 ORDER BY snapshot_id
 ----
 14	inserted_into_table:1
-15	deleted_from_table:1
+15	deleted_from_table:1,reverted_snapshot:14
 
 # snapshot 16 tags snapshot 14, which an expiry then names and does not select
 statement ok
@@ -219,7 +219,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 15 ORDER BY snapshot_id
 ----
 16	created_tag:"held"
-17	inserted_into_table:1,dropped_tag:"held"
+17	inserted_into_table:1,dropped_tag:"held",reverted_snapshot:15
 
 query I
 SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id

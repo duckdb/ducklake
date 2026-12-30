@@ -82,10 +82,10 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 3	deleted_from_table:1
 4	inlined_insert:1
 5	inline_flush:1
-6	deleted_from_table:1
+6	deleted_from_table:1,reverted_snapshot:2
 7	inlined_insert:1
 8	inline_flush:1
-9	inserted_into_table:1
+9	inserted_into_table:1,reverted_snapshot:3
 10	deleted_from_table:1
 11	inlined_delete:1
 12	deleted_from_table:1
@@ -208,7 +208,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 20	expired_snapshot:14
 21	deleted_from_table:2
 22	merge_adjacent:2
-23	inserted_into_table:2
+23	inserted_into_table:2,reverted_snapshot:21
 
 # 24 creates a table of four rows, 25 deletes one of them, a checkpoint expires every snapshot but the newest
 statement ok

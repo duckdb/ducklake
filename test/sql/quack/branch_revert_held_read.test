@@ -98,6 +98,7 @@ CREATE MACRO request_name(query) AS CASE
     WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
+    WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
     WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
     WHEN contains(query, ',rewrite_delete:') THEN 'rewrite markers'
     WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
@@ -185,10 +186,10 @@ insertions 4
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, insertions, rewrite markers
-deletions, insertions, deletions, insertions, deletions, insertions
-delete map, table files, table files, conflict read, snapshot rows, id counter
-row counter, batch
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, deletions, insertions, deletions, insertions, deletions
+insertions, delete map, table files, table files, conflict read, snapshot rows
+id counter, row counter, batch
 
 # the deletion listing of the commit of t5 waits, a flush folds the inlined deletion into a delete file
 set variable held ducklake_data_file
@@ -338,9 +339,9 @@ insertions 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, insertions, rewrite markers
-insertions, statistics, delete map, table files, table files, conflict read
-snapshot rows, id counter, batch
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, statistics, delete map, table files, table files
+conflict read, snapshot rows, id counter, batch
 
 # the listing of the scan of the delete of t12 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
@@ -444,7 +445,7 @@ insertions 2
 # the rewrite markers of the revert of the delete of t4 wait, a rewrite ends the file it deleted from
 set variable held ducklake_snapshot_changes
 
-set variable read 2
+set variable read 3
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -487,8 +488,9 @@ rewrite markers 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, rewrite markers, deletions
-statistics, conflict read, snapshot rows, id counter, row counter, batch
+head of main, commit, snapshot rows, reverts, columns, rewrite markers
+deletions, statistics, conflict read, snapshot rows, id counter, row counter
+batch
 
 # the read of the commit of t1 waits, the row of the snapshot before it goes by hand
 set variable held ducklake_snapshot
@@ -711,7 +713,7 @@ snapshot rows 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, snapshot rows
+head of main, commit, snapshot rows, reverts, snapshot rows
 
 # the list of snapshot 4 is set by hand to an insert into t3, of which it wrote no row
 statement ok
@@ -775,8 +777,8 @@ columns 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, insertions, rewrite markers
-insertions, delete map, table files, table files, snapshot rows
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, delete map, table files, table files, snapshot rows
 
 # the listing of the scan of the check of t11 waits, main updates a row the commit inserted
 set variable held ducklake_data_file
@@ -983,9 +985,9 @@ conflict read 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, insertions, rewrite markers
-insertions, statistics, delete map, table files, table files, conflict read
-snapshot rows, id counter, batch, conflict read
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, statistics, delete map, table files, table files
+conflict read, snapshot rows, id counter, batch, conflict read
 
 # the id counter of the commit of the revert of t7 waits, main inserts a row
 set variable held ducklake_id_counter
@@ -1033,31 +1035,31 @@ id counter 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, columns, rewrite markers, deletions
-statistics, conflict read, snapshot rows, id counter, row counter, batch
-conflict read, snapshot rows, id counter, row counter, batch
+head of main, commit, snapshot rows, reverts, columns, rewrite markers
+deletions, statistics, conflict read, snapshot rows, id counter, row counter
+batch, conflict read, snapshot rows, id counter, row counter, batch
 
 # main holds the commits of the other attaches and behind five of them the commit of a revert
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
 35	inline_flush:15
-36	inserted_into_table:15,deleted_from_table:15
+36	inserted_into_table:15,deleted_from_table:15,reverted_snapshot:30
 37	deleted_from_table:5,inline_flush:5
 38	deleted_from_table:14
 39	merge_adjacent:10
-40	deleted_from_table:10
+40	deleted_from_table:10,reverted_snapshot:25
 41	merge_adjacent:12
 42	merge_adjacent:9
 43	rewrite_delete:4
-44	inserted_into_table:4
+44	inserted_into_table:4,reverted_snapshot:19
 45	inserted_into_table:11,deleted_from_table:11
 46	inserted_into_table:6
-47	inserted_into_table:6
+47	inserted_into_table:6,reverted_snapshot:21
 48	deleted_from_table:8
 49	deleted_from_table:13
 50	inserted_into_table:7
-51	inserted_into_table:7
+51	inserted_into_table:7,reverted_snapshot:22
 
 # the feed of each revert that landed is the inverse of the feed of its commit, row for row
 query IIIII

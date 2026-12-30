@@ -82,7 +82,7 @@ main	t	2	2	1
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
 ----
-inlined_insert:1,inlined_delete:1
+inlined_insert:1,inlined_delete:1,reverted_snapshot:3
 
 query I
 SELECT not_inverse('t', 3, 6)

@@ -910,6 +910,10 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
+	set<idx_t> standing_reverts;
+	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
+	map<TableIndex, idx_t> compacted_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

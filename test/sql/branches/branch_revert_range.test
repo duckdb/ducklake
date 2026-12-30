@@ -175,7 +175,7 @@ Binder Error: Invalid named parameter "end_snapshot" for function ducklake_rever
 
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
-UNION ALL SELECT * FROM ducklake_revert('lake', 9)
+UNION ALL SELECT * FROM ducklake_revert('lake', 12)
 ----
 Binder Error: ducklake_revert: one call per statement, call it again for the next commit
 

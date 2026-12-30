@@ -89,7 +89,7 @@ main	t	0	0	2
 statement error con1
 COMMIT
 ----
-attempting to delete from table with index "1" - but another transaction has deleted from it
+attempting to revert snapshot 3 of branch main - but another transaction has reverted snapshot 3
 
 # a revert that deletes inlined rows ends beside a flush of them
 statement ok con1
@@ -142,7 +142,7 @@ main	u	0	1	0
 statement error con1
 COMMIT
 ----
-attempting to insert into table with index "3" - but another transaction has deleted inlined data from it
+attempting to revert snapshot 9 of branch main - but another transaction has reverted snapshot 9
 
 statement ok con1
 BEGIN
@@ -238,12 +238,12 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 ----
 10	inlined_delete:1
 11	inlined_delete:1
-12	inlined_delete:1
+12	inlined_delete:1,reverted_snapshot:3
 13	inline_flush:1
 14	inlined_delete:2
-15	inlined_insert:3,inlined_delete:3
+15	inlined_insert:3,inlined_delete:3,reverted_snapshot:9
 16	inlined_insert:3,inlined_delete:3
-17	inlined_delete:1
+17	inlined_delete:1,reverted_snapshot:5
 18	inlined_insert:1
 19	inlined_insert:1
 20	altered_table:1

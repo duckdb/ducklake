@@ -208,14 +208,14 @@ ORDER BY snapshot_id
 ----
 8	inserted_into_table:1
 9	merged_branch:"ins"
-10	deleted_from_table:1
+10	deleted_from_table:1,reverted_snapshot:3
 11	inserted_into_table:2
 12	merged_branch:"side"
-13	deleted_from_table:1
+13	deleted_from_table:1,reverted_snapshot:2
 14	created_branch:"old"
 15	created_branch:"old",dropped_branch:"old"
-16	inserted_into_table:1
-17	deleted_from_table:1
+16	inserted_into_table:1,reverted_snapshot:13
+17	deleted_from_table:1,reverted_snapshot:16
 
 query TT
 SELECT (SELECT list((rowid, id) ORDER BY rowid) FROM lake.t), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.u)
