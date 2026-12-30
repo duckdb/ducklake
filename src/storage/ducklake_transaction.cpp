@@ -892,6 +892,10 @@ DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLa
 	return schema_pins->Pin(GetActiveQuery(), schema_version, std::move(entry));
 }
 
+void DuckLakeTransaction::PinStatsVersion(shared_ptr<unordered_set<idx_t>> stats_version) {
+	schema_pins->PinStats(std::move(stats_version));
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version) {
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }

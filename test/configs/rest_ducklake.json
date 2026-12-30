@@ -66,7 +66,8 @@
         "test/sql/branches/branch_cherry_pick_rewrite_query.test",
         "test/sql/branches/branchless_ddl_texts.test",
         "test/sql/branches/branchless_flush_texts.test",
-        "test/sql/catalog/schema_cache_concurrent_load.test"
+        "test/sql/catalog/schema_cache_concurrent_load.test",
+        "test/sql/catalog/schema_cache_version_limit.test"
       ]
     },
     {

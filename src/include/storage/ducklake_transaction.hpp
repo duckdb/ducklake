@@ -276,6 +276,7 @@ public:
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	void PinStatsVersion(shared_ptr<unordered_set<idx_t>> stats_version);
 	//! The entry that the running query reads for the schema version, if it has pinned one
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
