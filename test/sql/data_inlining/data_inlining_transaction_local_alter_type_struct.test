@@ -78,7 +78,7 @@ SELECT i FROM ducklake.t WHERE f = 0.1::FLOAT::DOUBLE
 ----
 1
 
-# a table that the transaction created, its type changes twice
+# a table that the transaction created, a field is dropped and added back
 statement ok
 BEGIN
 
@@ -92,12 +92,12 @@ statement ok
 ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b INTEGER)
 
 statement ok
-ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b BIGINT, c INTEGER)
+ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b BIGINT, a INTEGER)
 
 query I
 FROM ducklake.created
 ----
-{'b': 10, 'c': NULL}
+{'b': 10, 'a': NULL}
 
 statement ok
 COMMIT
@@ -105,4 +105,4 @@ COMMIT
 query I
 FROM ducklake.created
 ----
-{'b': 10, 'c': NULL}
+{'b': 10, 'a': NULL}

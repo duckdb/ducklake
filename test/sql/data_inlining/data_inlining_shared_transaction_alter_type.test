@@ -135,6 +135,11 @@ SELECT min(s.b), max(s.b) FROM ducklake.t2
 ----
 10	20
 
+query I
+SELECT i FROM ducklake.t2 WHERE s.b = 20
+----
+2
+
 # the rows do not fit the altered tables, one has another column and the struct of the other keeps no field
 statement ok
 BEGIN

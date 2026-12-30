@@ -118,15 +118,15 @@ SELECT k, s.b FROM ducklake.t ORDER BY k
 3	NULL
 4	9
 
-# a struct inside a list
+# a struct inside a list, and one inside a map that keeps no field
 statement ok
-CREATE TABLE ducklake.l(k INTEGER, l STRUCT(a INTEGER, b INTEGER)[])
+CREATE TABLE ducklake.l(k INTEGER, l STRUCT(a INTEGER, b INTEGER)[], m MAP(INTEGER, STRUCT(c VARCHAR)))
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO ducklake.l VALUES (1, [{'a': 1, 'b': 42}])
+INSERT INTO ducklake.l VALUES (1, [{'a': 1, 'b': 42}], MAP {1: {'c': 'x'}})
 
 statement ok
 ALTER TABLE ducklake.l ALTER l TYPE STRUCT(a INTEGER)[]
@@ -135,16 +135,19 @@ statement ok
 ALTER TABLE ducklake.l ALTER l TYPE STRUCT(a INTEGER, b INTEGER)[]
 
 statement ok
-INSERT INTO ducklake.l VALUES (2, [{'a': 2, 'b': 8}])
+ALTER TABLE ducklake.l ALTER m TYPE MAP(INTEGER, STRUCT(d BIGINT))
+
+statement ok
+INSERT INTO ducklake.l VALUES (2, [{'a': 2, 'b': 8}], MAP {2: {'d': 2}})
 
 statement ok
 COMMIT
 
-query II
-SELECT k, l FROM ducklake.l ORDER BY k
+query III
+FROM ducklake.l ORDER BY k
 ----
-1	[{'a': 1, 'b': NULL}]
-2	[{'a': 2, 'b': 8}]
+1	[{'a': 1, 'b': NULL}]	{1={'d': NULL}}
+2	[{'a': 2, 'b': 8}]	{2={'d': 2}}
 
 query III
 SELECT s.contains_null::BOOLEAN, s.min_value, s.max_value
@@ -158,8 +161,8 @@ true	8	8
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
-query II
-SELECT k, l FROM ducklake.l ORDER BY k
+query III
+FROM ducklake.l ORDER BY k
 ----
-1	[{'a': 1, 'b': NULL}]
-2	[{'a': 2, 'b': 8}]
+1	[{'a': 1, 'b': NULL}]	{1={'d': NULL}}
+2	[{'a': 2, 'b': 8}]	{2={'d': 2}}
