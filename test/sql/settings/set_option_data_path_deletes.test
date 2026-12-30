@@ -1,0 +1,75 @@
+# name: test/sql/settings/set_option_data_path_deletes.test
+# description: set_option of the data path and deletes from an added file that moved with it
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_deletes.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach folder old new
+
+statement ok
+COPY (SELECT unnest([0, 1, 2, 3]) AS i) TO '{DATA_PATH}/data_path_deletes_{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_path_deletes_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/data_path_deletes_old/data_0.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_path_deletes_new', OVERRIDE_DATA_PATH true, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# the transaction finds its deletes by the path of the file
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/data_path_deletes_new')
+----
+Commit the deletes first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/data_path_deletes_new')
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+2
+3
+
+statement ok
+COMMIT
+
+query II
+SELECT i, filename LIKE '%data_path_deletes_new%' FROM lake.t ORDER BY i
+----
+2	true
+3	true
