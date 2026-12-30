@@ -8984,16 +8984,15 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
                                                       const string &separator) {
 	DuckLakePath result;
-	if (StringUtil::StartsWith(path, data_path)) {
-		result.path = path.substr(data_path.size());
+	// a parent can name the same folder with another separator, so the stored forms are compared
+	auto stored_path = StorePath(path, separator);
+	auto stored_parent = StorePath(data_path, separator);
+	if (StringUtil::StartsWith(stored_path, stored_parent)) {
+		result.path = stored_path.substr(stored_parent.size());
 		result.path_is_relative = true;
 	} else {
-		result.path = path;
+		result.path = std::move(stored_path);
 		result.path_is_relative = false;
-	}
-	// a relative path does not show that its parent is remote
-	if (!DuckLakeUtil::IsRemotePath(path)) {
-		result.path = StorePath(std::move(result.path), separator);
 	}
 	return result;
 }
