@@ -3093,11 +3093,13 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		for (auto &reverted_id : entry->second.reverted_snapshots) {
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
 			if (reverted_id == snapshot_id || standing_id != other_id) {
-				auto reverted_by_text = standing_id == DConstants::INVALID_INDEX
-				                            ? "this transaction"
-				                            : StringUtil::Format("snapshot %d", standing_id);
-				ThrowCannotCherryPick(
-				    commit, StringUtil::Format("%s has reverted snapshot %d already", reverted_by_text, reverted_id));
+				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"
+				                                                       : StringUtil::Format("snapshot %d", standing_id);
+				// the revert of a revert can bring one back beside another
+				reason += standing_id == other_id ? StringUtil::Format(" has reverted snapshot %d already", reverted_id)
+				                                  : StringUtil::Format(" and snapshot %d would both revert snapshot %d",
+				                                                       other_id, reverted_id);
+				ThrowCannotCherryPick(commit, reason);
 			}
 			commit.standing_reverts.insert(other_id);
 			commit.standing_reverts.insert(reverted_id);
