@@ -1955,9 +1955,9 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 			}
 			table.holds_rows = row.GetValue<bool>(0);
 		}
-		if (merge.rebase && table.holds_rows) {
-			// a rebase moves no inlined row
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows", name);
+		if (table.holds_rows && !merge.LandsOnCommit()) {
+			// a merge into main alone moves inlined rows
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", merge.Verb(), name);
 		}
 		merge.inlined_tables.push_back(std::move(table));
 	}
