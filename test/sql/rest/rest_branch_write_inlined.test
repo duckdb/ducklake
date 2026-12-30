@@ -103,7 +103,9 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 
 # so is a group commit that sends the row 42 in an Arrow stream
 statement ok
-SET VARIABLE body = encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [{"insert_rows": {"table_id": 1}}, {verify_dev}]}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
+SET VARIABLE body = encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n'
+    || '{"requests": [{"insert_rows": {"table_id": 1}}, {verify_dev}]}'
+    || E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
     || from_hex('FFFFFFFF700000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E3000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A00000014000000380000000100000000000000000000000200000000000000000000000000000000000000000000000000000004000000000000000000000001000000010000000000000000000000000000002A00000000000000FFFFFFFF00000000')
     || encode(E'\r\n--part--\r\n')
 
