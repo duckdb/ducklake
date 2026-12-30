@@ -1923,15 +1923,12 @@ map<idx_t, DuckLakeSnapshot>
 DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branches,
                                         const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const {
 	map<idx_t, DuckLakeSnapshot> records;
+	if (new_branches.empty()) {
+		// a head read for a merge takes no record
+		return records;
+	}
 	for (auto &head : heads) {
 		auto branch_id = head.first;
-		auto child = std::find_if(new_branches.begin(), new_branches.end(), [&](const DuckLakeBranchInfo &branch) {
-			return branch.parent_id.GetIndex() == branch_id;
-		});
-		if (child == new_branches.end()) {
-			// a head read for a merge takes no record
-			continue;
-		}
 		auto parent = DuckLakeBranchChain::FindBranch(branches, branch_id);
 		if (!parent || parent->name.empty()) {
 			// nothing commits on a row that is gone or holds no name, so it takes no snapshot
@@ -1939,6 +1936,9 @@ DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branch
 		}
 		if (!head.second) {
 			// LCOV_EXCL_START
+			auto child = std::find_if(new_branches.begin(), new_branches.end(), [&](const DuckLakeBranchInfo &branch) {
+				return branch.parent_id.GetIndex() == branch_id;
+			});
 			throw InvalidInputException("Corrupt DuckLake - branch %llu holds no snapshot, but a new branch continues "
 			                            "from its snapshot %llu",
 			                            branch_id, child->parent_branch_snapshot.GetIndex());
