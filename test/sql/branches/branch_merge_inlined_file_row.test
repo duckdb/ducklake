@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_inlined_file_row.test
+# description: a merge moves the inlined version of a row of a data file the branch updated
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with twenty rows in a data file of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(0, 20)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev updates a row of the file: a deletion row on the file of main and a new version in its own table
+statement ok
+UPDATE dev.t SET i = 1005 WHERE i = 5
+
+statement ok
+DETACH dev
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND changes_made IS NOT NULL
+----
+3	inlined_insert:1,inlined_delete:1
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	NULL
+
+# the moved version carries the row id of the file row
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_1
+----
+5	4	1005	0
+
+# main reads one version of that row id
+query III
+SELECT count(*), count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE rowid = 5) FROM dl.t
+----
+20	20	[1005]
+
+query I
+SELECT list(i ORDER BY i) FILTER (WHERE rowid = 5) FROM dl.t AT (VERSION => 3)
+----
+[5]
+
+# late is branch 2: it and main update the same row of the file, the insert of the branch meets the delete of main
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE late.t SET i = 1007 WHERE i = 7
+
+statement ok
+DETACH late
+
+statement ok
+UPDATE dl.t SET i = 2007 WHERE i = 7
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+6	8	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'late')
+----
+attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+query II
+SELECT count(*), list(i ORDER BY i) FILTER (WHERE rowid = 7) FROM dl.t
+----
+20	[2007]

@@ -1,0 +1,77 @@
+# name: test/sql/branches/branch_rebase_inlined_file_delete_flush.test
+# description: a rebase of a branch that deleted from a data file inlined passes a flush of main and keeps the deletion
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, one inlined row of main at 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT * FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+# the creation is snapshot 4, the branch deletes a row of the data file inlined at its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DETACH dev
+
+# main flushes its inlined row at 5
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIT
+SELECT snapshot_id, branch_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+ORDER BY snapshot_id, branch_id
+----
+3	0	inlined_insert:1
+4	0	created_branch:"dev"
+4	1	inlined_delete:1
+5	0	inline_flush:1
+
+# the flush of main moved no row of the data file, so the deletion of the branch meets nothing
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	6	NULL
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the rebased branch reads the flushed row of main and not the row it deleted
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (i = 1), count(*) FILTER (i = 100) FROM dev.t
+----
+20	289	0	1
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

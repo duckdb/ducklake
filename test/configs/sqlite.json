@@ -30,7 +30,9 @@
       "paths": [
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
-        "test/sql/branches/branch_merge_failed_read.test"
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     },
     {
@@ -197,6 +199,7 @@
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/postgres_branch_reset_drop_files_retry_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
@@ -458,7 +461,15 @@
         "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
         "test/sql/branches/branch_write_inlined_attach_replace_written.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
-        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
+        "test/sql/branches/branch_merge_inlined_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test",
+        "test/sql/branches/branch_merge_inlined_main_commits.test",
+        "test/sql/branches/branch_merge_inlined_branch_commits.test",
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_failed_table_read.test",
+        "test/sql/branches/branch_merge_inlined_branch_reset.test"
       ]
     }
   ]

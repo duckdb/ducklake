@@ -422,6 +422,9 @@ public:
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();
 	}
+	bool SupportsColumnMappingKey() const {
+		return duckdb::SupportsColumnMappingKey(ducklake_version);
+	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();

@@ -13,7 +13,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/set_option_null')
 
-foreach option parquet_compression parquet_version parquet_compression_level data_inlining_row_limit parquet_row_group_size parquet_row_group_size_bytes target_file_size require_commit_message hive_file_pattern rewrite_delete_threshold delete_older_than expire_older_than auto_compact per_thread_output write_deletion_vectors sort_on_insert
+foreach option parquet_compression parquet_version parquet_compression_level data_inlining_row_limit parquet_row_group_size parquet_row_group_size_bytes target_file_size require_commit_message hive_file_pattern rewrite_delete_threshold delete_older_than expire_older_than auto_compact per_thread_output write_deletion_vectors sort_on_insert data_path
 
 statement error
 CALL dl.set_option('{option}', NULL)

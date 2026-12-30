@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_merge_inlined_branch_reset.test
+# description: a reset of its branch to an own snapshot behind the call of a merge of inlined rows ends its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t is table 1 with three inlined rows of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# back is branch 1 and inlines a row at each of its snapshots 3 and 4, a reset to the first lands behind the call
+statement ok
+CALL ducklake_create_branch('dl', 'back')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS back (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'back', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO back.t VALUES (50)
+
+statement ok
+INSERT INTO back.t VALUES (51)
+
+statement ok
+DETACH back
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'back')
+----
+3	4
+4	5
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'back', version => 3)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name back - but another transaction has reset it already
+
+# main is where it was, the branch reads the row of the snapshot it was reset to
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+4	[1, 2, 3]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS back (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'back', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM back.t
+----
+[1, 2, 3, 50]
+
+statement ok
+DETACH back
+
+# the row the reset retired keeps the table the branch of the name reads through it
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	back	1	3
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+# the inlined rows of the commits a reset kept do not move yet
+statement error
+CALL ducklake_merge_branch('dl', 'back')
+----
+Cannot merge branch "back" yet, the commits its reset kept hold inlined rows
