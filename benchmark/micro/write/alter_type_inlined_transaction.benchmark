@@ -1,0 +1,26 @@
+# name: benchmark/micro/write/alter_type_inlined_transaction.benchmark
+# description: One transaction that inlines 200 rows, retypes their column and inlines 50 more rows before the commit
+# group: [write]
+
+name Alter Type Inlined Transaction
+group micro
+subgroup write
+
+require ducklake
+
+argument work alter_type_inl_work
+
+argument warm_table lake.main.ins_0
+
+include benchmark/micro/fixtures/commit.benchmark.in
+
+run benchmark/micro/queries/alter_type_inlined_transaction.sql
+
+include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
+
+# A missed reset doubles the rows, and a data file means the rows were not inlined
+result_query III
+SELECT (SELECT count(*) FROM lake.main.ins_0), (SELECT sum(id) FROM lake.main.ins_0),
+(SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+----
+250	31125	0
