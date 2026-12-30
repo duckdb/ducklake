@@ -89,12 +89,17 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 12
 
 # the inlined row of main and the two rows of the branch
-query II
-SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
+query I
+SELECT record_count FROM meta.ducklake_table_stats
 ----
-3	3
+3
 
-# main moves its inlined row to a file and drops both files
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+# main moves its inlined rows to a file and drops every data file of the table
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
@@ -109,7 +114,12 @@ SELECT list(c ORDER BY c) FROM dl.t
 ----
 [7]
 
-query II
-SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
+query I
+SELECT record_count FROM meta.ducklake_table_stats
 ----
-1	1
+1
+
+query I
+SELECT count(*) FROM dl.t
+----
+1

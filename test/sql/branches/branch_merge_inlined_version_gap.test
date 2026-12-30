@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_inlined_version_gap.test
+# description: a merge moves a table of its branch that is registered at a schema version its table has no row for
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, its column is renamed at schema version 2, u is table 2 and raises the schema version to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN i TO j
+
+statement ok
+CREATE TABLE dl.u (k INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev is branch 1 and inlines a row at its snapshot 5 into a table of the version t changed at last
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	5	1	ducklake_inlined_data_1_2_1	2
+
+query III
+SELECT schema_version, table_id, begin_snapshot FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1
+2	1	2
+3	2	3
+
+# by hand dev registers a second table of t under schema version 3, which t has no row of its own for
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1_3_1 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, j INTEGER,
+    _ducklake_branch_id BIGINT)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_3_1 VALUES (90, 5, 90, 1)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_1', 3, 5, 1)
+
+# an attach of dev reads that table at the columns of version 2, the newest row of t at or below its version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(j ORDER BY j) FROM dev.t
+----
+[1, 40, 90]
+
+statement ok
+DETACH dev
+
+# the merge takes the columns as that attach does and moves the row
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	6	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	6	NULL
+
+query I
+SELECT list(j ORDER BY j) FROM dl.t
+----
+[1, 40, 90]
