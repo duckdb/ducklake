@@ -400,9 +400,9 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
 
-# the time of 7 counts microseconds, that of 8 behind it does not
+# the time of 7 counts microseconds, that of 8 behind it does not, and 8 changed no row of the table k of 7
 statement ok
-UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 7
+UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2' WHERE snapshot_id = 7
 
 statement error
 CALL ducklake_revert('lake', 7, end_snapshot => 8)
