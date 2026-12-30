@@ -264,7 +264,7 @@ void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &dat
 	entry.insert(entry.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
 }
 
-//! Cast the rows to the given types
+//! Cast the rows to the given types, rows with another number of columns are refused
 static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined_data,
                             const vector<LogicalType> &new_types) {
 	auto &existing_types = inlined_data.data->Types();
@@ -272,9 +272,8 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		return;
 	}
 	if (existing_types.size() != new_types.size()) {
-		throw TransactionException(
-		    "Transaction conflict - attempting to insert into a table - but another connection of "
-		    "the transaction has added or dropped a column of it");
+		throw TransactionException("Transaction conflict - attempting to write to a table - but another connection of "
+		                           "the transaction has added or dropped a column of it");
 	}
 	auto casted_data = DuckLakeInlinedData::CreateCollection(context, new_types);
 	ColumnDataAppendState append_state;
@@ -308,7 +307,15 @@ static void CastToAlteredFields(ClientContext &context, DuckLakeInlinedData &new
                                 const DuckLakeFieldData &fields) {
 	auto new_types = GetColumnTypes(fields);
 	if (new_data.data->Types() != new_types) {
-		CastInlinedData(context, new_data, new_types);
+		try {
+			CastInlinedData(context, new_data, new_types);
+		} catch (BinderException &ex) {
+			// a struct cannot be cast when it keeps none of its fields
+			ErrorData error(ex);
+			throw TransactionException("Transaction conflict - attempting to write to a table - but another connection "
+			                           "of the transaction has changed the type of a column of it: %s",
+			                           error.RawMessage());
+		}
 		new_data.outdated_stats = true;
 	}
 	for (auto &entry : new_data.column_stats) {

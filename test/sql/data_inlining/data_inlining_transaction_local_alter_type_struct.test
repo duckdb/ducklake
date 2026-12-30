@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -138,3 +140,21 @@ query I
 SELECT stats(f) FROM ducklake.bounds LIMIT 1
 ----
 {'has_no_null': true, 'has_null': false, 'max': 0.30000001192092896, 'min': 0.10000000149011612}
+
+# rows that do not fit the new type
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.texts(v VARCHAR)
+
+statement ok
+INSERT INTO ducklake.texts VALUES ('{')
+
+statement error
+ALTER TABLE ducklake.texts ALTER v TYPE JSON
+----
+Malformed JSON
+
+statement ok
+ROLLBACK
