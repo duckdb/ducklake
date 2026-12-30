@@ -1,0 +1,66 @@
+# name: test/sql/migration/inlined_variant_decimals.test
+# description: VARIANT decimals that an older version inlined without their width are read next to new ones
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# written by DuckDB 2.0.1
+unzip data/old_ducklake/inlined_variant_decimals_v201.db.gz {TEST_DIR}/inlined_variant_decimals.db
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_variant_decimals.db' AS ducklake (
+	DATA_PATH '{TEST_DIR}/inlined_variant_decimals', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'ducklake_meta',
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+INSERT INTO ducklake.t VALUES (5, 1.5::DECIMAL(18,9)::VARIANT)
+
+query II
+SELECT count(*), (SELECT value FROM ducklake_meta.ducklake_metadata WHERE key = 'version') FROM ducklake_meta.ducklake_inlined_data_1_1
+----
+5	1.1
+
+query III
+SELECT id, v, variant_structure(v) FROM ducklake.t ORDER BY id
+----
+1	1.500000000	DECIMAL(10,9)
+2	{'a': [3.0], 'b': .25}	{'a': ['DECIMAL(38,1)'], 'b': 'DECIMAL(2,2)'}
+3	text	VARCHAR
+4	NULL	NULL
+5	1.500000000	DECIMAL(18,9)
+
+# the migration to 2.0 needs the rows in files
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_variant_decimals.db' AS ducklake (
+	DATA_PATH '{TEST_DIR}/inlined_variant_decimals', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+INSERT INTO ducklake.t VALUES (6, 2.5::DECIMAL(18,9)::VARIANT)
+
+query II
+SELECT id, v::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	1.500000000
+2	{'a': [3.0], 'b': .25}
+3	text
+4	NULL
+5	1.500000000
+6	2.500000000
+
+query I
+SELECT variant_typeof(v) FROM ducklake.t WHERE id = 6
+----
+DECIMAL(18, 9)

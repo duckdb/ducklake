@@ -1,0 +1,88 @@
+# name: test/sql/data_inlining/inlined_variant_encoding.test
+# description: the bytes that a VARIANT is inlined as on catalogs without a VARIANT type
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+# the metadata and the value of a Parquet Variant, then the width of the decimal
+query I
+SELECT hex(ducklake_encode_inlined_variant(v)) FROM (VALUES (1, 1.5::DECIMAL(18,9)::VARIANT), (2, 'x'::VARIANT), (3, NULL)) t(i, v) ORDER BY i
+----
+0100002409002F68590000000012
+0100000578
+NULL
+
+# the widths 38 and 5, with the fields of the object ordered by key
+query I
+SELECT right(hex(ducklake_encode_inlined_variant({'b': 1::DECIMAL(5,0), 'a': [2::DECIMAL(38,1)]}::VARIANT)), 4)
+----
+2605
+
+statement ok
+CREATE MACRO round_trip(v) AS ducklake_decode_inlined_variant(ducklake_encode_inlined_variant(v))
+
+statement ok
+CREATE TABLE variants AS SELECT * FROM (VALUES
+	('null', NULL::VARIANT), ('empty', {'a': []::VARIANT[], 'b': NULL}::VARIANT),
+	('smallint', 0.5::DECIMAL(4,2)::VARIANT), ('integer', -0.5::DECIMAL(9,9)::VARIANT), ('bigint', 1.5::DECIMAL(18,9)::VARIANT),
+	('hugeint', repeat('9', 34)::DECIMAL(38,4)::VARIANT),
+	('types', {'a': 1::DECIMAL(4,2), 'b': 'text', 'c': 1::HUGEINT::BIGINT, 'd': DATE '2026-01-01', 'e': 1.5::DOUBLE, 'f': 2::DECIMAL(30,2)}::VARIANT),
+	('elements', (SELECT list(i::DECIMAL(12,3)) FROM range(70000) t(i))::VARIANT),
+	('fields', (SELECT variant_group_object('key' || i, i::DECIMAL(9,1)::VARIANT) FROM range(300) t(i)))
+) t(name, v)
+
+query II nosort variants
+SELECT v, variant_structure(v) FROM variants
+----
+
+query II nosort variants
+SELECT round_trip(v), variant_structure(round_trip(v)) FROM variants
+----
+
+# readers that do not know the widths skip them
+query I
+SELECT count(*) FROM variants WHERE variant_bytes_to_variant(ducklake_encode_inlined_variant(v)) IS NOT DISTINCT FROM v
+----
+9
+
+# a shredded VARIANT
+statement ok
+COPY (SELECT {'a': (i / 10)::DECIMAL(18,9), 'b': [i::DECIMAL(6,2)]}::VARIANT AS v FROM range(10) t(i)) TO '{TEST_DIR}/inlined_variant_encoding.parquet'
+
+query II
+SELECT DISTINCT variant_structure(v), variant_structure(round_trip(v)) FROM '{TEST_DIR}/inlined_variant_encoding.parquet'
+----
+{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}
+
+# older versions store no widths, 1.23 has three digits
+query II
+SELECT variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B000000'))), variant_typeof(ducklake_decode_inlined_variant(unhex('01000020027B00000012')))
+----
+DECIMAL(3, 2)	DECIMAL(18, 2)
+
+foreach width 00 01 02 27
+
+statement error
+SELECT ducklake_decode_inlined_variant(unhex('01000020027B000000{width}'))
+----
+a decimal of an inlined VARIANT does not fit its width
+
+endloop
+
+# one width for two decimals and three widths for two decimals
+statement error
+SELECT ducklake_decode_inlined_variant(unhex(left(hex(ducklake_encode_inlined_variant([1.5, 2.5]::VARIANT)), -2)))
+----
+an inlined VARIANT does not hold the widths of its decimals
+
+statement error
+SELECT ducklake_decode_inlined_variant(ducklake_encode_inlined_variant([1.5, 2.5]::VARIANT) || '\x02'::BLOB)
+----
+an inlined VARIANT does not hold the widths of its decimals
+
+statement error
+SELECT ducklake_decode_inlined_variant('\x01\x00\x00'::BLOB)
+----
+an inlined VARIANT has no value
