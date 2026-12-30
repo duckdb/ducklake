@@ -32,7 +32,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_t = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -109,7 +109,7 @@ SELECT count(DISTINCT rowid) = count(*), list(i ORDER BY i) FILTER (WHERE i > 20
 ----
 true	[400]
 
-# the inlined data table main registered for t and the registrations of main, read whole around the update of dev
+# main holds no inlined row, its registrations are read whole around the update of dev
 statement ok
 CREATE TEMP TABLE main_rows (content VARCHAR)
 
@@ -118,8 +118,7 @@ include test/template/branch_lake_state.test_template
 statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
-FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+FROM (SELECT 'registration ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # dev updates its own inlined row, the commit of the update is logged alone
 statement ok
@@ -144,8 +143,7 @@ include test/template/branch_lake_state.test_template
 statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
-FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
+FROM (SELECT 'registration ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # the attempt reads the branch rows, the id counter row, the row counter of t and the registrations of branch 1
 query IIIII
@@ -188,12 +186,12 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
            WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND before_end
            WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND before_end END
-FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, 4, 401, 1)')
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_1_1% VALUES (20, 4, 401, 1)')
                  AS in_batch,
-             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, %')
+             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_1_1% VALUES (20, %')
                  < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
       FROM batch_statements('dev', 2)),
-     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
+     (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_1_1 SELECT %'
                               AND query LIKE '%, 4, col1, 1 FROM inlined_data /* 1 rows */') AS behind_batch
       FROM attach_statements('dev', 2))
 ----
@@ -204,7 +202,7 @@ query I
 SELECT count(*) FROM batch_statements('dev', 2)
 WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (20) ) INSERT INTO %'
   AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_1_1 t JOIN ( SELECT %'
   AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
   AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
 ----

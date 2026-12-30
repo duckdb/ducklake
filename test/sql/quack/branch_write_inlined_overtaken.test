@@ -53,12 +53,12 @@ INSERT INTO late.u VALUES (-1), (-1)
 query II
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY branch_id
 ----
-1	ducklake_inlined_data_1_3_1
-2	ducklake_inlined_data_2_3_2
+1	ducklake_inlined_data_1_1_1
+2	ducklake_inlined_data_2_2_2
 
 # a server transaction holds the table of dev dropped, as the one of a drop or a reset does until it commits
 statement ok
-CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_3_1')
+CALL quack_query_by_name('meta', 'BEGIN TRANSACTION; DROP TABLE main.ducklake_inlined_data_1_1_1')
 
 statement ok
 SET ducklake_max_retry_count = 2
@@ -145,7 +145,7 @@ SELECT (SELECT list(i) FROM dl.t), (SELECT list(i) FROM dev.t)
 
 # renamed, the table is gone for a batch as behind a drop that landed, the branch stands and the read says what failed
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_1_1 RENAME TO taken')
 
 statement error
 INSERT INTO dev.t VALUES (2)
@@ -155,7 +155,7 @@ INSERT INTO dev.t VALUES (2)
 statement error
 SELECT i FROM dev.t
 ----
-Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_1_1 does not exist!
 
 # a server transaction by hand ends with the failed read, no listing of the branches follows and the error stays
 statement ok
@@ -164,7 +164,7 @@ CALL quack_query_by_name('meta_dev', 'BEGIN TRANSACTION')
 statement error
 SELECT i FROM dev.t
 ----
-Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_1 does not exist!
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_1_1 does not exist!
 
 statement ok
 CALL quack_query_by_name('meta_dev', 'ROLLBACK')
@@ -201,18 +201,18 @@ SELECT list(i ORDER BY i) FROM kept.t
 [1, 2]
 
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_3 RENAME TO kept_away')
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_1_3 RENAME TO kept_away')
 
 statement error con2
 SELECT list(i ORDER BY i) FROM kept.t
 ----
-Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_3_3 does not exist!
+Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_1_1_3 does not exist!
 
 statement ok con2
 ROLLBACK
 
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.kept_away RENAME TO ducklake_inlined_data_1_3_3')
+CALL quack_query_by_name('meta', 'ALTER TABLE main.kept_away RENAME TO ducklake_inlined_data_1_1_3')
 
 statement ok
 DETACH kept
@@ -246,7 +246,7 @@ WITH RECURSIVE gate(done, i) AS (
 
 onlyif threadid=1
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_inlined_data_1_3_1')
+CALL quack_query_by_name('meta', 'ALTER TABLE main.taken RENAME TO ducklake_inlined_data_1_1_1')
 
 endloop
 
@@ -258,7 +258,7 @@ FROM dev.t
 5	22	22	1
 
 statement ok
-CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_3_1 RENAME TO taken')
+CALL quack_query_by_name('meta', 'ALTER TABLE main.ducklake_inlined_data_1_1_1 RENAME TO taken')
 
 statement ok
 CALL truncate_duckdb_logs()

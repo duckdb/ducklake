@@ -134,12 +134,12 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_3_1	3
-1	8	2	ducklake_inlined_data_2_4_1	4
+1	4	1	ducklake_inlined_data_1_1_1	1
+1	8	2	ducklake_inlined_data_2_3_1	3
 
 # its tables keep every row and its ends stay, also those above snapshot 6
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 3	4	40	1
 4	4	41	1
@@ -147,7 +147,7 @@ SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
 5	9	420	1
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_2_4_1
+SELECT * FROM meta.ducklake_inlined_data_2_3_1
 ----
 0	8	7	1
 
@@ -228,9 +228,9 @@ SELECT CASE WHEN counted() THEN count(*) FILTER (
                AND query LIKE '%WHERE table_id = 1 AND branch_id = 3 AND schema_version = (%') ELSE 1 END,
        CASE WHEN counted() THEN count(*) FILTER (
                WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_tables VALUES (1, ' ||
-                                '%ducklake_inlined_data_1_4_3%, 4, 7, 3);%') ELSE 1 END,
+                                '%ducklake_inlined_data_1_1_3%, 1, 7, 3);%') ELSE 1 END,
        CASE WHEN counted() THEN count(*) FILTER (
-               WHERE regexp_matches(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_inlined_data_1_4_3"?\(')) ELSE 1 END
+               WHERE regexp_matches(query, 'CREATE TABLE IF NOT EXISTS \S+ducklake_inlined_data_1_1_3"?\(')) ELSE 1 END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 1	1	1
@@ -243,10 +243,10 @@ query II
 SELECT branch_id, schema_version FROM meta.ducklake_snapshot WHERE snapshot_id IN (6, 7, 8) AND branch_id <> 0
 ORDER BY ALL
 ----
-1	3
-1	3
 1	4
-3	4
+1	4
+1	5
+3	5
 
 # the first row of the name in u registers a second table of the id 3
 statement ok
@@ -256,20 +256,20 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_3_1	3
-1	8	2	ducklake_inlined_data_2_4_1	4
-3	7	1	ducklake_inlined_data_1_4_3	4
-3	8	2	ducklake_inlined_data_2_5_3	5
+1	4	1	ducklake_inlined_data_1_1_1	1
+1	8	2	ducklake_inlined_data_2_3_1	3
+3	7	1	ducklake_inlined_data_1_1_3	1
+3	8	2	ducklake_inlined_data_2_3_3	3
 
 # the rows of the id 3 follow every row id the id 1 gave out, also above snapshot 6
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_4_3 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_3 ORDER BY ALL
 ----
 6	7	50	3
 7	7	51	3
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_2_5_3
+SELECT * FROM meta.ducklake_inlined_data_2_3_3
 ----
 1	8	8	3
 
@@ -337,8 +337,8 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_4_1%') ELSE 0 END,
-       CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_5_3%') > 0 ELSE true END
+SELECT CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_3_1%') ELSE 0 END,
+       CASE WHEN counted() THEN count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_3_3%') > 0 ELSE true END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 0	true
@@ -370,17 +370,17 @@ SELECT CASE WHEN counted() THEN branch_statements()
 # its batch drops the two tables of the id 3 behind its snapshots, takes its key behind its block and names no id 1
 query TIII
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
-            ELSE ['ducklake_inlined_data_1_4_3', 'ducklake_inlined_data_2_5_3'] END,
+            ELSE ['ducklake_inlined_data_1_1_3', 'ducklake_inlined_data_2_3_3'] END,
        CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 3;\s*' ||
-           'DROP TABLE IF EXISTS \S+_1_4_3";\s*DROP TABLE IF EXISTS \S+_2_5_3";\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_1_3";\s*DROP TABLE IF EXISTS \S+_2_3_3";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 3;') ELSE true END,
-       CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_2_5_3";.*VALUES \(10, 3\);', 's')
+       CASE WHEN counted() THEN regexp_matches(query, 'DROP TABLE IF EXISTS \S+_2_3_3";.*VALUES \(10, 3\);', 's')
             ELSE true END,
        CASE WHEN counted() THEN len(regexp_extract_all(query, 'branch_id"? = 1\b')) ELSE 0 END
 FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-[ducklake_inlined_data_1_4_3, ducklake_inlined_data_2_5_3]	true	true	0
+[ducklake_inlined_data_1_1_3, ducklake_inlined_data_2_3_3]	true	true	0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -397,10 +397,10 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_3_1	3
-1	8	2	ducklake_inlined_data_2_4_1	4
+1	4	1	ducklake_inlined_data_1_1_1	1
+1	8	2	ducklake_inlined_data_2_3_1	3
 
-foreach table 1_4_3 2_5_3
+foreach table 1_1_3 2_3_3
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}
@@ -409,7 +409,7 @@ query I
 
 endloop
 
-foreach table 1_3_1 2_4_1
+foreach table 1_1_1 2_3_1
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}
@@ -454,9 +454,9 @@ SELECT CASE WHEN counted() THEN branch_statements()
 # the batch drops the tables of the id 1 behind its snapshots and takes the key of the id 2 alone
 query TIII
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
-            ELSE ['ducklake_inlined_data_1_3_1', 'ducklake_inlined_data_2_4_1'] END,
+            ELSE ['ducklake_inlined_data_1_1_1', 'ducklake_inlined_data_2_3_1'] END,
        CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
-           'DROP TABLE IF EXISTS \S+_1_3_1";\s*DROP TABLE IF EXISTS \S+_2_4_1";\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_1_1";\s*DROP TABLE IF EXISTS \S+_2_3_1";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
        CASE WHEN counted() THEN regexp_extract_all(query,
            'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \(9, (\d+)\)', 1) ELSE ['2'] END,
@@ -464,7 +464,7 @@ SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS 
 FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-[ducklake_inlined_data_1_3_1, ducklake_inlined_data_2_4_1]	true	[2]	false
+[ducklake_inlined_data_1_1_1, ducklake_inlined_data_2_3_1]	true	[2]	false
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -478,7 +478,7 @@ SELECT (SELECT list(branch_id) FROM meta.ducklake_branch),
 ----
 [0]	0	0	0
 
-foreach table 1_3_1 2_4_1 1_4_3 2_5_3
+foreach table 1_1_1 2_3_1 1_1_3 2_3_3
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}
@@ -513,7 +513,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 ORDER BY ALL
 ----
-4	8	1	ducklake_inlined_data_1_3_4	3
+4	8	1	ducklake_inlined_data_1_1_4	1
 
 query II
 SELECT rowid, i FROM dev.t ORDER BY rowid

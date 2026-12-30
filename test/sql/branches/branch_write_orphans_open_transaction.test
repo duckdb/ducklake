@@ -111,7 +111,7 @@ true
 endloop
 
 query I
-{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 

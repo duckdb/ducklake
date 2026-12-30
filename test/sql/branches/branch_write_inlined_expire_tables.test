@@ -64,8 +64,8 @@ SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 7)
 
 # the versions of 10 and 20 are gone with their ends, the end of 22 stands beside its version
 query II
-SELECT (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_3_1),
-       (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_2_4_1)
+SELECT (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_1_1),
+       (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_2_2_1)
 ----
 [11]	[21, 22]
 

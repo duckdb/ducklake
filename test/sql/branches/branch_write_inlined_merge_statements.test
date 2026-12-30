@@ -70,7 +70,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-2	6	1	ducklake_inlined_data_1_3_2	3
+2	6	1	ducklake_inlined_data_1_1_2	1
 
 # the listings of the registrations of a branch, the probes over a table of a branch and the batches that main logged
 statement ok
@@ -128,7 +128,7 @@ query T
 SELECT DISTINCT regexp_extract_all(query, '"(ducklake_inlined_data_\w+)" WHERE "_ducklake_branch_id" = 1', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND query LIKE '%SELECT EXISTS (SELECT 1 FROM %'
 ----
-[ducklake_inlined_data_1_1, ducklake_inlined_data_2_2]
+[ducklake_inlined_data_2_2]
 
 # the batch deletes the registrations of files and drops no table
 query II
@@ -155,12 +155,12 @@ CALL disable_logging()
 
 # the refused call listed the registrations of live, probed its table and sent no batch
 query IIII
-SELECT * FROM merge_log(2, 'ducklake_inlined_data_1_3_2')
+SELECT * FROM merge_log(2, 'ducklake_inlined_data_1_1_2')
 ----
 1	1	1	0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_2{table_count_end}
 ----
 1
 
@@ -205,10 +205,10 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 9
 ----
-9	9	1	ducklake_inlined_data_1_3_9	3
+9	9	1	ducklake_inlined_data_1_1_9	1
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_1_3_9
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1_9
 ----
 0
 
@@ -234,13 +234,13 @@ CALL disable_logging()
 
 # the call and the attempt of the commit list the registrations of hand and probe its table
 query IIII
-SELECT * FROM merge_log(9, 'ducklake_inlined_data_1_3_9')
+SELECT * FROM merge_log(9, 'ducklake_inlined_data_1_1_9')
 ----
 2	2	3	1
 
 # the batch drops the table of hand once, behind the delete of its snapshots and in front of its other deletes
 query IT
-SELECT len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_3_9";')),
+SELECT len(regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+"ducklake_inlined_data_1_1_9";')),
        regexp_extract_all(split_part(query, 'DROP TABLE IF EXISTS', 1), 'DELETE FROM \S+?(\w+)"? WHERE \S+ = 9;', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %'
@@ -254,12 +254,12 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
 0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_9{table_count_end}
 ----
 0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_2{table_count_end}
 ----
 1
 

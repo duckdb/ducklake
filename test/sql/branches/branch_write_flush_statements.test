@@ -30,15 +30,9 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
-# e is table 3, created at limit 0 it has no inlined data table and no deletion table
+# e is table 3, without a row it has no inlined data table and no deletion table
 statement ok
 CREATE TABLE dl0.e (i INTEGER)
-
-query IT
-SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
-----
-1	ducklake_inlined_data_1_1
-2	ducklake_inlined_data_2_2
 
 statement ok
 INSERT INTO dl0.t SELECT range FROM range(100, 120)
@@ -51,6 +45,12 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 
 statement ok
 INSERT INTO dl.u VALUES (5)
+
+query IT
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1
+2	ducklake_inlined_data_2_2
 
 # dev continues from snapshot 7
 statement ok
@@ -124,7 +124,7 @@ set variable dev_u <variable:dev_u>
 query TT
 SELECT '{dev_t}', '{dev_u}'
 ----
-ducklake_inlined_data_1_4_1	ducklake_inlined_data_2_5_1
+ducklake_inlined_data_1_1_1	ducklake_inlined_data_2_2_1
 
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = {dev}

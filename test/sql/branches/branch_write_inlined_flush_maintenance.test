@@ -80,7 +80,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	6	1	ducklake_inlined_data_1_2_1	2
+1	6	1	ducklake_inlined_data_1_1_1	1
 
 # a flush and then a cleanup that deletes the scheduled files commit in one transaction
 statement ok
@@ -296,7 +296,7 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 query III
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1) = getvariable('head'),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 3),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1)
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1)
 ----
 true	1	1
 
@@ -306,7 +306,7 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = ge
 true
 
 query I
-{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 
@@ -417,7 +417,7 @@ SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
 true	true
 
 query I
-{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 
@@ -450,7 +450,7 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 query IIII
 SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1) = getvariable('head'),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 4),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
 ----
 true	1	1	5
 
@@ -460,7 +460,7 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) = ge
 true
 
 query I
-{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 

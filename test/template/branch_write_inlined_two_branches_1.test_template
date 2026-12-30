@@ -27,10 +27,10 @@ statement ok
 SET VARIABLE dev2 = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev2')
 
 statement ok
-SET VARIABLE dev_t = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev2_t = 'ducklake_inlined_data_1_2_' || getvariable('dev2')
+SET VARIABLE dev2_t = 'ducklake_inlined_data_1_1_' || getvariable('dev2')
 
 set variable dev <variable:dev>
 

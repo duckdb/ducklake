@@ -59,14 +59,18 @@ SELECT count(*) FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%insert%=
 ----
 <REGEX>:1|2
 
+# the first inlined insert into a table raises the schema version, an insert into a file does not
+statement ok
+SET VARIABLE raised = (SELECT schema_version - 2 FROM ducklake.snapshots() WHERE snapshot_id = 3)
+
 # verify the drop table and drop schema snapshots exist with correct schema_versions
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%tables_dropped=%'
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%tables_dropped=%'
 ----
 3
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%schemas_dropped=%'
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%schemas_dropped=%'
 ----
 4
 
@@ -129,7 +133,7 @@ statement ok
 SET VARIABLE real_txn_snap = getvariable('base_snap') + 1
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE snapshot_id = getvariable('real_txn_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE snapshot_id = getvariable('real_txn_snap')
 ----
 5
 
@@ -161,7 +165,7 @@ statement ok
 SET VARIABLE alter_snap = getvariable('real_txn_snap') + 1
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE snapshot_id = getvariable('alter_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE snapshot_id = getvariable('alter_snap')
 ----
 6
 
@@ -188,7 +192,7 @@ statement ok
 SET VARIABLE create_alter_snap = getvariable('alter_snap') + 1
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE snapshot_id = getvariable('create_alter_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE snapshot_id = getvariable('create_alter_snap')
 ----
 7
 
@@ -210,7 +214,7 @@ statement ok
 SET VARIABLE view_snap = getvariable('create_alter_snap') + 1
 
 query II
-SELECT schema_version, changes FROM ducklake.snapshots() WHERE snapshot_id = getvariable('view_snap')
+SELECT schema_version - getvariable('raised'), changes FROM ducklake.snapshots() WHERE snapshot_id = getvariable('view_snap')
 ----
 8	{views_created=[main.v1]}
 
@@ -221,7 +225,7 @@ statement ok
 SET VARIABLE drop_view_snap = getvariable('view_snap') + 1
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE snapshot_id = getvariable('drop_view_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE snapshot_id = getvariable('drop_view_snap')
 ----
 9
 
@@ -242,7 +246,7 @@ statement ok
 SET VARIABLE comment_snap = getvariable('drop_view_snap') + 2
 
 query I
-SELECT schema_version FROM ducklake.snapshots() WHERE snapshot_id = getvariable('comment_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake.snapshots() WHERE snapshot_id = getvariable('comment_snap')
 ----
 11
 
@@ -259,7 +263,7 @@ statement ok
 SET VARIABLE delete_snap = getvariable('comment_snap') + 1
 
 query I
-SELECT schema_version FROM ducklake_snapshots('ducklake') WHERE snapshot_id = getvariable('delete_snap')
+SELECT schema_version - getvariable('raised') FROM ducklake_snapshots('ducklake') WHERE snapshot_id = getvariable('delete_snap')
 ----
 11
 

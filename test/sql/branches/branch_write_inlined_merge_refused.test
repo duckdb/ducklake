@@ -48,7 +48,6 @@ query ITI
 SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY table_id
 ----
 1	ducklake_inlined_data_1_1	1
-2	ducklake_inlined_data_2_2	2
 
 # live inlines two rows into a table it registers
 statement ok
@@ -62,7 +61,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	5	1	ducklake_inlined_data_1_3_1	3
+1	5	1	ducklake_inlined_data_1_1_1	1
 
 include test/template/branch_lake_state.test_template
 
@@ -87,12 +86,12 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 
 # and the table of live with its two rows
 query I
-{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 22	5	40	1
 23	5	41	1
@@ -114,7 +113,7 @@ statement ok
 DELETE FROM ended.t WHERE i IN (50, 51)
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_2 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_2 ORDER BY ALL
 ----
 24	6	50	2
 25	6	51	2
@@ -211,7 +210,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM live.t
 [1, 2, 40, 41, 42]
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 22	5	40	1
 23	5	41	1
@@ -219,7 +218,7 @@ SELECT * FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
 
 # the table of ended stands behind its refused merges
 query I
-{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_2{table_count_end}
 ----
 1
 
@@ -265,15 +264,15 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 3
 ----
-3	9	1	ducklake_inlined_data_1_3_3	3
+3	9	1	ducklake_inlined_data_1_1_3	1
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_3{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_3{table_count_end}
 ----
 1
 
 query IIII
-SELECT * FROM meta.ducklake_inlined_data_1_3_3
+SELECT * FROM meta.ducklake_inlined_data_1_1_3
 ----
 29	11	61	3
 
@@ -302,8 +301,8 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 4 ORDER BY table_id
 ----
-4	10	1	ducklake_inlined_data_1_3_4	3
-4	11	2	ducklake_inlined_data_2_4_4	4
+4	10	1	ducklake_inlined_data_1_1_4	1
+4	11	2	ducklake_inlined_data_2_3_4	3
 
 # a flush of z alone empties the newer table, the older one keeps its row
 query TTI
@@ -317,17 +316,17 @@ SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FROM two.z
 true	[7, 71]
 
 query I
-{table_count_begin}ducklake_inlined_data_2_4_4{table_count_end}
+{table_count_begin}ducklake_inlined_data_2_3_4{table_count_end}
 ----
 1
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_4{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_4{table_count_end}
 ----
 1
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_4), (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_4)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_2_3_4), (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_4)
 ----
 0	1
 
@@ -363,12 +362,12 @@ SELECT count(*) = count(DISTINCT rowid), list(i ORDER BY i) FILTER (WHERE i < 10
 true	[1, 2, 3, 80, 82]
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_5{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_5{table_count_end}
 ----
 1
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_5),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_5),
     (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 5)
 ----
 0	1
@@ -470,15 +469,15 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 9
 ----
-9	15	1	ducklake_inlined_data_1_3_9	3
+9	15	1	ducklake_inlined_data_1_1_9	1
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_9{table_count_end}
 ----
 1
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_1_3_9
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1_9
 ----
 0
 
@@ -501,13 +500,13 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 9
 0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_9{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_9{table_count_end}
 ----
 0
 
 # the table of another branch stands
 query I
-{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 

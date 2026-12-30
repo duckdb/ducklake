@@ -156,7 +156,7 @@ statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility
 SELECT 2, _ducklake_row_id, _ducklake_branch_id, _ducklake_begin_snapshot, getvariable('late'),
     getvariable('late_fork') + 1
-FROM meta.ducklake_inlined_data_2_2 WHERE i = 20
+FROM meta.ducklake_inlined_data_2_3 WHERE i = 20
 
 # the drop of late is open while the flush of main commits
 statement ok con2

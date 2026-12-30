@@ -77,10 +77,10 @@ query IIITI rest_db:rest_server_con
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	4	1	ducklake_inlined_data_1_2_1	2
+1	4	1	ducklake_inlined_data_1_1_1	1
 
 query IIII rest_db:rest_server_con
-SELECT * FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+SELECT * FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 24	4	20	1
 25	4	21	1
@@ -98,7 +98,7 @@ CREATE TEMP MACRO branch_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)
     SELECT 'snapshot ' || t::VARCHAR AS r FROM meta.ducklake_snapshot t WHERE branch_id = 1
     UNION ALL SELECT 'changes ' || t::VARCHAR FROM meta.ducklake_snapshot_changes t WHERE branch_id = 1
     UNION ALL SELECT 'registration ' || t::VARCHAR FROM meta.ducklake_inlined_data_tables t WHERE branch_id <> 0
-    UNION ALL SELECT 'inlined row ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 t
+    UNION ALL SELECT 'inlined row ' || t::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 t
     UNION ALL SELECT 'end ' || t::VARCHAR FROM meta.ducklake_inlined_data_visibility t WHERE branch_id = 1
     UNION ALL SELECT 'file event ' || t::VARCHAR FROM meta.ducklake_file_visibility t WHERE branch_id = 1))
 
@@ -257,8 +257,8 @@ SELECT i, rowid FROM dev.t WHERE i < 100 AND i > 3 ORDER BY i
 
 # no row of the table of dev names another branch or a snapshot at or below the fork, no row of main names dev
 query III rest_db:rest_server_con
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_branch_id <> 1),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1 WHERE _ducklake_begin_snapshot <= 3),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1 WHERE _ducklake_branch_id <> 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1 WHERE _ducklake_begin_snapshot <= 3),
        (SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id <> 0)
 ----
 0	0	0
@@ -350,7 +350,7 @@ true
 # no deletion row of dev is left on the data file of main, the table of dev is empty and registered
 query III rest_db:rest_server_con
 SELECT (SELECT count(*) FROM meta."ducklake_inlined_delete_1" WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1),
        (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1)
 ----
 0	0	1

@@ -22,7 +22,7 @@ SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('rest_lake') WHE
 ----
 1	2
 
-# the first commit of dev by hand renames the column of b to k at its snapshot 3, a version row of dev of the number 2
+# the first commit of dev by hand renames the column of b to k at its snapshot 3, a version row of dev of the number 3
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
@@ -44,7 +44,7 @@ SELECT column_id, 3, table_id, column_order, 'k', column_type, initial_default, 
 FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1 AND column_name = 'i'
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (3, 2, 1, 1)
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_schema_versions VALUES (3, 3, 1, 1)
 
 # its second commit by hand registers a table for b under that number at its snapshot 4, in the layout of that version
 statement ok rest_db:rest_server_con
@@ -58,14 +58,14 @@ INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_changes VALUES (4, '
 
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_tables
-VALUES (1, 'ducklake_inlined_data_1_2_1', 2, 4, 1)
+VALUES (1, 'ducklake_inlined_data_1_3_1', 3, 4, 1)
 
 statement ok rest_db:rest_server_con
-CREATE TABLE __ducklake_metadata_rest_lake."ducklake_inlined_data_1_2_1"("_ducklake_row_id" BIGINT,
+CREATE TABLE __ducklake_metadata_rest_lake."ducklake_inlined_data_1_3_1"("_ducklake_row_id" BIGINT,
     "_ducklake_begin_snapshot" BIGINT, "k" INTEGER, "_ducklake_branch_id" BIGINT DEFAULT 0)
 
 statement ok rest_db:rest_server_con
-INSERT INTO __ducklake_metadata_rest_lake."ducklake_inlined_data_1_2_1" VALUES (1, 4, 11, 1)
+INSERT INTO __ducklake_metadata_rest_lake."ducklake_inlined_data_1_3_1" VALUES (1, 4, 11, 1)
 
 include test/template/rest_branch_setup.test_template
 

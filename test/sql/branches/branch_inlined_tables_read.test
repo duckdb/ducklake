@@ -10,7 +10,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# plain is created at limit 0, so its entry holds no inlined data table
+# plain holds no inlined row, so its entry holds no inlined data table
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
@@ -79,10 +79,10 @@ statement ok
 SET VARIABLE late = getvariable('sib') + 2
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_2_3_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_2_2_' || getvariable('dev')
 
 statement ok
-SET VARIABLE late_table = 'ducklake_inlined_data_2_4_' || getvariable('late')
+SET VARIABLE late_table = 'ducklake_inlined_data_2_2_' || getvariable('late')
 
 set variable dev <variable:dev>
 
@@ -106,7 +106,7 @@ SELECT {dev_fork}, {sib_fork}
 ----
 4	6
 
-# the second commit of dev by hand registers a table for t at its snapshot 6, with the schema version it raises to
+# the second commit of dev by hand registers a table for t at its snapshot 6 and raises the schema version
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
@@ -117,7 +117,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_table}', 3, 6, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_table}', 2, 6, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -165,7 +165,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {late})
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{late_table}', 4, 7, {late})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{late_table}', 2, 7, {late})
 
 statement ok
 CREATE TABLE meta."{late_table}" AS FROM meta.ducklake_inlined_data_2_2 LIMIT 0
@@ -233,7 +233,6 @@ statement ok
 CREATE MACRO early_scan() AS TABLE
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 %'),
        count(*) FILTER (WHERE query LIKE '%{dev_table}%')
 FROM statements('early')
 
@@ -241,17 +240,17 @@ foreach catalog <variable:catalog_type>
 
 # the scan binds and reads the table of main, it issues no binding and no row read of the table of dev
 skipif catalog=quack
-query IIII
+query III
 FROM early_scan()
 ----
-1	1	0	0
+1	1	0
 
 # where a scan reads the inlined rows before it lists its files it binds a listed table twice
 onlyif catalog=quack
-query IIII
+query III
 FROM early_scan()
 ----
-2	1	0	0
+2	1	0
 
 endloop
 
@@ -306,14 +305,13 @@ SELECT count(*) FROM dev.t
 statement ok
 CALL disable_logging()
 
-# the listing of the scan over the chain, its bindings of the numbers 2 and 3 and its row reads of both tables
+# the listing of the scan over the chain, its bindings of the number 2 and its row reads of both tables
 statement ok
 CREATE MACRO dev_scan() AS TABLE
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name, % FROM %ducklake_inlined_data_tables WHERE ' ||
-           'table_id = 2 AND ((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name, schema_version, branch_id FROM %' ||
+           'ducklake_inlined_data_tables WHERE table_id = 2 AND ' ||
+           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev})%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 2 AND ' ||
-           '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_id = 2 AND schema_version <= 3 AND ' ||
            '((branch_id = 0 AND begin_snapshot <= {dev_fork}) OR branch_id = {dev}) AND (branch_id <> 0 OR %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"ducklake_inlined_data_2_2" inlined_data WHERE %'),
        count(*) FILTER (WHERE query LIKE '%FROM %"{dev_table}" inlined_data WHERE %')
@@ -323,17 +321,17 @@ foreach catalog <variable:catalog_type>
 
 # a scan lists the tables of the chain once, it binds and reads each listed table once
 skipif catalog=quack
-query IIIII
+query IIII
 FROM dev_scan()
 ----
-1	1	1	1	1
+1	2	1	1
 
 # where a scan reads the inlined rows before it lists its files it binds each listed table twice
 onlyif catalog=quack
-query IIIII
+query IIII
 FROM dev_scan()
 ----
-1	2	2	1	1
+1	4	1	1
 
 endloop
 

@@ -13,12 +13,19 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/superseded_inlined_flush', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
 
+# created with its first rows, so that its inlined table has the same schema version on every catalog version
+statement ok
+BEGIN
+
 statement ok
 CREATE TABLE ducklake.t1(i INTEGER)
 
 # inlined at schema version 1
 statement ok
 INSERT INTO ducklake.t1 VALUES (1), (2), (3)
+
+statement ok
+COMMIT
 
 # bump the schema version; the next inline goes to a new inlined table, superseding version 1
 statement ok

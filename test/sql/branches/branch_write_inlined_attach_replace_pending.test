@@ -88,8 +88,8 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0
 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_2_1	2
-4	7	1	ducklake_inlined_data_1_2_4	2
+1	4	1	ducklake_inlined_data_1_1_1	1
+4	7	1	ducklake_inlined_data_1_1_4	1
 
 # the state of the lake, the fixed tables of meta with the number of files and the rows of the inlined tables
 statement ok
@@ -101,8 +101,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 statement ok
@@ -168,8 +168,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -231,8 +231,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -290,8 +290,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -339,8 +339,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -410,8 +410,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -466,8 +466,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -518,8 +518,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -561,7 +561,7 @@ statement ok
 COMMIT
 
 query II
-SELECT count(*), count(*) FILTER (WHERE i = 15) FROM meta.ducklake_inlined_data_1_2_1
+SELECT count(*), count(*) FILTER (WHERE i = 15) FROM meta.ducklake_inlined_data_1_1_1
 ----
 4	1
 
@@ -583,8 +583,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # a pending write through the name of main, then that name asked at a branch
@@ -631,8 +631,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -679,8 +679,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -722,8 +722,8 @@ statement ok
 INSERT INTO inlined_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 'main ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_1 r
-      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_2_4 r
+      UNION ALL SELECT 'b1 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_1 r
+      UNION ALL SELECT 'b4 ' || r::VARCHAR FROM meta.ducklake_inlined_data_1_1_4 r
       UNION ALL SELECT 'deletion ' || r::VARCHAR FROM meta.ducklake_inlined_delete_1 r)
 
 # the lake is as it was
@@ -738,7 +738,7 @@ SELECT count(*) FROM dev.t
 25
 
 # the tables of b1 and of b4 stand behind their last write
-foreach table 1_2_1 1_2_4
+foreach table 1_1_1 1_1_4
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}

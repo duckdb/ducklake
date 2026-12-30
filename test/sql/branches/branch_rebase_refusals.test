@@ -1167,7 +1167,7 @@ INSERT INTO dl.t VALUES (20)
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1
 ----
-ducklake_inlined_data_1_5
+ducklake_inlined_data_1_1
 
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (30, 'own', 0, 26)
@@ -1181,7 +1181,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (27, 'inlined_insert:1', NULL, NULL, NULL, 30)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_1_5 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 VALUES (100, 27, 100, 30)
 
 statement error

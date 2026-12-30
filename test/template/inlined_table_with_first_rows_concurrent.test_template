@@ -1,0 +1,44 @@
+# Two transactions write the first inlined rows of a table
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (1)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_1_1
+
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('dl') ORDER BY ALL
+----
+0	0
+1	1
+2	2
+3	2
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+2	3

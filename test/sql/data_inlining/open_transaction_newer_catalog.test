@@ -1,0 +1,13 @@
+# name: test/sql/data_inlining/open_transaction_newer_catalog.test
+# description: an open transaction does not read a catalog that a newer transaction loaded
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/open_transaction_newer_catalog.test_template

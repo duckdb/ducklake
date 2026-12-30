@@ -35,7 +35,7 @@ query II
 SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY schema_version
 ----
 ducklake_inlined_data_1_1	1
-ducklake_inlined_data_1_2	2
+ducklake_inlined_data_1_3	3
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
@@ -65,7 +65,7 @@ INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_sn
 VALUES (100, getvariable('fork') + 1, 100, getvariable('dev'))
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_1_2
+INSERT INTO meta.ducklake_inlined_data_1_3
     (_ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id)
 VALUES (200, getvariable('fork') + 1, 200, 2000, getvariable('dev'))
 
@@ -130,9 +130,9 @@ CALL ducklake_drop_branch('dl', 'dev')
 # the rows born on dev are gone from both inlined tables, the superseded one too, and the rows of main stay
 query IIII
 SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = getvariable('dev')),
-    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2 WHERE _ducklake_branch_id = getvariable('dev')),
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_3 WHERE _ducklake_branch_id = getvariable('dev')),
     (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_1),
-    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2)
+    (SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_3)
 ----
 0	0	3	1
 
@@ -215,17 +215,17 @@ FROM (SELECT regexp_extract_all(query, 'DELETE FROM \S+\.(\S+) ', 1) AS targets
 WHERE ordinality <= 15
 ORDER BY ordinality
 ----
-1	ducklake_inlined_data_10_11
+1	ducklake_inlined_data_10_20
 2	ducklake_inlined_data_1_1
-3	ducklake_inlined_data_1_2
-4	ducklake_inlined_data_2_3
-5	ducklake_inlined_data_3_4
-6	ducklake_inlined_data_4_5
-7	ducklake_inlined_data_5_6
-8	ducklake_inlined_data_6_7
-9	ducklake_inlined_data_7_8
-10	ducklake_inlined_data_8_9
-11	ducklake_inlined_data_9_10
+3	ducklake_inlined_data_1_3
+4	ducklake_inlined_data_2_4
+5	ducklake_inlined_data_3_6
+6	ducklake_inlined_data_4_8
+7	ducklake_inlined_data_5_10
+8	ducklake_inlined_data_6_12
+9	ducklake_inlined_data_7_14
+10	ducklake_inlined_data_8_16
+11	ducklake_inlined_data_9_18
 12	ducklake_inlined_delete_100
 13	ducklake_inlined_delete_20
 14	ducklake_inlined_delete_3

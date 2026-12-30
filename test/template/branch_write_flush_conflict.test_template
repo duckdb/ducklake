@@ -714,14 +714,14 @@ FROM attempts
 ----
 NULL	[11, 13, 15]	[1, 2, 3, 14, 24, 27, 28, 29, 30, 31, 32]
 
-# on Quack a commit behind one of another lineage is not sent again, a commit of main sends no batch of the client
+# on Quack a commit behind one of another lineage is not sent again, the client sends the first inlined rows of main
 onlyif catalog=quack
 query TTT
 SELECT list(round ORDER BY round) FILTER (WHERE conflict_reads = 0),
        list(round ORDER BY round) FILTER (WHERE batches = 2), list(round ORDER BY round) FILTER (WHERE batches = 0)
 FROM attempts
 ----
-[7, 8, 9, 10, 13, 29, 30, 31, 32, 33]	[5, 6, 11, 12, 15]	[13, 33]
+[7, 8, 9, 10, 13, 29, 30, 31, 32, 33]	[5, 6, 11, 12, 15]	NULL
 
 # dev2 reads its row, the child reads none of the rows it deleted, no row id is read twice
 query TI
@@ -738,22 +738,12 @@ SELECT count(*) FILTER (WHERE i % 1000 = 5), count(*) - count(DISTINCT rowid) FR
 
 endloop
 
-# no row of a table of dev carries another branch or is born at or below its fork, a name holds its schema version
-foreach k,sv 1,34 2,35 3,36 4,37 5,38 6,39 7,40 8,41 9,42 10,43 11,44 12,45
+# no row of a table of dev carries another branch or is born at or below its fork, ck is created at schema version k
+foreach k 1 2 3 4 5 6 7 8 9 10 11 12 13 14 18 27 28 29 30 31 32 33
 
 query II
 SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 1), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 99)
-FROM meta."ducklake_inlined_data_{k}_{sv}_1"
-----
-0	0
-
-endloop
-
-foreach k,sv 13,46 14,47 18,48 27,49 28,50 29,51 30,52 31,53 32,54 33,55
-
-query II
-SELECT count(*) FILTER (WHERE _ducklake_branch_id <> 1), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 99)
-FROM meta."ducklake_inlined_data_{k}_{sv}_1"
+FROM meta."ducklake_inlined_data_{k}_{k}_1"
 ----
 0	0
 

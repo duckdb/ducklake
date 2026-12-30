@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
-# a is table 1 of schema version 1, b is table 2 of schema version 2
+# a is table 1 of schema version 1, b is table 2 of schema version 3
 statement ok
 CREATE TABLE dl.a (i INTEGER)
 
@@ -41,10 +41,10 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE a_table = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+SET VARIABLE a_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE b_table = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+SET VARIABLE b_table = 'ducklake_inlined_data_2_6_' || getvariable('dev')
 
 statement ok
 SET VARIABLE b_first = 'ducklake_inlined_data_2_3_' || getvariable('dev')
@@ -65,7 +65,7 @@ SELECT {fork}
 ----
 4
 
-# the first commit of dev by hand registers a table for a and one for b at its snapshot 5, at the version 3 it raises to
+# the first commit of dev by hand registers a table for a and one for b at its snapshot 5, it raises to the version 5
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
@@ -76,7 +76,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{a_table}', 3, 5, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{a_table}', 1, 5, {dev})
 
 statement ok
 CREATE TABLE meta."{a_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -107,7 +107,7 @@ SELECT count(*) FROM meta."{a_table}" WHERE _ducklake_begin_snapshot <= {fork}
 
 include test/template/branch_write_invariants.test_template
 
-# its second commit by hand renames the column of b to k at its snapshot 6, a version row of dev of the number 4
+# its second commit by hand renames the column of b to k at its snapshot 6, a version row of dev of the number 6
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
@@ -127,7 +127,7 @@ INSERT INTO meta.ducklake_column SELECT column_id, 6, table_id, column_order, 'k
 FROM meta.ducklake_column WHERE table_id = 2 AND column_name = 'i'
 
 statement ok
-INSERT INTO meta.ducklake_schema_versions VALUES (6, 4, 2, {dev})
+INSERT INTO meta.ducklake_schema_versions VALUES (6, 6, 2, {dev})
 
 # its third commit by hand registers a table for b under that number at its snapshot 7, in the layout of that version
 statement ok
@@ -140,7 +140,7 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (7, 'inlined_insert:2', NULL, NULL, NULL, {dev})
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_table}', 4, 7, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{b_table}', 6, 7, {dev})
 
 statement ok
 CREATE TABLE meta."{b_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "k" INTEGER,
@@ -162,7 +162,7 @@ SELECT count(*) FROM meta."{b_table}" WHERE _ducklake_begin_snapshot <= {fork}
 statement ok
 DETACH dl
 
-# a fresh attach of dev scans the table dev registered for a, its head carries the schema version 5
+# a fresh attach of dev scans the table dev registered for a, its head carries the schema version 7
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -186,25 +186,25 @@ SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 5)
 
 foreach catalog <variable:catalog_type>
 
-# the table of dev bound through the version rows of the chain, capped at the fork for main
+# the tables of main and of dev bound through the version rows of the chain, capped at the fork for main
 skipif catalog=quack
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
-    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND schema_version <= 1 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
     'AND (branch_id <> 0 OR %'
 ----
-1
+2
 
-# where a scan reads the inlined rows before it lists its files it binds the table twice
+# where a scan reads the inlined rows before it lists its files it binds each table twice
 onlyif catalog=quack
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
-    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
+    'AND schema_version <= 1 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
     'AND (branch_id <> 0 OR %'
 ----
-2
+4
 
 endloop
 

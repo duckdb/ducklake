@@ -24,7 +24,7 @@ CREATE TABLE dl.b (i INTEGER)
 statement ok
 INSERT INTO dl.a VALUES (1), (2)
 
-# dev continues from snapshot 3, where the schema version is 2
+# dev continues from snapshot 3, where the schema version is 3
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -39,13 +39,13 @@ statement ok
 SET VARIABLE kid = getvariable('dev') + 1
 
 statement ok
-SET VARIABLE dev_a = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+SET VARIABLE dev_a = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_b = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+SET VARIABLE dev_b = 'ducklake_inlined_data_2_2_' || getvariable('dev')
 
 statement ok
-SET VARIABLE kid_a = 'ducklake_inlined_data_1_5_' || getvariable('kid')
+SET VARIABLE kid_a = 'ducklake_inlined_data_1_1_' || getvariable('kid')
 
 set variable dev <variable:dev>
 
@@ -103,15 +103,15 @@ INSERT INTO dev.b VALUES (50)
 statement ok
 COMMIT
 
-# the commit registers a table for each data table, each under a schema version of its own
+# the commit registers a table for each data table, each under the schema version its data table was created at
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
 ----
-1	4	1	{dev_a}	3
-1	4	2	{dev_b}	4
+1	4	1	{dev_a}	1
+1	4	2	{dev_b}	2
 
-# its snapshot stores the schema version raised twice and the file counter moved once for each table
+# its snapshot stores the schema version raised once and the file counter moved once for each table
 query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
@@ -147,7 +147,7 @@ SELECT list(i ORDER BY i) FROM dl.a
 ----
 [1, 2, 3]
 
-# the two tables for a hold the rows of their lineage, the registrations of main name the tables of main alone
+# the two tables for a hold the rows of their lineage, the registrations of main name its table for a alone
 query IIII
 SELECT * FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
 ----
@@ -166,7 +166,6 @@ SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tabl
 ORDER BY table_id
 ----
 1	ducklake_inlined_data_1_1	1
-2	ducklake_inlined_data_2_2	2
 
 include test/template/branch_write_invariants.test_template
 
@@ -187,12 +186,12 @@ include test/template/branch_write_invariants.test_template
 statement ok
 INSERT INTO kid.a VALUES (60)
 
-# kid registers a table of its own under the schema version it raised to, the table of dev holds no row of kid
+# kid registers a table of its own under the same schema version, the table of dev holds no row of kid
 query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id = {kid}
 ----
-2	6	1	{kid_a}	5
+2	6	1	{kid_a}	1
 
 query IIII
 SELECT * FROM meta."{kid_a}"
@@ -230,7 +229,7 @@ SELECT (SELECT count(*) FROM meta."{kid_a}" WHERE _ducklake_branch_id <> {kid}),
 
 include test/template/branch_write_invariants.test_template
 
-# main alters a twice behind the fork, its version rows reach the schema version of the table of dev and pass it
+# main alters a twice behind the fork, its version rows reach the schema version dev raised to
 statement ok
 ALTER TABLE dl.a ADD COLUMN j INTEGER
 
@@ -241,8 +240,8 @@ query II
 SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 1 ORDER BY ALL
 ----
 1	1
-6	3
-7	4
+6	4
+7	5
 
 # both sides keep inlining, main into a table of the new layout and dev into the table it has
 statement ok
@@ -253,10 +252,10 @@ INSERT INTO dev.a VALUES (43)
 
 query ITI
 SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
-WHERE branch_id = 0 AND table_id = 1 AND schema_version IN (1, 4) ORDER BY ALL
+WHERE branch_id = 0 AND table_id = 1 AND schema_version IN (1, 5) ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1	1
-1	ducklake_inlined_data_1_4	4
+1	ducklake_inlined_data_1_5	5
 
 query III
 SELECT i, j, k FROM dl.a ORDER BY i
@@ -293,8 +292,8 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} ORDER BY table_id
 ----
-1	4	1	{dev_a}	3
-1	4	2	{dev_b}	4
+1	4	1	{dev_a}	1
+1	4	2	{dev_b}	2
 
 query IIII
 SELECT * FROM meta."{dev_a}" ORDER BY ALL
@@ -307,7 +306,7 @@ SELECT * FROM meta."{dev_a}" ORDER BY ALL
 
 include test/template/branch_write_invariants.test_template
 
-# late forks from main behind the two alters and the insert, at snapshot 8 where the schema version is 4
+# late forks from main behind the two alters and the insert, at snapshot 8 where the schema version is 5
 statement ok
 CALL ducklake_create_branch('dl', 'late')
 
@@ -315,7 +314,7 @@ statement ok
 SET VARIABLE late = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'late')
 
 statement ok
-SET VARIABLE late_a = 'ducklake_inlined_data_1_4_' || getvariable('late')
+SET VARIABLE late_a = 'ducklake_inlined_data_1_5_' || getvariable('late')
 
 set variable late <variable:late>
 
@@ -329,7 +328,7 @@ SELECT {late}, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_
 query I
 SELECT schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 8
 ----
-4
+5
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -343,12 +342,12 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id = {late}
 ----
-3	9	1	{late_a}	4
+3	9	1	{late_a}	5
 
 query II
 SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = {late}
 ----
-9	5
+9	6
 
 # the table of late has the altered layout, late reads its row beside the rows of main in that layout
 query IIIIII

@@ -96,7 +96,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 AND table_id = 4
 ----
-1	16	4	{dev_e}	8
+1	16	4	{dev_e}	5
 
 query I
 {table_count_begin}{dev_e}{table_count_end}

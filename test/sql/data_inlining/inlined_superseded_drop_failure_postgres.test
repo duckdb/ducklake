@@ -49,7 +49,7 @@ query I
 SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
 ----
 ducklake_inlined_data_1_1
-ducklake_inlined_data_1_2
+ducklake_inlined_data_1_3
 
 statement ok
 CALL postgres_execute('pg', 'DROP VIEW sdrop.blocker')
@@ -65,7 +65,7 @@ SELECT rows_flushed FROM ducklake_flush_inlined_data('dl')
 query I
 SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
 ----
-ducklake_inlined_data_1_2
+ducklake_inlined_data_1_3
 
 statement ok
 CALL postgres_clear_cache()

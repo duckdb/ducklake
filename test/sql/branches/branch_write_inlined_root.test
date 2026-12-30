@@ -17,7 +17,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-# inlining is off when t is created, so the payload of main is registered without a version row of its number
+# the first inlined row of main registers its payload under the schema version t was created at
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 10)
 
@@ -28,7 +28,7 @@ query II
 SELECT idt.schema_version, sv.schema_version FROM meta.ducklake_inlined_data_tables idt,
     meta.ducklake_schema_versions sv
 ----
-2	1
+1	1
 
 # s is table 2 and gets its column b behind its creation at 3, both version rows begin with the creation
 statement ok

@@ -79,7 +79,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	4	1	ducklake_inlined_data_1_2_1	2
+1	4	1	ducklake_inlined_data_1_1_1	1
 
 # the end of main and the three ends of dev on its own versions
 query IIIIII
@@ -162,7 +162,7 @@ SELECT rowid, i FROM dev.t AT (VERSION => 6) ORDER BY ALL
 
 # the two versions without a snapshot between birth and end are gone with their ends, the end of 13 stays
 query III
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 4	6	21
 5	4	12
@@ -185,14 +185,14 @@ SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_
 
 # the cleanup lists the tables of main and of dev in one statement and deletes in both before it deletes the ends
 query T
-SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
+SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_1_1')
 ----
 [tables of both, versions in the table of main, versions in the table of the branch, ends]
 
 # the one DELETE on the ends that dev logged probes the table of main and the table of dev
 query II
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%IN (1) AND e.branch_id = 1 AND%ducklake_inlined_data_1_1%' ||
-    'UNION ALL SELECT 1 AS table_id%ducklake_inlined_data_1_2_1%')
+    'UNION ALL SELECT 1 AS table_id%ducklake_inlined_data_1_1_1%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e%'
 ----
@@ -227,7 +227,7 @@ SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_
 1	2	2
 
 query III
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 4	6	21
 5	4	12
@@ -263,7 +263,7 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snap
 
 # the version of 13 is gone with its end, no step flushed t
 query III
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 4	6	21
 5	4	12
@@ -288,7 +288,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 [1, 2]
 
 query I
-{table_count_begin}ducklake_inlined_data_1_2_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 1
 
@@ -319,7 +319,7 @@ skipif catalog=quack
 statement error
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [11])
 ----
-inlined data table ducklake_inlined_data_1_2_1 is registered by branch 1 for table 1 and schema version 9
+inlined data table ducklake_inlined_data_1_1_1 is registered by branch 1 for table 1 and schema version 9
 
 # through Quack the expiry lands before its cleanup and answers its snapshot
 onlyif catalog=quack
@@ -335,7 +335,7 @@ CALL disable_logging()
 
 # the cleanup stopped behind its delete in the table of main and sent none for the table of dev or for the ends
 query T
-SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
+SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_1_1')
 ----
 [tables of both, versions in the table of main]
 
@@ -361,7 +361,7 @@ endloop
 
 # the version of 30 and its end stand
 query III
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 4	6	21
 5	4	12

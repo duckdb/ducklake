@@ -42,7 +42,7 @@ INSERT INTO dev.t VALUES (3, 30)
 query II
 SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
-4	3
+4	4
 
 # a later attach reads the rows of main with the added column, at the head and at the fork
 statement ok
@@ -67,7 +67,7 @@ SELECT * FROM fresh.t AT (VERSION => 3) ORDER BY a
 1	10
 2	20
 
-# s is table 2 and holds twenty rows in a data file at snapshot 7, the table u raises the lake to version 5
+# s is table 2 and holds twenty rows in a data file at snapshot 7, the table u raises the lake to version 6
 statement ok
 CREATE TABLE dl.s (a INTEGER)
 
@@ -85,14 +85,14 @@ statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 5 WHERE table_id = 2
 
 statement ok
-INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (5, 5, 2, 0)
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id, branch_id) VALUES (5, 6, 2, 0)
 
 query III
 SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions WHERE table_id = 2 ORDER BY ALL
 ----
-5	3	2
 5	4	2
 5	5	2
+5	6	2
 
 # an attach that has not read them inlines a row of main under the last one
 statement ok
@@ -108,9 +108,9 @@ INSERT INTO dl.s VALUES (1, 10)
 query I
 SELECT max(schema_version) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
 ----
-5
+6
 
-# low continues from snapshot 7 at schema version 4, below that row
+# low continues from snapshot 7 at schema version 5, below that row
 statement ok
 CALL ducklake_create_branch('dl', 'low', version => 7)
 
@@ -130,13 +130,13 @@ INSERT INTO low.s VALUES (9, 90)
 query II
 SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 2
 ----
-8	5
+8	6
 
 query IITI
 SELECT branch_id, begin_snapshot, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id = 2
 ----
-2	8	ducklake_inlined_data_2_4_2	4
+2	8	ducklake_inlined_data_2_5_2	5
 
 query II
 SELECT * FROM low.s WHERE a = 9
@@ -253,11 +253,11 @@ CALL ducklake_create_branch('dl', 'last')
 query II
 SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 5 ORDER BY ALL
 ----
-18	10
-18	11
-22	13
+18	12
+18	13
+22	16
 
-# an attach of last at snapshot 21, where the lake is at version 12, reads the row with the column b
+# an attach of last at snapshot 21, where the lake is at version 15, reads the row with the column b
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'last', SNAPSHOT_VERSION 21)

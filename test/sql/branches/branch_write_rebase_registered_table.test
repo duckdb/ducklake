@@ -52,10 +52,10 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [4])
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-1	ducklake_inlined_data_1_3_1
+1	ducklake_inlined_data_1_1_1
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1),
        (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
 ----
 0	0
@@ -82,7 +82,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 0
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_1{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_1{table_count_end}
 ----
 0
 
@@ -108,7 +108,7 @@ INSERT INTO dev.t VALUES (300)
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-2	ducklake_inlined_data_1_4_2
+2	ducklake_inlined_data_1_1_2
 
 query II
 SELECT count(*), count(DISTINCT rowid) FROM dev.t

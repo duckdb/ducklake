@@ -40,7 +40,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -64,11 +64,11 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 ----
 2	3
 
-# the first commit of dev by hand inlines a row into t, its table carries a number above the table of main
+# the first commit of dev by hand inlines a row into t, its table carries the number of the table of main
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES ({fork} + 1, NOW(), 2, 2, 4, {dev})
+VALUES ({fork} + 1, NOW(), 3, 2, 4, {dev})
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 3 THEN '2'
@@ -79,7 +79,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 2, {fork} + 1, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 1, {fork} + 1, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -111,7 +111,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-{dev}	5	1	true	2
+{dev}	5	1	true	1
 
 include test/template/branch_write_invariants.test_template
 
@@ -160,8 +160,8 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 # the server listed the inlined data tables of t once and looked its latest table up once, both among those of main
 query II
 SELECT * FROM quack_query_by_name('meta', '
-SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "main".ducklake_inlined_data_tables '' ||
-           ''WHERE table_id = 1 AND branch_id = 0''),
+SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name, schema_version FROM '' ||
+           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 ORDER BY schema_version ASC''),
        count(*) FILTER (WHERE statement = ''SELECT table_name, schema_version FROM '' ||
            ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 AND schema_version = ( '' ||
            ''SELECT MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1 AND '' ||
@@ -195,4 +195,4 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_table}', schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-{dev}	5	1	true	2
+{dev}	5	1	true	1

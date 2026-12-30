@@ -338,18 +338,18 @@ JOIN meta.ducklake_branch USING (branch_id) WHERE parent_id = {dev} GROUP BY ALL
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
 ----
-2	ducklake_inlined_data_9_10_2
-4	ducklake_inlined_data_9_10_4
-5	ducklake_inlined_data_9_10_5
-6	ducklake_inlined_data_9_10_6
+2	ducklake_inlined_data_9_9_2
+4	ducklake_inlined_data_9_9_4
+5	ducklake_inlined_data_9_9_5
+6	ducklake_inlined_data_9_9_6
 
 # none of their four rows carries another branch or is born at or below the fork of its branch
 query II
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> branch OR _ducklake_begin_snapshot <= fork)
-FROM (SELECT 2 AS branch, 34 AS fork, * FROM meta."ducklake_inlined_data_9_10_2" UNION ALL
-      SELECT 4, 36, * FROM meta."ducklake_inlined_data_9_10_4" UNION ALL
-      SELECT 5, 38, * FROM meta."ducklake_inlined_data_9_10_5" UNION ALL
-      SELECT 6, 39, * FROM meta."ducklake_inlined_data_9_10_6")
+FROM (SELECT 2 AS branch, 34 AS fork, * FROM meta."ducklake_inlined_data_9_9_2" UNION ALL
+      SELECT 4, 36, * FROM meta."ducklake_inlined_data_9_9_4" UNION ALL
+      SELECT 5, 38, * FROM meta."ducklake_inlined_data_9_9_5" UNION ALL
+      SELECT 6, 39, * FROM meta."ducklake_inlined_data_9_9_6")
 ----
 4	0
 

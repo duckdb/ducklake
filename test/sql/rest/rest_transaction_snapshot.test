@@ -8,7 +8,10 @@ statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE dl.t(i INTEGER)
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE dl.empty(i INTEGER)
 
 # the transaction loads its snapshot when it begins
 statement ok
@@ -24,23 +27,31 @@ INSERT INTO dl.t SELECT * FROM range(5)
 statement ok con2
 INSERT INTO dl.t SELECT * FROM range(100)
 
+statement ok con2
+INSERT INTO dl.empty SELECT * FROM range(5)
+
 # the server counts the rows from the statistics of the snapshot of the transaction
 query I con1
 SELECT count(*) FROM dl.t
 ----
-0
+1
 
 query I con1
 SELECT list(i) FROM dl.t
 ----
-NULL
+[42]
+
+query II con1
+SELECT count(*), list(i) FROM dl.empty
+----
+0	NULL
 
 statement ok con1
 COMMIT
 
-query I con1
-SELECT count(*) FROM dl.t
+query II con1
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.empty)
 ----
-105
+106	5
 
 include test/template/rest_teardown.test_template

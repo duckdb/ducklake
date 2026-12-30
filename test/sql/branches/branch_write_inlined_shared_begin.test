@@ -48,12 +48,6 @@ SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_sc
 5	5	3	0
 6	6	3	0
 
-# main holds an empty inlined data table of s under the number of that row, an attach of dev binds it too
-query T
-SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 1 AND schema_version = 2
-----
-ducklake_inlined_data_1_2
-
 # dev is branch 1 and continues from snapshot 6, where the schema version is 6
 statement ok
 CALL ducklake_create_branch('dl', 'dev')

@@ -57,8 +57,8 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0
 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_2_1	2
-3	6	1	ducklake_inlined_data_1_2_3	2
+1	4	1	ducklake_inlined_data_1_1_1	1
+3	6	1	ducklake_inlined_data_1_1_3	1
 
 # a transaction of main holds a pending row while this connection moves the name of main to b1
 statement ok con_writer
@@ -151,7 +151,7 @@ FROM meta.ducklake_snapshot_changes
 
 # the flush left no inlined row of b3 and no deletion row at all, beside main b3 alone added files
 query IITT
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_3), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
        (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_file_visibility
         WHERE branch_id <> 0 AND NOT is_delete),
        (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_delete_file_visibility
@@ -228,12 +228,12 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0
 ORDER BY ALL
 ----
-1	4	1	ducklake_inlined_data_1_2_1	2
-3	6	1	ducklake_inlined_data_1_2_3	2
-5	8	1	ducklake_inlined_data_1_2_5	2
+1	4	1	ducklake_inlined_data_1_1_1	1
+3	6	1	ducklake_inlined_data_1_1_3	1
+5	8	1	ducklake_inlined_data_1_1_5	1
 
 # the tables of b1, b3 and b5 stand behind their last write
-foreach table 1_2_1 1_2_3 1_2_5
+foreach table 1_1_1 1_1_3 1_1_5
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}

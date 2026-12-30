@@ -20,13 +20,14 @@ CREATE TABLE tbl(col INTEGER);
 statement ok
 INSERT INTO tbl VALUES (1), (2), (3);
 
+statement ok
+create table test as select 1 as id;
+
 query III
-SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('inlining')
+SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('inlining') ORDER BY ALL
 ----
 main	tbl	3
-
-statement ok
-create table test (id integer);
+main	test	1
 
 statement ok
 ALTER TABLE test

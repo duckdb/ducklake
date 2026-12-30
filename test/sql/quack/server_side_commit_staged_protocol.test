@@ -23,7 +23,7 @@ INSERT INTO lake.t VALUES (1), (2)
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT);
-CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file(data_file_id BIGINT, table_id BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, compaction_id BIGINT, row_group_count BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file(data_file_id BIGINT, table_id BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, compaction_id BIGINT, row_group_count BIGINT, created_by_ducklake BOOLEAN);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_column_stats(data_file_id BIGINT, table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_partition(local_file_id BIGINT, partition_column_idx BIGINT, partition_value VARCHAR);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_delete_file(table_id BIGINT, data_file_path VARCHAR, data_file_id BIGINT, file_name VARCHAR, format VARCHAR, delete_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, encryption_key VARCHAR, begin_snapshot BIGINT, max_snapshot BIGINT, source VARCHAR, overwrites_existing_delete BOOLEAN, overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR, attached_local_file_id BIGINT, row_group_count BIGINT);
@@ -66,7 +66,7 @@ CALL quack_query_by_name('__ducklake_metadata_lake', '
 INSERT INTO ducklake_staged_commit VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 SELECT * FROM ducklake_commit(''main'', -1)')
 ----
-3	1	false
+3	2	false
 
 # a staged flush deletes the flushed inlined rows, none of them were inserted at snapshot 0
 query III
@@ -75,9 +75,9 @@ TRUNCATE ducklake_staged_commit;
 INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1'', 1, 0);
-SELECT * FROM ducklake_commit(''main'', 1)')
+SELECT * FROM ducklake_commit(''main'', 2)')
 ----
-4	1	true
+4	2	true
 
 statement ok
 CREATE TABLE lake.u(i INTEGER)
@@ -91,9 +91,9 @@ INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, N
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_data VALUES (1, false);
 INSERT INTO ducklake_staged_inlined_row VALUES (2, 0, NULL, ''(42)'');
-SELECT * FROM ducklake_commit(''main'', 2)')
+SELECT * FROM ducklake_commit(''main'', 3)')
 ----
-6	2	false
+6	3	false
 
 query I
 SELECT snapshot_id FROM ducklake_snapshots('lake') WHERE snapshot_id >= 2 ORDER BY ALL
@@ -178,7 +178,7 @@ SELECT count(*) FROM ducklake_staged_delete_file')
 1
 
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_lake', 'SELECT * FROM ducklake_commit(''main'', 3)')
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SELECT * FROM ducklake_commit(''main'', 5)')
 
 query II
 SELECT count(*) FILTER (f.delete_file_id = getvariable('replaced_delete_file')),

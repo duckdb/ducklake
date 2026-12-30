@@ -33,7 +33,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -67,7 +67,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-{dev}	3	1	{dev_table}	2
+{dev}	3	1	{dev_table}	1
 
 query IIII
 SELECT * FROM meta."{dev_table}"

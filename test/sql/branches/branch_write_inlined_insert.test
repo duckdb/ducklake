@@ -34,7 +34,7 @@ CREATE TABLE dl.gone (i INTEGER)
 statement ok
 INSERT INTO dl.gone VALUES (1)
 
-# dev continues from snapshot 6, where the schema version is 4
+# dev continues from snapshot 6, where the schema version is 6
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -45,13 +45,13 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_t = 'ducklake_inlined_data_1_5_' || getvariable('dev')
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_u = 'ducklake_inlined_data_2_6_' || getvariable('dev')
+SET VARIABLE dev_u = 'ducklake_inlined_data_2_3_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_gone = 'ducklake_inlined_data_4_7_' || getvariable('dev')
+SET VARIABLE dev_gone = 'ducklake_inlined_data_4_5_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -118,8 +118,7 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
-      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_5 r
       UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 query III
@@ -154,11 +153,10 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
-      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_5 r
       UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
-# the commit wrote no data file, it registered a table of dev for t under the schema version it raised to
+# the commit wrote no data file, it registered a table of dev for t under the schema version t was created at
 query I
 SELECT count(*) FROM meta.ducklake_data_file
 ----
@@ -168,7 +166,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_t}', schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-1	7	1	true	5
+1	7	1	true	1
 
 query I
 {table_count_begin}{dev_t}{table_count_end}
@@ -283,8 +281,7 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
-      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_5 r
       UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 statement ok
@@ -297,12 +294,12 @@ CALL truncate_duckdb_logs()
 statement ok
 INSERT INTO dev.t VALUES (41), (42)
 
-# the statement reads the version rows of t in the lineage of dev once, in front of the reads of its commit
+# the statement reads the last version row of t in the lineage of dev once, in front of the reads of its commit
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %'
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MAX(schema_version) FROM %'
                         AND query LIKE '%ducklake_schema_versions WHERE table_id = 1 AND begin_snapshot <= %'
                         AND query LIKE '%AND (CAPPED OR branch_id = 1)%'),
-       min(position) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %')
+       min(position) FILTER (WHERE query LIKE '%SELECT MAX(schema_version) FROM %ducklake_schema_versions WHERE %')
            < min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
 FROM attach_statements('dev', 6)
 ----
@@ -322,8 +319,8 @@ query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-7	5	5	3
-8	5	5	5
+7	7	5	3
+8	7	5	5
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
@@ -356,7 +353,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_u}', schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 2
 ----
-1	9	2	true	6
+1	9	2	true	3
 
 query IIII
 SELECT * FROM meta."{dev_u}"
@@ -366,7 +363,7 @@ SELECT * FROM meta."{dev_u}"
 query II
 SELECT schema_version, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 9
 ----
-6	6
+8	6
 
 query II
 SELECT (SELECT count(*) FROM meta."{dev_u}" WHERE _ducklake_branch_id <> {dev}),
@@ -465,8 +462,7 @@ statement ok
 INSERT INTO main_rows
 SELECT COALESCE(string_agg(r, chr(10) ORDER BY r), '')
 FROM (SELECT 't ' || r::VARCHAR AS r FROM meta.ducklake_inlined_data_1_1 r
-      UNION ALL SELECT 'u ' || r::VARCHAR FROM meta.ducklake_inlined_data_2_2 r
-      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_4 r
+      UNION ALL SELECT 'gone ' || r::VARCHAR FROM meta.ducklake_inlined_data_4_5 r
       UNION ALL SELECT 'registration ' || r::VARCHAR FROM meta.ducklake_inlined_data_tables r WHERE branch_id = 0)
 
 # the commits of dev since the insert of main changed no row of main, no stats row with a count and no table of main
@@ -598,7 +594,7 @@ query IIIII
 SELECT branch_id, begin_snapshot, table_id, table_name = '{dev_gone}', schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 4
 ----
-1	18	4	true	7
+1	18	4	true	5
 
 query I
 SELECT list(i ORDER BY i) FROM dev.gone

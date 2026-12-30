@@ -34,7 +34,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -103,20 +103,21 @@ FROM statements('dev')
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%next_file_id, branch_id) VALUES (3, %, 2, 2, 2, 1);%UPDATE %ducklake_id_counter SET %'
+  AND query LIKE '%next_file_id, branch_id) VALUES (3, %, 3, 2, 2, 1);%UPDATE %ducklake_id_counter SET %'
   AND query LIKE '%next_catalog_id = 2 AND next_file_id = 1 THEN ''2'' ELSE %, next_file_id = 2;%'
   AND query LIKE '%UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 3 THEN ''5'' ELSE %'
 ----
 1
 
-# it holds the registration of branch 1, the table of that name, the two rows with their branch and the changes row
+# it holds the table of branch 1, the two rows with their branch, the registration of the table and the changes row
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%ducklake_inlined_data_tables VALUES (1, ''ducklake_inlined_data_1_2_1'', 2, 3, 1);%CREATE %'
-  AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_2_1%(%_ducklake_branch_id% BIGINT DEFAULT 0);%'
-  AND query LIKE '%DEFAULT 0);%INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (3, 3, 41, 1), (4, 3, 42, 1);%'
-  AND query LIKE '%(4, 3, 42, 1);%INSERT INTO %ducklake_snapshot_changes %'
+  AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_1_1%(%_ducklake_branch_id% BIGINT DEFAULT 0);%'
+  AND query LIKE '%DEFAULT 0);%INSERT INTO %ducklake_inlined_data_1_1_1 VALUES (3, 3, 41, 1), (4, 3, 42, 1);%'
+  AND query LIKE '%(4, 3, 42, 1);%INSERT INTO %ducklake_inlined_data_tables VALUES %'
+  AND query LIKE '%ducklake_inlined_data_tables VALUES (1, ''ducklake_inlined_data_1_1_1'', 1, 3, 1);%INSERT INTO %'
+  AND query LIKE '%, 1, 3, 1);%INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (3, %inlined_insert:1%, NULL, NULL, NULL, 1)%'
 ----
 1
@@ -127,8 +128,8 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR quer
                         OR query LIKE '%file_size_bytes%'),
        count(*) FILTER (WHERE query LIKE '%.ducklake_inlined_data_tables%'
                         AND query NOT LIKE '%.ducklake_inlined_data_tables%table_id = 1 AND branch_id = 1%'
-                        AND query NOT LIKE '%.ducklake_inlined_data_tables VALUES (1, %, 2, 3, 1);%'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1%')
+                        AND query NOT LIKE '%.ducklake_inlined_data_tables VALUES (1, %, 1, 3, 1);%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_1\b'))
 FROM statements('dev')
 ----
 0	0	0
@@ -164,7 +165,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	3	1	{dev_table}	2
+1	3	1	{dev_table}	1
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -206,11 +207,11 @@ FROM statements('dev')
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%next_file_id, branch_id) VALUES (4, %, 2, 2, 2, 1);%'
+  AND query LIKE '%next_file_id, branch_id) VALUES (4, %, 3, 2, 2, 1);%'
   AND query LIKE '%WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) INSERT INTO %'
   AND query LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND query LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND query LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
+  AND query LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_1_1 t JOIN ( SELECT %'
+  AND query LIKE '%FROM %ducklake_inlined_data_1_1_1 v WHERE %'
   AND query LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
   AND query LIKE '%WHERE t._ducklake_branch_id = 1; INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (4, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
@@ -350,10 +351,10 @@ FROM statements('dev')
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%next_file_id, branch_id) VALUES (5, %, 2, 2, 3, 1);%UPDATE %ducklake_id_counter SET %'
+  AND query LIKE '%next_file_id, branch_id) VALUES (5, %, 3, 2, 3, 1);%UPDATE %ducklake_id_counter SET %'
   AND query LIKE '%next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE %, next_file_id = 3;%'
   AND query LIKE '%UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 5 THEN ''6'' ELSE %'
-  AND query LIKE '%WHERE table_id=1;%INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, 5, 43, 1);%'
+  AND query LIKE '%WHERE table_id=1;%INSERT INTO %ducklake_inlined_data_1_1_1 VALUES (5, 5, 43, 1);%'
   AND query LIKE '%(5, 5, 43, 1);%INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (5, %inlined_insert:1%, NULL, NULL, NULL, 1)%'
 ----
@@ -399,9 +400,9 @@ FROM statements('dev')
 
 # the one call holds the move, the new version with its branch in front of the end, and no stats statement
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%next_file_id, branch_id) VALUES (6, %, 2, 2, 4, 1);%UPDATE %'
+SELECT count(*) FILTER (WHERE query LIKE '%next_file_id, branch_id) VALUES (6, %, 3, 2, 4, 1);%UPDATE %'
                         AND query LIKE '%next_catalog_id = 2 AND next_file_id = 3 THEN ''2'' ELSE %, next_file_id = 4;%'
-                        AND query LIKE '%next_file_id = 4;%INSERT INTO %_inlined_data_1_2_1 VALUES (4, 6, 420, 1);%'
+                        AND query LIKE '%next_file_id = 4;%INSERT INTO %_inlined_data_1_1_1 VALUES (4, 6, 420, 1);%'
                         AND query LIKE '%(4, 6, 420, 1);%WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) %'
                         AND query LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
                         AND query LIKE '%VALUES (6, %inlined_insert:1,inlined_delete:1%, NULL, NULL, NULL, 1)%'),
@@ -539,13 +540,13 @@ query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
 WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
 ----
-7	2	2	4
+7	3	2	4
 
 # the one call holds the snapshot row of branch 1 with the pair of the snapshot it continues and the changes row
 query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
-  AND query LIKE '%next_file_id, branch_id) VALUES (7, %, 2, 2, 4, 1);%CREATE TABLE IF NOT EXISTS %'
+  AND query LIKE '%next_file_id, branch_id) VALUES (7, %, 3, 2, 4, 1);%CREATE TABLE IF NOT EXISTS %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (7, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
 ----
 1

@@ -97,16 +97,8 @@ struct DuckLakeInlinedTableInfo {
 	idx_t schema_version;
 	//! The branch that registered the table, 0 for main
 	idx_t branch_id = 0;
-};
-
-//! The schema versions of the creation and the last schema change of a table
-struct DuckLakeTableSchemaVersions {
-	optional_idx creation;
-	optional_idx last_change;
-
-	bool ChangedSinceCreation() const {
-		return creation.IsValid() && last_change.IsValid() && creation.GetIndex() != last_change.GetIndex();
-	}
+	//! The schema version of the commit that added the table to a loaded catalog
+	optional_idx added_version;
 };
 
 struct DuckLakeTableInfo {

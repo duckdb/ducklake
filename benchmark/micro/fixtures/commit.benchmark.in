@@ -2,11 +2,11 @@
 # description: Lake with 500 empty background tables and 10 empty insert targets, with data inlining enabled
 # group: [fixtures]
 
-argument lake commit
+argument lake commit_v1
 
 cache_file ${lake}_ready.marker
 
-# Inlining is set before the tables are created, so every table gets its inlined data table up front
+# Inlining is on, the row that is inserted and deleted gives each insert target its inlined data table up front
 load
 EXPORT DATABASE '${BENCHMARK_DIR}/${lake}_gen';
 COPY (SELECT 'CREATE TABLE lake.main.bg_' || i || ' (id INTEGER, v VARCHAR);' FROM range(500) t(i)
@@ -17,6 +17,14 @@ TO '${BENCHMARK_DIR}/${lake}_gen/schema.sql' (HEADER false, QUOTE '');
 CALL lake.set_option('data_inlining_row_limit', 10);
 BEGIN;
 IMPORT DATABASE '${BENCHMARK_DIR}/${lake}_gen';
+COMMIT; BEGIN;
+@for i in range(10)
+INSERT INTO lake.main.ins_@{i} VALUES (0, 'row_0');
+@end
+COMMIT; BEGIN;
+@for i in range(10)
+DELETE FROM lake.main.ins_@{i};
+@end
 COMMIT;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;

@@ -47,7 +47,7 @@ INSERT INTO dev.t VALUES (60)
 
 query III
 SELECT * FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT _ducklake_row_id, _ducklake_begin_snapshot, i
-    FROM main.ducklake_inlined_data_1_2_1 ORDER BY ALL')
+    FROM main.ducklake_inlined_data_1_1_1 ORDER BY ALL')
 ----
 0	2	40
 0	3	41
@@ -77,8 +77,8 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.read_released')
 # a view in the place of the table, a read of it is counted and waits up to a minute for the release
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN;
-    ALTER TABLE main.ducklake_inlined_data_1_2_1 RENAME TO ducklake_inlined_data_1_2_1_rows;
-    CREATE VIEW main.ducklake_inlined_data_1_2_1 AS SELECT * FROM main.ducklake_inlined_data_1_2_1_rows
+    ALTER TABLE main.ducklake_inlined_data_1_1_1 RENAME TO ducklake_inlined_data_1_1_1_rows;
+    CREATE VIEW main.ducklake_inlined_data_1_1_1 AS SELECT * FROM main.ducklake_inlined_data_1_1_1_rows
     WHERE (WITH RECURSIVE w(i, released) AS (
         SELECT 0, nextval(''main.read_began'') < 0
         UNION ALL
@@ -108,13 +108,13 @@ SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}', 'WITH RECURSIVE w(i, pau
 # the table stands in its place again, the read that waits holds the view it bound
 onlyif threadid=1
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_inlined_data_1_2_1;
-    ALTER TABLE main.ducklake_inlined_data_1_2_1_rows RENAME TO ducklake_inlined_data_1_2_1; COMMIT')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_inlined_data_1_1_1;
+    ALTER TABLE main.ducklake_inlined_data_1_1_1_rows RENAME TO ducklake_inlined_data_1_1_1; COMMIT')
 
 # what an expiry of 2 and 3 in another process deletes, in this process it would end the read that waits
 onlyif threadid=1
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_1_2_1
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DELETE FROM main.ducklake_inlined_data_1_1_1
     WHERE _ducklake_begin_snapshot = 2')
 
 onlyif threadid=1

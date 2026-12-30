@@ -453,6 +453,12 @@
         "test/sql/branches/branch_write_orphans_other_connection.test",
         "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
         "test/sql/branches/branch_write_inlined_attach_replace_written.test",
+        "test/sql/branches/branch_open_transaction_catalog.test",
+        "test/sql/compaction/compaction_open_transaction_catalog.test",
+        "test/sql/data_inlining/open_transaction_newer_catalog.test",
+        "test/sql/data_inlining/open_transaction_expired_snapshot.test",
+        "test/sql/data_inlining/inlined_table_keeps_catalog.test",
+        "test/sql/data_inlining/inlined_table_with_first_rows_concurrent.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
         "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]

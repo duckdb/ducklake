@@ -10,7 +10,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# main registers a table of t at snapshot 1, one of u at 3 and behind the fork of dev one more of t at 5
+# main registers a table of t at snapshot 2, behind the fork of dev one more of t at 5 and one of u at 7
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
@@ -33,6 +33,9 @@ ALTER TABLE dl.t ADD COLUMN j INTEGER
 statement ok
 INSERT INTO dl.t VALUES (3, 30)
 
+statement ok
+INSERT INTO dl.u VALUES (10)
+
 query I
 SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
 ----
@@ -41,9 +44,9 @@ SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = '
 query ITIII
 SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
-1	ducklake_inlined_data_1_1	1	1	0
-1	ducklake_inlined_data_1_3	3	5	0
-2	ducklake_inlined_data_2_2	2	3	0
+1	ducklake_inlined_data_1_1	1	2	0
+1	ducklake_inlined_data_1_4	4	5	0
+2	ducklake_inlined_data_2_3	3	7	0
 
 statement ok
 SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
@@ -128,8 +131,8 @@ query ITI
 SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1	1
-1	ducklake_inlined_data_1_3	3
-2	ducklake_inlined_data_2_2	2
+1	ducklake_inlined_data_1_4	4
+2	ducklake_inlined_data_2_3	3
 
 statement ok
 DETACH meta
@@ -241,8 +244,8 @@ query ITIII
 SELECT * FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1	1	1	0
-1	ducklake_inlined_data_1_3	3	5	0
-2	ducklake_inlined_data_2_2	2	3	0
+1	ducklake_inlined_data_1_4	4	5	0
+2	ducklake_inlined_data_2_3	3	3	0
 
 # main commits on the migrated catalog and registers a table of a new version
 statement ok
@@ -254,7 +257,7 @@ INSERT INTO dl.t VALUES (4, 40, 400)
 query ITIII
 SELECT * FROM meta.ducklake_inlined_data_tables WHERE begin_snapshot > 5
 ----
-1	ducklake_inlined_data_1_4	4	7	0
+1	ducklake_inlined_data_1_6	6	8	0
 
 query III
 SELECT * FROM dl.t ORDER BY i
@@ -264,7 +267,7 @@ SELECT * FROM dl.t ORDER BY i
 3	30	NULL
 4	40	400
 
-# dev lists the two tables registered up to its fork and reads its rows
+# dev lists the two tables that begin up to its fork and reads its rows, none of the later row of u
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -291,7 +294,7 @@ CALL disable_logging()
 
 query II
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_1\b')) > 0,
-    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_[34]\b'))
+    count(*) FILTER (WHERE regexp_matches(query, 'ducklake_inlined_data_1_[46]\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
 ----
 true	0
@@ -303,7 +306,7 @@ INSERT INTO dev.t VALUES (10)
 query ITIII
 SELECT * FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-1	ducklake_inlined_data_1_3_1	3	4	1
+1	ducklake_inlined_data_1_1_1	1	4	1
 
 statement ok
 DETACH dev
@@ -321,9 +324,9 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
 
-# an expiry left main no snapshot of version 3, the table of that version begins with the first one behind it
+# an expiry left main no snapshot of version 4, the table of that version begins with the first one behind it
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND schema_version = 3
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 0 AND schema_version = 4
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
@@ -352,9 +355,9 @@ SELECT table_id, table_name, schema_version, begin_snapshot, branch_id FROM meta
 ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_1	1	1	0
-1	ducklake_inlined_data_1_3	3	7	0
 1	ducklake_inlined_data_1_4	4	7	0
-2	ducklake_inlined_data_2_2	2	3	0
+1	ducklake_inlined_data_1_6	6	8	0
+2	ducklake_inlined_data_2_3	3	3	0
 
 statement ok
 DETACH dl
@@ -412,7 +415,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_id_counter),
 ----
 1	4
 
-# main replaces its empty table of u, dev registers one of its own for u, then another step is missing
+# main registers one more table of u, dev one at its raised version as u has no version row, then a step is missing
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
@@ -428,10 +431,10 @@ CREATE TEMP TABLE registrations AS
 SELECT table_id, table_name, schema_version, begin_snapshot, branch_id FROM meta.ducklake_inlined_data_tables
 
 query IT
-SELECT branch_id, table_name FROM registrations WHERE schema_version = 5 OR branch_id <> 0 ORDER BY ALL
+SELECT branch_id, table_name FROM registrations WHERE schema_version = 7 OR branch_id <> 0 ORDER BY ALL
 ----
-0	ducklake_inlined_data_2_5
-1	ducklake_inlined_data_2_4_1
+0	ducklake_inlined_data_2_7
+1	ducklake_inlined_data_2_5_1
 
 statement ok
 DETACH dev

@@ -897,11 +897,12 @@ Transaction conflict - attempting to alter table with index "8" - but another tr
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the server read the row of f for the number the alter of the field names and moved nothing
+# the server loaded the catalog, which asks for the head, read the row of f for the number the alter of the field names
+# and moved nothing
 query IIII rest_db:rest_server_con
 SELECT * FROM number_statements()
 ----
-0	0	1	0
+1	0	1	0
 
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()

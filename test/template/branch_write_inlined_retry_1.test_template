@@ -25,7 +25,7 @@ CREATE TABLE dl.c (i INTEGER)
 statement ok
 CREATE TABLE dl.e (i INTEGER)
 
-# dev continues from snapshot 5, where the schema version is 4
+# dev continues from snapshot 5, where the schema version is 5
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -36,16 +36,16 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_a = 'ducklake_inlined_data_1_5_' || getvariable('dev')
+SET VARIABLE dev_a = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_b = 'ducklake_inlined_data_2_6_' || getvariable('dev')
+SET VARIABLE dev_b = 'ducklake_inlined_data_2_3_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_c = 'ducklake_inlined_data_3_7_' || getvariable('dev')
+SET VARIABLE dev_c = 'ducklake_inlined_data_3_4_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_e = 'ducklake_inlined_data_4_8_' || getvariable('dev')
+SET VARIABLE dev_e = 'ducklake_inlined_data_4_5_' || getvariable('dev')
 
 set variable dev <variable:dev>
 

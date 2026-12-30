@@ -32,7 +32,7 @@ CREATE TABLE dl.gone (i INTEGER)
 statement ok
 INSERT INTO dl.gone VALUES (1)
 
-# dev continues from snapshot 8 of main, where the schema version is 2
+# dev continues from snapshot 8 of main, where the schema version is 4
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -43,10 +43,10 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_t = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_gone = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+SET VARIABLE dev_gone = 'ducklake_inlined_data_2_3_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -78,7 +78,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	9	1	{dev_t}	3
+1	9	1	{dev_t}	1
 
 # what an attach logged, its reads of the id counter row, its conflict reads and those that name the given branch
 statement ok
@@ -419,7 +419,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0 AND table_id = 2
 ----
-1	28	2	{dev_gone}	4
+1	28	2	{dev_gone}	3
 
 query I
 {table_count_begin}{dev_gone}{table_count_end}

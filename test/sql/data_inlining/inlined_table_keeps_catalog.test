@@ -1,0 +1,140 @@
+# name: test/sql/data_inlining/inlined_table_keeps_catalog.test
+# description: the client that creates an inlined data table keeps its loaded catalog, for the new version only
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.wide AS SELECT * FROM (PIVOT (SELECT i FROM range(200) t(i)) ON i USING first(i)) WHERE false
+
+loop i 0 25
+
+statement ok
+CREATE TABLE dl.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+PREPARE count_t0 AS SELECT count(*) FROM dl.t0
+
+query I
+EXECUTE count_t0
+----
+0
+
+statement ok
+CREATE TEMP TABLE baseline AS SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t0
+----
+0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+loop i 0 4
+
+statement ok
+INSERT INTO dl.t{i} VALUES ({i})
+
+query I
+SELECT i = {i} FROM dl.t{i}
+----
+true
+
+endloop
+
+query I
+EXECUTE count_t0
+----
+1
+
+# a transaction that is open since before the first rows keeps it too
+query I con1
+SELECT count(*) FROM dl.t0
+----
+0
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# only a load of the catalog reads the macros
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+----
+0
+
+query I
+SELECT memory_usage_bytes < 2 * (SELECT bytes FROM baseline) FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
+statement ok
+CREATE VIEW all_rows AS FROM dl.t4 UNION ALL FROM dl.t5 UNION ALL FROM dl.t6 UNION ALL FROM dl.t7 UNION ALL FROM dl.t8 UNION ALL FROM dl.t9 UNION ALL FROM dl.t10 UNION ALL FROM dl.t11 UNION ALL FROM dl.t12 UNION ALL FROM dl.t13 UNION ALL FROM dl.t14 UNION ALL FROM dl.t15 UNION ALL FROM dl.t16 UNION ALL FROM dl.t17 UNION ALL FROM dl.t18 UNION ALL FROM dl.t19 UNION ALL FROM dl.t20 UNION ALL FROM dl.t21 UNION ALL FROM dl.t22 UNION ALL FROM dl.t23
+
+# a statement that began before the first rows of a table does not read the added inlined data table
+concurrentloop threadid 0 3
+
+loop i 4 24
+
+onlyif threadid=0
+statement ok
+INSERT INTO dl.t{i} VALUES ({i})
+
+onlyif threadid<>0
+query I
+SELECT count(*) <= 20 FROM all_rows
+----
+true
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM all_rows
+----
+20
+
+# a flush in the commit that writes the first rows of t24 drops an inlined data table that the kept catalog lists
+statement ok
+CREATE TABLE dl.flushed AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.flushed ADD COLUMN j INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok
+INSERT INTO dl.t24 VALUES (24)
+
+statement ok
+COMMIT
+
+query III
+SELECT flushed.*, t24.i FROM dl.flushed, dl.t24
+----
+1	NULL	24

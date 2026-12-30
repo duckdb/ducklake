@@ -16,11 +16,18 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/duck
 statement ok
 USE ducklake;
 
+# created with its first rows, so that its inlined table has the same schema version on every catalog version
+statement ok
+BEGIN
+
 statement ok
 CREATE TABLE t1(i INTEGER, v VARCHAR);
 
 statement ok
 INSERT INTO t1 VALUES (1, 'hello'), (2, 'world');
+
+statement ok
+COMMIT
 
 query II
 SELECT * FROM t1

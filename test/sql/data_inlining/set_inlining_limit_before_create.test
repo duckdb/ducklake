@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/set_inlining_limit_before_create.test
-# description: Test that table creation respects the default data inlining limit
+# description: Test that a created table respects the default data inlining limit
 # group: [data_inlining]
 
 require ducklake
@@ -54,6 +54,9 @@ SET ducklake_default_data_inlining_row_limit = 10;
 statement ok
 CREATE TABLE t2(pk INTEGER, val VARCHAR);
 
+statement ok
+INSERT INTO t2 VALUES (1, 'a');
+
 query I
 SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_tables
 ----
@@ -81,6 +84,9 @@ CALL ducklake.set_option('data_inlining_row_limit', 0);
 statement ok
 CREATE TABLE t3(pk INTEGER);
 
+statement ok
+INSERT INTO t3 VALUES (1);
+
 query I
 SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_tables
 ----
@@ -94,6 +100,9 @@ CALL ducklake.set_option('data_inlining_row_limit', 10);
 
 statement ok
 CREATE TABLE t4(pk INTEGER);
+
+statement ok
+INSERT INTO t4 VALUES (1);
 
 query I
 SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_tables

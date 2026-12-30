@@ -1,0 +1,60 @@
+# name: test/sql/branches/branch_open_transaction_catalog.test
+# description: an open transaction of a branch reads the inlined rows that main flushed since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE lake.u AS SELECT 2 AS i
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# the branch reads one inlined data table of u, main replaces it behind the fork
+statement ok
+ALTER TABLE lake.u ADD COLUMN j INTEGER
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+# a flush on Postgres keeps a table that an open transaction has read
+query II con1
+SELECT (SELECT i FROM lake.t), (SELECT i FROM lake.u)
+----
+1	2
+
+statement ok con1
+FROM ducklake_current_snapshot('dev')
+
+# the flush drops the older inlined data tables, the next read loads the catalog of the branch without them
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+query II con2
+SELECT (SELECT i FROM dev.t), (SELECT i FROM dev.u)
+----
+1	2
+
+query II con1
+SELECT (SELECT i FROM dev.t), (SELECT i FROM dev.u)
+----
+1	2

@@ -27,7 +27,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_t = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_t = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -74,7 +74,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	4	1	{dev_t}	2
+1	4	1	{dev_t}	1
 
 # the conflict reads of the commits of dev, those that name another branch than dev, and their batches
 statement ok

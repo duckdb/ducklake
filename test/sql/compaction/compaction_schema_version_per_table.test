@@ -55,10 +55,7 @@ FROM __ducklake_metadata_ducklake.ducklake_schema_versions
 
 
 statement ok
-CREATE TABLE ducklake.another_table (x INT);
-
-statement ok
-INSERT INTO ducklake.another_table VALUES (100), (200);
+CREATE TABLE ducklake.another_table AS SELECT * FROM (VALUES (100), (200)) t(x);
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')

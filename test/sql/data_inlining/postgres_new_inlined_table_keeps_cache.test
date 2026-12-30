@@ -51,7 +51,7 @@ statement ok
 ALTER TABLE dl.t ADD COLUMN j INTEGER
 
 statement ok
-CREATE TABLE dl.u(k INTEGER)
+CREATE TABLE dl.u AS SELECT 0 AS k
 
 # the next commits write the new tables, more than 100 rows through an INSERT the scanner binds
 statement ok
@@ -90,7 +90,7 @@ FROM dl.t ORDER BY i
 query IIII
 SELECT (SELECT count(*) FROM dl.u), (SELECT sum(k) FROM dl.u), (SELECT count(*) FROM dl.x), (SELECT sum(i) FROM dl.x)
 ----
-150	11175	150	11175
+151	11175	150	11175
 
 # a delete from a data file creates the inlined deletion table of the table
 statement ok
@@ -125,9 +125,9 @@ SELECT count(*), min(i) FROM dl.w
 query IIIII
 SELECT (SELECT count(*) FROM dl2.t), (SELECT sum(j) FROM dl2.t), (SELECT count(*) FROM dl2.u), (SELECT count(*) FROM dl2.x), (SELECT count(*) FROM dl2.w)
 ----
-2	20	150	150	280
+2	20	151	150	280
 
-# a commit that fails after the scanner bound its new inlined table rolls back, and the next commit reuses the name
+# a commit that fails after the scanner bound its new inlined table rolls back, and a later commit reuses the name
 statement ok
 BEGIN
 

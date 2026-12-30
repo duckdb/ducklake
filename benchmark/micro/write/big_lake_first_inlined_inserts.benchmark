@@ -1,0 +1,33 @@
+# name: benchmark/micro/write/big_lake_first_inlined_inserts.benchmark
+# description: Commit latency of the first inlined INSERT into each of 10 tables of a 2110-table populated lake
+# group: [write]
+
+name Big Lake First Inlined Inserts
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work big_lake_first_inlined_work
+
+argument warm_table lake.main.bg_10
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+# The tables were created without inlining, so each INSERT commits an inlined data table and a new schema version
+run
+CALL lake.set_option('data_inlining_row_limit', 10);
+@for i in range(10)
+INSERT INTO lake.main.bg_@{i} (c0) VALUES (-1);
+@end
+
+include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
+
+# A missed reset adds one more row to bg_9, and a second data file means the INSERTs were not inlined
+result_query III
+SELECT (SELECT count(*) FROM lake.main.bg_9), (SELECT count(*) FROM ducklake_list_files('lake', 'bg_9')),
+(SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+----
+3	1	110

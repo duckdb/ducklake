@@ -43,7 +43,7 @@ INSERT INTO dev.t VALUES (10)
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
 ----
-1	ducklake_inlined_data_1_2_1
+1	ducklake_inlined_data_1_1_1
 
 # a view in the place of the branch table counts its reads, from the second on dev holds no name as behind a reset
 statement ok
@@ -78,7 +78,7 @@ CREATE OR REPLACE VIEW meta.ducklake_branch AS SELECT branch_id, branch_name, pa
 FROM meta.ducklake_branch_rows, (SELECT nextval('meta.listings') AS n) counter WHERE branch_id = 0 OR counter.n < 2
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_2_1 RENAME TO dev_rows
+ALTER TABLE meta.ducklake_inlined_data_1_1_1 RENAME TO dev_rows
 
 # a call lists dev, fails to read its table and lists again, the drop is told in the place of the failed read
 statement error
@@ -101,10 +101,10 @@ ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-Failed to read the inlined rows of a branch from DuckLake: Table with name ducklake_inlined_data_1_2_1 does not exist
+Failed to read the inlined rows of a branch from DuckLake: Table with name ducklake_inlined_data_1_1_1 does not exist
 
 statement ok
-ALTER TABLE meta.dev_rows RENAME TO ducklake_inlined_data_1_2_1
+ALTER TABLE meta.dev_rows RENAME TO ducklake_inlined_data_1_1_1
 
 # with its table back the call is told the inlined rows of dev, nothing of a merge landed
 statement error

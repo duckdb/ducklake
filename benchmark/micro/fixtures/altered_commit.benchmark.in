@@ -2,11 +2,12 @@
 # description: Lake with 200 empty background tables and 10 empty insert targets with 31 schema versions, inlining on
 # group: [fixtures]
 
-argument lake altered_commit
+argument lake altered_commit_v1
 
 cache_file ${lake}_ready.marker
 
-# Every ALTER commits on its own, so each insert target has 31 schema versions and an inlined table for the last one
+# Every ALTER commits on its own, so each insert target has 31 schema versions
+# The row that is inserted and deleted behind them gives each target an inlined table for the last one
 # The targets end with the columns of the commit fixture, so the run reuses its INSERTs
 load
 @create ${lake}_pristine
@@ -29,6 +30,14 @@ ALTER TABLE lake.main.ins_@{i} ADD COLUMN c INTEGER;
 ALTER TABLE lake.main.ins_@{i} DROP COLUMN c;
 @end
 @end
+@end
+COMMIT; BEGIN;
+@for i in range(10)
+INSERT INTO lake.main.ins_@{i} VALUES (0, 'row_0');
+@end
+COMMIT; BEGIN;
+@for i in range(10)
+DELETE FROM lake.main.ins_@{i};
 @end
 COMMIT;
 SELECT CASE WHEN (SELECT count(*) <> 310 FROM __ducklake_metadata_lake.ducklake_schema_versions sv

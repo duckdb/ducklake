@@ -145,7 +145,7 @@ set variable dev_t <variable:dev_t>
 query T
 SELECT '{dev_t}'
 ----
-ducklake_inlined_data_1_7_1
+ducklake_inlined_data_1_1_1
 
 statement ok
 UPDATE dev.t SET i = 420 WHERE i = 42
@@ -231,16 +231,16 @@ WHERE parent_id = {dev} GROUP BY ALL ORDER BY ALL
 query IT
 SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 AND table_id = 6 ORDER BY ALL
 ----
-2	ducklake_inlined_data_6_8_2
-3	ducklake_inlined_data_6_8_3
-4	ducklake_inlined_data_6_8_4
+2	ducklake_inlined_data_6_6_2
+3	ducklake_inlined_data_6_6_3
+4	ducklake_inlined_data_6_6_4
 
 # none of their six rows carries another branch or is born at or below the fork of its branch
 query II
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> branch OR _ducklake_begin_snapshot <= fork)
-FROM (SELECT 2 AS branch, 9 AS fork, * FROM meta."ducklake_inlined_data_6_8_2" UNION ALL
-      SELECT 3, 10, * FROM meta."ducklake_inlined_data_6_8_3" UNION ALL
-      SELECT 4, 11, * FROM meta."ducklake_inlined_data_6_8_4")
+FROM (SELECT 2 AS branch, 9 AS fork, * FROM meta."ducklake_inlined_data_6_6_2" UNION ALL
+      SELECT 3, 10, * FROM meta."ducklake_inlined_data_6_6_3" UNION ALL
+      SELECT 4, 11, * FROM meta."ducklake_inlined_data_6_6_4")
 ----
 6	0
 
@@ -346,7 +346,7 @@ query IIIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, branch_id FROM meta.ducklake_snapshot
 WHERE branch_id = {dev} AND snapshot_id = 13
 ----
-13	7	7	16	1
+13	8	7	16	1
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = {dev} AND snapshot_id = 13
@@ -500,7 +500,7 @@ INSERT INTO late.z VALUES (1)
 # the row of late stands in a table of late, it carries its branch and is born above its fork
 query II
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> {dev} + 4 OR _ducklake_begin_snapshot <= 10)
-FROM meta."ducklake_inlined_data_6_8_5"
+FROM meta."ducklake_inlined_data_6_6_5"
 ----
 1	0
 
@@ -519,7 +519,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119) FROM late.t
 ----
 [1, 2, 3, 41, 43, 420]
 
-# a scan of dev lists the emptied table, binds it and reads its rows, through Quack it lists and binds a second time
+# a scan of dev binds the emptied table beside the one of main and reads its rows, through Quack it binds a second time
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -533,12 +533,12 @@ CALL disable_logging()
 
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
-           WHEN 'duckdb' THEN bindings = 1 AND row_reads = 1
-           WHEN 'sqlite' THEN bindings = 1 AND row_reads = 1
-           WHEN 'postgres' THEN bindings = 1 AND row_reads = 1
-           WHEN 'quack' THEN bindings = 2 AND row_reads = 1 END
+           WHEN 'duckdb' THEN bindings = 2 AND row_reads = 1
+           WHEN 'sqlite' THEN bindings = 2 AND row_reads = 1
+           WHEN 'postgres' THEN bindings = 2 AND row_reads = 1
+           WHEN 'quack' THEN bindings = 4 AND row_reads = 1 END
 FROM (SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_schema_versions WHERE table_id = 1 AND %'
-                              AND query LIKE '% WHERE table_id = 1 AND schema_version <= 7 %') AS bindings,
+                              AND query LIKE '% WHERE table_id = 1 AND schema_version <= 1 %') AS bindings,
              count(*) FILTER (WHERE query LIKE '%FROM %{dev_t}% inlined_data WHERE %') AS row_reads
       FROM attach_statements('dev'))
 ----
@@ -577,8 +577,8 @@ query II
 SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = {dev} AND snapshot_id >= 13
 ORDER BY ALL
 ----
-13	7
-14	7
+13	8
+14	8
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -749,7 +749,7 @@ FROM attach_statements('dev')
 # the batch begins with the snapshot row of branch 1, the move of the id counter row stands directly behind it
 query I
 SELECT statement LIKE '%INSERT INTO %ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, %'
-       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(18, [^;]*, 7, 7, [0-9]+, 1\)$')
+       AND regexp_matches(statement, 'next_file_id, branch_id\) VALUES \(18, [^;]*, 8, 7, [0-9]+, 1\)$')
 FROM batch_statements('dev') WHERE statement LIKE '%ducklake_%' ORDER BY position LIMIT 1
 ----
 true
@@ -864,7 +864,7 @@ set variable k10_t <variable:k10_t>
 query T
 SELECT '{k10_t}'
 ----
-ducklake_inlined_data_1_9_3
+ducklake_inlined_data_1_1_3
 
 query I
 SELECT count(*) FROM meta."{k10_t}" WHERE _ducklake_branch_id <> {dev} + 2 OR _ducklake_begin_snapshot <= 10
@@ -977,7 +977,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} +
 
 # the table of k10 for z is empty and registered as well, no deletion row of k10 is left on the data file 0
 query I
-SELECT count(*) FROM meta."ducklake_inlined_data_6_8_3"
+SELECT count(*) FROM meta."ducklake_inlined_data_6_6_3"
 ----
 0
 
@@ -1056,9 +1056,9 @@ SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = {dev}
 query IT
 SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = {dev} ORDER BY ALL
 ----
-1	ducklake_inlined_data_1_7_1
+1	ducklake_inlined_data_1_1_1
 2	ducklake_inlined_data_2_3_1
-4	ducklake_inlined_data_4_9_1
+4	ducklake_inlined_data_4_4_1
 
 # no version in the three tables of dev carries another branch or is born at or below the fork of dev
 query II
@@ -1069,7 +1069,7 @@ FROM meta."ducklake_inlined_data_2_3_1"
 
 query II
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> {dev} OR _ducklake_begin_snapshot <= {fork})
-FROM meta."ducklake_inlined_data_4_9_1"
+FROM meta."ducklake_inlined_data_4_4_1"
 ----
 4	0
 
@@ -1249,7 +1249,7 @@ SELECT count(*) FROM meta."ducklake_inlined_data_2_3_1"
 0
 
 query I
-SELECT count(*) FROM meta."ducklake_inlined_data_4_9_1"
+SELECT count(*) FROM meta."ducklake_inlined_data_4_4_1"
 ----
 0
 
@@ -1346,7 +1346,7 @@ INSERT INTO ender.z VALUES (1)
 # the row of ender stands in a table of ender, it carries its branch and is born above its fork
 query II
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> {dev} + 5 OR _ducklake_begin_snapshot <= 28)
-FROM meta."ducklake_inlined_data_6_10_6"
+FROM meta."ducklake_inlined_data_6_6_6"
 ----
 1	0
 

@@ -476,6 +476,10 @@ CALL truncate_duckdb_logs()
 
 endloop
 
+# a first merge call of two files reads the last version row of b, the logged call follows it
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'b')
+
 # and a merge call reads the file ids with deletion rows of main and names the table in its guard
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
@@ -516,11 +520,11 @@ moved, scan 1	1
 # the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
-           WHEN 'duckdb' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'sqlite' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'postgres' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
+           WHEN 'duckdb' THEN totals = [4, 2, 2, 10, 3, 4, 2, 2, 5, 3, 3] AND list_sum(listings) = 0
+           WHEN 'sqlite' THEN totals = [4, 2, 2, 10, 3, 4, 2, 2, 5, 3, 3] AND list_sum(listings) = 0
+           WHEN 'postgres' THEN totals = [5, 3, 2, 11, 3, 5, 2, 2, 6, 4, 3]
                                 AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0]
-           WHEN 'quack' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
+           WHEN 'quack' THEN totals = [5, 3, 2, 11, 3, 5, 2, 2, 6, 4, 3]
                              AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0] END
 FROM (SELECT list(statements ORDER BY step) AS totals, list(listings ORDER BY step) AS listings FROM main_log)
 ----

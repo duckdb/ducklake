@@ -429,7 +429,7 @@ DROP TABLE meta."ducklake_inlined_data_1_3_{other}"
 statement ok
 DETACH dl
 
-# s is created through an attach of main at the limit 0, so main registers no inlined data table for it
+# main inlines no row into s, so it registers no inlined data table for it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 

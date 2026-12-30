@@ -26,9 +26,17 @@ INSERT INTO ducklake.b SELECT range FROM range(3);
 statement ok
 CALL ducklake.set_option('data_inlining_row_limit', 100);
 
-# the first inlined insert into a creates its inlined data table at schema version 3, at which a did not change
+# the first inlined insert into a creates its inlined data table and raises the schema version to 3
 statement ok
 INSERT INTO ducklake.a VALUES (1), (2);
+
+# earlier versions registered such a table at the raised schema version, at which a did not change
+statement ok
+ALTER TABLE ducklake_metadata.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_3
+
+statement ok
+UPDATE ducklake_metadata.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3', schema_version = 3
+WHERE table_id = 1
 
 query III
 SELECT table_id, table_name, schema_version FROM ducklake_metadata.ducklake_inlined_data_tables WHERE table_id = 1

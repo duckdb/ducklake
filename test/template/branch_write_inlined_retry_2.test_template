@@ -51,7 +51,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-1	6	1	{dev_a}	5
+1	6	1	{dev_a}	1
 
 query I
 {table_count_begin}{dev_a}{table_count_end}
@@ -62,8 +62,8 @@ query IIII
 SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-6	5	5	2
-7	5	5	3
+6	6	5	2
+7	6	5	3
 
 # the row ids follow one another, each row is born at the snapshot of the attempt that landed
 query IIII
@@ -118,9 +118,9 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0
 ORDER BY table_id
 ----
-1	6	1	{dev_a}	5
-1	8	2	{dev_b}	6
-1	8	3	{dev_c}	7
+1	6	1	{dev_a}	1
+1	8	2	{dev_b}	3
+1	8	3	{dev_c}	4
 
 query II
 SELECT count(*), count(DISTINCT table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0

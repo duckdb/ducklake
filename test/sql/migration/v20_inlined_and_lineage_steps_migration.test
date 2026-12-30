@@ -37,10 +37,10 @@ CALL ducklake_flush_inlined_data('dl')
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_name
 ----
-ducklake_inlined_data_1_2
+ducklake_inlined_data_1_3
 
 query I
-SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_2
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_1_3
 ----
 0
 
@@ -52,10 +52,10 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_2 ADD COLUMN _ducklake_end_snapshot BIGINT
+ALTER TABLE meta.ducklake_inlined_data_1_3 ADD COLUMN _ducklake_end_snapshot BIGINT
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_2 DROP COLUMN _ducklake_branch_id
+ALTER TABLE meta.ducklake_inlined_data_1_3 DROP COLUMN _ducklake_branch_id
 
 statement ok
 DROP TABLE meta.ducklake_inlined_data_visibility
@@ -68,7 +68,7 @@ ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN snapshot_branch_id
 
 # a row of the older layout in the payload, the migration refuses it instead of converting it
 statement ok
-INSERT INTO meta.ducklake_inlined_data_1_2 VALUES (4, 6, 5, 50, NULL)
+INSERT INTO meta.ducklake_inlined_data_1_3 VALUES (4, 6, 5, 50, NULL)
 
 statement ok
 DETACH meta
@@ -83,7 +83,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 ----
-inlined data table ducklake_inlined_data_1_2 holds rows and the migration to 2.0 converts no inlined rows
+inlined data table ducklake_inlined_data_1_3 holds rows and the migration to 2.0 converts no inlined rows
 
 # the refused migration changed nothing, the payload keeps the shape of the older layout
 statement ok
@@ -94,7 +94,7 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
-    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_1_2')
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_inlined_data_1_3')
 ORDER BY column_index
 ----
 _ducklake_row_id
@@ -104,7 +104,7 @@ j
 _ducklake_end_snapshot
 
 statement ok
-DELETE FROM meta.ducklake_inlined_data_1_2
+DELETE FROM meta.ducklake_inlined_data_1_3
 
 statement ok
 DETACH meta
@@ -138,7 +138,7 @@ query IIII
 SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions ORDER BY begin_snapshot
 ----
 1	1	1	0
-3	2	1	0
+3	3	1	0
 
 query IIII
 SELECT tag_name, snapshot_id, snapshot_branch_id, branch_id FROM meta.ducklake_snapshot_tag
@@ -169,7 +169,7 @@ INSERT INTO dl.t VALUES (5, 50)
 
 # the new payload is read through its own binding, the cached table listing of meta does not know it yet
 query I
-SELECT column_name FROM (DESCRIBE meta.ducklake_inlined_data_1_2)
+SELECT column_name FROM (DESCRIBE meta.ducklake_inlined_data_1_3)
 ----
 _ducklake_row_id
 _ducklake_begin_snapshot
@@ -180,10 +180,10 @@ _ducklake_branch_id
 query I
 SELECT table_name FROM meta.ducklake_inlined_data_tables
 ----
-ducklake_inlined_data_1_2
+ducklake_inlined_data_1_3
 
 query IIIII
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, i, j FROM meta.ducklake_inlined_data_1_2
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, i, j FROM meta.ducklake_inlined_data_1_3
 ----
 4	7	0	5	50
 

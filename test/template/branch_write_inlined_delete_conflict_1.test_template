@@ -33,10 +33,10 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_1_3_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 statement ok
-SET VARIABLE dev_u = 'ducklake_inlined_data_2_4_' || getvariable('dev')
+SET VARIABLE dev_u = 'ducklake_inlined_data_2_3_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -63,7 +63,7 @@ FROM meta.ducklake_id_counter c, meta.ducklake_table_stats s ORDER BY s.table_id
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES ({fork} + 1, NOW(), 3, 3, 3, {dev})
+VALUES ({fork} + 1, NOW(), 5, 3, 3, {dev})
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 2 THEN '3'
@@ -74,7 +74,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 3, {fork} + 1, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 1, {fork} + 1, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -98,7 +98,7 @@ SELECT (SELECT count(*) FROM meta."{dev_table}" WHERE _ducklake_branch_id <> {de
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES ({fork} + 2, NOW(), 4, 3, 4, {dev})
+VALUES ({fork} + 2, NOW(), 6, 3, 4, {dev})
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 3 AND next_file_id = 3 THEN '3'
@@ -109,7 +109,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 2' END AS BIGINT) WHERE table_id = 2
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_u}', 4, {fork} + 2, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, '{dev_u}', 3, {fork} + 2, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_u}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,

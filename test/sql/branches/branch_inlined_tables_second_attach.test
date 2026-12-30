@@ -31,7 +31,7 @@ statement ok
 SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
 
 statement ok
-SET VARIABLE dev_table = 'ducklake_inlined_data_1_2_' || getvariable('dev')
+SET VARIABLE dev_table = 'ducklake_inlined_data_1_1_' || getvariable('dev')
 
 set variable dev <variable:dev>
 
@@ -64,7 +64,7 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES ({fork} + 1, NOW(), 2, 2, 2, {dev})
+VALUES ({fork} + 1, NOW(), 3, 2, 2, {dev})
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 2 AND next_file_id = 1 THEN '2'
@@ -75,7 +75,7 @@ UPDATE meta.ducklake_table_stats SET next_row_id = CAST(CASE WHEN next_row_id = 
     ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id = 1
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 2, {fork} + 1, {dev})
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, '{dev_table}', 1, {fork} + 1, {dev})
 
 statement ok
 CREATE TABLE meta."{dev_table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT, "i" INTEGER,
@@ -117,7 +117,7 @@ statement ok
 SET VARIABLE late_fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'late')
 
 statement ok
-SET VARIABLE late_table = 'ducklake_inlined_data_1_2_' || getvariable('late')
+SET VARIABLE late_table = 'ducklake_inlined_data_1_1_' || getvariable('late')
 
 set variable late <variable:late>
 
@@ -146,7 +146,7 @@ query IIITI
 SELECT branch_id, begin_snapshot - {late_fork}, table_id, table_name, schema_version
 FROM meta.ducklake_inlined_data_tables WHERE branch_id = {late}
 ----
-{late}	1	1	{late_table}	2
+{late}	1	1	{late_table}	1
 
 query I
 SELECT l.schema_version - f.schema_version FROM meta.ducklake_snapshot l, meta.ducklake_snapshot f

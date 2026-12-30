@@ -51,7 +51,7 @@ FROM meta.ducklake_id_counter c
 3	2	[2, 1]	[ducklake_inlined_data_1_1, ducklake_inlined_data_2_2]
 
 # each table of a branch is made by hand, with the columns of a table of main
-foreach table 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+foreach table 1_1_1 2_2_1 1_6_1 1_1_4 1_1_2 1_1_3
 
 statement ok
 CREATE TABLE meta."ducklake_inlined_data_{table}"("_ducklake_row_id" BIGINT, "_ducklake_begin_snapshot" BIGINT,
@@ -63,7 +63,7 @@ endloop
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES (5, NOW(), 3, 3, 4, 1)
+VALUES (5, NOW(), 5, 3, 4, 1)
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_file_id = 4
@@ -72,10 +72,10 @@ statement ok
 UPDATE meta.ducklake_table_stats SET next_row_id = next_row_id + 1
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_1_3_1" VALUES (2, 5, 30, 1)
+INSERT INTO meta."ducklake_inlined_data_1_1_1" VALUES (2, 5, 30, 1)
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_2_3_1" VALUES (1, 5, 31, 1)
+INSERT INTO meta."ducklake_inlined_data_2_2_1" VALUES (1, 5, 31, 1)
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_insert:2', NULL, NULL, NULL, 1)
@@ -84,7 +84,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inlined_insert:1,inlined_
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES (6, NOW(), 4, 3, 5, 1)
+VALUES (6, NOW(), 6, 3, 5, 1)
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_file_id = 5
@@ -93,7 +93,7 @@ statement ok
 UPDATE meta.ducklake_table_stats SET next_row_id = 4 WHERE table_id = 1
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_1_4_1" VALUES (3, 6, 32, 1)
+INSERT INTO meta."ducklake_inlined_data_1_6_1" VALUES (3, 6, 32, 1)
 
 statement ok
 INSERT INTO meta.ducklake_inlined_data_visibility
@@ -105,8 +105,8 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:1,inlined_
 
 # the registrations of dev stand in descending table id and number, the drop sorts the names it reads
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, 'ducklake_inlined_data_2_3_1', 3, 5, 1),
-    (1, 'ducklake_inlined_data_1_4_1', 4, 6, 1), (1, 'ducklake_inlined_data_1_3_1', 3, 5, 1)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (2, 'ducklake_inlined_data_2_2_1', 2, 5, 1),
+    (1, 'ducklake_inlined_data_1_6_1', 6, 6, 1), (1, 'ducklake_inlined_data_1_1_1', 1, 5, 1)
 
 # kid continues from the first snapshot of dev, by hand as ducklake_create_branch commits on main
 statement ok
@@ -116,7 +116,7 @@ INSERT INTO meta.ducklake_branch VALUES (4, 'kid', 1, 5)
 statement ok
 INSERT INTO meta.ducklake_snapshot
     (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id, branch_id)
-VALUES (6, NOW(), 4, 3, 6, 4), (5, NOW(), 3, 3, 7, 2), (5, NOW(), 3, 3, 8, 3)
+VALUES (6, NOW(), 6, 3, 6, 4), (5, NOW(), 5, 3, 7, 2), (5, NOW(), 5, 3, 8, 3)
 
 statement ok
 UPDATE meta.ducklake_id_counter SET next_file_id = 8
@@ -125,24 +125,24 @@ statement ok
 UPDATE meta.ducklake_table_stats SET next_row_id = 7 WHERE table_id = 1
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_1_4_4" VALUES (4, 6, 33, 4)
+INSERT INTO meta."ducklake_inlined_data_1_1_4" VALUES (4, 6, 33, 4)
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_1_3_2" VALUES (5, 5, 34, 2)
+INSERT INTO meta."ducklake_inlined_data_1_1_2" VALUES (5, 5, 34, 2)
 
 statement ok
-INSERT INTO meta."ducklake_inlined_data_1_3_3" VALUES (6, 5, 35, 3)
+INSERT INTO meta."ducklake_inlined_data_1_1_3" VALUES (6, 5, 35, 3)
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_4_4', 4, 6, 4),
-    (1, 'ducklake_inlined_data_1_3_2', 3, 5, 2), (1, 'ducklake_inlined_data_1_3_3', 3, 5, 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_4', 1, 6, 4),
+    (1, 'ducklake_inlined_data_1_1_2', 1, 5, 2), (1, 'ducklake_inlined_data_1_1_3', 1, 5, 3)
 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (6, 'inlined_insert:1', NULL, NULL, NULL, 4),
     (5, 'inlined_insert:1', NULL, NULL, NULL, 2), (5, 'inlined_insert:1', NULL, NULL, NULL, 3)
 
 # a table of a branch holds rows of its branch alone, none born at or below the fork of the branch
-foreach table 1_3_1 2_3_1 1_4_1
+foreach table 1_1_1 2_2_1 1_6_1
 
 query III
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 1), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
@@ -154,19 +154,19 @@ endloop
 
 query III
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 4), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 5)
-FROM meta."ducklake_inlined_data_1_4_4"
+FROM meta."ducklake_inlined_data_1_1_4"
 ----
 1	0	0
 
 query III
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 2), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
-FROM meta."ducklake_inlined_data_1_3_2"
+FROM meta."ducklake_inlined_data_1_1_2"
 ----
 1	0	0
 
 query III
 SELECT count(*), count(*) FILTER (WHERE _ducklake_branch_id <> 3), count(*) FILTER (WHERE _ducklake_begin_snapshot <= 4)
-FROM meta."ducklake_inlined_data_1_3_3"
+FROM meta."ducklake_inlined_data_1_1_3"
 ----
 1	0	0
 
@@ -186,7 +186,7 @@ FROM (SELECT * FROM kept WHERE stage = earlier) a JOIN (SELECT * FROM kept WHERE
 statement ok
 SET VARIABLE stage = 'fixture'
 
-foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+foreach table 1_1 2_2 1_1_1 2_2_1 1_6_1 1_1_4 1_1_2 1_1_3
 
 statement ok
 INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
@@ -211,7 +211,7 @@ Cannot drop branch "dev", branch "kid" continues from it
 statement ok
 SET VARIABLE stage = 'parent refused'
 
-foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_4_4 1_3_2 1_3_3
+foreach table 1_1 2_2 1_1_1 2_2_1 1_6_1 1_1_4 1_1_2 1_1_3
 
 statement ok
 INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
@@ -242,7 +242,7 @@ statement ok
 CALL ducklake_drop_branch('dl', 'kid')
 
 query I
-{table_count_begin}ducklake_inlined_data_1_4_4{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_4{table_count_end}
 ----
 0
 
@@ -255,7 +255,7 @@ SELECT count(*), count(*) FILTER (WHERE branch_id = 4) FROM meta.ducklake_inline
 statement ok
 SET VARIABLE stage = 'child dropped'
 
-foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_3_2 1_3_3
+foreach table 1_1 2_2 1_1_1 2_2_1 1_6_1 1_1_2 1_1_3
 
 statement ok
 INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
@@ -294,64 +294,64 @@ include test/template/branch_lake_state.test_template
 # a registration of dev under the name of the table main holds for t refuses the drop of dev
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1'
-WHERE table_name = 'ducklake_inlined_data_1_3_1'
+WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Corrupt DuckLake - inlined data table ducklake_inlined_data_1_1 is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_1 is registered by branch 1 for table 1 and schema version 1, which its name does not carry
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_1'
 WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_1'
 
 # so does the name of a table of the catalog
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_snapshot'
-WHERE table_name = 'ducklake_inlined_data_1_3_1'
+WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Corrupt DuckLake - inlined data table ducklake_snapshot is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+Corrupt DuckLake - inlined data table ducklake_snapshot is registered by branch 1 for table 1 and schema version 1, which its name does not carry
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_1'
 WHERE branch_id = 1 AND table_name = 'ducklake_snapshot'
 
 # and the name of the table of sib, a branch that stays
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_2'
-WHERE table_name = 'ducklake_inlined_data_1_3_1'
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_2'
+WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_2 is registered by branch 1 for table 1 and schema version 3, which its name does not carry
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_1_2 is registered by branch 1 for table 1 and schema version 1, which its name does not carry
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_3_1'
-WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_3_2'
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_1_1'
+WHERE branch_id = 1 AND table_name = 'ducklake_inlined_data_1_1_2'
 
 # a registration of dev without a table and a schema version names neither
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_id = NULL, schema_version = NULL
-WHERE table_name = 'ducklake_inlined_data_1_3_1'
+WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
 statement error
 CALL ducklake_drop_branch('dl', 'dev')
 ----
-Corrupt DuckLake - inlined data table ducklake_inlined_data_1_3_1 is registered by branch 1 for table 18446744073709551615 and schema version 18446744073709551615, which its name does not carry
+Corrupt DuckLake - inlined data table ducklake_inlined_data_1_1_1 is registered by branch 1 for table 18446744073709551615 and schema version 18446744073709551615, which its name does not carry
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET table_id = 1, schema_version = 3
-WHERE table_name = 'ducklake_inlined_data_1_3_1'
+UPDATE meta.ducklake_inlined_data_tables SET table_id = 1, schema_version = 1
+WHERE table_name = 'ducklake_inlined_data_1_1_1'
 
 # the four refused drops changed nothing, main holds no snapshot more
 statement ok
 SET VARIABLE stage = 'refused'
 
-foreach table 1_1 2_2 1_3_1 2_3_1 1_4_1 1_3_2 1_3_3
+foreach table 1_1 2_2 1_1_1 2_2_1 1_6_1 1_1_2 1_1_3
 
 statement ok
 INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
@@ -442,21 +442,21 @@ SELECT CASE WHEN counted() THEN drop_statements()
 # the batch drops the tables of dev in the order of their names and then the table of sib
 query T
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
-            ELSE ['ducklake_inlined_data_1_3_1', 'ducklake_inlined_data_1_4_1', 'ducklake_inlined_data_2_3_1',
-                  'ducklake_inlined_data_1_3_2'] END
+            ELSE ['ducklake_inlined_data_1_1_1', 'ducklake_inlined_data_1_6_1', 'ducklake_inlined_data_2_2_1',
+                  'ducklake_inlined_data_1_1_2'] END
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-[ducklake_inlined_data_1_3_1, ducklake_inlined_data_1_4_1, ducklake_inlined_data_2_3_1, ducklake_inlined_data_1_3_2]
+[ducklake_inlined_data_1_1_1, ducklake_inlined_data_1_6_1, ducklake_inlined_data_2_2_1, ducklake_inlined_data_1_1_2]
 
 # the snapshots and the tables of a branch lead its block, dev behind the snapshot of main, sib behind the block of dev
 query TT
 SELECT CASE WHEN counted() THEN regexp_matches(query, ', 0\);\s*DELETE FROM \S+ducklake_snapshot WHERE branch_id = 1;\s*' ||
-           'DROP TABLE IF EXISTS \S+_1_3_1";\s*' ||
-           'DROP TABLE IF EXISTS \S+_1_4_1";\s*DROP TABLE IF EXISTS \S+_2_3_1";\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_1_1";\s*' ||
+           'DROP TABLE IF EXISTS \S+_1_6_1";\s*DROP TABLE IF EXISTS \S+_2_2_1";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 1;') ELSE true END,
        CASE WHEN counted() THEN regexp_matches(query, 'DELETE FROM \S+ducklake_branch WHERE branch_id = 1;\s*' ||
-           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;\s*DROP TABLE IF EXISTS \S+_1_3_2";\s*' ||
+           'DELETE FROM \S+ducklake_snapshot WHERE branch_id = 2;\s*DROP TABLE IF EXISTS \S+_1_1_2";\s*' ||
            'DELETE FROM \S+"ducklake_inlined_data_1_1" WHERE "_ducklake_branch_id" = 2;') ELSE true END
 FROM sent
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
@@ -492,7 +492,7 @@ WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 true
 
 # no table and no registration of dev and of sib is left
-foreach table 1_3_1 2_3_1 1_4_1 1_3_2
+foreach table 1_1_1 2_2_1 1_6_1 1_1_2
 
 query I
 {table_count_begin}ducklake_inlined_data_{table}{table_count_end}
@@ -528,7 +528,7 @@ ORDER BY branch_id, snapshot_id
 6	NULL
 
 # the table and the registration of twice and the tables of main are as they were
-foreach table 1_1 2_2 1_3_3
+foreach table 1_1 2_2 1_1_3
 
 statement ok
 INSERT INTO kept SELECT getvariable('stage'), '{table}', count(*),
@@ -551,7 +551,7 @@ include test/template/branch_write_invariants.test_template
 
 # a registration written twice names one table, the drop of its branch passes and leaves no table and no row
 statement ok
-INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_3_3', 3, 5, 3)
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_1_3', 1, 5, 3)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -568,14 +568,14 @@ CALL disable_logging()
 # the batch names the table once for each of its rows
 query T
 SELECT CASE WHEN counted() THEN regexp_extract_all(query, 'DROP TABLE IF EXISTS \S+\."(ducklake_inlined_data_\w+)";', 1)
-            ELSE ['ducklake_inlined_data_1_3_3', 'ducklake_inlined_data_1_3_3'] END
+            ELSE ['ducklake_inlined_data_1_1_3', 'ducklake_inlined_data_1_1_3'] END
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE NOT counted() OR regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b') LIMIT 1
 ----
-[ducklake_inlined_data_1_3_3, ducklake_inlined_data_1_3_3]
+[ducklake_inlined_data_1_1_3, ducklake_inlined_data_1_1_3]
 
 query I
-{table_count_begin}ducklake_inlined_data_1_3_3{table_count_end}
+{table_count_begin}ducklake_inlined_data_1_1_3{table_count_end}
 ----
 0
 

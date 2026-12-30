@@ -70,7 +70,7 @@ query IIII
 SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions ORDER BY begin_snapshot
 ----
 1	1	1	0
-3	2	1	0
+3	3	1	0
 
 statement ok
 INSERT INTO meta.ducklake_schema_versions VALUES (1, 1, 1, 0)

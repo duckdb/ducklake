@@ -86,7 +86,7 @@ SELECT rowid, i, j FROM dev.t WHERE i >= 100 ORDER BY rowid
 24	201	1
 
 query III
-SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_3_1 ORDER BY ALL
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_1_1 ORDER BY ALL
 ----
 23	4	200
 24	4	201
@@ -176,7 +176,7 @@ WHERE branch_id = 1 AND NOT is_delete GROUP BY ALL
 5	2
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
 ----
 0	0
 

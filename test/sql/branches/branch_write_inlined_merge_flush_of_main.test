@@ -116,11 +116,11 @@ SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta
 WHERE branch_id <> 0
 ORDER BY branch_id
 ----
-3	10	1	ducklake_inlined_data_1_4_3	4
-4	11	3	ducklake_inlined_data_3_4_4	4
+3	10	1	ducklake_inlined_data_1_1_3	1
+4	11	3	ducklake_inlined_data_3_3_4	3
 
 query II
-SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_4_3), (SELECT count(*) FROM meta.ducklake_inlined_data_3_4_4)
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1_3), (SELECT count(*) FROM meta.ducklake_inlined_data_3_3_4)
 ----
 0	0
 
@@ -315,7 +315,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id =
 0	0
 
 query I
-{table_count_begin}ducklake_inlined_data_3_4_4{table_count_end}
+{table_count_begin}ducklake_inlined_data_3_3_4{table_count_end}
 ----
 0
 
@@ -337,7 +337,7 @@ query IIITI
 SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
 WHERE branch_id <> 0
 ----
-3	10	1	ducklake_inlined_data_1_4_3	4
+3	10	1	ducklake_inlined_data_1_1_3	1
 
 # main reads t as in front of the refusals and of the merges of the controls
 query IIIII

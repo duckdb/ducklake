@@ -10,7 +10,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-# inlining is off when t is created, so the first payload of main takes the bumped version of its commit
+# inlining is off when t is created, its first row is in a file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 0)
@@ -25,12 +25,25 @@ INSERT INTO dl.t VALUES (42)
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
 
-# main inlines a row at 3, the payload of its version 2 is registered without a version row of that number
+# main inlines a row at 3
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 10)
 
 statement ok
 INSERT INTO dl.t VALUES (100)
+
+# an earlier build registered such a payload under the bumped version of its commit, which has no version row
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_2
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET table_name = 'ducklake_inlined_data_1_2', schema_version = 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
 
 query III
 SELECT table_name, schema_version, table_id FROM meta.ducklake_inlined_data_tables ORDER BY schema_version
