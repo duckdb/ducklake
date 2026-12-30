@@ -1,5 +1,5 @@
 # name: test/sql/catalog/schema_cache_version_limit.test
-# description: Only the last used schema versions and stats stay in the object cache, and those a transaction holds
+# description: Schema versions and stats that are no longer read leave the object cache, those still read or held by a transaction stay
 # group: [catalog]
 
 require ducklake
@@ -16,21 +16,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/schema_c
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS c0, 2 AS c1, 3 AS c2, 4 AS c3, 5 AS c4, 6 AS c5, 7 AS c6, 8 AS c7
 
-statement ok
-SET VARIABLE first_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
-
-# every snapshot is a new schema version with the same stats
-loop i 0 20
+# every commit is a new schema version
+loop i 0 10
 
 statement ok
 CREATE OR REPLACE TABLE lake.other (i INTEGER)
 
-endloop
-
-loop i 0 10
-
 query I
-SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + {i}) WHERE c0 = 1
+SELECT c0 FROM lake.t WHERE c0 = 1
 ----
 1
 
@@ -39,10 +32,13 @@ endloop
 statement ok
 SET VARIABLE schema_cache_size = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
 
-loop i 10 20
+loop i 0 10
+
+statement ok
+CREATE OR REPLACE TABLE lake.other (i INTEGER)
 
 query I
-SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + {i}) WHERE c0 = 1
+SELECT c0 FROM lake.t WHERE c0 = 1
 ----
 1
 
@@ -86,15 +82,18 @@ SELECT memory_usage_bytes <= getvariable('stats_cache_size') * 1.1 FROM duckdb_m
 ----
 true
 
-# a version read again and again stays cached, and so does one that an open transaction has read
-statement ok con1
+# a version still read stays cached while new ones come, and so does one that an open transaction has read
+statement ok
 SET VARIABLE first_version = (SELECT min(snapshot_id) + 1 FROM ducklake_snapshots('lake'))
+
+statement ok con1
+SET VARIABLE first_version = (SELECT min(snapshot_id) + 2 FROM ducklake_snapshots('lake'))
 
 statement ok con1
 BEGIN
 
 query I con1
-SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + 1) WHERE c0 = 1
+SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version')) WHERE c0 = 1
 ----
 1
 
@@ -103,13 +102,13 @@ SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version')) WHERE c0 = 1
 ----
 1
 
-statement ok
-CALL enable_logging('DuckLakeMetadata')
+loop i 0 12
 
-loop i 2 12
+statement ok
+CREATE OR REPLACE TABLE lake.other (i INTEGER)
 
 query I
-SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + {i}) WHERE c0 = 1
+SELECT c0 FROM lake.t WHERE c0 = 1
 ----
 1
 
@@ -120,19 +119,41 @@ SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version')) WHERE c0 = 1
 
 endloop
 
-query I con1
-SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + 1) WHERE c0 = 1
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version')) WHERE c0 = 1
 ----
 1
+
+query I con1
+SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version')) WHERE c0 = 1
+----
+1
+
+# versions read in turn stay cached while the lake does not change, however many they are
+loop round 0 2
+
+loop i 0 12
+
+query I
+SELECT c0 FROM lake.t AT (VERSION => getvariable('first_version') + {i}) WHERE c0 = 1
+----
+1
+
+endloop
+
+endloop
 
 statement ok
 CALL disable_logging()
 
-# only the ten other versions were loaded, a load reads the macros
+# only the eleven versions not read since were loaded, once each, a load reads the macros
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
 ----
-10
+11
 
 statement ok con1
 COMMIT

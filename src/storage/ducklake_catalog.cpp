@@ -623,7 +623,7 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 			                                                     GetNewUncommittedCatalogVersion());
 		}
 	}
-	UseSchemaVersion(key, cached);
+	UseSchemaVersion(snapshot.schema_version, key, cached);
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
@@ -1202,30 +1202,31 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 	return lake_stats;
 }
 
-//! The schema versions, and the stats versions, that stay cached so transactions at a few snapshots read side by side
-static constexpr idx_t MAX_CACHED_VERSIONS = 8;
+//! The new versions after which an older one that was not read meanwhile is evicted
+static constexpr idx_t MAX_UNUSED_VERSIONS = 8;
 
-//! Moves the version to the end of the versions, which are in the order of their last use, and adds it if it is new
-template <class T, class KEY>
-static T &UseVersion(vector<T> &versions, const KEY &key) {
-	auto entry = std::find_if(versions.begin(), versions.end(), [&](const T &version) { return version.key == key; });
-	if (entry == versions.end()) {
-		versions.push_back(T {key, {}});
-	} else {
-		std::rotate(entry, entry + 1, versions.end());
+template <class T>
+T &DuckLakeCatalog::TrackedVersions<T>::Use(idx_t key) {
+	if (!newest.IsValid() || key > newest.GetIndex()) {
+		newest = key;
+		new_versions++;
 	}
-	return versions.back();
+	auto &version = versions[key];
+	version.last_use = new_versions;
+	return version;
 }
 
-//! Evicts the versions over the limit, except those that an open transaction holds and would load again
-template <class T, class FUN>
-static void LimitVersions(vector<T> &versions, FUN &&try_evict) {
-	idx_t position = 0;
-	while (versions.size() - position > MAX_CACHED_VERSIONS) {
-		if (try_evict(versions[position])) {
-			versions.erase_at(position);
+template <class T>
+template <class FUN>
+void DuckLakeCatalog::TrackedVersions<T>::EvictUnused(FUN &&try_evict) {
+	if (versions.size() <= MAX_UNUSED_VERSIONS) {
+		return;
+	}
+	for (auto it = versions.begin(); it != versions.end();) {
+		if (new_versions - it->second.last_use >= MAX_UNUSED_VERSIONS && try_evict(it->first, it->second)) {
+			it = versions.erase(it);
 		} else {
-			position++;
+			++it;
 		}
 	}
 }
@@ -1910,25 +1911,19 @@ void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex t
 void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &next_file_ids) {
 	lock_guard<mutex> guard(cache_entries_lock);
 	// only the entries this DuckLake put in the object cache can be there
-	auto evict = [&](const TrackedStatsVersion &version) {
-		if (next_file_ids.find(version.key) == next_file_ids.end()) {
-			return false;
+	for (auto &next_file_id : next_file_ids) {
+		auto entry = stats_versions.versions.find(next_file_id);
+		if (entry != stats_versions.versions.end()) {
+			EvictStatsVersion(next_file_id, entry->second);
+			stats_versions.versions.erase(entry);
 		}
-		EvictStatsVersion(version);
-		return true;
-	};
-	stats_versions.erase(std::remove_if(stats_versions.begin(), stats_versions.end(), evict), stats_versions.end());
+	}
 }
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
-	auto key = SchemaCacheKey(schema_version);
 	lock_guard<mutex> guard(cache_entries_lock);
-	GetObjectCacheInstance().Delete(key);
-	auto invalidated = [&](const TrackedSchemaVersion &version) {
-		return version.key == key;
-	};
-	schema_versions.erase(std::remove_if(schema_versions.begin(), schema_versions.end(), invalidated),
-	                      schema_versions.end());
+	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+	schema_versions.versions.erase(schema_version);
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {
@@ -2008,20 +2003,27 @@ void DuckLakeCatalog::PutStatsCacheEntries(idx_t next_file_id,
 	}
 }
 
-void DuckLakeCatalog::EvictStatsVersion(const TrackedStatsVersion &version) {
+void DuckLakeCatalog::EvictStatsVersion(idx_t next_file_id, const TrackedStatsVersion &version) {
 	auto &cache = GetObjectCacheInstance();
 	for (auto &table_id : *version.table_ids) {
-		cache.Delete(StatsCacheKey(version.key, TableIndex(table_id)));
+		cache.Delete(StatsCacheKey(next_file_id, TableIndex(table_id)));
 	}
 }
 
-void DuckLakeCatalog::UseSchemaVersion(const string &key, const shared_ptr<ObjectCacheEntry> &entry) {
+void DuckLakeCatalog::UseSchemaVersion(idx_t schema_version, const string &key,
+                                       const shared_ptr<ObjectCacheEntry> &entry) {
 	auto &cache = GetObjectCacheInstance();
 	// declared before the lock is taken, so a large catalog is destroyed after it is released
 	vector<shared_ptr<ObjectCacheEntry>> evicted;
 	lock_guard<mutex> guard(cache_entries_lock);
-	UseVersion(schema_versions, key).entry = entry;
-	LimitVersions(schema_versions, [&](const TrackedSchemaVersion &version) {
+	auto &used_version = schema_versions.Use(schema_version);
+	if (!used_version.key.empty() && used_version.key != key) {
+		// the DuckLake was renamed, nothing reads the entry under the old name
+		cache.Delete(used_version.key);
+	}
+	used_version.key = key;
+	used_version.entry = entry;
+	schema_versions.EvictUnused([&](idx_t, const TrackedSchemaVersion &version) {
 		auto cached = version.entry.lock();
 		// one reference is of the object cache and one is ours
 		if (cached.use_count() > 2) {
@@ -2034,7 +2036,7 @@ void DuckLakeCatalog::UseSchemaVersion(const string &key, const shared_ptr<Objec
 }
 
 DuckLakeCatalog::TrackedStatsVersion &DuckLakeCatalog::TrackStatsVersion(idx_t next_file_id) {
-	auto &version = UseVersion(stats_versions, next_file_id);
+	auto &version = stats_versions.Use(next_file_id);
 	if (!version.table_ids) {
 		version.table_ids = make_shared_ptr<unordered_set<idx_t>>();
 	}
@@ -2044,11 +2046,11 @@ DuckLakeCatalog::TrackedStatsVersion &DuckLakeCatalog::TrackStatsVersion(idx_t n
 void DuckLakeCatalog::UseStatsVersion(DuckLakeTransaction &transaction, idx_t next_file_id) {
 	lock_guard<mutex> guard(cache_entries_lock);
 	transaction.PinStatsVersion(TrackStatsVersion(next_file_id).table_ids);
-	LimitVersions(stats_versions, [&](const TrackedStatsVersion &version) {
+	stats_versions.EvictUnused([&](idx_t unused_id, const TrackedStatsVersion &version) {
 		if (version.table_ids.use_count() > 1) {
 			return false;
 		}
-		EvictStatsVersion(version);
+		EvictStatsVersion(unused_id, version);
 		return true;
 	});
 }
@@ -2061,15 +2063,15 @@ void DuckLakeCatalog::EvictCacheEntries() {
 			cache.Delete(entry.first);
 		}
 	}
-	for (auto &version : schema_versions) {
-		cache.Delete(version.key);
+	for (auto &entry : schema_versions.versions) {
+		cache.Delete(entry.second.key);
 	}
-	for (auto &version : stats_versions) {
-		EvictStatsVersion(version);
+	for (auto &entry : stats_versions.versions) {
+		EvictStatsVersion(entry.first, entry.second);
 	}
 	cache_entries.clear();
-	schema_versions.clear();
-	stats_versions.clear();
+	schema_versions.versions.clear();
+	stats_versions.versions.clear();
 }
 
 void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
