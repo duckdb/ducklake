@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_merge_inlined_count_read_back.test
+# description: a count that a merge reads back holds the rows it moved into the inlined data table it created
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a is table 1: thirty inlined rows and three data files
+statement ok
+CREATE TABLE dl.a (id BIGINT)
+
+loop i 0 3
+
+statement ok
+INSERT INTO dl.a SELECT 1000 + 10 * {i} + range FROM range(10)
+
+endloop
+
+statement ok
+INSERT INTO dl.a SELECT 100 + range FROM range(40)
+
+statement ok
+INSERT INTO dl.a SELECT 2000 + range FROM range(35)
+
+statement ok
+INSERT INTO dl.a SELECT 3000 + range FROM range(12)
+
+# a flush and a delete in one transaction leave the count of main below the records of its files
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'a')
+
+statement ok
+DELETE FROM dl.a WHERE id < 1003
+
+statement ok
+COMMIT
+
+# an attach of main that does not inline alters the table, so main holds no inlined data table of its columns
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl_files.a ADD COLUMN c INTEGER
+
+statement ok
+DETACH dl_files
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+47	117
+
+query I
+SELECT count(*) FROM dl.a
+----
+74
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND schema_version = 2
+----
+0
+
+# dev is branch 1: it ends two files of main, which hold more rows than main counts, and inlines two rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.a WHERE id < 3000
+
+query I
+SELECT sum(record_count) FROM meta.ducklake_data_file WHERE data_file_id IN (
+    SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 1)
+----
+65
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.a VALUES (1, 1), (2, 2)
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+10	11	NULL
+11	12	NULL
+
+# the merge created the table of main under the number of the last change of the table
+query T
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 AND schema_version = 2
+----
+ducklake_inlined_data_1_2
+
+# the count read back from the stored rows holds the two moved rows
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+14	119
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.a
+----
+14	1	3011

@@ -102,6 +102,7 @@ void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
 	pending_files.clear();
+	moved_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -147,12 +148,20 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 	pending_files.push_back(path);
 }
 
+void LocalTableChanges::AddMovedFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	moved_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
+	if (include_added_files) {
+		result.insert(result.end(), moved_files.begin(), moved_files.end());
+	}
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -811,6 +820,10 @@ bool LocalTableChanges::HasDeleteFile(const std::function<bool(const DuckLakeDel
 	return result;
 }
 
+bool LocalTableChanges::HasDeleteFileFor(const string &data_file_path) const {
+	return HasDeleteFile([&](const DuckLakeDeleteFile &file) { return file.data_file_path == data_file_path; });
+}
+
 bool LocalTableChanges::HasDatedNewDeletes() const {
 	return HasDeleteFile([](const DuckLakeDeleteFile &file) { return file.DatesNewDeletes(); });
 }
@@ -1024,6 +1037,7 @@ void DuckLakeTransaction::Rollback() {
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight = 0;
+	state->keeps_merged_branch = false;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
@@ -1083,6 +1097,7 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		metadata_transaction_ever_released = true;
 	}
 }
 
@@ -1159,6 +1174,11 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
 	       removed_scheduled_files || HasPickedCommits();
+}
+
+void DuckLakeTransaction::KeepMergedBranch() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	state->keeps_merged_branch = true;
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1318,6 +1338,10 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 	}
 	for (auto &branch : state->merged_branches) {
 		changes.merged_branches.insert(branch.name);
+		if (state->keeps_merged_branch) {
+			// the name goes to a new row, a compaction beside the merge conflicts with it as with any creation
+			changes.created_branches.insert(branch.name);
+		}
 	}
 	for (auto &branch : state->rebased_branches) {
 		// a rebase ends the row of the branch and gives its name to a new row
@@ -1847,6 +1871,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.registered_inlined_table_exists = [&](const Identifier &table_name) {
+		return metadata_manager->RegisteredInlinedTableExists(table_name);
+	};
+	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                    string &batch_query) {
+		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2366,9 +2397,23 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
-void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
-	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
-		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) {
+	if (!ducklake_catalog.OnBranch() || tag.snapshot_branch_id == ducklake_catalog.AttachedBranchId()) {
+		return;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	VerifyAttachedBranchRowIn(branches);
+	// a branch without a name holds the commits a reset kept, no expiry can commit on it
+	auto owner = DuckLakeBranchChain::FindBranch(branches, tag.snapshot_branch_id);
+	if (owner && owner->name.empty()) {
+		return;
+	}
+	// every expiry keeps the snapshots a branch of the chain continues from
+	DuckLakeBranchSegment tagged {tag.snapshot_branch_id, tag.snapshot_id};
+	auto &segments = ducklake_catalog.AttachedChain().Segments();
+	if (std::find(segments.begin(), segments.end(), tagged) == segments.end()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch or "
+		                            "one it continues from");
 	}
 }
 
@@ -2811,11 +2856,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
+	// the rows of the kept commits are listed with the branch
+	vector<idx_t> branch_rows;
 	for (auto &rows : merge.source.Segments()) {
-		if (GetMetadataManager().BranchHoldsInlinedRows(rows)) {
-			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed.name);
-		}
+		branch_rows.push_back(rows.branch_id);
 	}
+	DuckLakeTransactionState::ReadMergedInlinedTables(
+	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
+	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
@@ -2833,6 +2882,17 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
 	auto &snapshots = merge.snapshots;
+	bool conflicts = false;
+	for (const auto &snapshot : snapshots) {
+		conflicts = conflicts || !snapshot.conflict.empty();
+	}
+	if (!conflicts) {
+		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
+		DuckLakeTransactionState::CheckMergedInlinedColumns(
+		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
+		    ducklake_catalog.SupportsRowVisibility(),
+		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
+	}
 	if (dry_run) {
 		return snapshots;
 	}
@@ -3763,6 +3823,10 @@ void DuckLakeTransaction::AddPendingFile(const string &path) {
 	state->local_changes.AddPendingFile(path);
 }
 
+void DuckLakeTransaction::AddMovedFile(const string &path) {
+	state->local_changes.AddMovedFile(path);
+}
+
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
 	state->GetWrittenFiles(result, true);
 }
@@ -3863,6 +3927,11 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 		return true;
 	}
 	return state->tables_deleted_from.find(table_id) != state->tables_deleted_from.end();
+}
+
+bool DuckLakeTransaction::FilesMayHaveChanged(TableIndex table_id) const {
+	return HasAnyLocalChanges(table_id) || metadata_transaction_ever_released ||
+	       metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
 }
 
 bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,

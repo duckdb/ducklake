@@ -71,7 +71,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_merge_branch('dl', 'first')
 ----
-Cannot merge branch "first" yet, it holds inlined rows
+Cannot merge branch "first" yet, an inlined data table of main holds rows of the branch
 
 statement ok
 CALL disable_logging()
@@ -94,7 +94,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_merge_branch('dl', 'last')
 ----
-Cannot merge branch "last" yet, it holds inlined rows
+Cannot merge branch "last" yet, an inlined data table of main holds rows of the branch
 
 statement ok
 CALL disable_logging()

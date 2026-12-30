@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_inlined_types.test
+# description: a merge moves inlined rows of nested and other types as main writes such rows, with their NULLs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 and m is table 2, with a struct in a struct, a list, a map and types the fold of a merge does not take
+foreach tbl t m
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, s STRUCT(a INTEGER, b VARCHAR, c STRUCT(d DOUBLE)), l INTEGER[],
+    m MAP(VARCHAR, INTEGER), u UUID, b BLOB, d INTERVAL, v VARIANT)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1, {'a': 1, 'b': 'x', 'c': {'d': 1.5}}, [1, 2], MAP {'k': 1},
+    '00000000-0000-0000-0000-000000000001', '\x01\x02'::BLOB, INTERVAL '1 day', 1::VARIANT)
+
+endloop
+
+# the rows a branch and main write alike: values with NULLs inside, a row of NULLs and empty values
+statement ok
+CREATE TEMP TABLE moved AS SELECT * FROM (VALUES
+    (10, {'a': 10, 'b': 'y', 'c': {'d': 'NaN'::DOUBLE}}, [10, NULL, 30], MAP {'a': 1, 'b': NULL},
+     '00000000-0000-0000-0000-000000000010'::UUID, '\xff\x00'::BLOB, INTERVAL '2 months', 'text'::VARIANT),
+    (11, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+    (12, {'a': NULL, 'b': NULL, 'c': NULL}, [], MAP {}, '00000000-0000-0000-0000-000000000012'::UUID, ''::BLOB,
+     INTERVAL '0 days', [1, 2]::VARIANT)) v(i, s, l, m, u, b, d, v)
+
+# dev is branch 1, inlines the rows into t and writes a new version of one, main does the same to m
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t SELECT * FROM moved
+
+statement ok
+UPDATE dev.t SET l = [99] WHERE i = 10
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.m SELECT * FROM moved
+
+statement ok
+UPDATE dl.m SET l = [99] WHERE i = 10
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the rows stayed inlined and read as those main wrote
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM dl.t EXCEPT SELECT * FROM dl.m)),
+    (SELECT count(*) FROM (SELECT * FROM dl.m EXCEPT SELECT * FROM dl.t))
+----
+0	0
+
+query ITTTTT
+SELECT i, s, l, m, u, d FROM dl.t ORDER BY i
+----
+1	{'a': 1, 'b': x, 'c': {'d': 1.5}}	[1, 2]	{k=1}	00000000-0000-0000-0000-000000000001	1 day
+10	{'a': 10, 'b': y, 'c': {'d': nan}}	[99]	{a=1, b=NULL}	00000000-0000-0000-0000-000000000010	2 months
+11	NULL	NULL	NULL	NULL	NULL
+12	{'a': NULL, 'b': NULL, 'c': NULL}	[]	{}	00000000-0000-0000-0000-000000000012	00:00:00
+
+# a flush writes them to a file as it writes those of main
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) > 0 FROM ducklake_list_files('dl', 't')
+----
+true
+
+query I
+SELECT count(*) > 0 FROM ducklake_list_files('dl', 'm')
+----
+true
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM (SELECT * FROM dl.t EXCEPT SELECT * FROM dl.m)),
+    (SELECT count(*) FROM (SELECT * FROM dl.m EXCEPT SELECT * FROM dl.t))
+----
+4	0	0

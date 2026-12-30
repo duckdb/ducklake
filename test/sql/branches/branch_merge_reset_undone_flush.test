@@ -159,12 +159,12 @@ CALL ducklake_reset_branch('dl', 'held', version => 13)
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'held', dry_run => true)
 ----
-Cannot merge branch "held" yet, it holds inlined rows
+Cannot merge branch "held" yet, the commits its reset kept hold inlined rows
 
 statement error
 CALL ducklake_merge_branch('dl', 'held')
 ----
-Cannot merge branch "held" yet, it holds inlined rows
+Cannot merge branch "held" yet, the commits its reset kept hold inlined rows
 
 query IT
 SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT list(i ORDER BY i) FROM dl.t)
@@ -212,10 +212,10 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late')
 ----
 15	17
 
-query I
-SELECT list(i ORDER BY i) FROM dl.t
+query II
+SELECT list(i ORDER BY i), (SELECT max(i) FROM dl.t) FROM dl.t
 ----
-[3, 10, 11, 40, 41, 42]
+[3, 10, 11, 40, 41, 42]	42
 
 query I
 {table_count_begin}{late_t}{table_count_end}

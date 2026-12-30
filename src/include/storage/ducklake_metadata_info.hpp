@@ -412,6 +412,12 @@ struct DuckLakeInlinedTables {
 	vector<Identifier> deletion_tables;
 	//! The inlined data tables each branch a commit ends registered, by the id of the branch
 	map<idx_t, vector<Identifier>> branch_payloads;
+
+	//! The inlined data tables a branch registered, none for a branch without an entry
+	vector<Identifier> BranchPayloads(idx_t branch_id) const {
+		auto entry = branch_payloads.find(branch_id);
+		return entry == branch_payloads.end() ? vector<Identifier>() : entry->second;
+	}
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -484,6 +490,17 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
+//! An inlined data table a merged branch registered, with what its probe found
+struct DuckLakeMergedInlinedTable {
+	Identifier table_name;
+	TableIndex table_id;
+	idx_t schema_version = 0;
+	//! Whether the table holds a row, a table without one goes with the branch
+	bool holds_rows = false;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
+};
+
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
@@ -507,6 +524,8 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! The inlined data tables the branch registered
+	vector<DuckLakeMergedInlinedTable> inlined_tables;
 
 	//! The verb that names the operation in the texts of its refusals
 	static const char *Verb(bool rebase) {

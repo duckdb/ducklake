@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_inlined_stats.test
+# description: a merge adds the inlined rows it moves to the count and to the bounds of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, u is table 2 without a row, dev is branch 1 from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows of t, updates one to a value above the bounds of main and inlines the first rows of u
+statement ok
+INSERT INTO dev.t VALUES (40, 'z'), (41, NULL)
+
+statement ok
+UPDATE dev.t SET i = 4000 WHERE i = 40
+
+statement ok
+INSERT INTO dev.u VALUES (7), (9)
+
+statement ok
+DETACH dev
+
+# the commits of the branch moved the row counters and stored no count and no bounds
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3	5	0
+2	0	2	0
+
+query IITT
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	1	3
+1	2	a	c
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev')
+----
+3
+
+# every moved version joins the count, the row counters stay
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	6	5	0
+2	2	2	0
+
+# the bounds of t take in the moved values of every version, u had no bounds and keeps none, as behind a commit
+query IITT
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	1	4000
+1	2	a	z
+
+# main reads the moved values as they are
+query II
+SELECT rowid, i FROM dl.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	4000
+4	41
+
+query III
+SELECT min(i), max(i), count(*) FROM dl.t
+----
+1	4000	5
+
+query I
+SELECT i FROM dl.t ORDER BY i DESC LIMIT 1
+----
+4000
+
+# a filter above the old bounds of main finds the moved row
+query IT
+SELECT i, s FROM dl.t WHERE i > 100
+----
+4000	z
+
+query I
+SELECT count(*) FROM dl.t WHERE s IS NULL
+----
+1
+
+query III
+SELECT min(j), max(j), count(*) FROM dl.u
+----
+7	9	2
+
+query I
+SELECT j FROM dl.u WHERE j > 8
+----
+9
+
+# the next insert of main into u finds the count of the merge and still reads every row
+statement ok
+INSERT INTO dl.u VALUES (100)
+
+query III
+SELECT min(j), max(j), count(*) FROM dl.u
+----
+7	100	3
+
+query I
+SELECT list(j ORDER BY j) FROM dl.u WHERE j < 50
+----
+[7, 9]
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+3	3

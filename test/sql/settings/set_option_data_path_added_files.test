@@ -1,0 +1,98 @@
+# name: test/sql/settings/set_option_data_path_added_files.test
+# description: set_option of the data path changes the paths of the added files that moved with it and no other path
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_added_files.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_old')
+
+statement ok
+CREATE TABLE lake.t (folder VARCHAR)
+
+statement ok
+CREATE TABLE lake.dropped (folder VARCHAR)
+
+# the names of two folders beside the old one match it as a prefix or as a pattern
+foreach folder added_old added_old/nested added_old/stayed added_old/scheduled added_old2 addedXold
+
+statement ok
+COPY (SELECT '{folder}' AS folder) TO '{DATA_PATH}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+foreach folder added_old added_old/nested added_old/stayed added_old2 addedXold
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{folder}/data_0.parquet')
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('lake', 'dropped', '{DATA_PATH}/added_old/scheduled/data_0.parquet')
+
+statement ok
+DETACH lake
+
+# the file of the last folder is not one of the DuckLake
+foreach folder added_new added_new/nested added_new/scheduled added_new/2
+
+statement ok
+COPY (SELECT '{folder}' AS folder) TO '{DATA_PATH}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_new', OVERRIDE_DATA_PATH true)
+
+# the file is scheduled for deletion with its old path
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES ('inserted')
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/added_new')
+
+# a cleanup of another connection keeps the files whose new paths are not committed yet
+query II con2
+SELECT parse_path(path)[-3], parse_path(path)[-2] FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+added_new	2
+
+statement ok
+COMMIT
+
+query I
+SELECT folder FROM lake.t ORDER BY folder
+----
+addedXold
+added_new
+added_new/nested
+added_old/stayed
+added_old2
+inserted
+
+# the scheduled file is removed from the new folder
+query II
+SELECT parse_path(path)[-3], parse_path(path)[-2] FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+added_new	scheduled
+
+query I
+SELECT parse_path(filename)[-3] FROM read_blob('{DATA_PATH}/added_*/**') WHERE filename LIKE '%scheduled%'
+----
+added_old

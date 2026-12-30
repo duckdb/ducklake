@@ -158,6 +158,8 @@ public:
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
+	//! Lists a file that the transaction stores a new path for, an orphan cleanup keeps it like an added file
+	void AddMovedFile(const string &path);
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
@@ -199,6 +201,8 @@ public:
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
+	//! Whether the transaction wrote a delete file for the data file
+	bool HasDeleteFileFor(const string &data_file_path) const;
 	bool HasDatedNewDeletes() const;
 	//! Whether a delete file of the changes was written by a delete
 	bool HasRegularDeleteFiles() const;
@@ -218,6 +222,8 @@ private:
 	map<TableIndex, LocalTableDataChanges> changes;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
+	//! The files whose rows get a new path
+	vector<string> moved_files;
 };
 
 struct SnapshotAndStats {
@@ -329,6 +335,7 @@ public:
 	optional_ptr<CatalogEntry> GetTransactionLocalEntry(CatalogType catalog_type, SchemaIndex schema_id,
 	                                                    const Identifier &entry_name);
 	void AddPendingFile(const string &path);
+	void AddMovedFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
@@ -477,6 +484,8 @@ public:
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
+	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
@@ -535,6 +544,8 @@ public:
 	bool FileIsDropped(DataFileIndex file_id) const;
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
+	//! Whether the files of the table may have changed since the running query was planned
+	bool FilesMayHaveChanged(TableIndex table_id) const;
 
 	string GenerateUUID() const;
 	static string GenerateUUIDv7();
@@ -653,8 +664,8 @@ private:
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
 	//! Fails when the expiry time has passed at the start of the transaction
 	void CheckSnapshotTagExpiry(const string &name, const Value &expires_at) const;
-	//! Fails when a tag written on a branch names a snapshot the branch inherits
-	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const;
+	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
+	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
@@ -690,6 +701,8 @@ private:
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	//! Whether the metadata transaction was ever released, as later reads can show newer commits
+	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
