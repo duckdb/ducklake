@@ -107,6 +107,7 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	auto plan = make_shared_ptr<DuckLakeRESTPlan>();
 	plan->prefix = request.prefix;
+	plan->catalog_token = request.catalog->GetCatalogToken(*request.transaction);
 	plan->table_id = table_id.index;
 	plan->page_size = page_size;
 	plan->known_mappings = known_mappings;
@@ -170,6 +171,7 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 			                            served, request.prefix, other, advice);
 		}
 		result.branch_name = served;
+		result.catalog_token = request.catalog->GetCatalogToken(*request.transaction);
 	}
 	return result;
 }
@@ -191,6 +193,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
                             RESTSnapshotData &result) {
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
+	result.catalog_token = includes.catalog_token;
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
 	bool include_catalog =
 	    includes.include_catalog || (includes.cached_metadata_version.IsValid() &&
@@ -215,6 +218,9 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &request,
                                                           const RESTGetLatestSnapshotRequest &parameters) {
+	if (!parameters.catalog_token.empty()) {
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
 	AddSnapshotData(request, parameters, result);
@@ -223,6 +229,9 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &request,
                                                       const RESTGetSnapshotAtRequest &parameters) {
+	if (!parameters.catalog_token.empty()) {
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
 	Value value;
 	if (parameters.unit == "version") {
 		idx_t snapshot_id;
@@ -478,6 +487,7 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	if (page_index >= plan->page_count) {
 		throw CatalogException("The page \"%s\" does not exist: its index is out of range", page_token);
 	}
+	request.VerifyCatalogToken(plan->catalog_token);
 	return plan;
 }
 
@@ -604,9 +614,9 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     !parameters.publish_inlined_data && !parameters.extended && !parameters.filters &&
-		                     parameters.aggregates.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     parameters.catalog_token.empty() && !parameters.publish_inlined_data &&
+		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
@@ -699,9 +709,9 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
                                                              const RESTTableChangesRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
-		                     RESTIsNull(parameters.start_snapshot) && !parameters.start_snapshot_id.IsValid() &&
-		                     parameters.changes.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     parameters.catalog_token.empty() && RESTIsNull(parameters.start_snapshot) &&
+		                     !parameters.start_snapshot_id.IsValid() && parameters.changes.empty() &&
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTTableChangesResponse page;
@@ -833,7 +843,7 @@ public:
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
 		if (catalog.OnBranch()) {
-			throw NotImplementedException("Committing to a branch through a DuckLake REST server is not supported yet");
+			catalog.VerifyWritable();
 		}
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
@@ -858,9 +868,12 @@ protected:
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
+	void VerifyCatalog(RESTVerifyCatalogRequest &parameters) override {
+		// the catalog is verified ahead of the changes
+	}
 
 private:
-	//! Checks the version, the writable attach and the name as the branch binds do, returns the name
+	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
@@ -1260,7 +1273,7 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
 			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
 			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name),
+			                       metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
 			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
 			                       SQLIdentifier::ToString(col_names.begin_snapshot),
 			                       SQLIdentifier::ToString(col_names.end_snapshot),
@@ -1310,8 +1323,34 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		for (auto &file : parameters.delete_files) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {
+				if (existing->second.foreign_data_file) {
+					throw InvalidInputException("File \"%s\" with id %llu is not a data file of table \"%s\"",
+					                            file.data_file_path, file.data_file_id.index,
+					                            table.name.GetIdentifierName());
+				}
+				if (existing->second.ended_data_file) {
+					auto snapshot_id = transaction.GetSnapshot().snapshot_id;
+					throw InvalidInputException("File \"%s\" with id %llu was removed from table \"%s\" at or before "
+					                            "snapshot %llu, which this commit starts from",
+					                            file.data_file_path, file.data_file_id.index,
+					                            table.name.GetIdentifierName(), snapshot_id);
+				}
 				file.overwrites_existing_delete = true;
-				file.overwritten_delete_file = existing->second;
+				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
+				bool own_delete_file = existing->second.branch_id == catalog.AttachedBranchId();
+				if (own_delete_file) {
+					file.overwritten_delete_file = existing->second;
+				}
+				// a delete file written since this commit started can begin below it, the commit finds that conflict
+				bool written_since =
+				    own_delete_file && existing->second.delete_file_id.index >= transaction.GetSnapshot().next_file_id;
+				if (catalog.OnBranch() && !written_since && !file.max_snapshot.IsValid()) {
+					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
+					                                                         : "inherited inlined deletions";
+					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
+					                            "branch a delete file over %s carries the snapshot of each deleted row",
+					                            file.data_file_path, deletes);
+				}
 			}
 		}
 		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
@@ -1423,6 +1462,7 @@ string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
 	catalog.VerifyWritable();
+	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }
 
@@ -1451,6 +1491,25 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
 	auto &requests = parameters.requests;
+	// a commit to a branch names its token in a request, a commit without a token is one of a client of main
+	auto catalog_token = catalog.OnBranch() ? string() : parameters.catalog_token;
+	for (auto &commit_request : requests) {
+		if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
+			catalog_token = commit_request->Cast<RESTVerifyCatalogRequest>().catalog_token;
+			request.VerifyCatalogToken(catalog_token);
+		}
+	}
+	request.VerifyCatalogToken(catalog_token);
+	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
+	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
+		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it
+		auto snapshot_id = request.GetSnapshot(parameters).snapshot_id;
+		if (snapshot_id < fork_snapshot.GetIndex()) {
+			throw InvalidInputException("This commit starts from snapshot %llu, which is older than the fork of "
+			                            "the branch \"%s\" at snapshot %llu",
+			                            snapshot_id, catalog.AttachedBranchName(), fork_snapshot.GetIndex());
+		}
+	}
 	for (idx_t i = 0; i < requests.size(); i++) {
 		next_request = nullptr;
 		if (i + 1 < requests.size()) {
@@ -1479,6 +1538,10 @@ RESTCommitTransactionResponse DuckLakeRESTCommit::Run(const RESTCommitTransactio
 }
 
 RESTCommitTransactionResponse DuckLakeRESTCommit::Commit() {
+	if (catalog.OnBranch()) {
+		// a commit ends the transaction of its request, so it checks its branch here as the head read does
+		catalog.VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
+	}
 	auto transaction_ref = transaction.shared_from_this();
 	try {
 		request.connection.Commit();
@@ -1534,7 +1597,12 @@ bool DuckLakeRESTCommitGroup::IsAppendOnly(const string &request_json) {
 	try {
 		RESTJsonReader document(request_json);
 		auto parameters = DuckLakeRESTSerializer::Read<RESTCommitTransactionRequest>(document.Root());
+		bool appends = false;
 		for (auto &commit_request : parameters.requests) {
+			if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
+				continue;
+			}
+			appends = true;
 			if (commit_request->type == RESTCommitRequestType::INSERT_FILES) {
 				continue;
 			}
@@ -1546,7 +1614,7 @@ bool DuckLakeRESTCommitGroup::IsAppendOnly(const string &request_json) {
 				return false;
 			}
 		}
-		return !parameters.requests.empty();
+		return appends;
 	} catch (std::exception &ex) {
 		// the commit reports what is wrong with the request
 		return false;

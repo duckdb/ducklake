@@ -253,7 +253,7 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
-	//! The inlining limit of the options and the setting
+	//! The inlining limit writers apply, 0 for a REST client at a branch
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
@@ -443,6 +443,8 @@ public:
 	const string &AttachedBranchName() const {
 		return options.branch_name;
 	}
+	//! Identifies the DuckLake and the branch it is attached at to the clients of a REST server, empty for main
+	string GetCatalogToken(DuckLakeTransaction &transaction);
 	//! The ATTACH with the options that it gave
 	const AttachInfo &GetAttachInfo() const {
 		return *options.attach_info;
@@ -581,6 +583,8 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
+	//! The inlining limit of the options and the setting
+	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
@@ -713,6 +717,8 @@ private:
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
+	mutex catalog_token_lock;
+	string catalog_token;
 	//! Serializes metadata statements on the shared metadata connection
 	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone

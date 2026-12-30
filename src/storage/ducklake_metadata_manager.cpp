@@ -15,6 +15,7 @@
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_delete.hpp"
 #include "common/ducklake_types.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -2398,6 +2399,16 @@ bool DuckLakeMetadataManager::HasBranches() {
 	// LCOV_EXCL_START
 	return false;
 	// LCOV_EXCL_STOP
+}
+
+string DuckLakeMetadataManager::GetFirstSchemaUUID() {
+	auto result = Query("SELECT schema_uuid::VARCHAR FROM {METADATA_CATALOG}.ducklake_schema WHERE schema_id = 0;");
+	result->ThrowIfError("Failed to get the uuid of the first schema from DuckLake: ");
+	string schema_uuid;
+	for (auto &row : *result) {
+		schema_uuid = row.GetValue<string>(0);
+	}
+	return schema_uuid;
 }
 
 vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
@@ -8112,6 +8123,48 @@ map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFile
 	if (data_file_ids.empty()) {
 		return result;
 	}
+	if (transaction.GetCatalog().OnBranch()) {
+		// a branch has the delete file that its file list chose, with the branch and the begin of that file
+		set<idx_t> unlisted_files = data_file_ids;
+		for (auto &file_entry : GetFilesForTable(table, snapshot, nullptr, false)) {
+			// a data file whose rows an ancestor deleted inline has an entry without a delete file
+			bool has_deletes = file_entry.delete_file_id.IsValid() || !file_entry.inherited_inlined_deletions.empty();
+			if (unlisted_files.erase(file_entry.file_id.index) == 0 || !has_deletes) {
+				continue;
+			}
+			result[file_entry.file_id.index] = CommittedDeleteFile(file_entry);
+		}
+		if (unlisted_files.empty()) {
+			return result;
+		}
+		// the id counter is read ahead of the rows, so a file that gets its row in between counts as not reached
+		auto id_counter = ParseIdCounter(*Query(ReadIdCounterSql()));
+		// a data file that the list does not hold is foreign if the catalog has it for another table
+		auto other_tables = Query(
+		    StringUtil::Format("SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE data_file_id "
+		                       "IN (%s) AND table_id <> %d",
+		                       GenerateIDList(unlisted_files), table.GetTableId().index));
+		other_tables->ThrowIfError("Failed to get the data files of other tables from DuckLake: ");
+		for (auto &row : *other_tables) {
+			result[row.GetValue<idx_t>(0)].foreign_data_file = true;
+		}
+		// so is an id that the id counter had not reached, a file that a merge of files removed is below it
+		for (auto data_file_id : unlisted_files) {
+			if (data_file_id >= id_counter.next_file_id) {
+				result[data_file_id].foreign_data_file = true;
+			}
+		}
+		// a data file of the table that the chain ended at or before the snapshot has left the table
+		auto ended_files =
+		    Query(snapshot, StringUtil::Format("SELECT data_file_id FROM %s data WHERE data_file_id IN (%s) AND "
+		                                       "end_snapshot <= {SNAPSHOT_ID}",
+		                                       DataFiles(table.GetTableId()), GenerateIDList(unlisted_files)));
+		ended_files->ThrowIfError("Failed to get the ended data files of the table from DuckLake: ");
+		for (auto &row : *ended_files) {
+			result[row.GetValue<idx_t>(0)].ended_data_file = true;
+		}
+		return result;
+	}
 	auto query = StringUtil::Format(R"(
 SELECT del.data_file_id, del.delete_file_id, %s
 FROM %s del
@@ -10815,6 +10868,15 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 		snapshots.push_back(std::move(snapshot_info));
 	}
 	return snapshots;
+}
+
+timestamp_tz_t DuckLakeMetadataManager::GetSnapshotTime(idx_t branch_id, idx_t snapshot_id) {
+	DuckLakeSnapshotFilter filter;
+	filter.has_snapshot_ids = true;
+	filter.snapshot_ids.push_back(snapshot_id);
+	filter.branch_id = branch_id;
+	auto snapshots = GetAllSnapshots(filter);
+	return snapshots.empty() ? timestamp_tz_t(0) : snapshots[0].time;
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,

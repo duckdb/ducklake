@@ -202,6 +202,7 @@
         "test/sql/branches/postgres_branch_reset_drop_files_retry_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
@@ -292,6 +293,7 @@
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_ddl_read_committed.test"
       ]
     },
@@ -389,6 +391,8 @@
         "test/sql/branches/branch_maintenance_beside_main.test",
         "test/sql/branches/branch_maintenance_concurrent.test",
         "test/sql/branches/branch_merge_adjacent_conflict.test",
+        "test/sql/branches/branch_merge_branch_flush_commits.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test",
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_create_from_branch_concurrent.test",

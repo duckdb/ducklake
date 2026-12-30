@@ -1,0 +1,525 @@
+# name: test/sql/rest/rest_branch_write.test
+# description: A REST client at a branch commits to the branch that the catalog under its prefix is attached at
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# t holds a file of main, dev continues from it
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# the token of dev and the request that names it, which a commit to dev carries
+statement ok
+SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable dev_token <variable:token_value>
+
+statement ok
+SET VARIABLE verify_value = '{"verify_catalog": {"catalog_token": {dev_token}}}'
+
+set variable verify_dev <variable:verify_value>
+
+# what the attachments of the server read, main and dev
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), (SELECT list(i ORDER BY i) FROM rest_lake_dev.t)
+----
+[1]	[1]
+
+# the rows of main in the metadata catalog, read before and after the commits to the branch
+statement ok rest_db:rest_server_con
+CREATE TEMP MACRO main_rows() AS (SELECT md5(string_agg(r, chr(10) ORDER BY r)) FROM (
+    SELECT 'snapshot ' || t::VARCHAR AS r FROM __ducklake_metadata_rest_lake.ducklake_snapshot t WHERE branch_id = 0
+    UNION ALL SELECT 'changes ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_snapshot_changes t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'file event ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_visibility t
+        WHERE branch_id = 0
+    UNION ALL SELECT 'delete file event ' || t::VARCHAR
+        FROM __ducklake_metadata_rest_lake.ducklake_delete_file_visibility t WHERE branch_id = 0
+    UNION ALL SELECT 'data file ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_data_file t
+        JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility v
+        ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'delete file ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_delete_file t
+        JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v
+        ON v.delete_file_id = t.delete_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'file stats ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats t
+        JOIN __ducklake_metadata_rest_lake.ducklake_file_visibility v
+        ON v.data_file_id = t.data_file_id AND v.branch_id = 0 AND NOT v.is_delete
+    UNION ALL SELECT 'table stats ' || {'table_id': table_id, 'record_count': record_count,
+        'file_size_bytes': file_size_bytes}::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_table_stats
+        WHERE record_count IS DISTINCT FROM 0 OR file_size_bytes IS DISTINCT FROM 0
+    UNION ALL SELECT 'column stats ' || t::VARCHAR FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats t))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# two clients at the branch, the second is attached read only
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS reader (BRANCH 'dev', READ_ONLY)
+
+# the server checks the branch of a commit, reads the conflicts of the branch and commits as an attach at the branch
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+# a commit without a client that names no snapshot reads no head, the server checks its branch and answers
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"requests": [{verify_dev}]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the six statements of the COMMIT, then the one of the commit without a client
+query I rest_db:rest_server_con
+SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
+----
+ducklake_branch
+ducklake_snapshot_changes
+ducklake_branch
+ducklake_id_counter
+ducklake_table_stats
+ducklake_snapshot
+ducklake_branch
+
+# both clients and the attachment of the server read the row, it is a snapshot of the branch and main is what it was
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM reader.t)
+----
+[1, 2]	[1, 2]
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2]	true	[2]
+
+# so is the row of a COPY FROM
+statement ok
+COPY (SELECT 3 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet'
+
+statement ok
+COPY dev.t FROM '{TEST_DIR}/{BASE_TEST_NAME}_rows.parquet'
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM reader.t)
+----
+[1, 2, 3]	[1, 2, 3]
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3]	true	[2, 3]
+
+# a transaction that is rolled back removes the file that it wrote
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+4
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+# the client that is attached read only refuses a write itself
+statement error
+INSERT INTO reader.t VALUES (4)
+----
+Cannot execute statement of type "INSERT" on database "reader" which is attached in read-only mode!
+
+# the branch is served pinned under a second prefix, a commit to it answers 400
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_pin (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_pin_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake_pin',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_pin <variable:rest_server_con:rest_pin_listen_uri>
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server_pin}', 'POST', '/v1/rest_lake_pin/transactions/commit', '{"requests": []}')
+----
+400	Cannot write to "rest_lake_pin", which is attached in read-only mode
+
+# a client of the pinned branch learns it at its commit and removes the file that it wrote
+statement ok
+ATTACH 'ducklake:rest:{rest_server_pin}' AS pin (BRANCH 'dev')
+
+statement error
+INSERT INTO pin.t VALUES (4)
+----
+Cannot write to "rest_lake_pin", which is attached in read-only mode
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+# a client of main is attached and the client at dev writes a row, then each prefix is served at the other catalog
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS main_client
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (4)
+
+statement ok
+SET VARIABLE rest_port_value = regexp_extract('{rest_server}', ':([0-9]+)/', 1)
+
+set variable rest_port <variable:rest_port_value>
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', prefix := 'rest_lake', port := {rest_port})
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'rest_lake_dev', port := {rest_port})
+
+# the commit of the client of main carries no token and the commit of the client at dev the one of dev, both are refused
+statement error
+INSERT INTO main_client.t VALUES (4)
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+
+statement error con1
+COMMIT
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# each client removed the file that it wrote, neither commit is a snapshot of main or of dev
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+3
+
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3]	true	[2, 3]
+
+# each prefix is served at its own catalog again
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := {rest_port})
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_dev', port := {rest_port})
+
+# at its 5 main has three more tables, then it alters one, drops one and deletes the first row of the file of the third
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.altered (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.dropped (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.deleted AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.altered ADD COLUMN j INTEGER
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.dropped
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.deleted WHERE i = 1
+
+# other is a second branch, it continues from the 8 of main and is served under a prefix of its own
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'other')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
+
+statement ok
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_other&branch=other', ''))
+
+set variable verify_other <variable:verify_value>
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# the members a commit sends with a file of one row
+statement ok
+COPY (SELECT 5 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_raw.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE file_value = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_raw.parquet'))
+
+set variable file <variable:file_value>
+
+# the request that registers the file in a table
+statement ok
+CREATE MACRO file_in(table_id) AS '{"insert_files": {"table_id": ' || table_id || ', "files": [{file}]}}'
+
+# a commit without a client holds the members ahead of its request and answers its error or the id of its snapshot
+statement ok
+CREATE MACRO raw_commit(prefix, kind, members, request) AS TABLE
+SELECT status, coalesce(response->>'$.error.message', response->>'$.snapshot.snapshot_id') AS answer
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/' || kind,
+    '{' || members || '"requests": [' || request || ']}')
+
+# a commit to dev needs its token in a request and takes no other there, a commit to main takes no token of a branch
+foreach kind commit group-commit
+
+query III
+SELECT count(*), status, answer
+FROM (FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": {dev_token}, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(99) || ', {verify_other}')
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', '{verify_dev}, {verify_other}')
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', '{verify_other}, {verify_dev}')
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"catalog_token": {dev_token}, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '', '{verify_dev}, ' || file_in(1)))
+GROUP BY ALL ORDER BY ALL
+----
+2	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+5	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+endloop
+
+# two group commits to dev wait until both are there, the one with the token of dev lands and the other is refused
+statement ok
+CREATE TABLE outcomes (status INTEGER, answer VARCHAR)
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+statement ok
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit', '',
+    CASE {i} WHEN 0 THEN '{verify_dev}' ELSE '{verify_other}' END || ', ' || file_in(1))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II
+SELECT status, answer FROM outcomes ORDER BY ALL
+----
+200	4
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# the commit with the token of dev is the one new snapshot of dev, main is what it was
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), main_rows() = getvariable('main_rows'),
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 1)
+----
+[1, 2, 3, 5]	true	[2, 3, 4]
+
+# a delete file of the two first rows of the file of deleted, the data file 3 of the table 4, dated at 8 and at 10
+statement ok
+COPY (SELECT '' AS file_path, p::BIGINT AS pos, d::BIGINT AS _ducklake_internal_snapshot_id
+        FROM (VALUES (0, 8), (1, 10)) v(p, d))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE deleted_file_value = (SELECT filename FROM rest_lake.deleted LIMIT 1)
+
+set variable deleted_file <variable:rest_server_con:deleted_file_value>
+
+statement ok
+SET VARIABLE delete_value = (SELECT json_object('delete_data', json_object('table_id', 4, 'delete_attempted', true,
+    'delete_files', [json_object('path', file_name, 'file_size_bytes', file_size_bytes, 'footer_size', footer_size,
+        'row_group_count', num_row_groups, 'data_file_id', 3, 'data_file_path', '{deleted_file}', 'delete_count', 2,
+        'max_snapshot', 10)]))
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet'))
+
+set variable delete <variable:delete_value>
+
+statement ok
+SET VARIABLE below = (SELECT response->>'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET',
+    '/v1/rest_lake_other/snapshots/at?unit=version&value=5', ''))
+
+# a commit to other that starts from the 5 of main is refused, by the id of the snapshot and by the snapshot
+foreach request file_in(2) file_in(3) '{delete}'
+
+query II
+FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', '{verify_other}, ' || {request})
+UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot": ' || getvariable('below') || ', ',
+    '{verify_other}, ' || {request})
+----
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
+endloop
+
+# a commit to a table that is not there answers for a snapshot that is not there, then for its token, then for the fork
+query II
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 99, ', file_in(99))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', file_in(99))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', '{verify_other}, ' || file_in(99)))
+ORDER BY ALL
+----
+400	No snapshot found at version 99
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_other" than the one this client is attached to: detach the catalog and attach it again
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
+# no refused commit is a snapshot of other, the row that main deleted stays deleted
+query III rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows'),
+    (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 2)
+----
+[2, 3]	true	0
+
+# of the same commits from the fork the file of altered and the delete file land, the table dropped is not there
+query II
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, ' || file_in(2))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, ' || file_in(3))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, {delete}'))
+ORDER BY ALL
+----
+200	10
+200	9
+404	Table with id 3 does not exist
+
+# two group commits to other wait until both are there, the one that starts from the fork lands and the other is refused
+statement ok
+DELETE FROM outcomes
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentforeach snapshot_id 5 8
+
+statement ok
+INSERT INTO outcomes
+FROM raw_commit('rest_lake_other', 'group-commit', '"snapshot_id": {snapshot_id}, ',
+    '{verify_other}, ' || file_in(2))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query II
+SELECT status, answer FROM outcomes ORDER BY ALL
+----
+200	11
+400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
+
+# the three commits that landed are the snapshots of other, which holds the deletes of the two rows, main is what it was
+query III rest_db:rest_server_con
+SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot
+        WHERE branch_id = 2),
+    (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = getvariable('main_rows')
+----
+[9, 10, 11]	[3]	true
+
+# main inserts two rows, the attachment of the server at dev picks both commits beside a client that writes
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (6)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (7)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE main_rows = main_rows()
+
+# a pick that is open while the client commits lands behind the commit of the client
+statement ok rest_db:rest_server_con
+BEGIN
+
+query TTIII rest_db:rest_server_con
+CALL ducklake_cherry_pick('rest_lake_dev', 'main', 10)
+----
+main	t	1	0	0
+
+statement ok
+INSERT INTO dev.t VALUES (8)
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+# an UPDATE of the client that is open while a pick lands meets its insert at the COMMIT
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET i = 80 WHERE i = 8
+
+query TTIII rest_db:rest_server_con
+CALL ducklake_cherry_pick('rest_lake_dev', 'main', 11)
+----
+main	t	1	0	0
+
+statement error
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the client reads the rows of both picks, they and its commit are the new snapshots of dev and main is what it was
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 5, 6, 7, 8]
+
+query II rest_db:rest_server_con
+SELECT main_rows() = getvariable('main_rows'), (SELECT list(snapshot_id ORDER BY snapshot_id)
+    FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 1)
+----
+true	[2, 3, 4, 5, 6, 7]
+
+statement ok
+DETACH main_client
+
+statement ok
+DETACH pin
+
+statement ok
+DETACH reader
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
