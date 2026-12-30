@@ -5056,11 +5056,14 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
+		const auto list_count = lookups.lists.size();
 		for (auto &child : conjunction.GetChildren()) {
 			auto child_str =
 			    GenerateFilterFromExpression(*child, type, referenced_stats, lookups, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
+					// the lists of the other branches are not needed either
+					lookups.lists.resize(list_count);
 					return string();
 				}
 				complete = false;
@@ -5195,12 +5198,17 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 		return GenerateColumnFilterCondition(*node.column_filter, result, complete);
 	}
 	const bool is_or = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR;
+	map<idx_t, CTERequirement> outer_ctes;
+	if (is_or) {
+		outer_ctes = result.required_ctes;
+	}
 	string condition;
 	for (const auto &child : node.children) {
 		auto child_condition = GenerateFilterTreeCondition(*child, result, child->type == node.type);
 		if (child_condition.empty()) {
-			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing
+			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing and needs no stats
 			if (is_or) {
+				result.required_ctes = std::move(outer_ctes);
 				return string();
 			}
 			continue;

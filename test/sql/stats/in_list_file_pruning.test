@@ -129,6 +129,17 @@ EXPLAIN ANALYZE SELECT i FROM dl.t WHERE (i IN (25, {below}) AND s IN ('a1590', 
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
 
+# a condition that is left out adds no list
+query I
+SELECT count(*) FROM dl.t WHERE i > 600 AND (i IN (12345, {below}) OR i % 2 = 0) AND (i IN (12345, {below}) OR ends_with(s, '0'))
+----
+18
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '12345')
+----
+0
+
 # 110 lists, the last ten are compared value by value
 statement ok
 SET VARIABLE list_query = (
