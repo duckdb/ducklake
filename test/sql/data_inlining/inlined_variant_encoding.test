@@ -47,14 +47,14 @@ SELECT count(*) FROM variants WHERE variant_bytes_to_variant(ducklake_encode_inl
 ----
 9
 
-# a shredded VARIANT
+# shredded VARIANT values in more than one vector
 statement ok
-COPY (SELECT {'a': (i / 10)::DECIMAL(18,9), 'b': [i::DECIMAL(6,2)]}::VARIANT AS v FROM range(10) t(i)) TO '{TEST_DIR}/inlined_variant_encoding.parquet'
+COPY (SELECT {'a': (i / 10)::DECIMAL(18,9), 'b': [i::DECIMAL(6,2)]}::VARIANT AS v FROM range(3000) t(i)) TO '{TEST_DIR}/inlined_variant_encoding.parquet'
 
-query II
-SELECT DISTINCT variant_structure(v), variant_structure(round_trip(v)) FROM '{TEST_DIR}/inlined_variant_encoding.parquet'
+query IIII
+SELECT count(*), count(*) FILTER (round_trip(v) = v), min(variant_structure(round_trip(v))::VARCHAR), max(variant_structure(round_trip(v))::VARCHAR) FROM '{TEST_DIR}/inlined_variant_encoding.parquet'
 ----
-{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}
+3000	3000	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}	{'a': 'DECIMAL(18,9)', 'b': ['DECIMAL(6,2)']}
 
 # older versions store no widths, 1.23 has three digits
 query II

@@ -146,24 +146,24 @@ static void AppendDecimal(string &blob, const_data_ptr_t payload, uint8_t width)
 	}
 }
 
-//! Gives each decimal of the current row its stored width
-static void RestoreDecimalWidths(VariantBuilder &builder, const_data_ptr_t widths) {
-	string blob;
+//! Gives each decimal of the current row its stored width, with a buffer that is reused across rows
+static void RestoreDecimalWidths(VariantBuilder &builder, const_data_ptr_t widths, string &buffer) {
+	buffer.clear();
 	auto &byte_offsets = builder.byte_offsets;
 	for (idx_t i = builder.row_values; i < byte_offsets.size(); i++) {
 		const idx_t begin = byte_offsets[i];
 		const idx_t end = i + 1 < byte_offsets.size() ? byte_offsets[i + 1] : builder.blob.size();
 		const auto payload = const_data_ptr_cast(builder.blob.data()) + begin;
 		// BuildVariant refuses a value that grows too large for its offsets
-		byte_offsets[i] = static_cast<uint32_t>(blob.size());
+		byte_offsets[i] = static_cast<uint32_t>(buffer.size());
 		if (builder.type_ids[i] == static_cast<uint8_t>(VariantLogicalType::DECIMAL)) {
-			AppendDecimal(blob, payload, *widths);
+			AppendDecimal(buffer, payload, *widths);
 			widths++;
 		} else {
-			VariantBuilderAppendBytes(blob, payload, end - begin);
+			VariantBuilderAppendBytes(buffer, payload, end - begin);
 		}
 	}
-	builder.blob = std::move(blob);
+	builder.blob.swap(buffer);
 }
 
 //! The source BuildVariant reads the inlined rows from
@@ -202,12 +202,13 @@ struct InlinedVariantSource {
 			throw InvalidInputException(
 			    "Corrupt DuckLake - an inlined VARIANT does not hold the widths of its decimals");
 		}
-		RestoreDecimalWidths(builder, value + value_size);
+		RestoreDecimalWidths(builder, value + value_size, buffer);
 		return false;
 	}
 
 	ParquetVariantIterator iterator;
 	VectorIterator<string_t> blobs;
+	string buffer;
 };
 
 static void DecodeInlinedVariantFunction(DataChunk &args, ExpressionState &state, Vector &result) {
