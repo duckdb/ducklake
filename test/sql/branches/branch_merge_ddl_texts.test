@@ -50,9 +50,9 @@ CREATE VIEW b_vw.numbered AS SELECT i FROM t AT (VERSION => 3)
 statement ok
 CREATE VIEW b_call.fed AS SELECT i FROM table_changes('t', 2, 3)
 
-# the caller gives the ids, the seven days are no id
+# the caller gives the name and the ids, the seven days are no id
 statement ok
-CREATE MACRO b_call.changed(a, b) AS TABLE SELECT i FROM b_call.table_changes('t', a, b)
+CREATE MACRO b_call.changed(name, a, b) AS TABLE SELECT i FROM b_call.table_changes(concat(name, '_raw'), a, b)
 
 statement ok
 CREATE VIEW b_call.recent AS SELECT i FROM table_changes('t', now()::TIMESTAMP - INTERVAL 7 DAY, now())
@@ -114,7 +114,7 @@ foreach prefix table ducklake_table
 foreach kind changes insertions deletions
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT max(i) AS i FROM {prefix}_{kind}(''t'', (1 + 1), 3)' WHERE view_name = 'fed'
+UPDATE meta.ducklake_view SET sql = 'SELECT max(i) AS i FROM {prefix}_{kind}(''t'', now(), 3)' WHERE view_name = 'fed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_call')
@@ -167,7 +167,7 @@ endloop
 
 # an id that is named ahead of the table, and one in a macro of the user that has the name of such a function
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(end_snapshot => 3, table_name => ''t'',
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(end_snapshot => (1 + 2), table_name => ''t'',
     start_snapshot => 2)' WHERE view_name = 'fed'
 
 statement error
@@ -183,9 +183,10 @@ CALL ducklake_merge_branch('dl', 'b_call')
 ----
 the view "fed" of the branch reads a table at a version above
 
-# the name of a table is no id
+# the name of a table is no id, a cast and a list keep theirs
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''100'', 0, 2)' WHERE view_name = 'fed'
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''100'', CAST(0 AS BIGINT), list_value(2))'
+WHERE view_name = 'fed'
 
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'b_call', dry_run => true)
@@ -241,3 +242,145 @@ CALL ducklake_reset_branch('dl', 'b_tbl', version => 3)
 
 statement ok
 CALL ducklake_merge_branch('dl', 'b_tbl')
+
+# the snapshots of a branch get new times too, a view at a fixed time is refused, one that moves with the clock is not
+statement ok
+CALL ducklake_create_branch('dl', 'b_time')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_time (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b_time', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO b_time.t VALUES (9)
+
+statement ok
+SET VARIABLE written = (SELECT max(snapshot_time)::VARCHAR FROM b_time.snapshots())
+
+set variable written <variable:written>
+
+statement ok
+CREATE VIEW b_time.newest AS SELECT i FROM t AT (TIMESTAMP => now()::TIMESTAMP - INTERVAL 0 MILLENNIUM
+    - INTERVAL 0 CENTURY - INTERVAL 0 DECADE - INTERVAL 0 YEAR - INTERVAL 0 QUARTER - INTERVAL 0 MONTH
+    - INTERVAL 0 WEEK - INTERVAL 0 DAY - INTERVAL 0 HOUR - INTERVAL 0 MINUTE - INTERVAL 0 SECOND
+    - INTERVAL 0 MILLISECOND - INTERVAL 0 MICROSECOND)
+
+statement ok
+CREATE VIEW b_time.timed AS SELECT i FROM t AT (TIMESTAMP => TIMESTAMPTZ '{written}')
+
+query I
+SELECT max(i) FROM b_time.timed
+----
+9
+
+statement ok
+DETACH b_time
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'b_time')
+----
+<REGEX>:.*the view "timed" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+endloop
+
+# no other time passes, also none beside the clock and none whose brackets a query closes when it is put together
+foreach time getvariable(''t'') least(now(),''2020-01-01'') least(now(),to_timestamp(5)) now(
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => {time})' WHERE view_name = 'timed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_time')
+----
+the view "timed" of the branch reads a table at a version above
+
+endloop
+
+# behind a time of the clock an id or a time from an expression, and a time in quotes
+foreach argument (1+2) list_value((1+2)) coalesce(getvariable(''t''),now()) ''2020-01-01''
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', now(), {argument})' WHERE view_name = 'timed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_time')
+----
+the view "timed" of the branch reads a table at a version above
+
+endloop
+
+# a cast also takes a date with spaces around the string and the zone of a place behind it
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', ' ||
+    'CAST('' 2020-01-01 10:00 Europe/Amsterdam '' AS TIMESTAMP WITH TIME ZONE), now())' WHERE view_name = 'timed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_time')
+----
+the view "timed" of the branch reads a table at a version above
+
+# every word for the current time, a time up to the epoch lies ahead of every snapshot
+foreach time today() current_date current_timestamp get_current_timestamp() transaction_timestamp() localtimestamp current_localtimestamp()
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => ({time} - (2 * to_days(0)))) UNION ALL ' ||
+    'SELECT i FROM table_changes(''t'', ''1970-01-01'', date_trunc(''second'', {time}))' WHERE view_name = 'timed'
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'b_time', dry_run => true)
+----
+3
+
+endloop
+
+# behind a merge that keeps its branch main stands at the fork, the next commits keep their ids and get new times
+statement ok
+CALL ducklake_merge_branch('dl', 'b_time', keep_branch => true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b_time (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'b_time', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO b_time.t VALUES (10)
+
+statement ok
+SET VARIABLE written = (SELECT max(snapshot_time)::VARCHAR FROM b_time.snapshots())
+
+set variable written <variable:written>
+
+statement ok
+SET VARIABLE inserted = (SELECT max(snapshot_id) FROM b_time.snapshots())
+
+set variable inserted <variable:inserted>
+
+statement ok
+CREATE VIEW b_time.numbered_too AS SELECT i FROM t AT (VERSION => {inserted})
+
+statement ok
+CREATE OR REPLACE VIEW b_time.timed AS SELECT i FROM t AT (TIMESTAMP => TIMESTAMPTZ '{written}')
+
+statement ok
+DETACH b_time
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'b_time')
+----
+<REGEX>:.*Cannot .* branch "b_time" yet, the view "timed" of the branch reads a table at a time or a version the .* cannot judge: drop or replace it.*
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t' WHERE view_name = 'timed'
+
+statement ok
+CALL ducklake_merge_branch('dl', 'b_time')
+
+query I
+SELECT max(i) FROM dl.numbered_too
+----
+10
