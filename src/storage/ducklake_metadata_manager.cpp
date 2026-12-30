@@ -8351,33 +8351,46 @@ DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t>
 	return files;
 }
 
-//! The ids of a row table whose rows all name one of the branches
-static string BranchRowIdsQuery(const string &row_table, const string &id_column, const string &branch_ids,
-                                const map<idx_t, idx_t> &kept) {
-	auto other = StringUtil::Format("o.branch_id NOT IN (%s)", branch_ids);
+string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
+	const vector<pair<string, string>> row_tables {{"ducklake_table", "table_id"},
+	                                               {"ducklake_partition_info", "partition_id"},
+	                                               {"ducklake_sort_info", "sort_id"},
+	                                               {"ducklake_macro", "macro_id"}};
+	auto branch_list = GenerateIDList(branch_ids);
+	vector<string> queries;
+	for (auto &row_table : row_tables) {
+		queries.push_back(StringUtil::Format("SELECT %llu, %s FROM {METADATA_CATALOG}.%s WHERE branch_id IN (%s)",
+		                                     queries.size(), row_table.second, row_table.first, branch_list));
+	}
+	auto named_ids = Query(StringUtil::Join(queries, "\nUNION ALL\n"));
+	named_ids->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
+	vector<set<idx_t>> ids(row_tables.size());
+	for (auto &row : *named_ids) {
+		ids[row.GetValue<idx_t>(0)].insert(row.GetValue<idx_t>(1));
+	}
+	auto other = StringUtil::Format("branch_id NOT IN (%s)", branch_list);
 	for (auto &entry : kept) {
 		// a row a merge takes from a row it deletes is no row of that branch
-		other += StringUtil::Format(" OR (o.branch_id = %llu AND o.begin_snapshot <= %llu)", entry.first, entry.second);
+		other += StringUtil::Format(" OR (branch_id = %llu AND begin_snapshot <= %llu)", entry.first, entry.second);
 	}
-	return StringUtil::Format("SELECT DISTINCT r.%s FROM {METADATA_CATALOG}.%s r WHERE r.branch_id IN (%s) AND NOT "
-	                          "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = r.%s AND (%s));",
-	                          id_column, row_table, branch_ids, row_table, id_column, id_column, other);
-}
-
-string DuckLakeMetadataManager::DropBranchChildRows(const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
-	auto list_ids = [&](const string &row_table, const string &id_column) {
-		auto result = Query(BranchRowIdsQuery(row_table, id_column, GenerateIDList(branch_ids), kept));
-		result->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
-		set<idx_t> ids;
-		for (auto &row : *result) {
-			ids.insert(row.GetValue<idx_t>(0));
+	// an id that another row names too keeps its child rows
+	for (idx_t i = 0; i < row_tables.size(); i++) {
+		if (ids[i].empty()) {
+			continue;
 		}
-		return GenerateIDList(ids);
-	};
-	auto table_ids = list_ids("ducklake_table", "table_id");
-	auto partition_ids = list_ids("ducklake_partition_info", "partition_id");
-	auto sort_ids = list_ids("ducklake_sort_info", "sort_id");
-	auto macro_ids = list_ids("ducklake_macro", "macro_id");
+		auto &id_column = row_tables[i].second;
+		auto shared_ids =
+		    Query(StringUtil::Format("SELECT %s FROM {METADATA_CATALOG}.%s WHERE %s IN (%s) AND (%s);", id_column,
+		                             row_tables[i].first, id_column, GenerateIDList(ids[i]), other));
+		shared_ids->ThrowIfError("Failed to list the catalog rows of dropped branches of DuckLake: ");
+		for (auto &row : *shared_ids) {
+			ids[i].erase(row.GetValue<idx_t>(0));
+		}
+	}
+	auto table_ids = GenerateIDList(ids[0]);
+	auto partition_ids = GenerateIDList(ids[1]);
+	auto sort_ids = GenerateIDList(ids[2]);
+	auto macro_ids = GenerateIDList(ids[3]);
 	string batch_query;
 	auto delete_rows = [&](const string &table, const string &id_filter, const string &id_list) {
 		if (!id_list.empty()) {
