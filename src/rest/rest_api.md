@@ -93,14 +93,6 @@ client directly, so the data path has to be accessible from both the client and 
 
 ### Branches
 
-A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when
-the served catalog is attached again at a branch while the server runs, every request fails with a `501` until it
-is attached at `main` again. A client cannot attach with a `BRANCH` other than `main`. A client of a catalog at
-`main` creates and drops branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of
-its transaction and travel in its commit (`create_branch`, `drop_branch`). A client lists the branches with
-`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
-names a version; a branch that holds a snapshot of its own is not read through the server. A client refuses a
-read by the name of a branch in the transaction that creates or drops the branch, until that transaction commits.
 A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
 `main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
 of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
@@ -113,31 +105,60 @@ On a DuckDB file all attachments of one DuckLake are in one database, unless eac
 attached nowhere else in the process: two databases on one file lose commits.
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
-fails a `config` that names another branch or none, and returns the name of its branch. A catalog at `main` returns no
-name, and a client that named a branch does not connect without it. So a client that names no branch connects to a
-catalog at `main` only. A branch that no catalog is served at is read through a catalog at `main` by its name, as long
-as its head is a snapshot of `main`.
+fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
+client sends with its reads of a snapshot, scans, requests for changes and commits. A catalog at `main` returns neither
+and an older server the name alone, and a client that named a branch does not connect without both. So a client that
+names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
+`main` by its name, as long as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It is read only through the API: `commit_transaction`,
-`group_commit_transaction` and `compact` fail with a `501`. `snapshots/latest` and `snapshots/at` return no statistics
-and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions`
-and `deletions` have the columns of the bounds of a branch (see [Arrow](#arrow)). The inlined rows of a `scan` and of
-`insertions` have no end snapshot.
+A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
+or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
+deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
+fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
+conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
+branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
+does not send, fails with a `501`. The files of a served branch are merged and rewritten and its inlined rows are
+flushed by running the maintenance functions on an attachment at the branch of the DuckLake that the server serves. A
+catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`,
+or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and
+`scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions` and
+`deletions` end with the columns of the members that only a catalog at a branch sets (see [Arrow](#arrow)). The inlined
+rows of a `scan` and of `insertions` have no end snapshot.
+
+The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
+is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
+count a commit at a branch can fail after its retries while clients of `main` commit in a row, with a `409` that names
+the `ducklake_max_retry_count` setting. The server writes a delete file that carries snapshots again when the commit
+gets another snapshot than the client expected. Such a commit leaves the file that the server wrote whenever it then
+fails for good: for example when its retry count is used up at the id counters, or when a compaction, a drop, a reset,
+a merge or a rebase of its branch, or a delete of another writer on its data file, lands between two of its attempts.
+`ducklake_delete_orphaned_files` on an attachment of the DuckLake that the server serves, at `main` or at a branch,
+removes it once its time bound reaches the file.
 
 A prefix keeps its branch. When the served catalog is attached again at another branch while the server runs, every
 request under its prefix fails with a `501` until it is attached at the branch it was served at. A branch that was
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
-served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch, so a
-prefix that is served again at another branch answers them for a branch they did not attach.
-A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read and a
-scan under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name of the
-branch fails with a `501` where no snapshot tag answers for the name; branches are rebased on the DuckLake that the
-server serves.
+served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
+another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
+commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
+`catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
+and the options carry no token and are answered for the catalog that is served. An older server ignores the token of a
+read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one. A client at
+`main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
+its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
+another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
+backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
+and continues from the same commit.
+A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
+and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
+of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are created, dropped, merged and reset on the DuckLake that the server serves. A client lists them with
-`ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by its name wherever it
-names a version.
+Branches are merged, rebased and reset on the served DuckLake. A client of a catalog at `main` creates and drops
+branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
+commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
+reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
+a branch in the transaction that creates or drops the branch, until that transaction commits.
 
 ### Commit scheduling
 
@@ -237,14 +258,17 @@ SELECT * FROM ducklake_rest_rows('http://localhost:8181', 'POST', '/v1/tables/1/
 ```
 
 The tables of files have one row per entry of the list, and a column for each member of the entry, with the name of the
-member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max` of a file;
-`previous_delete_snapshot_max`, `row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and
-only the tables of a catalog at a branch have them.
+member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max`, `delete_file_id`,
+`delete_file_begin_snapshot` and `inherited_inlined_deletions` of a file; `previous_delete_snapshot_max`,
+`row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and only the tables of a catalog at
+a branch have them: `files` and `insertions` have 18 columns there and `deletions` has 16, where a catalog at `main`
+sends 14, 14 and 13.
 Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
 `previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size` and
-`format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`, and
-`inlined_file_deletions` of a deletion is a list of structs with the members `row_id` and `snapshot_id`, and
-`earlier_delete_files` is a list of structs with the members of a file, then `begin_snapshot` and `snapshot_max`.
+`format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`,
+`inlined_file_deletions` of a deletion and `inherited_inlined_deletions` of a file are lists of structs with the members
+`row_id` and `snapshot_id`, and `earlier_delete_files` is a list of structs with the members of a file, then
+`begin_snapshot` and `snapshot_max`.
 Lists that are empty are `NULL`.
 
 The table of `inlined_data` has the row id, the begin and the end snapshot of the rows, and the columns of the table,
@@ -324,6 +348,7 @@ Response:
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
 | `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
+| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
 
 ### `get_latest_snapshot`
 
@@ -342,6 +367,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Request: no body.
 
@@ -374,6 +400,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
 | `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
@@ -465,6 +492,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `aggregates` | list of [`Aggregate`](#aggregate) (default `[]`) | Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`. |
 | `publish_inlined_data` | `bool` (default `false`) | Ask the catalog to write the projected inline rows to its publication directory. The first response acknowledges the request in `published_inlined_data`, even if there are no rows to publish. Repeating the scan can create another object. Neither request changes the catalog. |
@@ -510,6 +538,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 | `start_snapshot` | [`Snapshot`](#snapshot) (optional) | The first snapshot of the range. |
 | `start_snapshot_id` | `uint64` (optional) | The id of the first snapshot of the range. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
@@ -573,7 +602,7 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
 then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
 format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
-of the `NULL` rows only succeeds after the delete.
+of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -795,6 +824,20 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `verify_catalog`
+
+Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
+
+A commit to a branch needs it, at any place in `requests`. An older server refuses a commit with it.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `catalog_token` | `string` | The `catalog_token` that `config` returned. The commit fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -1080,9 +1123,15 @@ read it.
 
 A delete file written by a client, which replaces the previous delete file of its data file.
 
+At a branch it replaces that file only if the served branch wrote it. A delete file of a branch that the served
+branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
+deleted row. At a branch one that names no `max_snapshot` fails the commit with a `400` when its data file has a
+delete file at the snapshot of the transaction or inlined deletions that the branch inherits.
+A delete file that the branch wrote behind that snapshot is a conflict that fails the commit with a `409`.
+
 | Field | Type | Description |
 |-------|------|-------------|
-| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file replaces that file: it has the deletes of the old delete file as well. |
+| `data_file_id` | `uint64` (optional) | The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete file has the deletes that a scan at that snapshot applies from it as well. At a branch a delete file of a `delete_data` request fails the commit with a `400` for a data file of another table than the request names, for an id below 9223372036854775808 that the catalog has not given out yet, and for a data file that left the table at or before the snapshot of the transaction and that the catalog still holds. |
 | `data_file_path` | `path` (default `""`) | The path of the data file. A delete file of a `delete_data` request needs it. |
 | `path` | `path` | The path of the delete file. |
 | `format` | [`FileFormat`](#fileformat) (default `"parquet"`) | The format of the delete file. |
@@ -1091,8 +1140,8 @@ A delete file written by a client, which replaces the previous delete file of it
 | `footer_size` | `uint64` (default `0`) | The size of the footer of the delete file. |
 | `row_group_count` | `uint64` (optional) | The number of row groups of the delete file. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. |
-| `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. |
+| `begin_snapshot` | `uint64` (optional) | The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for a delete file of a `delete_data` request. That file begins at its commit there, or at the snapshot that added the delete file that it replaces. |
+| `max_snapshot` | `uint64` (optional) | The last snapshot whose deletes the file holds, for partial delete files. The server takes it at the word of the client and opens no delete file to check it. A file that names it has to carry the snapshot of each deleted row. |
 
 ### `DeleteScanEntry`
 
@@ -1230,6 +1279,9 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `snapshot_filter_min` | `uint64` (optional) | Only read rows that were inserted from this snapshot. |
 | `snapshot_filter_excluded` | list of `uint64` (default `[]`) | Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well. |
 | `delete_snapshot_filter_max` | `uint64` (optional) | Only apply the deletes of the delete file that are dated up to this snapshot. |
+| `delete_file_id` | `uint64` (optional) | The id of the delete file. Set for a catalog at a branch. |
+| `delete_file_begin_snapshot` | `uint64` (optional) | The snapshot that added the delete file. Set for a catalog at a branch. A delete of the branch dates the deleted rows that carry no snapshot with it. |
+| `inherited_inlined_deletions` | list of `uint64` (optional) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog by a branch that the served branch continues from, with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `partition_id` | `uint64` (optional) | The partitioning that the file was written with, absent if the table was not partitioned then. The partition keys of the values are those of this partitioning, which is not necessarily the current one. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys of the file, as text. |
@@ -1624,6 +1676,7 @@ A snapshot with its catalog and statistics.
 | Field | Type | Description |
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) | The snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` of the request, which a server that is too old to verify it does not return. |
 | `catalog` | [`CatalogInfo`](#cataloginfo) (optional) | The catalog of the snapshot. |
 | `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables of the snapshot. |
 
@@ -1637,6 +1690,7 @@ What a request for a snapshot returns besides the snapshot.
 | `include_stats` | `bool` (default `false`) | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | `uint64` (optional) | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | `uint64` (optional) | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 ### `SnapshotInfo`
 
@@ -1662,6 +1716,7 @@ have been expired since the client loaded them. Without `snapshot` and `snapshot
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 
 ### `SortDirection`
 

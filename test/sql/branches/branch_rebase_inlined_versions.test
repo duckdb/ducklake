@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_rebase_inlined_versions.test
+# description: a rebase moves the schema version of an inlined data table where the branch raised it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and s are the tables 1 to 3, main changed t at the schema version 4 and s at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (k INTEGER)
+
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1)
+
+# dev continues from snapshot 6 at the schema version 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables of t and s have the versions main changed them at, the one of u a version the commit of dev raised
+statement ok
+INSERT INTO at_dev.t VALUES (10, 10)
+
+statement ok
+INSERT INTO at_dev.s VALUES (30, 30)
+
+statement ok
+INSERT INTO at_dev.u VALUES (20)
+
+statement ok
+DETACH at_dev
+
+query III
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+ducklake_inlined_data_1_4_1	4	7
+ducklake_inlined_data_2_8_1	8	9
+ducklake_inlined_data_3_5_1	5	8
+
+# main raises the schema version twice
+statement ok
+CREATE TABLE dl.v (m INTEGER)
+
+statement ok
+CREATE TABLE dl.w (n INTEGER)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+# the versions at and below the fork stay, the one of the branch lands two above
+query III
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+ducklake_inlined_data_1_4_2	4	10
+ducklake_inlined_data_2_10_2	10	12
+ducklake_inlined_data_3_5_2	5	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the next inserts of the branch go to the tables that moved
+statement ok
+INSERT INTO at_dev.t VALUES (11, 11)
+
+statement ok
+INSERT INTO at_dev.s VALUES (31, 31)
+
+statement ok
+INSERT INTO at_dev.u VALUES (21)
+
+query III
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+ducklake_inlined_data_1_4_2	4	10
+ducklake_inlined_data_2_10_2	10	12
+ducklake_inlined_data_3_5_2	5	11
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.s),
+    (SELECT list(k ORDER BY k) FROM at_dev.u)
+----
+[1, 10, 11]	[30, 31]	[20, 21]
