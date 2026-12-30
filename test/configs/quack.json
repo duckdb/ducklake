@@ -171,6 +171,7 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_head_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
@@ -246,6 +247,7 @@
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_expired_changes_read_committed_postgres.test",
@@ -258,6 +260,7 @@
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
+        "test/sql/branches/branch_rebase_inlined_tables_postgres.test",
         "test/sql/branches/branch_drop_beside_expiry_postgres.test",
         "test/sql/branches/branch_held_inlined_tables_postgres.test",
         "test/sql/branches/branch_merge_drop_beside_call_postgres.test",
@@ -267,7 +270,8 @@
         "test/sql/branches/branch_write_inlined_statements_postgres.test",
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
-        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test"
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
       ]
     },
     {
@@ -535,8 +539,10 @@
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
+        "test/sql/branches/branch_rebase_inlined_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
-        "test/sql/branches/branch_merge_inlined_retried.test"
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test"
       ]
     },
     {

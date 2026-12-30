@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_rebase_file_into_limited_table.test
-# description: a rebase of a branch that wrote a file into a table with a row limit of its own, refused once it inlines
+# description: a rebase of a branch that wrote a file into a table with a row limit of its own and then inlines a row
 # group: [branches]
 
 require ducklake
@@ -120,22 +120,27 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <
 statement ok
 INSERT INTO dl.n VALUES (43)
 
-# the second rebase is refused where it is called and nothing of it lands
-statement error
+# the second rebase moves the inlined row of dev beside its file
+statement ok
 CALL ducklake_rebase_branch('dl', 'dev')
-----
-Cannot rebase branch "dev" yet, it holds inlined rows
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
 ----
 0	main	NULL	NULL
-2	dev	0	4
+3	dev	0	6
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TII
 SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dev.n
 ----
-[40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 70]	15	15
+[40, 41, 42, 43, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 70]	16	16
 
 query T
 SELECT list(i ORDER BY i) FROM dl.n

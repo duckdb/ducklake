@@ -1117,7 +1117,7 @@ def write_field(spec, field, lines):
     if expr.kind == "map":
         key_codec = spec.codec(expr.args[0])
         value_codec = spec.codec(expr.args[1])
-        lines.append(f"\t{{")
+        lines.append(f"\tif (!{member}.empty()) {{" if field.nullable else f"\t{{")
         lines.append(f"\t\tauto entries = writer.CreateArray();")
         lines.append(f"\t\tfor (auto &entry : {member}) {{")
         if field.value_field:

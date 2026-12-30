@@ -1,0 +1,91 @@
+# name: test/sql/branches/branch_rebase_inlined_open_read.test
+# description: a rebase lands beside open reads of the inlined rows of its branch, which keep the rows they read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev inlines a row into a table of its own, which the commit of the rebase renames
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+# another connection reads the row through the attach of dev, and so does the transaction of the rebase
+statement ok reader
+BEGIN
+
+query I reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	4
+
+statement ok
+COMMIT
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
+query I reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2]
+
+# a statement of a Quack client reads what is committed when it runs, so it finds the branch moved
+onlyif catalog=quack
+statement error reader
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+endloop
+
+statement ok reader
+ROLLBACK
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	4	1	ducklake_inlined_data_1_2_2	2
+
+query IIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_2_2
+----
+1	4	2	2
