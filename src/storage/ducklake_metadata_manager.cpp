@@ -4957,10 +4957,14 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 	auto list =
 	    StringUtil::Join(values, ", ", [](const Value &value) { return SQLString::ToString(value.ToString()); });
 	auto list_type = RequiresValueComparison(type) ? type.ToString() : "VARCHAR";
-	return StringUtil::Format("%s.data_file_id IN (SELECT data_file_id FROM %s ASOF JOIN "
-	                          "(SELECT UNNEST(CAST([%s] AS %s[])) AS listed_value) ON %s >= listed_value "
-	                          "WHERE listed_value >= %s)",
-	                          stats_alias, stats_alias, list, list_type, max_value, min_value);
+	// the values are sorted among the maximums, an ASOF JOIN compares all pairs when DuckDB expects few files
+	return StringUtil::Format(R"(%s.data_file_id IN (
+    SELECT data_file_id
+    FROM (SELECT data_file_id, %s AS min_value, %s AS max_value FROM %s
+          UNION ALL BY NAME
+          SELECT UNNEST(CAST([%s] AS %s[])) AS max_value)
+    QUALIFY MAX(max_value) FILTER (WHERE data_file_id IS NULL) OVER (ORDER BY max_value ASC NULLS FIRST) >= min_value))",
+	                          stats_alias, min_value, max_value, stats_alias, list, list_type);
 }
 
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
