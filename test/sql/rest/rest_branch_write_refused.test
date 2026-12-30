@@ -150,18 +150,18 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY
 ----
 [2, 3]	[1, 2, 3]	[3]
 
-# a commit without a client at the prefix of dev carries the token of dev, it answers its status and its error
+# a commit without a client at the prefix of dev names its token last, it answers its status and its error
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
 
-set variable dev_token <variable:token_value>
+set variable verify_dev <variable:verify_value>
 
 statement ok
 CREATE MACRO raw_commit(request) AS TABLE
 SELECT status, response->>'$.error.message' AS message
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"catalog_token": {dev_token}, "requests": [' || request || ']}')
+    '{"requests": [' || request || ', {verify_dev}]}')
 
 # a new table, a renamed table and an option are refused by the handler of the request
 query III

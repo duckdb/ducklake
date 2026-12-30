@@ -54,12 +54,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other 
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
-# the token of dev, which a commit without a client carries
+# the request with the token of dev, which a commit without a client carries
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
 
-set variable dev_token <variable:token_value>
+set variable verify_dev <variable:verify_value>
 
 # the delete files of a table, each with the branch and the snapshot of its add event
 statement ok rest_db:rest_server_con
@@ -86,7 +86,7 @@ SET VARIABLE u_file_value = (SELECT filename FROM rest_lake.u LIMIT 1)
 set variable u_file <variable:rest_server_con:u_file_value>
 
 statement ok
-SET VARIABLE body = (SELECT '{"catalog_token": {dev_token}, "requests": [{"delete_data": {"table_id": 3,
+SET VARIABLE body = (SELECT '{"requests": [{verify_dev}, {"delete_data": {"table_id": 3,
     "delete_attempted": true, "delete_files": [' || json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_u.parquet'),
         json_object('data_file_id', 4, 'data_file_path', '{u_file}', 'delete_count', 3)) || ']}}]}')
 
@@ -391,7 +391,7 @@ CREATE TABLE commits AS FROM (VALUES
 
 # the file without dates stands over the delete file of main, which dev did not write, and its commit is refused
 statement ok
-SET VARIABLE body = (SELECT '{"catalog_token": {dev_token}, "requests": [{"delete_data": {"table_id": 2,
+SET VARIABLE body = (SELECT '{"requests": [{verify_dev}, {"delete_data": {"table_id": 2,
     "delete_attempted": true, "delete_files": [' || json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet'),
         json_object('data_file_id', 1, 'data_file_path', '{r_file}', 'delete_count', 2)) || ']}}]}')
 
@@ -408,7 +408,7 @@ SET VARIABLE dated = (SELECT request FROM commits WHERE snapshot_id = 17)
 query II
 SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
 FROM (FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-        '{"catalog_token": {dev_token}, "requests": [' ||
+        '{"requests": [{verify_dev}, ' ||
             replace(getvariable('dated'), '"table_id": 2', '"table_id": 1') || ']}')
     UNION ALL FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
         replace(getvariable('body'), '"data_file_id":1,', '"data_file_id":26,')))
@@ -429,7 +429,7 @@ SELECT (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snap
 loop snapshot_id 17 20
 
 statement ok
-SET VARIABLE body = (SELECT '{"catalog_token": {dev_token}, "requests": [' || request || ']}' FROM commits
+SET VARIABLE body = (SELECT '{"requests": [{verify_dev}, ' || request || ']}' FROM commits
     WHERE snapshot_id = {snapshot_id})
 
 query II
@@ -444,7 +444,7 @@ endloop
 query II
 SELECT status, replace(response->>'$.error.message', '{r_file}', 'r_file')
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"catalog_token": {dev_token}, "requests": [' || getvariable('dated') || ']}')
+    '{"requests": [{verify_dev}, ' || getvariable('dated') || ']}')
 ----
 400	File "r_file" with id 1 was removed from table "r" at or before snapshot 19, which this commit starts from
 
@@ -515,7 +515,7 @@ SET VARIABLE merged_file_value = (SELECT max(data_file_id) FROM __ducklake_metad
 set variable merged_file <variable:rest_server_con:merged_file_value>
 
 statement ok
-SET VARIABLE body = (SELECT '{"catalog_token": {dev_token}, "snapshot_id": 19, "requests": [{"delete_data": {
+SET VARIABLE body = (SELECT '{"snapshot_id": 19, "requests": [{verify_dev}, {"delete_data": {
     "table_id": 2, "delete_attempted": true, "delete_files": [' ||
     json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_delete_0.parquet'), json_object('data_file_id', {merged_file},
         'data_file_path', filename, 'delete_count', 2)) || ']}}]}'
@@ -586,15 +586,15 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_kid.r), (SELECT list(i ORDER BY
 
 # a commit to kid that starts from a snapshot of dev below the fork is refused
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_kid&branch=kid', ''))
 
-set variable kid_token <variable:token_value>
+set variable verify_kid <variable:verify_value>
 
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_kid/transactions/commit',
-    '{"catalog_token": {kid_token}, "snapshot_id": 22, "requests": []}')
+    '{"snapshot_id": 22, "requests": [{verify_kid}]}')
 ----
 400	This commit starts from snapshot 22, which is older than the fork of the branch "kid" at snapshot 23
 

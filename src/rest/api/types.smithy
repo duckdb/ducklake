@@ -47,7 +47,7 @@ structure SnapshotReference {
 
     /// The `catalog_token` that `config` returned, absent for `main`.
     /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a
-    /// branch fails without it.
+    /// branch names it in a `verify_catalog` request.
     catalog_token: String
 }
 

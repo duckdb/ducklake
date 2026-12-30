@@ -18,12 +18,17 @@ CALL ducklake_create_branch('rest_lake', 'dev')
 
 include test/template/rest_branch_setup.test_template
 
-# the token of dev, which a commit to dev carries
+# the token of dev and the request that names it, which a commit to dev carries
 statement ok
 SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
 
 set variable dev_token <variable:token_value>
+
+statement ok
+SET VARIABLE verify_value = '{"verify_catalog": {"catalog_token": {dev_token}}}'
+
+set variable verify_dev <variable:verify_value>
 
 # what the attachments of the server read, main and dev
 query II rest_db:rest_server_con
@@ -81,7 +86,7 @@ COMMIT
 # a commit without a client that names no snapshot reads no head, the server checks its branch and answers
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"catalog_token": {dev_token}, "requests": []}')
+    '{"requests": [{verify_dev}]}')
 ----
 200
 
@@ -272,10 +277,10 @@ statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_other', port := {rest_port})
 
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_other&branch=other', ''))
 
-set variable other_token <variable:token_value>
+set variable verify_other <variable:verify_value>
 
 statement ok rest_db:rest_server_con
 SET VARIABLE main_rows = main_rows()
@@ -301,19 +306,22 @@ SELECT status, coalesce(response->>'$.error.message', response->>'$.snapshot.sna
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/' || kind,
     '{' || members || '"requests": [' || request || ']}')
 
-# a commit to dev that carries no token, null or the one of other is refused, and so is a commit to main with one
+# a commit to dev needs its token in a request and takes no other there, a commit to main takes no token of a branch
 foreach kind commit group-commit
 
 query III
 SELECT count(*), status, answer
 FROM (FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": null, ', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": {other_token}, ', file_in(1))
-    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"catalog_token": {dev_token}, ', file_in(1)))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '"catalog_token": {dev_token}, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', file_in(99) || ', {verify_other}')
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', '{verify_dev}, {verify_other}')
+    UNION ALL FROM raw_commit('rest_lake_dev', '{kind}', '', '{verify_other}, {verify_dev}')
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '"catalog_token": {dev_token}, ', file_in(1))
+    UNION ALL FROM raw_commit('rest_lake', '{kind}', '', '{verify_dev}, ' || file_in(1)))
 GROUP BY ALL ORDER BY ALL
 ----
-1	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
-3	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+2	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+5	400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 endloop
 
@@ -327,8 +335,8 @@ SET ducklake_debug_rest_commit_hold=2
 concurrentloop i 0 2
 
 statement ok
-INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit',
-    '"catalog_token": ' || CASE {i} WHEN 0 THEN '{dev_token}' ELSE '{other_token}' END || ', ', file_in(1))
+INSERT INTO outcomes FROM raw_commit('rest_lake_dev', 'group-commit', '',
+    CASE {i} WHEN 0 THEN '{verify_dev}' ELSE '{verify_other}' END || ', ' || file_in(1))
 
 endloop
 
@@ -377,9 +385,9 @@ SET VARIABLE below = (SELECT response->>'$.snapshot' FROM ducklake_rest_request(
 foreach request file_in(2) file_in(3) '{delete}'
 
 query II
-FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 5, ', {request})
-UNION ALL FROM raw_commit('rest_lake_other', 'commit',
-    '"catalog_token": {other_token}, "snapshot": ' || getvariable('below') || ', ', {request})
+FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', '{verify_other}, ' || {request})
+UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot": ' || getvariable('below') || ', ',
+    '{verify_other}, ' || {request})
 ----
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
 400	This commit starts from snapshot 5, which is older than the fork of the branch "other" at snapshot 8
@@ -390,8 +398,7 @@ endloop
 query II
 FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 99, ', file_in(99))
     UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', file_in(99))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 5, ',
-        file_in(99)))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 5, ', '{verify_other}, ' || file_in(99)))
 ORDER BY ALL
 ----
 400	No snapshot found at version 99
@@ -407,11 +414,9 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_other.deleted), main_rows() = g
 
 # of the same commits from the fork the file of altered and the delete file land, the table dropped is not there
 query II
-FROM (FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ', file_in(2))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ',
-        file_in(3))
-    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"catalog_token": {other_token}, "snapshot_id": 8, ',
-        '{delete}'))
+FROM (FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, ' || file_in(2))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, ' || file_in(3))
+    UNION ALL FROM raw_commit('rest_lake_other', 'commit', '"snapshot_id": 8, ', '{verify_other}, {delete}'))
 ORDER BY ALL
 ----
 200	10
@@ -429,8 +434,8 @@ concurrentforeach snapshot_id 5 8
 
 statement ok
 INSERT INTO outcomes
-FROM raw_commit('rest_lake_other', 'group-commit',
-    '"catalog_token": {other_token}, "snapshot_id": {snapshot_id}, ', file_in(2))
+FROM raw_commit('rest_lake_other', 'group-commit', '"snapshot_id": {snapshot_id}, ',
+    '{verify_other}, ' || file_in(2))
 
 endloop
 

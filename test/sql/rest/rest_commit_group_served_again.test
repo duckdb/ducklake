@@ -113,10 +113,10 @@ statement ok
 INSERT INTO client.t VALUES (20)
 
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=lake_dev&branch=dev', ''))
 
-set variable dev_token <variable:token_value>
+set variable verify_dev <variable:verify_value>
 
 # two group commits of the client wait while dev is reset, a third commit comes in behind the reset and releases them
 statement ok
@@ -146,7 +146,7 @@ onlyif i=2
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
     '/v1/lake_dev/transactions/group-commit',
-    '{"catalog_token": {dev_token}, "requests": [{"insert_files": {"table_id": 1, "files": []}}]}')
+    '{"requests": [{verify_dev}, {"insert_files": {"table_id": 1, "files": []}}]}')
 ----
 400	The branch "dev" that DuckLake "lake_dev" is attached at was reset: detach and attach it again
 

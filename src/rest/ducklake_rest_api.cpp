@@ -2435,6 +2435,20 @@ RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTVerifyCatalogRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("catalog_token", RESTWriteValue<RESTStringCodec>(writer, value.catalog_token));
+	return result;
+}
+
+template <>
+RESTVerifyCatalogRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "VerifyCatalogRequest");
+	RESTVerifyCatalogRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("catalog_token"), result.catalog_token);
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // Commit requests
 //===--------------------------------------------------------------------===//
@@ -2475,6 +2489,9 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "drop_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::DROP_BRANCH);
 	}
+	if (path == "verify_catalog") {
+		return static_cast<idx_t>(RESTCommitRequestType::VERIFY_CATALOG);
+	}
 	return optional_idx();
 }
 
@@ -2505,6 +2522,8 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTCreateBranchRequest>(DuckLakeRESTSerializer::Read<RESTCreateBranchRequest>(parameters));
 	case RESTCommitRequestType::DROP_BRANCH:
 		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
+	case RESTCommitRequestType::VERIFY_CATALOG:
+		return make_uniq<RESTVerifyCatalogRequest>(DuckLakeRESTSerializer::Read<RESTVerifyCatalogRequest>(parameters));
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
 	}
@@ -2549,6 +2568,9 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		result.Add("drop_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDropBranchRequest>()));
+		break;
+	case RESTCommitRequestType::VERIFY_CATALOG:
+		result.Add("verify_catalog", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTVerifyCatalogRequest>()));
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");
@@ -2607,6 +2629,9 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		DropBranch(request.Cast<RESTDropBranchRequest>());
+		break;
+	case RESTCommitRequestType::VERIFY_CATALOG:
+		VerifyCatalog(request.Cast<RESTVerifyCatalogRequest>());
 		break;
 	default:
 		throw InternalException("Unsupported RESTCommitRequestType");

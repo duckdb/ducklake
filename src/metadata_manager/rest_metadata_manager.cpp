@@ -1162,6 +1162,11 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
                                                  const DuckLakeRetryConfig &retry_config) {
 	RESTCommitTransactionRequest request;
 	auto &requests = request.requests;
+	auto &catalog_token = GetClient().CatalogToken();
+	if (!catalog_token.empty()) {
+		// an older server refuses a commit with a request that it does not know
+		AddRequest<RESTVerifyCatalogRequest>(requests).catalog_token = catalog_token;
+	}
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
 	auto &dropped_tables = transaction_changes.dropped_tables;
@@ -1193,7 +1198,6 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
 		request.snapshot = transaction_snapshot;
 	}
-	request.catalog_token = GetClient().CatalogToken();
 	request.commit_info = make_uniq<DuckLakeSnapshotCommit>(flush_transaction.GetCommitInfo());
 	request.retry = make_uniq<RESTRetryConfig>();
 	request.retry->max_retry_count = retry_config.max_retry_count;

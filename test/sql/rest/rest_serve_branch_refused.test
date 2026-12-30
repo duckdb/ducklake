@@ -208,14 +208,16 @@ CREATE MACRO catalog_token(branch) AS (SELECT response->>'$.catalog_token'
     FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/config?catalog=' || branch || '&branch=' || branch, ''))
 
 statement ok
+CREATE MACRO verify_catalog() AS json_object('verify_catalog', json_object('catalog_token', getvariable('token')))
+
+statement ok
 SET VARIABLE token = catalog_token('dev')
 
 # the prefix of the branch refuses a schema change and a compaction, the writable attachment runs neither
 query II
 SELECT status, response::VARCHAR LIKE '%A DuckLake attached at a branch does not support schema changes yet%'
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',
-    json_merge_patch('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}',
-        json_object('catalog_token', getvariable('token'))))
+    json_object('requests', [verify_catalog(), '{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}'::JSON]))
 ----
 501	true
 
@@ -313,8 +315,8 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dev/snapshots/latest', '
 # a commit that carries the token of the branch and the held snapshot with a file of a table
 statement ok
 CREATE MACRO held_commit(table_id, prefix, held) AS TABLE FROM ducklake_rest_request('{dev_server}', 'POST',
-    '/v1/' || prefix || '/transactions/commit', json_object('snapshot', getvariable(held)::JSON, 'catalog_token',
-    getvariable('token'), 'requests', [json_object('insert_files', json_object('table_id', table_id, 'files',
+    '/v1/' || prefix || '/transactions/commit', json_object('snapshot', getvariable(held)::JSON, 'requests',
+    [verify_catalog(), json_object('insert_files', json_object('table_id', table_id, 'files',
     [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_held.parquet', 'record_count', 1, 'file_size_bytes', 1)]))]))
 
 # three commits that carry the token of the branch, a file of t, no changes and a file of a table that is not there
@@ -323,7 +325,7 @@ CREATE MACRO held_commits(prefix := 'dev', held := 'held') AS TABLE
 SELECT status, response->>'$.error.message'
 FROM (FROM held_commit(1, prefix, held)
     UNION ALL FROM ducklake_rest_request('{dev_server}', 'POST', '/v1/' || prefix || '/transactions/commit',
-        json_object('catalog_token', getvariable('token'), 'requests', []))
+        json_object('requests', [verify_catalog()]))
     UNION ALL FROM held_commit(99, prefix, held)) ORDER BY ALL
 
 # dev writes three files and deletes a row of the first, a merge and a rewrite would take them

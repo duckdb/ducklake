@@ -738,12 +738,17 @@ statement ok rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake_dev',
     port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
 
-# the tokens of dev and of its branch
+# the token of dev with the request of a commit that names it, and the token of its branch
 statement ok
 SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
 
 set variable dev_token <variable:token_value>
+
+statement ok
+SET VARIABLE verify_value = '{"verify_catalog": {"catalog_token": {dev_token}}}'
+
+set variable verify_dev <variable:verify_value>
 
 statement ok
 SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
@@ -796,9 +801,9 @@ CREATE MACRO lake_state() AS (SELECT md5(string_agg(row_text, chr(10) ORDER BY r
 statement ok rest_db:rest_server_con
 SET VARIABLE state_before = lake_state()
 
-# a commit to the branch carries its token and is a snapshot of the branch, alone and in a group
+# a commit to the branch names its token and is a snapshot of the branch, alone and in a group
 statement ok
-SET VARIABLE body = (SELECT json_merge_patch(body, '{"catalog_token": {dev_token}}') FROM commits
+SET VARIABLE body = (SELECT replace(body, '"requests": [', '"requests": [{verify_dev}, ') FROM commits
     WHERE snapshot_id = 8)
 
 query II
@@ -817,15 +822,19 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 statement ok
 CREATE TABLE outcomes (status INTEGER, snapshot_id VARCHAR)
 
-# the server holds the two group commits back until both wait, so that they form a group
+# the server holds the group commits back until all wait, two form a group and the one that adds nothing joins none
 statement ok rest_db:rest_server_con
-SET ducklake_debug_rest_commit_hold=2
+SET ducklake_debug_rest_commit_hold=3
 
-concurrentloop i 0 2
+concurrentloop i 0 3
 
 statement ok
-SET VARIABLE body = (SELECT json_merge_patch(body, '{"catalog_token": {dev_token}}') FROM commits
+SET VARIABLE body = (SELECT replace(body, '"requests": [', '"requests": [{verify_dev}, ') FROM commits
     WHERE snapshot_id = 8)
+
+onlyif i=2
+statement ok
+SET VARIABLE body = '{"requests": [{verify_dev}]}'
 
 statement ok
 INSERT INTO outcomes SELECT status, response->>'$.snapshot.snapshot_id'
@@ -838,8 +847,9 @@ statement ok rest_db:rest_server_con
 SET ducklake_debug_rest_commit_hold=0
 
 query III
-SELECT count(*), status, snapshot_id FROM outcomes GROUP BY ALL
+SELECT count(*), status, snapshot_id FROM outcomes GROUP BY ALL ORDER BY ALL
 ----
+1	200	NULL
 2	200	14
 
 # a compaction of the branch is refused

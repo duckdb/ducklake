@@ -112,7 +112,7 @@ names no branch connects to a catalog at `main` only. A branch that no catalog i
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
-deletion to a file. A commit fails with a `400` unless it carries the `catalog_token` of the catalog. It starts from the
+deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
 conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
 branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
@@ -142,7 +142,8 @@ served under a prefix of its own: clients that are attached to a prefix keep wha
 another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
 commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
 `catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
-and the options carry no token and are answered for the catalog that is served. An older server ignores the token. A
+and the options carry no token and are answered for the catalog that is served.
+An older server ignores the token of a read and refuses a commit that carries one. A
 client at `main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
 its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
@@ -490,7 +491,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch fails without it. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `aggregates` | list of [`Aggregate`](#aggregate) (default `[]`) | Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`. |
 | `publish_inlined_data` | `bool` (default `false`) | Ask the catalog to write the projected inline rows to its publication directory. The first response acknowledges the request in `published_inlined_data`, even if there are no rows to publish. Repeating the scan can create another object. Neither request changes the catalog. |
@@ -536,7 +537,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch fails without it. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 | `start_snapshot` | [`Snapshot`](#snapshot) (optional) | The first snapshot of the range. |
 | `start_snapshot_id` | `uint64` (optional) | The id of the first snapshot of the range. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
@@ -600,7 +601,7 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
 then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
 format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
-of the `NULL` rows only succeeds after the delete.
+of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -822,6 +823,20 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. The drop of a branch that an earlier request of the same commit creates cancels the creation, whatever the id. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `verify_catalog`
+
+Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
+
+A commit to a branch needs it, at any place in `requests`. An older server refuses a commit with it.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `catalog_token` | `string` | The `catalog_token` that `config` returned. The commit fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -1699,7 +1714,7 @@ have been expired since the client loaded them. Without `snapshot` and `snapshot
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch fails without it. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 
 ### `SortDirection`
 

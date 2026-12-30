@@ -864,6 +864,9 @@ protected:
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
+	void VerifyCatalog(RESTVerifyCatalogRequest &parameters) override {
+		// the catalog is verified ahead of the changes
+	}
 
 private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
@@ -1483,8 +1486,16 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 }
 
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
-	// a commit without a token is one of a client of main
-	request.VerifyCatalogToken(parameters.catalog_token);
+	auto &requests = parameters.requests;
+	// a commit to a branch names its token in a request, a commit without a token is one of a client of main
+	auto catalog_token = catalog.OnBranch() ? string() : parameters.catalog_token;
+	for (auto &commit_request : requests) {
+		if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
+			catalog_token = commit_request->Cast<RESTVerifyCatalogRequest>().catalog_token;
+			request.VerifyCatalogToken(catalog_token);
+		}
+	}
+	request.VerifyCatalogToken(catalog_token);
 	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
 	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
 		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it
@@ -1495,7 +1506,6 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 			                            snapshot_id, catalog.AttachedBranchName(), fork_snapshot.GetIndex());
 		}
 	}
-	auto &requests = parameters.requests;
 	for (idx_t i = 0; i < requests.size(); i++) {
 		next_request = nullptr;
 		if (i + 1 < requests.size()) {
@@ -1578,7 +1588,12 @@ bool DuckLakeRESTCommitGroup::IsAppendOnly(const string &request_json) {
 	try {
 		RESTJsonReader document(request_json);
 		auto parameters = DuckLakeRESTSerializer::Read<RESTCommitTransactionRequest>(document.Root());
+		bool appends = false;
 		for (auto &commit_request : parameters.requests) {
+			if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
+				continue;
+			}
+			appends = true;
 			if (commit_request->type == RESTCommitRequestType::INSERT_FILES) {
 				continue;
 			}
@@ -1590,7 +1605,7 @@ bool DuckLakeRESTCommitGroup::IsAppendOnly(const string &request_json) {
 				return false;
 			}
 		}
-		return !parameters.requests.empty();
+		return appends;
 	} catch (std::exception &ex) {
 		// the commit reports what is wrong with the request
 		return false;

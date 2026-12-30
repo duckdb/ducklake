@@ -131,7 +131,7 @@ ATTACH 'ducklake:rest:{rest_server}_{branch}' AS {branch} (BRANCH '{branch}')
 
 endloop
 
-# the snapshot and the token of gone, which two commits without a client carry below
+# the snapshot of gone and the request with its token, which two commits without a client carry below
 statement ok
 SET VARIABLE held_value = (SELECT response->>'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_gone/snapshots/latest', ''))
@@ -139,10 +139,10 @@ SET VARIABLE held_value = (SELECT response->>'$.snapshot' FROM ducklake_rest_req
 set variable held <variable:held_value>
 
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_gone&branch=gone', ''))
 
-set variable gone_token <variable:token_value>
+set variable verify_gone <variable:verify_value>
 
 # the client of gone writes in a transaction, then gone is dropped and the COMMIT is refused as every request to gone is
 statement ok
@@ -203,7 +203,7 @@ concurrentloop i 0 2
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
     '/v1/rest_lake_gone/transactions/group-commit',
-    '{"catalog_token": {gone_token}, "snapshot": {held}, "requests": [
+    '{"snapshot": {held}, "requests": [{verify_gone},
         {"insert_files": {"table_id": 1, "files": []}}]}')
 ----
 400	The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped
