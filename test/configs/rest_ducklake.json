@@ -1347,6 +1347,8 @@
         "test/sql/branches/branch_snapshot_tags_conflict.test",
         "test/sql/branches/branch_snapshot_tags_write.test",
         "test/sql/branches/branch_snapshot_tags_reset.test",
+        "test/sql/branches/branch_snapshot_tags_kept.test",
+        "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
         "test/sql/branches/branch_snapshot_tags_reset_child.test",
         "test/sql/branches/branch_snapshot_tags_reset_expiry.test",
         "test/sql/branches/branch_snapshot_tags_reset_open.test",

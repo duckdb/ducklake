@@ -2366,9 +2366,23 @@ void DuckLakeTransaction::CheckSnapshotTagExpiry(const string &name, const Value
 	}
 }
 
-void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const {
-	if (ducklake_catalog.OnBranch() && tag.snapshot_branch_id != ducklake_catalog.AttachedBranchId()) {
-		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch");
+void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) {
+	if (!ducklake_catalog.OnBranch() || tag.snapshot_branch_id == ducklake_catalog.AttachedBranchId()) {
+		return;
+	}
+	auto branches = GetMetadataManager().LoadBranches();
+	VerifyAttachedBranchRowIn(branches);
+	// a branch without a name holds the commits a reset kept, no expiry can commit on it
+	auto owner = DuckLakeBranchChain::FindBranch(branches, tag.snapshot_branch_id);
+	if (owner && owner->name.empty()) {
+		return;
+	}
+	// every expiry keeps the snapshots a branch of the chain continues from
+	DuckLakeBranchSegment tagged {tag.snapshot_branch_id, tag.snapshot_id};
+	auto &segments = ducklake_catalog.AttachedChain().Segments();
+	if (std::find(segments.begin(), segments.end(), tagged) == segments.end()) {
+		throw InvalidInputException("A snapshot tag written on a branch can only name a snapshot of that branch or "
+		                            "one it continues from");
 	}
 }
 

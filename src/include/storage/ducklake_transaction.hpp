@@ -644,8 +644,8 @@ private:
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
 	//! Fails when the expiry time has passed at the start of the transaction
 	void CheckSnapshotTagExpiry(const string &name, const Value &expires_at) const;
-	//! Fails when a tag written on a branch names a snapshot the branch inherits
-	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const;
+	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
+	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
