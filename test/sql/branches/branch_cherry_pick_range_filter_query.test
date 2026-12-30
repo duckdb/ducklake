@@ -1,0 +1,135 @@
+# name: test/sql/branches/branch_cherry_pick_range_filter_query.test
+# description: a range is refused beside a filter query that binds its lake and in a transaction others share
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the view is bound here, where its flush finds nothing to write
+statement ok
+CREATE TEMP VIEW flushed AS SELECT * FROM ducklake_flush_inlined_data('lake')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# dev is branch 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 3 to 5 of dev insert a row, update a row of main and delete a row of main
+statement ok
+INSERT INTO dev.t VALUES (5, 5, 'e')
+
+statement ok
+UPDATE dev.t SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM dev.t WHERE id = 4
+
+# a file outside the lake, the engine reads its filter query on a second connection of the transaction
+statement ok
+COPY (SELECT range AS x FROM range(200)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+# the filter query scans the table while the range writes it, the bind of the scan is refused
+statement error
+SELECT p.rows_updated, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+# so is the bind of a flush whose columns the filter query lists
+statement error
+SELECT p.rows_updated, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info(''flushed'')'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5) p
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM pragma_table_info\('flushed'\)\n +\^+\n
+
+# a range is refused where it is planned in a transaction that was shared
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+Binder Error: ducklake_cherry_pick: not in a transaction that other connections share, call it in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# no commit of the range landed, main holds its head and its rows
+query I
+SELECT id FROM lake.current_snapshot()
+----
+3
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	3	c
+4	4	d
+
+# a filter query that scans main at a snapshot shares the statement with the range
+statement ok
+BEGIN
+
+query II
+SELECT p.rows_updated, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t AT (VERSION => 3)'}]))
+FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5) p
+----
+1	4
+
+statement ok
+ROLLBACK
+
+# the range alone lands whole as one commit of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
+----
+main	t	1	1	1
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+4
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	1	a
+2	2	b
+3	30	c
+5	5	e
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

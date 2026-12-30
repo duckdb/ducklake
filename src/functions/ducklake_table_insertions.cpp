@@ -86,7 +86,7 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3], input);
 	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*transaction.GetMetadataManager().QueryBranchSteps(side));
 	transaction.VerifyAttachedBranchRow();
 	auto expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);

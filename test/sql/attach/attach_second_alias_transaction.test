@@ -1,0 +1,144 @@
+# name: test/sql/attach/attach_second_alias_transaction.test
+# description: an ATTACH takes no metadata catalog that the rollback of another ATTACH can detach
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok con1
+CREATE TABLE first.t AS SELECT 1 AS i
+
+statement ok con1
+DETACH first
+
+# the first ATTACH has to be committed, also for another one in its transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+----
+Resource In Use Error: Failed to attach database: database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
+
+# an alias that names the metadata catalog shares it at once, beside it the others wait for the same COMMIT
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS named (METADATA_CATALOG '__ducklake_metadata_first')
+
+statement ok con2
+DETACH first
+
+statement error con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+----
+database "named" has the same metadata database and its ATTACH is not committed
+
+statement ok con1
+COMMIT
+
+statement ok con2
+DETACH named
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+# an OR REPLACE by another DuckLake has the name before its metadata database is attached
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (META_NONSENSE 1)
+----
+nonsense
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+----
+metadata catalog "__ducklake_metadata_lake" is already used by database "lake"
+
+statement ok con2
+ROLLBACK
+
+# another DuckLake that names the metadata catalog is refused too while neither has a metadata database
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (METADATA_CATALOG 'shared', META_NONSENSE 1)
+----
+nonsense
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (METADATA_CATALOG 'shared')
+----
+metadata catalog "shared" is already used by database "other"
+
+statement ok con2
+ROLLBACK
+
+# a second whose ATTACH failed keeps the metadata catalog until its transaction ends, the first takes it up again
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other')
+----
+does not match existing data path
+
+statement ok con1
+DETACH lake
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}.db' AS lake
+
+statement ok con2
+ROLLBACK
+
+query I con1
+FROM lake.t
+----
+1
+
+# an OR REPLACE that fails leaves its metadata database under the name until its ROLLBACK
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (BRANCH 'dev')
+----
+does not create or migrate a DuckLake
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
+----
+database "lake" has the same metadata database and its ATTACH is not committed
+
+statement ok con2
+ROLLBACK
+
+# a metadata database that a transaction holds is not shared once another database has its name
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS held
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM held.t
+
+statement ok con1
+ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_held
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+----
+Failed to attach DuckLake MetaData "__ducklake_metadata_second"
+
+statement ok con2
+ROLLBACK

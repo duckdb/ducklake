@@ -88,9 +88,11 @@ private:
 
 //! The snapshots a chain reads above one snapshot up to another
 struct DuckLakeBranchSide {
-	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
+	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t base_id_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
 
 	DuckLakeBranchChain chain;
+	//! The branch the chain is held against
+	idx_t base_id;
 	idx_t after_snapshot;
 	idx_t last_snapshot;
 

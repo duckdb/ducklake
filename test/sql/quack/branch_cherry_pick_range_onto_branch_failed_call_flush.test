@@ -1,0 +1,310 @@
+# name: test/sql/quack/branch_cherry_pick_range_onto_branch_failed_call_flush.test
+# description: on Quack a range onto a branch that a flush of main ends ahead of its steps lets its transaction commit
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a to d are the tables 1 to 4, each holds a data file of thirty rows, w is table 5 and holds no row
+foreach tbl a b c d w
+
+statement ok
+CREATE TABLE lake.{tbl} (i INTEGER, v VARCHAR)
+
+endloop
+
+foreach tbl a b c d
+
+statement ok
+INSERT INTO lake.{tbl} SELECT k, '{tbl}' || k FROM range(30) r(k)
+
+endloop
+
+# main inlines a row of b, c and d and adds a column to each, the inlined data tables of the three rows are superseded
+foreach tbl b c d
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (100, 'small')
+
+endloop
+
+foreach tbl b c d
+
+statement ok
+ALTER TABLE lake.{tbl} ADD COLUMN x INTEGER
+
+endloop
+
+# dev is branch 1 and tgt branch 2, both continue from snapshot 15 of main and inherit its superseded tables
+foreach name dev tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 15)
+
+endloop
+
+# dev commits through a metadata catalog of its own, 16 updates row 7 of a and of b
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_branches', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE src.a SET v = 'upd' WHERE i = 7
+
+statement ok
+UPDATE src.b SET v = 'upd' WHERE i = 7
+
+statement ok
+COMMIT
+
+# 17 updates the rows 8 to 27 of a and row 8 of c and of d
+statement ok
+BEGIN
+
+statement ok
+UPDATE src.a SET v = 'upd' WHERE i BETWEEN 8 AND 27
+
+foreach tbl c d
+
+statement ok
+UPDATE src.{tbl} SET v = 'upd' WHERE i = 8
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH src
+
+# tgt is the target of the range, an attach of its branch with a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_tgt', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# the rows of main and of tgt in front of the calls, these reads load what the two attaches keep of their catalog
+statement ok
+CREATE MACRO rows_now() AS TABLE SELECT 'a' AS tbl, rowid AS row_id, i, v FROM lake.a
+    UNION ALL SELECT 'b', rowid, i, v FROM lake.b UNION ALL SELECT 'c', rowid, i, v FROM lake.c
+    UNION ALL SELECT 'd', rowid, i, v FROM lake.d
+
+statement ok
+CREATE MACRO rows_of_tgt() AS TABLE SELECT 'a' AS tbl, rowid AS row_id, i, v FROM tgt.a
+    UNION ALL SELECT 'b', rowid, i, v FROM tgt.b UNION ALL SELECT 'c', rowid, i, v FROM tgt.c
+    UNION ALL SELECT 'd', rowid, i, v FROM tgt.d
+
+statement ok
+CREATE TABLE rows_before AS FROM rows_now()
+
+statement ok
+CREATE MACRO rows_changed() AS ((SELECT count(*) FROM (FROM rows_now() EXCEPT FROM rows_before))
+    + (SELECT count(*) FROM (FROM rows_before EXCEPT FROM rows_now())))
+
+statement ok
+CREATE MACRO rows_changed_on_tgt() AS ((SELECT count(*) FROM (FROM rows_of_tgt() EXCEPT FROM rows_before))
+    + (SELECT count(*) FROM (FROM rows_before EXCEPT FROM rows_of_tgt())))
+
+# tgt holds the rows of main under their row ids
+query II
+SELECT count(*), rows_changed_on_tgt() FROM rows_before
+----
+123	0
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+include test/template/branch_cherry_pick_range_quack_log.test_template
+
+# a range onto a branch that nothing disturbs reads the registrations of the inlined data tables twelve times
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 16, end_snapshot => 17)
+----
+main	a	0	21	0
+main	b	0	1	0
+main	c	0	1	0
+main	d	0	1	0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+12
+
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+statement ok
+SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
+
+# an error of the catalog leaves a transaction open under this policy
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# the first eight reads list d, c, b and a twice, the fifth is the first of b, it waits while another attach flushes b
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+FROM on_server(arm_read(5))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO tgt.w VALUES (1, 'w')
+
+# the call ends ahead of its first step, the superseded table of b that its listing named is gone
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'dev', 16, end_snapshot => 17)
+----
+Catalog Error: Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_2_2 does not exist
+
+# the transaction stays open and holds its row of w alone, no step of the range wrote a row
+onlyif threadid=0
+query IIIII
+SELECT (SELECT count(*) FROM tgt.a WHERE v = 'upd'), (SELECT count(*) FROM tgt.b WHERE v = 'upd'),
+    (SELECT count(*) FROM tgt.c WHERE v = 'upd'), (SELECT count(*) FROM tgt.d WHERE v = 'upd'),
+    (SELECT count(*) FROM tgt.w)
+----
+0	0	0	0	1
+
+# the call changed no row, so no mark refuses the commit
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# the flush drops the superseded table of b and its row of the registrations, which stand under their name again
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+onlyif threadid=1
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('other', table_name => 'b')
+----
+1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the held listing spans the flush, the four of d and c stand before it, the nine of the read in the transaction behind
+query T
+SELECT reads_beside('tgt', 'other', 'SELECT DISTINCT (idt\.)?table_name')
+----
+4 before 1 around 9 behind
+
+# main gained the flush alone, it holds the rows it held under their row ids and no row of w
+query III
+SELECT (SELECT id FROM lake.current_snapshot()) - getvariable('head'), rows_changed(), (SELECT count(*) FROM lake.w)
+----
+1	0	0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	{branches_created=[dev]}
+17	{branches_created=[tgt]}
+18	{flushed_inlined=[2]}
+
+# tgt gained the row of its own transaction alone, as one snapshot
+query IT
+SELECT rows_changed_on_tgt(), (SELECT list((i, v)) FROM tgt.w)
+----
+0	[(1, w)]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	{tables_inserted_into=[5]}
+
+include test/template/branch_stored_files.test_template
+
+# the same range in a new transaction reads no superseded table of b and lands whole
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'dev', 16, end_snapshot => 17)
+----
+main	a	0	21	0
+main	b	0	1	0
+main	c	0	1	0
+main	d	0	1	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 16 ORDER BY snapshot_id
+----
+17	{tables_inserted_into=[1, 2, 3, 4], tables_deleted_from=[1, 2, 3, 4]}
+
+# tgt reads the new versions of the range under the row ids of their rows
+query TIIIT
+SELECT tbl, count(*), min(i), max(i), bool_and(row_id = i AND v = 'upd')
+FROM (FROM rows_of_tgt() EXCEPT FROM rows_before) GROUP BY tbl ORDER BY tbl
+----
+a	21	7	27	true
+b	1	7	7	true
+c	1	8	8	true
+d	1	8	8	true
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+foreach attached other tgt lake
+
+statement ok
+DETACH {attached}
+
+endloop
