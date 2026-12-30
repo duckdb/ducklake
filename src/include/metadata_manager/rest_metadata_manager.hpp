@@ -120,6 +120,8 @@ public:
 
 private:
 	DuckLakeRESTClient &GetClient();
+	//! Sets the snapshot of a request, and the catalog_token for a client at a branch
+	void SetSnapshot(RESTSnapshotReference &request, const DuckLakeSnapshot &snapshot);
 	unique_ptr<QueryResult> ToQueryResult(RESTRowSet rows);
 	//! Whether a scan has to ask the server for the inlined rows, and for which columns: other scans of the table at
 	//! the snapshot can have the rows already, and scans that need other columns ask for all columns
@@ -129,6 +131,9 @@ private:
 	};
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+	//! Adds the inlined rows of a response to the cache, a client at a branch fails if their number changed
+	void AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
+	                    const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have
 	shared_ptr<RESTInlinedRowsResponse> FetchInlinedRows(const RESTInlinedRowsKey &key, DuckLakeSnapshot start_snapshot,
 	                                                     DuckLakeSnapshot snapshot);
@@ -136,6 +141,8 @@ private:
 	unique_ptr<QueryResult> ReadCachedInlinedRows(RESTInlinedRowsKind kind, DuckLakeSnapshot start_snapshot,
 	                                              DuckLakeSnapshot snapshot, const string &inlined_table_name,
 	                                              const vector<string> &columns_to_read);
+	//! An older server ignores the token of a client at a branch and answers with what it serves
+	RESTSnapshotData VerifySnapshotData(RESTSnapshotData response);
 	RESTSnapshotData GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog, bool include_stats);
 	//! Scans the files of a table, the response has the files of all pages of the scan
 	RESTSelectResponse SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,

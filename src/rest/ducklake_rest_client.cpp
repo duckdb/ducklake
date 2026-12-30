@@ -146,7 +146,19 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 		                            branch_name.empty() ? string("main") : branch_name, prefix);
 	}
 	at_branch = !branch_name.empty();
+	catalog_token = std::move(response.catalog_token);
+	if (at_branch && catalog_token.empty()) {
+		ThrowOlderServer(branch_name); // LCOV_EXCL_LINE
+	}
 }
+
+// LCOV_EXCL_START
+void DuckLakeRESTClient::ThrowOlderServer(const string &branch_name) {
+	throw NotImplementedException("The DuckLake REST server is too old to serve branch \"%s\" to this client: "
+	                              "update the server, then attach the catalog again",
+	                              branch_name);
+}
+// LCOV_EXCL_STOP
 
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {
 	auto override_entry = overrides.find(name);

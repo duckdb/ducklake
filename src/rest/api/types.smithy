@@ -45,6 +45,11 @@ structure SnapshotReference {
 
     /// The id of the snapshot.
     snapshot_id: UInt64
+
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a
+    /// branch names it in a `verify_catalog` request.
+    catalog_token: String
 }
 
 /// A key / value pair, e.g. a tag of a catalog entry or an option.
@@ -625,6 +630,18 @@ structure FileListEntry {
     /// Only apply the deletes of the delete file that are dated up to this snapshot.
     delete_snapshot_filter_max: UInt64
 
+    /// The id of the delete file. Set for a catalog at a branch.
+    delete_file_id: UInt64
+
+    /// The snapshot that added the delete file. Set for a catalog at a branch.
+    /// A delete of the branch dates the deleted rows that carry no snapshot with it.
+    delete_file_begin_snapshot: UInt64
+
+    /// The deleted rows of the file that are inlined in the catalog by a branch that the served branch continues from,
+    /// with the snapshot that deleted them. A delete file that a client writes for the branch holds them as well.
+    @cppMap(keyField: "row_id", valueField: "snapshot_id")
+    inherited_inlined_deletions: InlinedFileDeletionsEntryList
+
     /// The name map of the file.
     mapping_id: UInt64
 
@@ -678,10 +695,19 @@ structure FileListExtendedEntry {
 }
 
 /// A delete file written by a client, which replaces the previous delete file of its data file.
+///
+/// At a branch it replaces that file only if the served branch wrote it. A delete file of a branch that the served
+/// branch continues from stays. A delete file that has the deletes of an earlier one carries the snapshot of each
+/// deleted row. At a branch one that names no `max_snapshot` fails the commit with a `400` when its data file has a
+/// delete file at the snapshot of the transaction or inlined deletions that the branch inherits.
+/// A delete file that the branch wrote behind that snapshot is a conflict that fails the commit with a `409`.
 @cppClass("DuckLakeDeleteFile")
 structure DeleteFile {
     /// The data file whose rows are deleted. If it has a delete file at the snapshot of the transaction, the new delete
-    /// file replaces that file: it has the deletes of the old delete file as well.
+    /// file has the deletes that a scan at that snapshot applies from it as well. At a branch a delete file of a
+    /// `delete_data` request fails the commit with a `400` for a data file of another table than the request names, for
+    /// an id below 9223372036854775808 that the catalog has not given out yet, and for a data file that left the table
+    /// at or before the snapshot of the transaction and that the catalog still holds.
     data_file_id: UInt64
 
     /// The path of the data file. A delete file of a `delete_data` request needs it.
@@ -712,10 +738,13 @@ structure DeleteFile {
     /// The key the file is encrypted with, if any.
     encryption_key: Base64Binary = ""
 
-    /// The snapshot of the deletes, if it is not the snapshot of the commit.
+    /// The snapshot of the deletes, if it is not the snapshot of the commit. A catalog at a branch does not read it for
+    /// a delete file of a `delete_data` request. That file begins at its commit there, or at the snapshot that added
+    /// the delete file that it replaces.
     begin_snapshot: UInt64
 
-    /// The last snapshot whose deletes the file holds, for partial delete files.
+    /// The last snapshot whose deletes the file holds, for partial delete files. The server takes it at the word of the
+    /// client and opens no delete file to check it. A file that names it has to carry the snapshot of each deleted row.
     max_snapshot: UInt64
 }
 

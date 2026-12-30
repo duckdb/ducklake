@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_merge_branch_flush_deletion_vector.test
+# description: a merge keeps a deletion vector of one snapshot that a branch flushed and moves the snapshot of its row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET ducklake_write_deletion_vectors = true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and z are the tables 1 to 3, the data files of t and u are written at 4 and 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(20)
+
+# the creation is snapshot 6, dev is branch 1 and continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev deletes a row of t inlined at 6 and two rows of u at 7 and 8, and flushes the deletion rows at 9
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+DELETE FROM dev.u WHERE i = 4
+
+statement ok
+DELETE FROM dev.u WHERE i = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# the file of t is one deletion vector without a footer or a date on its row, the file of u holds its two snapshots
+query IIIITI
+SELECT d.table_id, delete_count, partial_max, (footer_size > 0)::INTEGER, format, snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+1	1	NULL	0	puffin	6
+2	2	8	1	puffin	7
+
+statement ok
+SET VARIABLE t_file = (SELECT delete_file_id FROM meta.ducklake_delete_file WHERE table_id = 1)
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR, u_rows VARCHAR)
+
+foreach v 6 7 8 9
+
+statement ok
+INSERT INTO want SELECT {v} + 3, (SELECT list(i ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {v})),
+    (SELECT list(i ORDER BY i)::VARCHAR FROM dev.u AT (VERSION => {v}))
+
+endloop
+
+statement ok
+DETACH dev
+
+# main commits 7 and 8, so the merge replays the four snapshots of the branch three snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+# the vector of one snapshot holds nothing to move and is no file the merge writes
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+6	9	0
+7	10	1
+8	11	0
+9	12	0
+
+# the file of t is the file it was and begins at the snapshot of its event, the file of u is written again
+query IIIII
+SELECT d.table_id, (d.delete_file_id = getvariable('t_file'))::INTEGER, delete_count, partial_max, snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+1	1	1	NULL	9
+2	0	2	11	10
+
+foreach v 9 10 11 12
+
+query I
+SELECT (SELECT (t_rows, u_rows) FROM want WHERE v = {v}) IS NOT DISTINCT FROM
+    ((SELECT list(i ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => {v})),
+    (SELECT list(i ORDER BY i)::VARCHAR FROM dl.u AT (VERSION => {v})))
+----
+true
+
+endloop
+
+query III
+SELECT 't', snapshot_id, i FROM ducklake_table_changes('dl', 'main', 't', 6, 13) WHERE change_type = 'delete'
+UNION ALL
+SELECT 'u', snapshot_id, i FROM ducklake_table_changes('dl', 'main', 'u', 6, 13) WHERE change_type = 'delete'
+ORDER BY ALL
+----
+t	9	3
+u	10	4
+u	11	5
+
+statement ok
+DETACH dl
