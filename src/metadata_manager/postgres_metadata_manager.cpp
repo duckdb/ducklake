@@ -241,9 +241,11 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 	// a subquery without references to the file is evaluated once
 	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
 	                                      StringUtil::Join(constants, ", "), list_type);
+	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
+	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
 	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
-	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[WIDTH_BUCKET(%s, %s)] >= %s", constants[0], min_value,
-	                          max_value, sorted_list, max_value, sorted_list, min_value);
+	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
+	                          position, min_value);
 }
 
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
