@@ -1073,7 +1073,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
 			CheckInlinedRowsKept(transaction, *commit, table, true);
-		} else if (commit->revert && changes.tables_deleted_from.count(table_id) > 0) {
+		} else if (commit->revert) {
 			CheckInlinedRowsKept(transaction, *commit, table, false);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,

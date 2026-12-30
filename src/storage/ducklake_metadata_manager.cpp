@@ -10087,23 +10087,21 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 }
 
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	// DuckDB 1.4 lists the deletes of inlined rows by a kind of their own
+	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
 	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
 		return false;
 	}
-	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
-	               ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}");
 	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
-	auto marks = changes + R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	auto marks = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+	             R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
 	'inline_flush|merge_adjacent|rewrite_delete')
 UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
 	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
 UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
 	if (!listed) {
-		// DuckDB 1.3 lists no insert of inlined rows, the list of one alone is NULL until an expiry removes it
-		marks += "\nUNION ALL " + changes + " HAVING COUNT(changes_made) > {SNAPSHOT_ID}";
-		// its clock counts whole milliseconds, a later release lists the deletes of inlined rows by a kind of their own
+		// DuckDB 1.3 lists no change of inlined rows as one, its clock counts whole milliseconds
 		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
 		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
 		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";

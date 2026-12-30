@@ -1930,6 +1930,7 @@
         "test/sql/branches/branch_revert_maintenance.test",
         "test/sql/branches/branch_revert_merged_branch.test",
         "test/sql/branches/branch_revert_named_files.test",
+        "test/sql/branches/branch_revert_old_marks.test",
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_pick.test",
