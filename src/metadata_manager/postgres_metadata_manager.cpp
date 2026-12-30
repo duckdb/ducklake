@@ -228,8 +228,9 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 	return string();
 }
 
-string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values, const LogicalType &type,
-                                                    const string &min_value, const string &max_value, const string &) {
+string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+                                                    const string &stats_alias) {
+	auto &type = lookups.type;
 	vector<string> constants;
 	for (auto &value : values) {
 		constants.push_back(CastValueToTarget(value, type));
@@ -237,6 +238,8 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 			return string();
 		}
 	}
+	auto min_value = CastStatsToTarget(stats_alias + ".min_value", type, StatsCastType::MIN);
+	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
 	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
 	// a subquery without references to the file is evaluated once
 	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",

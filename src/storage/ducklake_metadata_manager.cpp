@@ -4802,6 +4802,11 @@ static string StatsColumn(const string &stats_alias, const string &stat) {
 	return stats_alias + "." + stat;
 }
 
+//! The column of a stats CTE that holds the value found in a list
+static string ListLookupName(idx_t list_index) {
+	return StringUtil::Format("list_%d", list_index);
+}
+
 //! Whether a NaN can satisfy the filter, checked without evaluating it on one particular NaN
 static bool FilterMayMatchNaN(const ExpressionFilter &filter, const LogicalType &type) {
 	auto nan = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()).DefaultCastAs(type);
@@ -4916,53 +4921,53 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 	return GenerateConstantFilter(comparison_type, constant, type, referenced_stats, stats_alias);
 }
 
-//! A longer IN list is searched once per file, planning the search costs as much as comparing about this many values
+//! A longer IN list is looked up once per file, comparing up to this many values costs less
 static constexpr idx_t MAX_COMPARED_LIST_VALUES = 20;
 
-string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, const LogicalType &type,
-                                                   unordered_set<string> &referenced_stats, const string &stats_alias) {
-	if (type.id() == LogicalTypeId::BLOB) {
+string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, unordered_set<string> &referenced_stats,
+                                                   StatsListLookups &lookups, const string &stats_alias) {
+	if (lookups.type.id() == LogicalTypeId::BLOB) {
 		return string();
 	}
-	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), type, StatsCastType::MIN);
-	auto max_value = CastStatsToTarget(StatsColumn(stats_alias, "max_value"), type, StatsCastType::MAX);
 	string result;
 	try {
-		result = ListLookupCondition(values, type, min_value, max_value, stats_alias);
+		result = ListLookupCondition(values, lookups, stats_alias);
 	} catch (ConversionException &) {
 		// LCOV_EXCL_START
 		// a timestamp outside the range its type can print
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	if (result.empty() || result.find('\0') != string::npos) {
-		return string();
+	if (!result.empty()) {
+		referenced_stats.insert("min_value");
+		referenced_stats.insert("max_value");
 	}
-	referenced_stats.insert("min_value");
-	referenced_stats.insert("max_value");
 	return result;
 }
 
-string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, const LogicalType &type,
-                                                    const string &min_value, const string &max_value,
+string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
                                                     const string &stats_alias) {
 	// numbers and infinity only have a common type as text
 	auto list =
 	    StringUtil::Join(values, ", ", [](const Value &value) { return SQLString::ToString(value.ToString()); });
-	auto list_type = RequiresValueComparison(type) ? type.ToString() : "VARCHAR";
-	// the values are sorted among the maximums, an ASOF JOIN compares all pairs when DuckDB expects few files
-	return StringUtil::Format(R"(%s.data_file_id IN (
-    SELECT data_file_id
-    FROM (SELECT data_file_id, %s AS min_value, %s AS max_value FROM %s
-          UNION ALL BY NAME
-          SELECT UNNEST(CAST([%s] AS %s[])) AS max_value)
-    QUALIFY MAX(max_value) FILTER (WHERE data_file_id IS NULL) OVER (ORDER BY max_value ASC NULLS FIRST) >= min_value))",
-	                          stats_alias, min_value, max_value, stats_alias, list, list_type);
+	if (list.find('\0') != string::npos) {
+		return string();
+	}
+	// DuckDB can repeat a list in several filters
+	auto &lists = lookups.lists;
+	auto entry = std::find(lists.begin(), lists.end(), list);
+	auto index = NumericCast<idx_t>(entry - lists.begin());
+	if (entry == lists.end()) {
+		lists.push_back(std::move(list));
+	}
+	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
+	return StringUtil::Format("%s >= %s", StatsColumn(stats_alias, ListLookupName(index)), min_value);
 }
 
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
                                                              unordered_set<string> &referenced_stats,
-                                                             const string &stats_alias, bool &complete) {
+                                                             StatsListLookups &lookups, const string &stats_alias,
+                                                             bool &complete) {
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -5026,7 +5031,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				return "false";
 			}
 			if (values.size() > MAX_COMPARED_LIST_VALUES) {
-				return GenerateListFilter(values, type ? *type : values[0].type(), referenced_stats, stats_alias);
+				return GenerateListFilter(values, referenced_stats, lookups, stats_alias);
 			}
 			string result;
 			for (auto &value : values) {
@@ -5050,7 +5055,8 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
 		for (auto &child : conjunction.GetChildren()) {
-			auto child_str = GenerateFilterFromExpression(*child, type, referenced_stats, stats_alias, complete);
+			auto child_str =
+			    GenerateFilterFromExpression(*child, type, referenced_stats, lookups, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
 					return string();
@@ -5074,9 +5080,9 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child
-		           ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, stats_alias, complete)
-		           : string();
+		return optional_child ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, lookups,
+		                                                     stats_alias, complete)
+		                      : string();
 	}
 	default:
 		return string();
@@ -5085,13 +5091,14 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 
 string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter,
                                                        unordered_set<string> &referenced_stats,
-                                                       const string &stats_alias, bool &complete) {
+                                                       StatsListLookups &lookups, const string &stats_alias,
+                                                       bool &complete) {
 	if (!filter.expr) {
 		// LCOV_EXCL_START
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, stats_alias, complete);
+	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, lookups, stats_alias, complete);
 }
 
 //! Register the stats a column CTE must project - a tree may reference the same column from several
@@ -5111,8 +5118,11 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
 	unordered_set<string> referenced_stats;
+	auto &lookups = result.list_lookups[column_filter.column_field_index];
+	lookups.type = column_filter.column_type;
 	complete = true;
-	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, cte_name, complete);
+	auto filter_condition =
+	    GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, lookups, cte_name, complete);
 
 	if (filter_condition.empty()) {
 		return string();
@@ -5231,8 +5241,33 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 		conditions += condition;
 	}
 
+	for (auto &entry : result.required_ctes) {
+		entry.second.lookups = std::move(result.list_lookups.at(entry.first));
+	}
 	result.where_conditions = conditions;
 	return result;
+}
+
+//! Add the largest value of each list up to the maximum of a file, which the stats name bound
+static string AddListLookups(const string &stats, const StatsListLookups &lookups) {
+	string found_values;
+	vector<string> lists;
+	for (idx_t i = 0; i < lookups.lists.size(); i++) {
+		found_values +=
+		    StringUtil::Format(",\n    MAX(bound) FILTER (WHERE list = %d) OVER (ORDER BY bound ASC NULLS FIRST) AS %s",
+		                       i, ListLookupName(i));
+		lists.push_back(StringUtil::Format("(%d, [%s])", i, lookups.lists[i]));
+	}
+	auto list_type = RequiresValueComparison(lookups.type) ? lookups.type.ToString() : "VARCHAR";
+	// one sort of the values among the maximums serves all lists
+	return StringUtil::Format(R"(  SELECT *%s
+  FROM (
+%s  UNION ALL BY NAME
+  SELECT list, UNNEST(CAST(listed AS %s[])) AS bound
+  FROM (VALUES %s) lists(list, listed))
+  QUALIFY data_file_id IS NOT NULL
+)",
+	                          found_values, stats, list_type, StringUtil::Join(lists, ", "));
 }
 
 string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
@@ -5248,11 +5283,16 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 		}
 		select_list += ", " + stat;
 	}
-	return StringUtil::Format("  SELECT %s\n"
-	                          "  FROM %s.ducklake_file_column_stats\n"
-	                          "  WHERE column_id = %d AND table_id = %d%s\n",
-	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index,
-	                          FileIdFilter("data_file_id", file_ids));
+	auto &lookups = req.lookups;
+	if (!lookups.lists.empty()) {
+		select_list += ", " + CastStatsToTarget("max_value", lookups.type, StatsCastType::MAX) + " AS bound";
+	}
+	auto stats = StringUtil::Format("  SELECT %s\n"
+	                                "  FROM %s.ducklake_file_column_stats\n"
+	                                "  WHERE column_id = %d AND table_id = %d%s\n",
+	                                select_list, metadata_table_prefix, req.column_field_index, table_id.index,
+	                                FileIdFilter("data_file_id", file_ids));
+	return lookups.lists.empty() ? stats : AddListLookups(stats, lookups);
 }
 
 string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
@@ -5289,7 +5329,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 }
 
 bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
-	// DuckDB plans the stats joins well when it inlines the CTEs, and it materializes the ones that are read twice
+	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
 	return false;
 }
 

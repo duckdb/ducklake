@@ -99,9 +99,17 @@ struct DuckLakeInlinedColNames {
 	Identifier branch_id = "branch_id";
 };
 
+//! The long IN lists on a column, its CTE finds the largest value of each list up to the maximum of a file
+struct StatsListLookups {
+	LogicalType type;
+	//! The values of each list as SQL
+	vector<string> lists;
+};
+
 struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
+	StatsListLookups lookups;
 
 	CTERequirement(idx_t col_idx, unordered_set<string> stats)
 	    : column_field_index(col_idx), referenced_stats(std::move(stats)) {
@@ -112,6 +120,8 @@ struct FilterSQLResult {
 	string where_conditions;
 	//! Ordered by column field index so the generated SQL does not depend on hash iteration order
 	map<idx_t, CTERequirement> required_ctes;
+	//! The lists of the conditions so far by column field index, which move to the CTEs with the last condition
+	map<idx_t, StatsListLookups> list_lookups;
 	//! The columns with a filter the conditions do not express completely
 	set<idx_t> unexpressed_columns;
 
@@ -1607,8 +1617,8 @@ protected:
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
-	                                            bool &complete);
+	                                            unordered_set<string> &referenced_stats, StatsListLookups &lookups,
+	                                            const string &stats_alias, bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
@@ -1616,14 +1626,14 @@ private:
 	virtual string GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
-	string GenerateListFilter(const vector<Value> &values, const LogicalType &type,
-	                          unordered_set<string> &referenced_stats, const string &stats_alias);
+	string GenerateListFilter(const vector<Value> &values, unordered_set<string> &referenced_stats,
+	                          StatsListLookups &lookups, const string &stats_alias);
 	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
 	//! the maximum reaches the minimum. Empty when a value cannot be written.
-	virtual string ListLookupCondition(const vector<Value> &values, const LogicalType &type, const string &min_value,
-	                                   const string &max_value, const string &stats_alias);
+	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+	                                   const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
-	                                      const string &stats_alias, bool &complete);
+	                                      StatsListLookups &lookups, const string &stats_alias, bool &complete);
 
 public:
 	//! Read inlined file deletions for regular table scans (no snapshot info per row)

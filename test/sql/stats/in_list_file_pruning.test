@@ -118,6 +118,30 @@ SELECT i FROM dl.t WHERE s IN ('a1000', chr(0), {below})
 ----
 0
 
+# each list on a column selects its own files
+query I rowsort
+SELECT i FROM dl.t WHERE (i IN (25, {below}) AND d < 10) OR (i IN (590, {below}) AND d > 100)
+----
+25
+590
+
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t WHERE (i IN (25, {below}) AND d < 10) OR (i IN (590, {below}) AND d > 100)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+# one query can hold many lists
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT i FROM dl.t WHERE ' || string_agg(lists, ' AND ')
+    FROM (SELECT '(' || string_agg($$i IN (0, {below}, $$ || k || ')', ' OR ') || ')' AS lists
+          FROM range(1000, 1630) r(k) GROUP BY k % 10))
+
+query I
+FROM query(getvariable('list_query'))
+----
+0
+
 query I
 DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})
 ----
