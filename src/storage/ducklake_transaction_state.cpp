@@ -415,10 +415,13 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
-	ConflictCheck(changes.tables_flushed_inlined, "flush inline data",
-	              {{other_changes.dropped_tables, "dropped it"},
-	               {other_changes.tables_deleted_inlined, "deleted from it"},
-	               {other_changes.tables_flushed_inlined, "flushed it"}});
+	for (auto &table_id : changes.tables_flushed_inlined) {
+		ConflictCheck(table_id, other_changes.dropped_tables, "flush inline data", "dropped it");
+		if (checks.flush_meets_inlined_writers) {
+			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
+			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
+		}
+	}
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
 		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
@@ -1793,6 +1796,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
+			// a merge replays the flush of versions its branch bore alone, a rebase keeps the conflict
+			checks.flush_meets_inlined_writers = merge.rebase;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
 			try {
@@ -1843,14 +1848,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		// a rewrite begins a file without snapshot ids, a flush writes files that hold its snapshots
+		// a rebase refuses a flush and a rewrite of its branch, both refuse a compaction of an older version
 		string obstacle;
-		if (!changes.tables_flushed_inlined.empty()) {
+		if (merge.rebase && !changes.tables_flushed_inlined.empty()) {
 			obstacle = "flushed inlined data";
 		} else if (!changes.tables_compacted.empty()) {
 			obstacle = "lists a compaction of an older version";
 		} else if (merge.rebase && !changes.tables_rewrite_delete.empty()) {
-			// a rebase moves no file of a rewrite yet
 			obstacle = "rewrote data files";
 		}
 		if (!obstacle.empty()) {

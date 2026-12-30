@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_merge_branch_flush_mixed.test
+# description: a merge of a branch that flushed rows and deletion rows and went on inlining behind its flush
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main at 3 and the data file 1 of twenty rows at 4, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'm'), (2, 'm'), (3, 'm')
+
+statement ok
+INSERT INTO dl.t SELECT range, 'f' FROM range(100, 120)
+
+# main deletes a row of its file inlined at 5, the creation is snapshot 6 and dev continues from 5
+statement ok
+DELETE FROM dl.t WHERE i = 119
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# dev at 6 and 7 inlines and updates rows, at 8 it deletes a row of the file of main and at 9 it updates one
+statement ok
+INSERT INTO dev.t VALUES (41, 'a'), (42, 'a')
+
+statement ok
+UPDATE dev.t SET s = 'u' WHERE i = 42
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+UPDATE dev.t SET s = 'g' WHERE i = 101
+
+# the flush at 10 writes its rows into a data file and its deletion rows into a delete file on the file of main
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+# at 11 to 13 it deletes and updates rows of its flushed file and inlines a row
+statement ok
+DELETE FROM dev.t WHERE i = 41
+
+statement ok
+UPDATE dev.t SET s = 'v' WHERE i = 42
+
+statement ok
+INSERT INTO dev.t VALUES (44, 'c')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6	inlined_insert:1
+7	inlined_insert:1,inlined_delete:1
+8	inlined_delete:1
+9	inlined_insert:1,inlined_delete:1
+10	deleted_from_table:1,inline_flush:1
+11	inlined_delete:1
+12	inlined_insert:1,inlined_delete:1
+13	inlined_insert:1
+
+# the flushed file holds a version with the row id of the file row of main it replaces
+query IIIII
+SELECT f.data_file_id, record_count, row_id_start, partial_max, snapshot_id FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility USING (data_file_id) ORDER BY ALL
+----
+1	20	3	NULL	4
+5	4	4	9	6
+
+statement ok
+CREATE TEMP TABLE want (v BIGINT, t_rows VARCHAR)
+
+foreach v 6 7 8 9 10 11 12 13
+
+statement ok
+INSERT INTO want SELECT {v} + 3, (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dev.t AT (VERSION => {v}))
+
+endloop
+
+statement ok
+CREATE TEMP TABLE want_changes AS SELECT snapshot_id + 3 AS snapshot_id, rowid AS r, change_type, i, s
+FROM ducklake_table_changes('dev', 'main', 't', 6, 13)
+
+query I
+SELECT count(*) FROM want_changes
+----
+11
+
+statement ok
+DETACH dev
+
+# main commits 7 and 8, so the merge replays the eight snapshots of the branch three snapshots later
+statement ok
+INSERT INTO dl.z VALUES (0)
+
+statement ok
+INSERT INTO dl.z VALUES (1)
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev') WHERE rewritten_files > 0
+----
+6	9	1
+7	10	1
+8	11	1
+
+# the rows inlined behind the flush are rows of main at the replayed snapshots, as are the deletion rows
+query IIIT
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, s FROM meta.ducklake_inlined_data_1_1 WHERE i > 40 ORDER BY ALL
+----
+24	15	42	v
+25	16	44	c
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 ORDER BY ALL
+----
+5	1	14
+5	3	15
+
+# the delete file of the flush on the file of main stands from the deletion of main it folded
+query IIIII
+SELECT d.delete_file_id, data_file_id, delete_count, coalesce(partial_max, snapshot_id), snapshot_id
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility USING (delete_file_id) ORDER BY ALL
+----
+13	1	3	12	5
+14	5	1	10	10
+
+foreach v 9 10 11 12 13 14 15 16
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM want_changes EXCEPT ALL SELECT snapshot_id, rowid, change_type, i, s
+    FROM ducklake_table_changes('dl', 'main', 't', 9, 16))), (SELECT count(*) FROM (SELECT snapshot_id, rowid,
+    change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 6, 17) EXCEPT ALL SELECT * FROM want_changes))
+----
+0	0
+
+# the deletion main made before the fork stands where main made it
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+23	22	22
+
+# no row id stands twice at the head
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+23	23
+
+# behind a flush and a rewrite of main the replayed snapshots still read the same
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+foreach v 9 10 11 12 13 14 15 16
+
+query I
+SELECT (SELECT t_rows FROM want WHERE v = {v}) = (SELECT list({'r': rowid, 'i': i, 's': s} ORDER BY rowid, i)::VARCHAR
+    FROM dl.t AT (VERSION => {v}))
+----
+true
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.t
+----
+23	23
+
+statement ok
+DETACH dl
