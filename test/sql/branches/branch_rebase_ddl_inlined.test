@@ -1,0 +1,143 @@
+# name: test/sql/branches/branch_rebase_ddl_inlined.test
+# description: a rebase moves the inlined rows of a branch under each layout of its tables, which a flush lets a merge take
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with two rows in a file and gone is table 2
+statement ok
+CREATE TABLE dl.t (a INTEGER, b VARCHAR, c INTEGER)
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 10), (2, 'b', 20)
+
+# dev forks from main at 3 and inlines
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots 4 to 18 of dev
+statement ok
+SET VARIABLE changes = ['INSERT INTO dev.t VALUES (3, ''c'', 30)', 'ALTER TABLE dev.t ADD COLUMN e INTEGER DEFAULT 5',
+    'INSERT INTO dev.t VALUES (4, ''d'', 40, 50)', 'ALTER TABLE dev.t RENAME COLUMN c TO cc',
+    'UPDATE dev.t SET cc = 31 WHERE a = 3', 'ALTER TABLE dev.t ALTER COLUMN a TYPE BIGINT',
+    'INSERT INTO dev.t VALUES (6000000000, ''f'', 60, 61)', 'CREATE TABLE dev.made (k INTEGER DEFAULT 7)',
+    'INSERT INTO dev.made VALUES (1), (2)', 'INSERT INTO dev.gone VALUES (1)', 'ALTER TABLE dev.t DROP COLUMN b',
+    'DROP TABLE dev.gone', 'DELETE FROM dev.t WHERE a = 4', 'INSERT INTO dev.t VALUES (7, 70, 71)',
+    'ALTER TABLE dev.made RENAME TO renamed']
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+# main commits at 5 and 6 and raises its schema version twice
+statement ok
+CREATE TABLE dl.o AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.o ADD COLUMN j INTEGER
+
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, version BIGINT, name VARCHAR, value VARCHAR)
+
+statement ok
+CREATE TEMP MACRO shift(step) AS CASE step WHEN 'written' THEN 0 WHEN 'rebased' THEN 3 ELSE 5 END
+
+foreach step written rebased merged
+
+# the snapshots of dev land three above
+onlyif step=rebased
+statement ok
+DETACH dev
+
+onlyif step=rebased
+query III
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot) FROM ducklake_rebase_branch('dl', 'dev')
+----
+15	3	3
+
+onlyif step=rebased
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the rebase and a drop are commits of main, so they land another two above, and dev reads main from here on
+onlyif step=merged
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+onlyif step=merged
+statement ok
+DROP TABLE dl.o
+
+onlyif step=merged
+statement ok
+DETACH dev
+
+onlyif step=merged
+query III
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot) FROM ducklake_merge_branch('dl', 'dev')
+----
+16	2	2
+
+onlyif step=merged
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+include test/template/branch_write_invariants.test_template
+
+loop version 4 19
+
+statement ok
+INSERT INTO reads SELECT '{step}', {version}, 't', any_value(typeof(t)) || list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.t AT (VERSION => {version} + shift('{step}'))
+
+statement ok
+INSERT INTO reads SELECT '{step}', {version}, 'feed', coalesce(list((snapshot_id - shift('{step}'),
+    regexp_replace(feed_row::VARCHAR, '.snapshot_id.: [0-9]+, ', '')) ORDER BY rowid, change_type)::VARCHAR, 'none')
+FROM ducklake_table_changes('dev', 'main', 't', {version} + shift('{step}'), {version} + shift('{step}')) feed_row
+
+endloop
+
+# so it does for the table that dev created and renamed and for the one it dropped
+query IIII
+SELECT (SELECT list(k ORDER BY k) FROM dev.made AT (VERSION => 14 + shift('{step}'))),
+    (SELECT list(k ORDER BY k) FROM dev.renamed), (SELECT count(*) FROM dev.gone AT (VERSION => 12 + shift('{step}'))),
+    (SELECT list(i) FROM dev.gone AT (VERSION => 14 + shift('{step}')))
+----
+[1, 2]	[1, 2]	0	[1]
+
+endloop
+
+# each version reads the same rows and the same feed at its new place
+query II
+SELECT r.step, count(*) FROM reads r JOIN (FROM reads WHERE step = 'written') w USING (version, name, value)
+GROUP BY r.step ORDER BY r.step
+----
+merged	30
+rebased	30
+written	30
+
+query I
+SELECT value FROM reads WHERE step = 'merged' AND version = 8 AND name = 't'
+----
+STRUCT(a INTEGER, b VARCHAR, cc INTEGER, e INTEGER)[({'a': 1, 'b': a, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'cc': 20, 'e': 5}, 1), ({'a': 3, 'b': c, 'cc': 31, 'e': 5}, 2), ({'a': 4, 'b': d, 'cc': 40, 'e': 50}, 3)]
