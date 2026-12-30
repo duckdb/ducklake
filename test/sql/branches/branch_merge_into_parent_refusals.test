@@ -282,7 +282,7 @@ FROM ducklake_merge_branch('dl', 'side') a, ducklake_merge_branch('dl', 'kid', i
 ----
 Cannot merge branch "side", a branch is merged in a transaction of its own
 
-# by hand kid holds an inlined row, its merge has no rule yet
+# by hand a table of main holds an inlined row of kid, its merge has no rule yet
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 VALUES (100, 4, 100, 2)
@@ -290,7 +290,7 @@ VALUES (100, 4, 100, 2)
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
-Cannot merge branch "kid" yet, it holds inlined rows
+Cannot merge branch "kid" yet, an inlined data table of main holds rows of the branch
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = 2
