@@ -4928,14 +4928,14 @@ static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
 //! The lists of one column that are looked up, as each one takes time and memory for the values of all of them
 static constexpr idx_t MAX_LIST_LOOKUPS = 100;
 
-string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, unordered_set<string> &referenced_stats,
-                                                   StatsListLookups &lookups, const string &stats_alias) {
-	if (lookups.type.id() == LogicalTypeId::BLOB) {
+string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, CTERequirement &requirement,
+                                                   const string &stats_alias) {
+	if (requirement.lookups.type.id() == LogicalTypeId::BLOB) {
 		return string();
 	}
 	string result;
 	try {
-		result = ListLookupCondition(values, lookups, stats_alias);
+		result = ListLookupCondition(values, requirement.lookups, stats_alias);
 	} catch (ConversionException &) {
 		// LCOV_EXCL_START
 		// a timestamp outside the range its type can print
@@ -4943,8 +4943,8 @@ string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, 
 		// LCOV_EXCL_STOP
 	}
 	if (!result.empty()) {
-		referenced_stats.insert("min_value");
-		referenced_stats.insert("max_value");
+		requirement.referenced_stats.insert("min_value");
+		requirement.referenced_stats.insert("max_value");
 	}
 	return result;
 }
@@ -4973,9 +4973,10 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 }
 
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-                                                             unordered_set<string> &referenced_stats,
-                                                             StatsListLookups &lookups, const string &stats_alias,
+                                                             CTERequirement &requirement, const string &stats_alias,
                                                              bool &complete) {
+	auto &referenced_stats = requirement.referenced_stats;
+	auto &lookups = requirement.lookups;
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -5041,7 +5042,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			const auto max_compared_values =
 			    RequiresValueComparison(lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
 			if (values.size() > max_compared_values && lookups.lists.size() < MAX_LIST_LOOKUPS) {
-				return GenerateListFilter(values, referenced_stats, lookups, stats_alias);
+				return GenerateListFilter(values, requirement, stats_alias);
 			}
 			string result;
 			for (auto &value : values) {
@@ -5064,14 +5065,13 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
-		const auto list_count = lookups.lists.size();
+		auto outer_requirement = requirement;
 		for (auto &child : conjunction.GetChildren()) {
-			auto child_str =
-			    GenerateFilterFromExpression(*child, type, referenced_stats, lookups, stats_alias, complete);
+			auto child_str = GenerateFilterFromExpression(*child, type, requirement, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
-					// the lists of the other branches are not needed either
-					lookups.lists.resize(list_count);
+					// the other branches are left out as well and need nothing
+					requirement = std::move(outer_requirement);
 					return string();
 				}
 				complete = false;
@@ -5093,8 +5093,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, lookups,
-		                                                     stats_alias, complete)
+		return optional_child ? GenerateFilterFromExpression(*optional_child, type, requirement, stats_alias, complete)
 		                      : string();
 	}
 	default:
@@ -5102,16 +5101,14 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 }
 
-string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter,
-                                                       unordered_set<string> &referenced_stats,
-                                                       StatsListLookups &lookups, const string &stats_alias,
-                                                       bool &complete) {
+string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
+                                                       const string &stats_alias, bool &complete) {
 	if (!filter.expr) {
 		// LCOV_EXCL_START
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, lookups, stats_alias, complete);
+	return GenerateFilterFromExpression(*filter.expr, nullptr, requirement, stats_alias, complete);
 }
 
 //! Register the stats a column CTE must project - a tree may reference the same column from several
@@ -5130,14 +5127,16 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
                                                               FilterSQLResult &result, bool &complete) {
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
-	unordered_set<string> referenced_stats;
+	CTERequirement requirement(column_filter.column_field_index, {});
+	auto &referenced_stats = requirement.referenced_stats;
 	// a copy, so that a condition that is left out adds no lists
 	auto entry = result.required_ctes.find(column_filter.column_field_index);
-	auto lookups = entry == result.required_ctes.end() ? StatsListLookups() : entry->second.lookups;
-	lookups.type = column_filter.column_type;
+	if (entry != result.required_ctes.end()) {
+		requirement.lookups = entry->second.lookups;
+	}
+	requirement.lookups.type = column_filter.column_type;
 	complete = true;
-	auto filter_condition =
-	    GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, lookups, cte_name, complete);
+	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, requirement, cte_name, complete);
 
 	if (filter_condition.empty()) {
 		return string();
@@ -5192,7 +5191,7 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	}
 
 	AddCTERequirement(result.required_ctes, column_filter.column_field_index, referenced_stats);
-	result.required_ctes.at(column_filter.column_field_index).lookups = std::move(lookups);
+	result.required_ctes.at(column_filter.column_field_index).lookups = std::move(requirement.lookups);
 	return condition;
 }
 

@@ -1615,8 +1615,7 @@ protected:
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-	                                            unordered_set<string> &referenced_stats, StatsListLookups &lookups,
-	                                            const string &stats_alias, bool &complete);
+	                                            CTERequirement &requirement, const string &stats_alias, bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
@@ -1624,15 +1623,14 @@ private:
 	virtual string GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
-	string GenerateListFilter(const vector<Value> &values, unordered_set<string> &referenced_stats,
-	                          StatsListLookups &lookups, const string &stats_alias);
+	string GenerateListFilter(const vector<Value> &values, CTERequirement &requirement, const string &stats_alias);
 	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
 	//! the maximum reaches the minimum. The stats CTE finds this value for every list added to the lookups, in DuckDB
 	//! SQL. Empty when a value cannot be written.
 	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
 	                                   const string &stats_alias);
-	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
-	                                      StatsListLookups &lookups, const string &stats_alias, bool &complete);
+	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
+	                                      const string &stats_alias, bool &complete);
 
 public:
 	//! Read inlined file deletions for regular table scans (no snapshot info per row)

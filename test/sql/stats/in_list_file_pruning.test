@@ -151,6 +151,12 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query
 ----
 0
 
+# nor does it keep the file without values
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t WHERE i > 680 AND (i IS NULL OR i % 2 = 0)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
 # 110 lists, the last ten are compared value by value
 statement ok
 SET VARIABLE list_query = (
