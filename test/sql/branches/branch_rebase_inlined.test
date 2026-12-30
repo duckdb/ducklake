@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_rebase_inlined.test
+# description: a rebase moves the inlined data tables of a branch with its commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with three inlined rows of main, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines 10 and 11 at its snapshot 3 and changes 11 to 12 at its snapshot 4
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11)
+
+statement ok
+UPDATE at_dev.t SET i = 12 WHERE i = 11
+
+statement ok
+DETACH at_dev
+
+# main raises the schema version at its snapshot 4 and inlines a row at 5, three snapshots since the fork
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (4)
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+statement ok
+CREATE TEMP TABLE stats_before AS FROM meta.ducklake_table_stats
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+3	6	NULL
+4	7	NULL
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	3	1	ducklake_inlined_data_1_2_1	2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+3	6	NULL
+4	7	NULL
+
+# the table is one of the new row of the branch, at the schema version its commit has behind main
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	6	1	ducklake_inlined_data_1_3_2	3
+
+query IIII
+SELECT * FROM meta.ducklake_inlined_data_1_3_2 ORDER BY ALL
+----
+3	6	10	2
+4	6	11	2
+4	7	12	2
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+----
+4	2	6	2	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch reads main up to its head 5 and each of its commits behind it, the rows keep their row ids
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7))
+----
+[1, 2, 3]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 12]
+
+query II
+SELECT rowid, i FROM at_dev.t ORDER BY rowid
+----
+0	1
+1	2
+2	3
+3	10
+4	12
+
+query IIT
+SELECT snapshot_id, change_type, i FROM at_dev.table_changes('t', 6, 7) ORDER BY ALL
+----
+6	insert	10
+6	insert	11
+7	update_postimage	12
+7	update_preimage	11
+
+# main reads what it read before, its statistics count no row of the branch
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+query I
+SELECT count(*) FROM meta.ducklake_table_stats
+----
+2
+
+query I
+SELECT count(*) FROM (FROM meta.ducklake_table_stats EXCEPT FROM stats_before)
+----
+0
+
+# the next insert of the branch goes to the table that moved
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_2)
+----
+1	4
+
+statement ok
+DETACH at_dev
+
+# a merge lands the commits of the branch behind the commit of the rebase, snapshot 6 of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	7	NULL
+7	8	NULL
+8	9	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 10, 12, 13]
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0

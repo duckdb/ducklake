@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_rebase_inlined_open_attach.test
+# description: a rebase lands in a transaction that is open on an attach of its branch and read no table of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main and f is table 2 with a data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE dl.f (j INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(20)
+
+# dev is branch 1 and inlines a row into a table of its own at its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+# a read of a data file through the attach holds no table the rebase moves
+statement ok
+BEGIN
+
+query I
+SELECT sum(j) FROM dev.f
+----
+190
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+2	6	1	ducklake_inlined_data_1_3_2	3
+
+# the attach that was open is told to attach again
+statement error
+SELECT list(i ORDER BY i) FROM dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 40]
+
+statement ok
+DETACH dev

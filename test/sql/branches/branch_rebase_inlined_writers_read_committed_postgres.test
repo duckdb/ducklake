@@ -1,0 +1,34 @@
+# name: test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test
+# description: under READ COMMITTED inlined rows behind the call of a rebase, and a writer open across one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+# a statement of main reads what is committed, a branch attach writes through a catalog of its own at the default level
+set variable writer_catalog meta_writer
+
+include test/template/branch_rebase_inlined_writers.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dl

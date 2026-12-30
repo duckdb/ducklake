@@ -1160,7 +1160,7 @@ SELECT list(i ORDER BY i) FROM dl.e WHERE i < 5
 statement ok
 DETACH fold
 
-# main inlines a row, a branch that holds an inlined row of its own is refused at the call
+# main inlines a row, a branch that holds a row in the inlined data table of main is refused at the call
 statement ok
 INSERT INTO dl.t VALUES (20)
 
@@ -1187,12 +1187,12 @@ VALUES (100, 27, 100, 30)
 statement error
 CALL ducklake_rebase_branch('dl', 'own')
 ----
-Not implemented Error: Cannot rebase branch "own" yet, it holds inlined rows
+Not implemented Error: Cannot rebase branch "own" yet, an inlined data table of main holds rows of the branch
 
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'own', dry_run => true)
 ----
-Not implemented Error: Cannot rebase branch "own" yet, it holds inlined rows
+Not implemented Error: Cannot rebase branch "own" yet, an inlined data table of main holds rows of the branch
 
 query II
 SELECT (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_id = 30), (SELECT id FROM dl.current_snapshot())
