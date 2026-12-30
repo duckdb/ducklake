@@ -3094,7 +3094,7 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 			}
 		}
 		if (commit.standing_reverts.find(other_id) != commit.standing_reverts.end()) {
-			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
+			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
 			continue;
 		}
 		for (auto &reverted_id : entry->second.reverted_snapshots) {
