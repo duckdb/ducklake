@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_ddl_flushed.test
+# description: a merge writes the files again that a branch flushed under each layout of the tables it altered and created
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with two rows in a file and gone is table 2
+statement ok
+CREATE TABLE dl.t (a INTEGER, b VARCHAR, c INTEGER)
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 10), (2, 'b', 20)
+
+# dev forks from main at 3 and inlines
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the snapshots 4 to 20 of dev, the first flush at 14 takes the rows of five layouts, the second one at 19 two more
+statement ok
+SET VARIABLE changes = ['INSERT INTO dev.t VALUES (3, ''c'', 30)', 'ALTER TABLE dev.t ADD COLUMN e INTEGER DEFAULT 5',
+    'INSERT INTO dev.t VALUES (4, ''d'', 40, 50)', 'ALTER TABLE dev.t RENAME COLUMN c TO cc',
+    'UPDATE dev.t SET cc = 31 WHERE a = 3', 'ALTER TABLE dev.t ALTER COLUMN a TYPE BIGINT',
+    'INSERT INTO dev.t VALUES (6000000000, ''f'', 60, 61)', 'CREATE TABLE dev.made (k INTEGER DEFAULT 7)',
+    'INSERT INTO dev.made VALUES (1), (2)', 'INSERT INTO dev.gone VALUES (1)', 'CALL ducklake_flush_inlined_data(''dev'')',
+    'ALTER TABLE dev.t DROP COLUMN b', 'DROP TABLE dev.gone', 'DELETE FROM dev.t WHERE a = 4',
+    'INSERT INTO dev.t VALUES (7, 70, 71)', 'CALL ducklake_flush_inlined_data(''dev'')',
+    'ALTER TABLE dev.made RENAME TO renamed']
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# main commits at 5, so the snapshots of dev land two above
+statement ok
+CREATE TABLE dl.o AS SELECT 1 AS i
+
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, version BIGINT, name VARCHAR, value VARCHAR)
+
+statement ok
+CREATE TEMP MACRO shift(lake) AS CASE lake WHEN 'dl' THEN 2 ELSE 0 END
+
+foreach lake dev dl
+
+onlyif lake=dl
+statement ok
+DETACH dev
+
+onlyif lake=dl
+query IIIT
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot),
+    list((source_snapshot, rewritten_files)) FILTER (rewritten_files > 0)
+FROM ducklake_merge_branch('dl', 'dev')
+----
+17	2	2	[(4, 1), (6, 1), (8, 2), (10, 1), (12, 1), (13, 1), (18, 1)]
+
+loop version 4 21
+
+statement ok
+INSERT INTO reads SELECT '{lake}', {version}, 't', any_value(typeof(t)) || list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM {lake}.t AT (VERSION => {version} + shift('{lake}'))
+
+statement ok
+INSERT INTO reads SELECT '{lake}', {version}, 'feed', coalesce(list((snapshot_id - shift('{lake}'),
+    regexp_replace(feed_row::VARCHAR, '.snapshot_id.: [0-9]+, ', '')) ORDER BY rowid, change_type)::VARCHAR, 'none')
+FROM ducklake_table_changes('{lake}', 'main', 't', {version} + shift('{lake}'), {version} + shift('{lake}')) feed_row
+
+endloop
+
+endloop
+
+# main reads the rows and the feed of each version two above
+query I
+SELECT count(*) FROM (FROM reads WHERE lake = 'dev') d JOIN (FROM reads WHERE lake = 'dl') m USING (version, name, value)
+----
+34
+
+query TT
+SELECT value, (SELECT list((t, rowid) ORDER BY rowid) FROM dl.t) FROM reads
+WHERE lake = 'dl' AND version = 8 AND name = 't'
+----
+STRUCT(a INTEGER, b VARCHAR, cc INTEGER, e INTEGER)[({'a': 1, 'b': a, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'cc': 20, 'e': 5}, 1), ({'a': 3, 'b': c, 'cc': 31, 'e': 5}, 2), ({'a': 4, 'b': d, 'cc': 40, 'e': 50}, 3)]	[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 3, 'cc': 31, 'e': 5}, 2), ({'a': 6000000000, 'cc': 60, 'e': 61}, 4), ({'a': 7, 'cc': 70, 'e': 71}, 5)]
+
+# so it does for the table that dev created and renamed and for the one it dropped
+query IIII
+SELECT (SELECT list(k ORDER BY k) FROM dl.made AT (VERSION => 14)), (SELECT list(k ORDER BY k) FROM dl.renamed),
+    (SELECT count(*) FROM dl.gone AT (VERSION => 14)), (SELECT list(i) FROM dl.gone AT (VERSION => 17))
+----
+[1, 2]	[1, 2]	0	[1]
+
+statement error
+FROM dl.gone
+----
+does not exist
+
+include test/template/branch_write_invariants.test_template
