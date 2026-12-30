@@ -16,9 +16,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/in_list_fi
 # every column ascends with i, the strings and UUIDs in the order of their bytes
 statement ok
 CREATE TABLE source AS
-SELECT i, i::HUGEINT AS h, i / 4 AS d, (i / 4)::FLOAT AS f, (i / 4)::DECIMAL(9, 2) AS n,
-    DATE '2000-01-01' + i::INTEGER AS dt, TIME '12:00:00' + INTERVAL (i) SECOND AS tm,
+SELECT i, i::HUGEINT AS h, (i + 700)::UINTEGER AS ui, (i + 700)::UHUGEINT AS uh,
+    i / 4 AS d, (i / 4)::FLOAT AS f, (i / 4)::DECIMAL(9, 2) AS n,
+    DATE '2000-01-01' + i::INTEGER AS dt, TIME '12:00:00' + INTERVAL (i) SECOND AS tm, tm::TIME_NS AS tn,
     make_timestamp(i * 1000000001) AS ts, make_timestamp_ns(i * 1000000000001) AS ns, to_timestamp(i * 3600) AS tz,
+    ts::TIMESTAMP_S AS sec, ts::TIMESTAMP_MS AS ms,
     CASE WHEN i < 0 THEN 'Z''' ELSE 'a' END || (i + 1000) AS s,
     format('{:03x}00000-0000-0000-0000-000000000000', (i + 700) * 2)::UUID AS u, s::BLOB AS b
 FROM range(-700, 700) r(i)
@@ -60,7 +62,7 @@ CREATE MACRO quoted(value) AS '''' || replace(value::VARCHAR, '''', '''''') || '
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
-foreach col i h d f n dt tm ts ns tz s u
+foreach col i h ui uh d f n dt tm tn ts ns tz sec ms s u
 
 statement ok
 SET VARIABLE list_query = (
@@ -179,6 +181,12 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, ' BETWEEN ')) > 10 * 51 + 1
 ----
 0
+
+# the same statistics also order the files
+query I
+SELECT i FROM dl.t WHERE i IN (-600, 0, 590, {below}) ORDER BY i DESC LIMIT 1
+----
+590
 
 query I
 DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})
