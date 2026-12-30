@@ -245,12 +245,12 @@ CALL disable_logging()
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
-11	inserted_into_table:3,deleted_from_table:3
-12	deleted_from_table:3
+11	inserted_into_table:3,deleted_from_table:3,reverted_snapshot:10
+12	deleted_from_table:3,reverted_snapshot:9
 13	deleted_from_table:3
-14	inlined_insert:3
+14	inlined_insert:3,reverted_snapshot:13
 15	inserted_into_table:3,deleted_from_table:3
-16	deleted_from_table:3,inlined_insert:3
+16	deleted_from_table:3,inlined_insert:3,reverted_snapshot:15
 
 query IIT
 SELECT rowid, i, v FROM lake.f ORDER BY rowid
