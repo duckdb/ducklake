@@ -169,9 +169,8 @@ public:
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
-	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
-	//! Cast the inlined rows of the transaction to the column types of the altered table
-	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
+	//! Cast the inlined rows of the transaction, and those appended later, to the column types of the altered table
+	void AlterTable(ClientContext &context, DuckLakeTableEntry &table);
 	//! Recompute the inlined column stats that deletes left outdated
 	void RecomputeOutdatedStats(ClientContext &context);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
@@ -218,6 +217,8 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	//! The tables that the transaction altered, as of their last ALTER
+	map<TableIndex, reference<DuckLakeTableEntry>> altered_tables;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
 };
@@ -313,7 +314,7 @@ public:
 	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
 	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
-	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntry(ClientContext &context, CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 
 	DuckLakeCatalogSet &GetOrCreateTransactionLocalEntries(CatalogEntry &entry);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalSchemas();
@@ -346,7 +347,6 @@ public:
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
-	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
@@ -657,7 +657,7 @@ private:
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
-	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntryInternal(ClientContext &context, DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;

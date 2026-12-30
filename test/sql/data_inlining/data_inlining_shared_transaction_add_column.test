@@ -1,0 +1,62 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_add_column.test
+# description: an INSERT that ends after another connection of its transaction added a column is refused
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE id = share_transaction()
+
+set variable id <variable:id>
+
+concurrentloop connection 0 2
+
+statement ok
+JOIN TRANSACTION '{id}'
+
+# it succeeds when a slow machine plans it after the ALTER
+onlyif connection=0
+statement maybe
+INSERT INTO dl.t(i) SELECT coalesce(sleep_ms(1000)::INTEGER, 2)
+----
+Cannot insert into table "t", its columns were changed by another connection of the transaction
+
+onlyif connection=1
+statement ok
+SELECT sleep_ms(300)
+
+onlyif connection=1
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+3

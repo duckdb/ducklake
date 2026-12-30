@@ -392,7 +392,7 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
 		                       T::Type == CatalogType::VIEW_ENTRY ? "view " : "", old_name, new_entry->name);
 	}
-	transaction.AlterEntry(*entry, std::move(new_entry));
+	transaction.AlterEntry(context, *entry, std::move(new_entry));
 	return true;
 }
 

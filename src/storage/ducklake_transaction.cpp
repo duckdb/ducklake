@@ -101,6 +101,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	altered_tables.clear();
 	pending_files.clear();
 }
 
@@ -288,6 +289,21 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data) {
 	lock_guard<mutex> guard(lock);
+	auto altered_table = altered_tables.find(table_id);
+	if (altered_table != altered_tables.end()) {
+		// another connection of the transaction can alter the table after the INSERT is planned
+		auto &table = altered_table->second.get();
+		auto column_types = table.GetColumns().GetColumnTypes();
+		if (new_data->data->ColumnCount() != column_types.size()) {
+			throw TransactionException(
+			    "Cannot insert into table %s, its columns were changed by another connection of the transaction",
+			    table.name);
+		}
+		if (new_data->data->Types() != column_types) {
+			CastInlinedData(context, *new_data, column_types);
+			DuckLakeInlineData::RecomputeColumnStats(table, *new_data);
+		}
+	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_inlined_data) {
 		// already exists - append
@@ -381,20 +397,19 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	inlined_data.outdated_stats_table = table;
 }
 
-void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table) {
+void LocalTableChanges::AlterTable(ClientContext &context, DuckLakeTableEntry &table) {
 	lock_guard<mutex> guard(lock);
+	auto table_id = table.GetTableId();
 	auto table_changes = Find(table_id);
-	if (table_changes && table_changes->new_inlined_data && table_changes->new_inlined_data->outdated_stats_table) {
-		table_changes->new_inlined_data->outdated_stats_table = table;
-	}
-}
-
-void LocalTableChanges::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table) {
-	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table.GetTableId());
 	if (table_changes && table_changes->new_inlined_data) {
-		CastInlinedData(context, *table_changes->new_inlined_data, table.GetColumns().GetColumnTypes());
+		auto &inlined_data = *table_changes->new_inlined_data;
+		CastInlinedData(context, inlined_data, table.GetColumns().GetColumnTypes());
+		if (inlined_data.outdated_stats_table) {
+			inlined_data.outdated_stats_table = table;
+		}
 	}
+	altered_tables.erase(table_id);
+	altered_tables.emplace(table_id, table);
 }
 
 void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
@@ -3689,10 +3704,6 @@ void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, Duc
 	state->local_changes.DeleteFromLocalInlinedData(context, table, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &table) {
-	state->local_changes.CastLocalInlinedData(context, table);
-}
-
 void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                       const LogicalType &new_column_type, FieldIndex new_field_index,
                                                       const Value &default_value) {
@@ -3991,7 +4002,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 	}
 }
 
-void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
+void DuckLakeTransaction::AlterEntry(ClientContext &context, CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
@@ -4002,7 +4013,7 @@ void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntr
 	metadata_manager->OnEntryChanged(*new_entry);
 	switch (entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		AlterEntryInternal(entry.Cast<DuckLakeTableEntry>(), std::move(new_entry));
+		AlterEntryInternal(context, entry.Cast<DuckLakeTableEntry>(), std::move(new_entry));
 		break;
 	case CatalogType::VIEW_ENTRY:
 		AlterEntryInternal(entry.Cast<DuckLakeViewEntry>(), std::move(new_entry));
@@ -4037,9 +4048,10 @@ static void HandleRenameOldEntry(DuckLakeCatalogSet &entries, const Identifier &
 	}
 }
 
-void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_ptr<CatalogEntry> new_entry) {
+void DuckLakeTransaction::AlterEntryInternal(ClientContext &context, DuckLakeTableEntry &table,
+                                             unique_ptr<CatalogEntry> new_entry) {
 	auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
-	state->local_changes.SetOutdatedStatsTable(table.GetTableId(), new_table);
+	state->local_changes.AlterTable(context, new_table);
 	auto &entries = GetOrCreateTransactionLocalEntries(table);
 	entries.CreateEntry(std::move(new_entry));
 	switch (new_table.GetLocalChange().type) {
