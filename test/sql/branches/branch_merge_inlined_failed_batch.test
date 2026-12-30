@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_merge_inlined_failed_batch.test
+# description: a merge whose batch fails behind a move of inlined rows leaves every row and every table where it was
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main inlines nothing: t is table 1 with a data file, u is table 2 without a row, dev is branch 1 from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows of u at its snapshot 4 and a row of t at 5, each into a table of its own
+statement ok
+INSERT INTO dev.u VALUES (7), (NULL)
+
+statement ok
+INSERT INTO dev.t VALUES (40)
+
+statement ok
+DETACH dev
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4	2	ducklake_inlined_data_2_3_1	3
+1	5	1	ducklake_inlined_data_1_4_1	4
+
+# a table is counted by its name on the server, the listing of a client is the catalog it loaded last
+statement ok
+SET VARIABLE table_count_begin = (SELECT CASE type
+    WHEN 'postgres' THEN $t$SELECT * FROM postgres_query('meta', 'SELECT count(*) FROM pg_tables
+        WHERE schemaname = current_schema() AND tablename = ''$t$
+    WHEN 'quack' THEN
+        $t$SELECT * FROM quack_query_by_name('meta', 'SELECT count(*) FROM duckdb_tables() WHERE table_name = ''$t$
+    ELSE $t$SELECT count(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name = '$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+SET VARIABLE table_count_end = (SELECT CASE WHEN type IN ('postgres', 'quack') THEN $t$''')$t$ ELSE $t$'$t$ END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable table_count_begin <variable:table_count_begin>
+
+set variable table_count_end <variable:table_count_end>
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# by hand a table stands under the name of the table the merge creates for u, the batch fails behind the row of t
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_2_2 (x INTEGER)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake
+
+# the table the batch created for t and the row it moved there went with the batch
+query I
+{table_count_begin}ducklake_inlined_data_1_1{table_count_end}
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+0
+
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i FROM meta.ducklake_inlined_data_1_4_1
+----
+3	5	40
+
+# by hand the table takes the columns of u and no NULL, the batch fails in its move of the rows of u
+statement ok
+DROP TABLE meta.ducklake_inlined_data_2_2
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_2_2 (_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT,
+    j INTEGER NOT NULL, _ducklake_branch_id BIGINT)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Failed to flush changes into DuckLake
+
+query I
+{table_count_begin}ducklake_inlined_data_1_1{table_count_end}
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_2_2
+----
+0
+
+# neither failed merge left a row, a registration, a snapshot or a file, the branch stands with its tables
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0
+----
+0
+
+query IIIII
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	4	2	ducklake_inlined_data_2_3_1	3
+1	5	1	ducklake_inlined_data_1_4_1	4
+
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, j FROM meta.ducklake_inlined_data_2_3_1 ORDER BY ALL
+----
+0	4	7
+1	4	NULL
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3	4
+2	0	2
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main, dev]
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+4
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') WHERE file NOT IN (SELECT file FROM files_before)
+----
+0
+
+# without the table by hand the merge lands and creates both tables of main
+statement ok
+DROP TABLE meta.ducklake_inlined_data_2_2
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+4	5
+5	6
+
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+
+query III
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, j FROM meta.ducklake_inlined_data_2_2 ORDER BY ALL
+----
+0	5	7
+1	5	NULL
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4	4
+2	2	2
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(j ORDER BY j) FROM dl.u)
+----
+[1, 2, 3, 40]	[7, NULL]
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')
+----
+[main]
