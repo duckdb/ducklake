@@ -26,21 +26,25 @@ DELETE FROM lake.t WHERE i = {i}
 endloop
 
 # a transaction meets each commit of its own ranges
+loop i 2 5
+
 statement ok
 BEGIN
 
 query TTIII
-CALL ducklake_revert('lake', 2, end_snapshot => 3)
+CALL ducklake_revert('lake', 2, end_snapshot => 4)
 ----
-main	t	2	0	0
+main	t	3	0	0
 
 statement error
-CALL ducklake_revert('lake', 3, end_snapshot => 4)
+CALL ducklake_revert('lake', {i})
 ----
-Cannot revert snapshot 3 of branch "main": this transaction has reverted snapshot 3 already
+this transaction has reverted snapshot
 
 statement ok
 ROLLBACK
+
+endloop
 
 # snapshot 5 undoes the three commits by two calls
 statement ok
