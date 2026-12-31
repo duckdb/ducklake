@@ -19,7 +19,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_flush', DATA_INLINING_ROW_LIMIT 5000)
 
 statement ok
-CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), n STRUCT(a INTEGER), l STRUCT(a INTEGER, b INTEGER)[], m MAP(INTEGER, STRUCT(a INTEGER)), f FLOAT, ts TIMESTAMP)
+CREATE TABLE ducklake.t(i INTEGER, p INTEGER[], s STRUCT(a INTEGER, b INTEGER), n STRUCT(a INTEGER), l STRUCT(a INTEGER, b INTEGER)[], m MAP(INTEGER, STRUCT(a INTEGER)), f FLOAT, ts TIMESTAMP)
 
 statement ok
 BEGIN
@@ -27,8 +27,11 @@ BEGIN
 # the rows of several vectors
 statement ok
 INSERT INTO ducklake.t
-SELECT i, {'a': i, 'b': i + 1}, {'a': i}, [{'a': i, 'b': i + 2} FOR _ IN range(i % 3)], MAP {i: {'a': i}}, i / 10, TIMESTAMP '2020-01-01' + to_minutes(i)
+SELECT i, [i, NULL], {'a': i, 'b': i + 1}, {'a': i}, [{'a': i, 'b': i + 2} FOR _ IN range(i % 3)], MAP {i: {'a': i}}, i / 10, TIMESTAMP '2020-01-01' + to_minutes(i)
 FROM range(5000) t(i)
+
+statement ok
+ALTER TABLE ducklake.t ALTER p TYPE BIGINT[]
 
 statement ok
 ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b BIGINT)
@@ -56,7 +59,7 @@ foreach state local committed flushed
 query III
 SELECT count(*), sum(i), sum(d)
 FROM ducklake.t
-WHERE s = {'b': i + 1} AND n = {'c': NULL} AND l = [{'b': i + 2, 'c': NULL} FOR _ IN range(i % 3)] AND m = MAP {i: {'c': NULL}}
+WHERE p = [i, NULL] AND s = {'b': i + 1} AND n = {'c': NULL} AND l = [{'b': i + 2, 'c': NULL} FOR _ IN range(i % 3)] AND m = MAP {i: {'c': NULL}}
 	AND f = (i / 10)::FLOAT::DOUBLE AND ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' + to_minutes(i)
 ----
 5000	12497500	35000
@@ -64,6 +67,12 @@ WHERE s = {'b': i + 1} AND n = {'c': NULL} AND l = [{'b': i + 2, 'c': NULL} FOR 
 onlyif state=local
 statement ok
 COMMIT
+
+onlyif state=committed
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+0
 
 onlyif state=committed
 statement ok

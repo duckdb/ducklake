@@ -182,6 +182,11 @@ CREATE TABLE ducklake.files AS FROM range(100)
 statement ok
 ALTER TABLE ducklake.texts ALTER v TYPE JSON
 
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/inlining_alter_type_struct/**')
+----
+1
+
 statement error
 COMMIT
 ----
