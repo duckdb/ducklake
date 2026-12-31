@@ -4852,6 +4852,11 @@ static string StatsColumn(const string &stats_alias, const string &stat) {
 	return stats_alias + "." + stat;
 }
 
+//! The column of a stats CTE that holds the value found in a list
+static string ListLookupName(idx_t list_index) {
+	return StringUtil::Format("list_%d", list_index);
+}
+
 //! Whether a NaN can satisfy the filter, checked without evaluating it on one particular NaN
 static bool FilterMayMatchNaN(const ExpressionFilter &filter, const LogicalType &type) {
 	auto nan = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()).DefaultCastAs(type);
@@ -4966,9 +4971,64 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 	return GenerateConstantFilter(comparison_type, constant, type, referenced_stats, stats_alias);
 }
 
+//! A longer IN list is looked up once per file, which costs as much as comparing about this many values
+static constexpr idx_t MAX_COMPARED_LIST_VALUES = 20;
+//! Types that are compared as text need no casts, comparing this many of their values costs no more than a lookup
+static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
+//! The lists of one column that its CTE looks up, as each one takes time and memory for the values of all of them
+static constexpr idx_t MAX_LIST_LOOKUPS = 100;
+
+string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, CTERequirement &requirement,
+                                                   const string &stats_alias) {
+	string result;
+	try {
+		result = ListLookupCondition(values, requirement.lookups, stats_alias);
+	} catch (ConversionException &) {
+		// LCOV_EXCL_START
+		// a timestamp outside the range its type can print
+		return string();
+		// LCOV_EXCL_STOP
+	}
+	if (!result.empty()) {
+		requirement.referenced_stats.insert("min_value");
+		requirement.referenced_stats.insert("max_value");
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+                                                    const string &stats_alias) {
+	if (lookups.type.id() == LogicalTypeId::BLOB) {
+		return string();
+	}
+	// numbers and infinity only have a common type as text
+	vector<string> constants;
+	for (auto &value : values) {
+		constants.push_back(SQLString::ToString(value.ToString()));
+	}
+	// DuckDB can repeat a list in several filters, with its values in another order
+	std::sort(constants.begin(), constants.end());
+	auto list = StringUtil::Join(constants, ", ");
+	if (list.find('\0') != string::npos) {
+		return string();
+	}
+	auto &lists = lookups.lists;
+	auto entry = std::find(lists.begin(), lists.end(), list);
+	auto index = NumericCast<idx_t>(entry - lists.begin());
+	if (entry == lists.end()) {
+		if (index == MAX_LIST_LOOKUPS) {
+			return string();
+		}
+		lists.push_back(std::move(list));
+	}
+	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
+	return StringUtil::Format("%s >= %s", StatsColumn(stats_alias, ListLookupName(index)), min_value);
+}
+
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-                                                             unordered_set<string> &referenced_stats,
-                                                             const string &stats_alias, bool &complete) {
+                                                             CTERequirement &requirement, const string &stats_alias,
+                                                             bool &complete) {
+	auto &referenced_stats = requirement.referenced_stats;
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -5013,7 +5073,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			    !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
 				return string();
 			}
-			string result;
+			vector<Value> values;
 			for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
 				auto &child = *op_expr.GetChildren()[i];
 				if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
@@ -5023,7 +5083,25 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				if (constant_value.IsNull()) {
 					return string();
 				}
-				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, constant_value);
+				// the bounds leave NaN out, files with NaN are kept for the whole column filter
+				if (!constant_value.type().IsFloating() || !Value::IsNan(constant_value.GetValue<double>())) {
+					values.push_back(constant_value);
+				}
+			}
+			if (values.empty()) {
+				return "false";
+			}
+			const auto max_compared_values =
+			    RequiresValueComparison(requirement.lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
+			if (values.size() > max_compared_values) {
+				auto list_filter = GenerateListFilter(values, requirement, stats_alias);
+				if (!list_filter.empty()) {
+					return list_filter;
+				}
+			}
+			string result;
+			for (auto &value : values) {
+				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, value);
 				if (next_filter.empty()) {
 					return string();
 				}
@@ -5042,10 +5120,15 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
+		auto outer_stats = referenced_stats;
+		const auto outer_list_count = requirement.lookups.lists.size();
 		for (auto &child : conjunction.GetChildren()) {
-			auto child_str = GenerateFilterFromExpression(*child, type, referenced_stats, stats_alias, complete);
+			auto child_str = GenerateFilterFromExpression(*child, type, requirement, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
+					// the other branches are left out as well and need nothing
+					referenced_stats = std::move(outer_stats);
+					requirement.lookups.lists.resize(outer_list_count);
 					return string();
 				}
 				complete = false;
@@ -5067,24 +5150,22 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child
-		           ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, stats_alias, complete)
-		           : string();
+		return optional_child ? GenerateFilterFromExpression(*optional_child, type, requirement, stats_alias, complete)
+		                      : string();
 	}
 	default:
 		return string();
 	}
 }
 
-string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter,
-                                                       unordered_set<string> &referenced_stats,
+string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
                                                        const string &stats_alias, bool &complete) {
 	if (!filter.expr) {
 		// LCOV_EXCL_START
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, stats_alias, complete);
+	return GenerateFilterFromExpression(*filter.expr, nullptr, requirement, stats_alias, complete);
 }
 
 //! Register the stats a column CTE must project - a tree may reference the same column from several
@@ -5103,9 +5184,16 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
                                                               FilterSQLResult &result, bool &complete) {
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
-	unordered_set<string> referenced_stats;
+	CTERequirement requirement(column_filter.column_field_index, {});
+	auto &referenced_stats = requirement.referenced_stats;
+	// a copy, so that a condition that is left out adds no lists
+	auto entry = result.required_ctes.find(column_filter.column_field_index);
+	if (entry != result.required_ctes.end()) {
+		requirement.lookups = entry->second.lookups;
+	}
+	requirement.lookups.type = column_filter.column_type;
 	complete = true;
-	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, cte_name, complete);
+	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, requirement, cte_name, complete);
 
 	if (filter_condition.empty()) {
 		return string();
@@ -5160,6 +5248,7 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	}
 
 	AddCTERequirement(result.required_ctes, column_filter.column_field_index, referenced_stats);
+	result.required_ctes.at(column_filter.column_field_index).lookups = std::move(requirement.lookups);
 	return condition;
 }
 
@@ -5173,12 +5262,17 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 		return GenerateColumnFilterCondition(*node.column_filter, result, complete);
 	}
 	const bool is_or = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR;
+	map<idx_t, CTERequirement> outer_ctes;
+	if (is_or) {
+		outer_ctes = result.required_ctes;
+	}
 	string condition;
 	for (const auto &child : node.children) {
 		auto child_condition = GenerateFilterTreeCondition(*child, result, child->type == node.type);
 		if (child_condition.empty()) {
-			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing
+			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing and needs no stats
 			if (is_or) {
+				result.required_ctes = std::move(outer_ctes);
 				return string();
 			}
 			continue;
@@ -5228,6 +5322,28 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 	return result;
 }
 
+//! Add the largest value of each list up to the maximum of a file, which the stats name bound
+static string AddListLookups(const string &stats, const StatsListLookups &lookups) {
+	string found_values;
+	vector<string> lists;
+	for (idx_t i = 0; i < lookups.lists.size(); i++) {
+		found_values +=
+		    StringUtil::Format(",\n    MAX(bound) FILTER (WHERE list = %d) OVER (ORDER BY bound ASC NULLS FIRST) AS %s",
+		                       i, ListLookupName(i));
+		lists.push_back(StringUtil::Format("(%d, [%s])", i, lookups.lists[i]));
+	}
+	auto list_type = RequiresValueComparison(lookups.type) ? lookups.type.ToString() : "VARCHAR";
+	// one sort of the values among the maximums serves all lists
+	return StringUtil::Format(R"(  SELECT *%s
+  FROM (
+%s  UNION ALL BY NAME
+  SELECT list, UNNEST(CAST(listed AS %s[])) AS bound
+  FROM (VALUES %s) lists(list, listed))
+  QUALIFY data_file_id IS NOT NULL
+)",
+	                          found_values, stats, list_type, StringUtil::Join(lists, ", "));
+}
+
 string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
                                                                const string &metadata_table_prefix,
                                                                const string &file_ids) {
@@ -5241,11 +5357,16 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 		}
 		select_list += ", " + stat;
 	}
-	return StringUtil::Format("  SELECT %s\n"
-	                          "  FROM %s.ducklake_file_column_stats\n"
-	                          "  WHERE column_id = %d AND table_id = %d%s\n",
-	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index,
-	                          FileIdFilter("data_file_id", file_ids));
+	auto &lookups = req.lookups;
+	if (!lookups.lists.empty()) {
+		select_list += ", " + CastStatsToTarget("max_value", lookups.type, StatsCastType::MAX) + " AS bound";
+	}
+	auto stats = StringUtil::Format("  SELECT %s\n"
+	                                "  FROM %s.ducklake_file_column_stats\n"
+	                                "  WHERE column_id = %d AND table_id = %d%s\n",
+	                                select_list, metadata_table_prefix, req.column_field_index, table_id.index,
+	                                FileIdFilter("data_file_id", file_ids));
+	return lookups.lists.empty() ? stats : AddListLookups(stats, lookups);
 }
 
 string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
@@ -5261,17 +5382,25 @@ string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequir
 string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements,
                                                                    TableIndex table_id,
                                                                    const string &metadata_table_prefix,
-                                                                   const PartitionFiles &partition_files) {
+                                                                   const PartitionFiles &partition_files,
+                                                                   const string &live_files) {
 	vector<string> ctes;
 	if (!partition_files.cte.empty()) {
 		ctes.push_back(partition_files.cte);
+	}
+	if (!live_files.empty()) {
+		ctes.push_back("live_files AS (\n" + live_files + ")");
 	}
 	// a single stats join is planned well either way
 	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
-		auto &file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		auto file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		if (!req.lookups.lists.empty()) {
+			// the maximums of files that only older snapshots hold would be sorted as well
+			file_ids = "SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids);
+		}
 		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
 		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix, file_ids) + ")");
 	}
@@ -5857,8 +5986,21 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		entry->second.referenced_stats.insert(order.use_max ? "max_value" : "min_value");
 		partition_files.settled_columns.erase(order.column_field_index);
 	}
+	auto data_files =
+	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids);
+	auto live_condition = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
+	                                         "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
+	                                         table_id.index);
+	string live_files;
+	const bool has_lookups =
+	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
+	                [](const pair<const idx_t, CTERequirement> &entry) { return !entry.second.lookups.lists.empty(); });
+	if (has_lookups) {
+		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
+		data_files = "live_files";
+	}
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
-	                                                  partition_files);
+	                                                  partition_files, live_files);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
 
@@ -5900,10 +6042,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	}
 
 	// the live delete files of the table, on a branch one per data file
-	auto delete_filter = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
-	                                        "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
-	                                        table_id.index) +
-	                     FileIdFilter("data_file_id", partition_files.file_ids);
+	auto delete_filter = live_condition + FileIdFilter("data_file_id", partition_files.file_ids);
 	string delete_files;
 	if (catalog.OnBranch()) {
 		delete_files = ChosenDeleteFiles(
@@ -5924,9 +6063,7 @@ LEFT JOIN (
     ) del ON del.data_file_id = data.data_file_id
 WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 		)",
-	    select_list,
-	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids),
-	    stats_join_list, delete_files, table_id.index);
+	    select_list, data_files, stats_join_list, delete_files, table_id.index);
 
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;

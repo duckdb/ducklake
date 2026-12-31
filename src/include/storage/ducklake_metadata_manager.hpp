@@ -100,9 +100,17 @@ struct DuckLakeInlinedColNames {
 	Identifier branch_id = "branch_id";
 };
 
+//! The long IN lists on a column, its CTE finds the largest value of each list up to the maximum of a file
+struct StatsListLookups {
+	LogicalType type;
+	//! The values of each list as SQL
+	vector<string> lists;
+};
+
 struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
+	StatsListLookups lookups;
 
 	CTERequirement(idx_t col_idx, unordered_set<string> stats)
 	    : column_field_index(col_idx), referenced_stats(std::move(stats)) {
@@ -1617,9 +1625,10 @@ protected:
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
 	                                   bool splice_into_parent = false);
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
+	//! The lookups of long lists only read the files of the query live_files, which is empty without lookups
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix,
-	                                          const PartitionFiles &partition_files);
+	                                          const PartitionFiles &partition_files, const string &live_files);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
 	virtual bool MaterializeStatsCTEs() const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
@@ -1632,8 +1641,7 @@ protected:
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
-	                                            bool &complete);
+	                                            CTERequirement &requirement, const string &stats_alias, bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
@@ -1641,7 +1649,13 @@ private:
 	virtual string GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
-	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
+	string GenerateListFilter(const vector<Value> &values, CTERequirement &requirement, const string &stats_alias);
+	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
+	//! the maximum reaches the minimum. In DuckDB SQL the stats CTE finds this value for every list added to the
+	//! lookups. Empty when the list cannot be looked up, its values are then compared one by one.
+	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+	                                   const string &stats_alias);
+	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
 	                                      const string &stats_alias, bool &complete);
 
 public:

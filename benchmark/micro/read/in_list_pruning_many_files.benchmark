@@ -1,0 +1,30 @@
+# name: benchmark/micro/read/in_list_pruning_many_files.benchmark
+# description: Look up 1000 integers and 1000 strings that prune all but 7 of ~4096 files each through the stats
+# group: [read]
+
+name In List Pruning Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+run
+SELECT sum(cnt) AS cnt, sum(sid) AS sid FROM (
+SELECT count(*) AS cnt, sum(id) AS sid FROM lake.events WHERE id IN (0
+@for k in range(999)
+, @{1234567 + k * 10}
+@end
+)
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.events WHERE s IN ('v0000000'
+@for k in range(999)
+, 'v@{7654321 + k * 10}'
+@end
+)
+);
+
+result II
+2000	8889969132

@@ -38,6 +38,16 @@ SELECT id, s FROM lake.t WHERE starts_with(s, 'M')
 2	MANGO
 
 statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT id, s FROM lake.t WHERE s IN (''MANGO'', ' || string_agg('''n' || i || '''', ', ') || ')'
+    FROM range(60) r(i))
+
+query II
+FROM query(getvariable('list_query'))
+----
+2	MANGO
+
+statement ok
 CREATE TABLE lake.o (s VARCHAR)
 
 statement ok

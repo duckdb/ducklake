@@ -149,6 +149,17 @@ SELECT id FROM lake.json_bounds WHERE c IS NULL
 5
 
 statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT id FROM lake.json_bounds WHERE c IS NULL AND (id = 5 OR c IN ('
+        || string_agg('''' || i || '''', ', ') || '))'
+    FROM range(60) r(i))
+
+query I
+FROM query(getvariable('list_query'))
+----
+5
+
+statement ok
 DELETE FROM lake.json_bounds WHERE c > '3'
 
 query I
