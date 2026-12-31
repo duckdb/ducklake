@@ -14,14 +14,14 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
 
 statement ok
-CREATE VIEW long_rows AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(40000) t(i)
-
-foreach table updated merged
+CREATE VIEW long_rows AS
+SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested FROM range(40000) t(i)
 
 statement ok
-CREATE TABLE lake.{table} AS FROM long_rows
+CREATE TABLE lake.updated AS FROM long_rows
 
-endloop
+statement ok
+CREATE TABLE lake.merged AS FROM long_rows LIMIT 20000
 
 statement ok
 SET threads = 2
@@ -34,16 +34,22 @@ SELECT count(*), sum(i), max(length(body)) FROM lake.updated
 ----
 40000	799980000	1024
 
-# an updated row keeps its row id, but the catalog stores it behind the others
-statement ok
-UPDATE lake.updated SET body = upper(body) WHERE i % 4 = 0
+# an updated row keeps its row id, but the catalog stores each of its versions behind the other rows
+loop i 0 2
 
 statement ok
-CREATE VIEW out_of_order AS
-SELECT i FROM (SELECT i, row_number() OVER () AS position FROM lake.updated) WHERE i <> position - 1
+UPDATE lake.updated SET body = 'u' || body WHERE i % 4 = 0
+
+endloop
+
+statement ok
+CREATE VIEW wrong_rows AS
+SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.updated)
+WHERE i <> position - 1 OR body <> CASE WHEN i % 4 = 0 THEN 'uu' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
+OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]}
 
 query I
-SELECT count(*) FROM out_of_order
+SELECT count(*) FROM wrong_rows
 ----
 0
 
@@ -64,14 +70,29 @@ ROLLBACK
 statement ok
 CHECKPOINT lake
 
-query I
-SELECT count(*) FROM out_of_order
+query II
+SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.updated
 ----
-0
+40000	0
 
-# the file of the next flush is merged with the file of the first one
+# a thread holds a few row groups in memory
+query I
+SELECT max(row_group_bytes) < 4000000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
+----
+true
+
+# unless an option sets their size, and the file of the next flush is merged with the file of the first one
 statement ok
-INSERT INTO lake.merged FROM long_rows
+CALL lake.set_option('parquet_row_group_size', 6000, table_name => 'merged')
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+INSERT INTO lake.merged FROM long_rows LIMIT 20000
+
+statement ok
+SET memory_limit = '32MB'
 
 statement ok
 CHECKPOINT lake
@@ -84,10 +105,9 @@ SELECT count(*) FROM ducklake_list_files('lake', 'merged')
 query III
 SELECT count(*), sum(i), max(length(body)) FROM lake.merged
 ----
-80000	1599960000	1024
+40000	399980000	1024
 
-# a thread holds a few row groups in memory, unless the option sets their size
 query I
-SELECT max(row_group_bytes) < 4000000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
+SELECT max(row_group_num_rows) >= 6000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
 ----
 true
