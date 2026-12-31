@@ -159,6 +159,17 @@ EXPLAIN ANALYZE SELECT i FROM dl.t WHERE i > 680 AND (i IS NULL OR i % 2 = 0)
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
 
+# a list beside IS NULL keeps the file without values
+query I
+SELECT count(*) FROM dl.t WHERE i IS NULL OR i IN (590, {below})
+----
+2
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE i IS NULL OR i IN (590, {below})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
 # 110 lists, the last ten are compared value by value, and the first list once more
 statement ok
 SET VARIABLE list_query = (

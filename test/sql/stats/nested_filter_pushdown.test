@@ -53,6 +53,12 @@ EXPLAIN ANALYZE SELECT COUNT(*) FROM ducklake.t WHERE st.a = 50 OR id = 250;
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2.*
 
+# also with a long list on the nested field
+query II
+EXPLAIN ANALYZE SELECT COUNT(*) FROM ducklake.t WHERE st.a IN (50, 1000, 1010, 1020, 1030, 1040, 1050, 1060, 1070, 1080, 1090) OR id = 250;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
 # struct keys are matched case-insensitively, so the field resolves regardless of how it is written
 query II
 EXPLAIN ANALYZE SELECT COUNT(*) FROM ducklake.t WHERE st.A = 50;
