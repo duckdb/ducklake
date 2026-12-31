@@ -1,5 +1,5 @@
 # name: test/sql/checkpoint/checkpoint_commit_above_memory_limit.test
-# description: A table that runs out of memory in the commit of its flush does not hold back the other tables of a CHECKPOINT
+# description: A table whose flush fails in its commit does not hold back the other tables of a CHECKPOINT
 # group: [checkpoint]
 
 require ducklake
@@ -32,7 +32,7 @@ SET memory_limit = '28MB'
 statement maybe
 CHECKPOINT lake
 ----
-Failed to flush table main.updated
+Failed to flush table main.updated: Failed to commit
 
 query I
 SELECT file_count FROM ducklake_table_info('lake') WHERE table_name = 'inlined'
@@ -49,3 +49,15 @@ query III
 SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'updated')) FROM lake.updated
 ----
 40000	800020000	1
+
+# without memory pressure the flush of each table fails in its own commit too
+statement ok
+INSERT INTO lake.inlined VALUES (43)
+
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CHECKPOINT lake
+----
+Failed to flush table main.inlined: Failed to commit
