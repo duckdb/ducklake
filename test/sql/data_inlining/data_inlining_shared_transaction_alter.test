@@ -13,21 +13,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_alter')
 
-# the log carries the signals between the connections
-statement ok
-CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
-
-# logs the wait, then returns true once the event is in the log
-statement ok
-CREATE MACRO wait_for(event, times := 1) AS (
-	WITH RECURSIVE wait(happened, tick, z) AS (
-		SELECT false, 0, write_log('waits for ' || event)::VARCHAR
-		UNION ALL
-		SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = event) >= times, tick + 1, sleep_ms(10)::VARCHAR
-		FROM wait
-		WHERE NOT happened AND tick < 6000
-	)
-	SELECT CASE WHEN bool_or(happened) THEN true ELSE error('not in the log: ' || event) END FROM wait)
+include test/template/log_wait_for.test_template
 
 # the tables of both schemas read the same, one has its rows inlined and the other one has them in data files
 foreach limit 10 0

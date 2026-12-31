@@ -1,0 +1,16 @@
+# Connections signal events with write_log('<event>'), wait_for('<event>') is true once the event is in the log and fails
+# after a minute. A wait is an event too, 'waits for <event>'
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+statement ok
+CREATE MACRO wait_for(event, times := 1) AS (
+	WITH RECURSIVE wait(happened, tick, z) AS (
+		SELECT false, 0, write_log('waits for ' || event)::VARCHAR
+		UNION ALL
+		SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = event) >= times, tick + 1, sleep_ms(10)::VARCHAR
+		FROM wait
+		WHERE NOT happened AND tick < 6000
+	)
+	SELECT CASE WHEN bool_or(happened) THEN true ELSE error('not in the log: ' || event) END FROM wait)
