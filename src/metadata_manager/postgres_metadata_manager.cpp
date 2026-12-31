@@ -733,9 +733,11 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
-bool PostgresMetadataManager::MaterializeStatsCTEs() const {
-	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
-	return true;
+bool PostgresMetadataManager::MaterializeStatsCTEs(DuckLakeSnapshot snapshot, idx_t cte_count) const {
+	// from about this many files on Postgres joins the stats of one column in parallel, but only an inlined CTE
+	static constexpr idx_t MIN_FILES_FOR_PARALLEL_JOIN = 50000;
+	// Postgres misplans inlined stats joins and rescans the stats for every surviving file
+	return cte_count > 1 || snapshot.next_file_id < MIN_FILES_FOR_PARALLEL_JOIN;
 }
 
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,

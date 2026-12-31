@@ -5425,7 +5425,7 @@ string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequir
 }
 
 string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements,
-                                                                   TableIndex table_id,
+                                                                   TableIndex table_id, DuckLakeSnapshot snapshot,
                                                                    const string &metadata_table_prefix,
                                                                    const PartitionFiles &partition_files,
                                                                    const string &live_files) {
@@ -5436,8 +5436,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 	if (!live_files.empty()) {
 		ctes.push_back("live_files AS (\n" + live_files + ")");
 	}
-	// a single stats join is planned well either way
-	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
+	auto cte_keyword = MaterializeStatsCTEs(snapshot, requirements.size()) ? " AS MATERIALIZED (\n" : " AS (\n";
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
@@ -5455,7 +5454,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 	return "WITH " + StringUtil::Join(ctes, ",\n") + "\n";
 }
 
-bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
+bool DuckLakeMetadataManager::MaterializeStatsCTEs(DuckLakeSnapshot, idx_t) const {
 	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
 	return false;
 }
@@ -6044,8 +6043,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
 		data_files = "live_files";
 	}
-	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
-	                                                  partition_files, live_files);
+	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, snapshot,
+	                                                  metadata_table_prefix, partition_files, live_files);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
 
