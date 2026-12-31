@@ -275,3 +275,34 @@ query I
 SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 3
+
+# late replaces a table, a rebase moves that commit to 24 and a reset keeps it there, main inserts into the table at 26
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE OR REPLACE TABLE late.a AS FROM late.a
+
+statement ok
+INSERT INTO late.a VALUES ('w')
+
+statement ok
+DETACH late
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'late')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 24)
+
+statement ok
+INSERT INTO dl.a VALUES ('z')
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+24	snapshot 26 of main - attempting to drop table with index "9" - but another transaction has inserted into it

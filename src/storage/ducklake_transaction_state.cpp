@@ -2789,15 +2789,15 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
 	}
 	if (!own_dropped_tables.empty()) {
-		// a dropped table is replaced if the branch gave its name to another table or view in any of its snapshots
+		// a dropped table is replaced if any snapshot of the branch gives its name at the fork to another table or view
 		auto name_rows =
 		    read(DuckLakeMetadataManager::MergedTableNamesQuery(source, merge.target_chain, fork, own_dropped_tables),
 		         "the names of the tables of the branch");
 		map<TableIndex, string> dropped_paths;
 		case_insensitive_map_t<set<TableIndex>> new_paths;
 		for (auto &row : *name_rows) {
-			if (row.IsNull(2)) {
-				// a row that was written by hand can lack its name
+			if (row.IsNull(1) || row.IsNull(2)) {
+				// a row that was written by hand can lack its schema or its name
 				continue;
 			}
 			TableIndex table_id(row.GetValue<idx_t>(0));
