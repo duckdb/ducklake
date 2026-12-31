@@ -1423,7 +1423,7 @@ struct RESTInsertRowsRequest : public RESTCommitRequest {
 	RESTRows rows;
 	//! The row ids of the rows (for updates that keep the row ids of the updated rows).
 	vector<int64_t> row_ids;
-	//! The statistics of the rows per column.
+	//! The statistics of the rows per column. The server computes them if a column has none.
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 };
 

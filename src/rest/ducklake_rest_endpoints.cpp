@@ -1409,8 +1409,37 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+//! Whether a cast depends on the time zone of the session, the fields of structs are cast by name
+static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
+	if (source == target) {
+		return false;
+	}
+	if (source.id() != target.id() || !DuckLakeTypes::IsNested(source)) {
+		return DuckLakeUtil::DependsOnTimeZone(source) != DuckLakeUtil::DependsOnTimeZone(target);
+	}
+	for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
+		for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+			if (source_child.first == target_child.first &&
+			    CastDependsOnTimeZone(source_child.second, target_child.second)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//! Casts the rows of a client that sends them with the types from before it altered the table
 static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const ColumnDataCollection &rows,
-                                                 const vector<LogicalType> &types) {
+                                                 const DuckLakeTableEntry &table) {
+	auto types = table.GetTypes();
+	for (idx_t c = 0; c < types.size(); c++) {
+		auto &row_type = rows.Types()[c];
+		if (CastDependsOnTimeZone(row_type, types[c])) {
+			throw InvalidInputException("The cast of column %s from %s to %s depends on the time zone, send the rows "
+			                            "with the new type",
+			                            table.GetFieldId(PhysicalIndex(c)).Name(), row_type, types[c]);
+		}
+	}
 	auto result = DuckLakeInlinedData::CreateCollection(context, types);
 	DataChunk result_chunk;
 	result_chunk.Initialize(context, types);
@@ -1423,6 +1452,19 @@ static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const C
 		result->Append(result_chunk);
 	}
 	return result;
+}
+
+//! Whether every field that holds values has stats
+static bool HasStatsOfFields(const map<FieldIndex, DuckLakeColumnStats> &column_stats,
+                             const vector<unique_ptr<DuckLakeFieldId>> &fields) {
+	for (auto &field : fields) {
+		bool has_stats = field->HasChildren() ? HasStatsOfFields(column_stats, field->Children())
+		                                      : column_stats.find(field->GetFieldIndex()) != column_stats.end();
+		if (!has_stats) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
@@ -1443,10 +1485,9 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	new_data->column_stats = std::move(parameters.column_stats);
 	bool cast_rows = new_data->data->Types() != types;
 	if (cast_rows) {
-		// a client can send rows that it wrote before it altered the table
-		new_data->data = CastRows(context, *new_data->data, types);
+		new_data->data = CastRows(context, *new_data->data, latest_table);
 	}
-	if (cast_rows || new_data->column_stats.empty()) {
+	if (cast_rows || !HasStatsOfFields(new_data->column_stats, new_data->fields->GetFieldIds())) {
 		DuckLakeInlineData::RecomputeColumnStats(latest_table, *new_data);
 	}
 	if (table.GetInlinedDataTables().empty() ||
