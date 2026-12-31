@@ -204,3 +204,23 @@ SELECT rowid, i, v FROM lake.t ORDER BY i
 1	2	b
 2	3	c
 3	4	d
+
+# a flush beside a delete left two delete files with one begin in DuckLake 1.0, the rows that both name come back once
+statement ok
+INSERT INTO meta.ducklake_delete_file SELECT * REPLACE (1023 AS delete_file_id) FROM meta.ducklake_delete_file
+    WHERE delete_file_id = 1022
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 2, 1023, 8, false)
+
+# behind the revert of its revert 8 is reverted again
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	u	0	0	2
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	u	2	0	0

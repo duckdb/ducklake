@@ -661,33 +661,34 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	if (commit.previous_branch_id.IsValid()) {
 		snapshots.emplace_back(commit.previous_branch_id.GetIndex(), commit.snapshot.snapshot_id - 1);
 	}
+	for (auto &later : commit.range) {
+		snapshots.emplace_back(later.snapshot.branch_id, later.snapshot.snapshot_id);
+	}
 	return snapshots;
 }
 
 void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
                                                   vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
-	auto snapshots = PickedSnapshots(commit);
 	if (commit.range.empty()) {
+		auto snapshots = PickedSnapshots(commit);
 		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
 		return;
 	}
 	// a range reads from the snapshot before its first commit to its last commit over the chain of its branch
 	stretches.push_back(StringUtil::Format("(snapshot_id >= %llu AND snapshot_id <= %llu AND (%s))",
-	                                       snapshots.back().second, commit.Last().snapshot.snapshot_id,
-	                                       commit.chain.Predicate("")));
+	                                       commit.snapshot.snapshot_id - (commit.previous_branch_id.IsValid() ? 1 : 0),
+	                                       commit.Last().snapshot.snapshot_id, commit.chain.Predicate("")));
 }
 
 void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
                                                        const set<pair<idx_t, idx_t>> &existing) {
 	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
-	auto snapshots = PickedSnapshots(commit);
-	for (idx_t i = 0; i < snapshots.size(); i++) {
-		if (existing.find(snapshots[i]) == existing.end()) {
-			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
+	for (auto &snapshot : PickedSnapshots(commit)) {
+		if (existing.find(snapshot) == existing.end()) {
+			bool before = snapshot.second < commit.snapshot.snapshot_id;
+			ThrowPickConflict(commit.At(snapshot.second),
+			                  before ? "removed the snapshot before it" : "removed the snapshot");
 		}
-	}
-	for (auto &later : commit.range) {
-		CheckPickedSnapshotRows(later, existing);
 	}
 }
 
@@ -3117,8 +3118,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	for (auto &commit : picked_commits) {
-		if (commit.revert) {
-			changes_made.push_back("reverted_snapshot:" + to_string(commit.snapshot.snapshot_id));
+		for (auto id = commit.snapshot.snapshot_id; commit.revert && id <= commit.Last().snapshot.snapshot_id; id++) {
+			changes_made.push_back("reverted_snapshot:" + to_string(id));
 		}
 	}
 	SnapshotChangeInfo change_info;

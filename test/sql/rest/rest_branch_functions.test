@@ -132,6 +132,12 @@ CALL ducklake_revert('dl', NULL)
 ----
 DuckLake REST catalogs do not support reverting snapshots
 
+# and ahead of the check of the end of a range, which stands below its start here
+statement error
+CALL ducklake_revert('dl', 3, end_snapshot => 2)
+----
+DuckLake REST catalogs do not support reverting snapshots
+
 query IIII
 FROM ducklake_branches('dl')
 ----

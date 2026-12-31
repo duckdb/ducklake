@@ -1,0 +1,218 @@
+# A revert of a range beside another connection between its call and its commit, needs lake with inlining 0
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# the snapshots 1 and 2 create a table each, 3 to 14 insert a row each into the first one
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.side (i INTEGER)
+
+loop i 3 15
+
+statement ok
+INSERT INTO lake.t VALUES ({i})
+
+endloop
+
+# an expiry of the last commit of the range ends its commit, which names that snapshot
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3, end_snapshot => 5)
+----
+main	t	0	0	3
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [5])
+----
+5
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 5 of branch main - but another transaction has removed the snapshot\n
+
+# so does one of a commit in its middle
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 7, end_snapshot => 9)
+----
+main	t	0	0	3
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [8])
+----
+8
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 8 of branch main - but another transaction has removed the snapshot\n
+
+# and one of the snapshot before the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 11, end_snapshot => 13)
+----
+main	t	0	0	3
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
+----
+10
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 11 of branch main - but another transaction has removed the snapshot before it
+
+# beside an expiry of a snapshot below the range and of one above it the range lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 12, end_snapshot => 13)
+----
+main	t	0	0	2
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [9, 14]) ORDER BY snapshot_id
+----
+9
+14
+
+statement ok con1
+COMMIT
+
+# beside a commit to another table as well, each batch behind one read of the snapshots of the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3, end_snapshot => 4)
+----
+main	t	0	0	2
+
+statement ok con2
+INSERT INTO lake.side VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT batches > 0, checks - batches, reads - batches FROM (
+    SELECT count(*) FILTER (WHERE contains(query, 'STRING_AGG(changes_made')) AS checks,
+        count(*) FILTER (WHERE contains(query,
+            'ducklake_snapshot WHERE (snapshot_id >= 2 AND snapshot_id <= 4 AND (branch_id = 0))')) AS reads,
+        count(*) FILTER (WHERE contains(query, 'ducklake_snapshot (snapshot_id, snapshot_time')) AS batches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+true	0	0
+
+# a range ends at no snapshot above the one its transaction read
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+8
+
+statement ok con2
+INSERT INTO lake.t VALUES (22)
+
+statement error con1
+CALL ducklake_revert('lake', 12, end_snapshot => 22)
+----
+Invalid Input Error: No snapshot found at version 22 of branch "main"
+
+statement ok con1
+ROLLBACK
+
+# 23 to 26 delete a row each
+loop i 5 9
+
+statement ok
+DELETE FROM lake.t WHERE i = {i}
+
+endloop
+
+# of two connections that undo one commit the one that commits later ends, here the range
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 23, end_snapshot => 25)
+----
+main	t	3	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 24)
+----
+main	t	1	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 23 of branch main - but another transaction has reverted snapshot 24
+
+# and here the call of one commit
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 26)
+----
+main	t	1	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 25, end_snapshot => 26)
+----
+main	t	2	0	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 26 of branch main - but another transaction has reverted snapshot 26
+
+# main holds the reverts that landed and what the other connection wrote
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 14 ORDER BY snapshot_id
+----
+15	{snapshots_expired=[5]}
+16	{snapshots_expired=[8]}
+17	{snapshots_expired=[10]}
+18	{snapshots_expired=[9, 14]}
+19	{tables_deleted_from=[1], snapshots_reverted=[12, 13]}
+20	{tables_inserted_into=[2]}
+21	{tables_deleted_from=[1], snapshots_reverted=[3, 4]}
+22	{tables_inserted_into=[1]}
+23	{tables_deleted_from=[1]}
+24	{tables_deleted_from=[1]}
+25	{tables_deleted_from=[1]}
+26	{tables_deleted_from=[1]}
+27	{tables_inserted_into=[1], snapshots_reverted=[24]}
+28	{tables_inserted_into=[1], snapshots_reverted=[25, 26]}
+
+query T
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[6, 7, 8, 9, 10, 11, 14, 22]

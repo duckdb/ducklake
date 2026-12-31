@@ -6147,8 +6147,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
-//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
-static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
+void DuckLakeMetadataManager::SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
 	// the delete files by their data file and their begin
 	multimap<pair<idx_t, idx_t>, reference<DuckLakeDeleteScanEntry>> delete_files;
 	for (auto &entry : files) {
@@ -6438,9 +6437,6 @@ FROM main_results
 	}
 	if (!copied_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
-	}
-	if (dates_copied_rows && !on_branch) {
-		SetPreviousDeleteFiles(files);
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -10070,11 +10066,12 @@ WHERE c.snapshot_id >= %llu AND c.snapshot_id <= %llu%s
 ORDER BY c.snapshot_id ASC;)",
 	                                       PICKED_COMMIT_COLUMNS, first_snapshot_id, last_snapshot_id,
 	                                       BranchLineageFilter(commit.chain, "c")));
-	result->ThrowIfError("Failed to read the commits of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commits of a %s from DuckLake: ", commit.Operation()));
 	map<idx_t, DuckLakePickedCommit> commits;
 	for (auto &row : *result) {
-		// a commit of the call under the branch that owns it, with the name and the chain of the call
+		// a commit of the call under the branch that owns it, with the direction, the name and the chain of the call
 		DuckLakePickedCommit read;
+		read.revert = commit.revert;
 		read.branch_name = commit.branch_name;
 		read.chain = commit.chain;
 		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);

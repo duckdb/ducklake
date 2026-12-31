@@ -610,6 +610,8 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
+	static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files);
 	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
