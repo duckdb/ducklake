@@ -51,3 +51,45 @@ SELECT count(*) FILTER (min_value IS NULL), count(*) FILTER (min_value IS NOT NU
 FROM ducklake_meta.ducklake_file_column_stats
 ----
 3	1
+
+# rows that are inlined before a type change stay bound-less too
+statement ok
+CREATE TABLE ducklake.retyped(id INTEGER, f FLOAT, st STRUCT(x INTEGER))
+
+statement ok
+CALL ducklake.set_option('skip_stats_columns', ['f', 'st'], table_name => 'retyped')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.retyped VALUES (1, 0.1, {'x': 1})
+
+statement ok
+ALTER TABLE ducklake.retyped ALTER f TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.retyped ALTER st TYPE STRUCT(x BIGINT, y INTEGER)
+
+statement ok
+INSERT INTO ducklake.retyped VALUES (2, 0.2, {'x': 5000000000, 'y': 2})
+
+statement ok
+COMMIT
+
+query III
+SELECT column_id, min_value, max_value
+FROM ducklake_meta.ducklake_table_column_stats
+JOIN ducklake_meta.ducklake_table USING (table_id)
+WHERE table_name = 'retyped'
+ORDER BY column_id
+----
+1	1	2
+2	NULL	NULL
+4	NULL	NULL
+5	NULL	NULL
+
+query III
+SELECT count(*) FILTER (f > 0.1), count(*) FILTER (st.x = 1), count(*) FILTER (st.y IS NULL) FROM ducklake.retyped
+----
+2	1	1

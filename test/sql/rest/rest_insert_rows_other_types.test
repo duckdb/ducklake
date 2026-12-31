@@ -212,6 +212,21 @@ SELECT v.ts::TIMESTAMP = TIMESTAMP '2020-01-01 00:00:00', v.tz::TIMESTAMPTZ = TI
 ----
 true	true
 
+# FLOAT rows with their statistics come before the type change
+statement ok
+CREATE TABLE dl.retyped_later(v FLOAT)
+
+query II
+FROM commit_rows([getvariable('float_row')], '{"insert_rows": {"table_id": 13, "column_stats": [{"column_id": 1, "type": {"id": "float32"}, "min_value": "0.1", "max_value": "0.1", "null_count": 0, "contains_nan": false}]}},
+    {"alter": {"entry_id": 13, "alter": {"change_column_type": {"column_path": ["v"], "column_type": {"id": "float64"}, "expression": "CAST(v AS DOUBLE)"}}}}')
+----
+200	NULL
+
+query III
+SELECT min(v)::VARCHAR, max(v)::VARCHAR, count(*) FILTER (v > 0.1) FROM dl.retyped_later
+----
+0.10000000149011612	0.10000000149011612	1
+
 # a type change of a column that the table does not have
 query II
 SELECT status, split_part(message, chr(10), 1) FROM commit_rows([getvariable('integers_row')], '{"insert_rows": {"table_id": 3}},

@@ -40,7 +40,7 @@ statement ok
 ALTER TABLE ducklake.t ALTER n TYPE STRUCT(a BIGINT)
 
 statement ok
-ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, STRUCT(a BIGINT))
+ALTER TABLE ducklake.t ALTER m TYPE MAP(BIGINT, STRUCT(a BIGINT))
 
 statement ok
 ALTER TABLE ducklake.t ALTER f TYPE DOUBLE
