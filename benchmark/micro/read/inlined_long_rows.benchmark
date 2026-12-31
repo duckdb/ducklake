@@ -1,0 +1,35 @@
+# name: benchmark/micro/read/inlined_long_rows.benchmark
+# description: Scan 100000 inlined rows of 1 KB, a tenth of them updated and so stored behind the others
+# group: [read]
+
+name Inlined Long Rows
+group micro
+subgroup read
+
+require ducklake
+
+cache_file inlined_long_rows_ready.marker
+
+load
+@create inlined_long_rows
+@attach inlined_long_rows AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_long_rows_files')
+CALL lake.set_option('data_inlining_row_limit', 100000);
+CREATE TABLE lake.long AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(100000) t(i);
+UPDATE lake.long SET i = -i WHERE i % 10 = 0;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'long')) > 0
+THEN error('the rows must be inlined') END;
+DETACH lake;
+@seal inlined_long_rows
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/inlined_long_rows_ready.marker' (FORMAT CSV);
+@attach inlined_long_rows AS lake (READ_ONLY)
+
+reload
+@attach inlined_long_rows AS lake (READ_ONLY)
+
+run
+SELECT count(*), sum(length(body)) FROM lake.long;
+
+result_query II
+SELECT * FROM __answer
+----
+100000	102400000
