@@ -25,6 +25,9 @@ statement ok
 CREATE TABLE ducklake.decimals(v DECIMAL(4,1))
 
 statement ok
+CREATE TABLE ducklake.bigints(v INTEGER)
+
+statement ok
 BEGIN
 
 statement ok
@@ -35,7 +38,7 @@ SET VARIABLE txid = share_transaction()
 
 set variable txid <variable:txid>
 
-concurrentloop threadid 0 4
+concurrentloop threadid 0 5
 
 statement ok
 JOIN TRANSACTION '{txid}'
@@ -52,9 +55,13 @@ onlyif threadid=2
 statement ok
 INSERT INTO ducklake.decimals SELECT 1.3 WHERE wait_for('altered')
 
+onlyif threadid=4
+statement ok
+INSERT INTO ducklake.bigints SELECT 7 WHERE wait_for('altered')
+
 onlyif threadid=3
 statement ok
-SELECT wait_for('waits for altered', times := 3)
+SELECT wait_for('waits for altered', times := 4)
 
 onlyif threadid=3
 statement ok
@@ -76,6 +83,14 @@ ALTER TABLE ducklake.decimals ALTER v TYPE DECIMAL(9,2)
 onlyif threadid=3
 statement ok
 INSERT INTO ducklake.decimals VALUES (1.25)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.bigints ALTER v TYPE BIGINT
+
+onlyif threadid=3
+statement ok
+INSERT INTO ducklake.bigints VALUES (5000000000)
 
 onlyif threadid=3
 statement ok
@@ -102,6 +117,7 @@ FROM __ducklake_metadata_ducklake.ducklake_table_column_stats s
 JOIN __ducklake_metadata_ducklake.ducklake_table t USING (table_id)
 ORDER BY ALL
 ----
+bigints	7.0	5000000000.0
 decimals	1.25	1.3
 floats	16777220.0	16777220.0
 integers	16777219.0	16777221.0
