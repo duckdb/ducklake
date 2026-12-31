@@ -15,42 +15,66 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
 
-# t is table 1, e table 2
 statement ok
-CREATE TABLE dl.t (i INTEGER)
+CREATE TABLE dl.readded (i INTEGER, b INTEGER)
 
 statement ok
-CREATE TABLE dl.e (i INTEGER)
-
-# the listing of the files only reads the delete files of a table with a data file
-statement ok
-INSERT INTO dl.t VALUES (0)
+CREATE TABLE dl.emptied (i INTEGER)
 
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 10)
 
 statement ok
-ALTER TABLE dl.t ADD COLUMN b INTEGER
+INSERT INTO dl.readded VALUES (1, 10)
+
+# the first inlined table of emptied is empty, the next flush drops it because there is a newer one
+statement ok
+INSERT INTO dl.emptied VALUES (1)
 
 statement ok
-INSERT INTO dl.t VALUES (1, 10)
+CALL ducklake_flush_inlined_data('dl', table_name => 'emptied')
+
+statement ok
+ALTER TABLE dl.emptied ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.emptied VALUES (0, 5)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# the inlined row of readded is older than this change, an empty inlined table can also have the columns after it
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.readded DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.readded ADD COLUMN b INTEGER
+
+statement ok
+COMMIT
+
+# the listing of the files only reads the delete files of a table with a data file
+statement ok
+INSERT INTO dl.readded VALUES (0, 5)
 
 # DuckDB 1.5 can register an inlined table below the version row of the commit that creates it
-statement ok
-UPDATE meta.ducklake_inlined_data_tables SET schema_version = 2 WHERE table_id = 1
-
-# the first inlined table of e has no version row and is empty, the next flush drops it because there is a newer one
-statement ok
-INSERT INTO dl.e VALUES (1)
+foreach metadata_table ducklake_snapshot ducklake_schema_versions
 
 statement ok
-CALL ducklake_flush_inlined_data('dl', table_name => 'e')
+UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schema_version >= 5
 
-statement ok
-ALTER TABLE dl.e ADD COLUMN b INTEGER
+endloop
 
-statement ok
-INSERT INTO dl.e VALUES (2, 20)
+query III
+SELECT table_id, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
+FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id) GROUP BY ALL ORDER BY ALL
+----
+1	3	1 7
+2	4	2 6
+2	5	2 6
 
 statement ok
 DETACH dl
@@ -73,58 +97,56 @@ UNION ALL SELECT 99, 2, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-concurrentloop i 0 3
+foreach table emptied readded
 
-# both scans are in transactions with changes
-onlyif i<2
+statement ok
+CALL truncate_duckdb_logs()
+
+concurrentloop i 0 2
+
+# the scan is in a transaction with changes
+onlyif i=0
 statement ok
 BEGIN
 
-onlyif i<2
+onlyif i=0
 statement ok
-INSERT INTO dl.e VALUES (5, 50)
+INSERT INTO dl.emptied VALUES (NULL, NULL)
 
 onlyif i=0
 query II
-SELECT sum(i), sum(b) FROM dl.t
+SELECT sum(i), sum(b) FROM dl.{table}
 ----
-1	10
+1	5
 
-onlyif i=1
-query II
-SELECT sum(i), sum(b) FROM dl.e
-----
-8	70
-
-onlyif i<2
+onlyif i=0
 statement ok
 ROLLBACK
 
-onlyif i=2
+onlyif i=1
 statement ok
 SELECT sleep_ms(1000)
 
-onlyif i=2
+onlyif i=1
 statement ok
-CALL ducklake_flush_inlined_data('dl2')
+CALL ducklake_flush_inlined_data('dl2', table_name => '{table}')
+
+endloop
+
+# the flush ran after the scan read the inlined rows and during its only listing
+query I
+SELECT string_agg(step, ' ' ORDER BY timestamp) SIMILAR TO '(rows )+(flush )+files'
+FROM (SELECT timestamp, CASE WHEN catalog = 'dl2' AND query LIKE '%BEGIN TRANSACTION;%' THEN 'flush'
+    WHEN catalog = 'dl' AND query LIKE '% inlined_data%' THEN 'rows'
+    WHEN catalog = 'dl' AND query LIKE '%ducklake_data_file data%' THEN 'files' END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+true
 
 endloop
 
 statement ok
 CALL disable_logging()
-
-# each scan read its inlined rows before the first batch of the flush and still listed the files at the last one
-foreach table_id 1 2
-
-query II
-SELECT min(timestamp) FILTER (catalog = 'dl' AND query LIKE '%ducklake_inlined_data_{table_id}_% inlined_data%') < min(batch),
-    max(timestamp) FILTER (catalog = 'dl' AND query LIKE '%ducklake_data_file data%table_id={table_id} %') > max(batch)
-FROM (SELECT *, CASE WHEN catalog = 'dl2' AND query LIKE '%BEGIN TRANSACTION;%' THEN timestamp END AS batch
-    FROM duckdb_logs_parsed('DuckLakeMetadata'))
-----
-true	true
-
-endloop
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2

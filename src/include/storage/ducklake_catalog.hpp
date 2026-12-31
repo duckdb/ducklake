@@ -561,7 +561,7 @@ public:
 	//! Look up the change whose columns an inlined data table without a version row has, if it has been resolved before
 	//! for transactions at the snapshot
 	bool TryGetInlinedTableChange(const Identifier &inlined_table_name, idx_t snapshot_id, DuckLakeSnapshot &result);
-	//! Cache that change for transactions from the snapshot valid_from on
+	//! Cache that change for transactions from the snapshot valid_from on, unless the cached one holds for more
 	void CacheInlinedTableChange(const Identifier &inlined_table_name, DuckLakeSnapshot change, idx_t valid_from);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
