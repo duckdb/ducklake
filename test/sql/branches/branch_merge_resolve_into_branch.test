@@ -1,0 +1,64 @@
+# name: test/sql/branches/branch_merge_resolve_into_branch.test
+# description: the conflicts of a branch that continues from another branch are neither listed nor resolved yet
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT * FROM range(5) r(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# both branches delete from the data file of main
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM kid.t WHERE i = 2
+
+statement ok
+DETACH kid
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+3	5	snapshot 4 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it	{}
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+
+# without its target the list is refused as the merge is
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'kid')
+----
+Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'

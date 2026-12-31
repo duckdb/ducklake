@@ -181,6 +181,9 @@
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
@@ -554,7 +557,9 @@
         "test/sql/branches/branch_rebase_inlined_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_merge_branch_flush_retried.test"
+        "test/sql/branches/branch_merge_branch_flush_retried.test",
+        "test/sql/branches/branch_merge_resolve_both_commit.test",
+        "test/sql/branches/branch_merge_resolve_commit_attempts.test"
       ]
     },
     {
@@ -758,7 +763,8 @@
     {
       "reason": "Reads a sequence of the metadata catalog with nextval, a Quack client looks up tables and views there alone",
       "paths": [
-        "test/sql/branches/branch_merge_inlined_table_gone.test"
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test"
       ]
     }
   ]

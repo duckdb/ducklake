@@ -139,12 +139,12 @@ statement ok
 INSERT INTO meta.ducklake_snapshot_changes SELECT * FROM second_row
 
 # the dry run lists the snapshots the merge would give main and changes nothing
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
 ----
-3	3	{tables_inserted_into=[1]}	NULL	0
-4	4	{tables_deleted_from=[1]}	NULL	0
-5	5	{tables_inserted_into=[1]}	NULL	0
+3	3	{tables_inserted_into=[1]}	NULL	0	{}
+4	4	{tables_deleted_from=[1]}	NULL	0	{}
+5	5	{tables_inserted_into=[1]}	NULL	0	{}
 
 query IT
 SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
@@ -157,12 +157,12 @@ SELECT id FROM dl.current_snapshot()
 ----
 2
 
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
 ----
-3	3	{tables_inserted_into=[1]}	NULL	0
-4	4	{tables_deleted_from=[1]}	NULL	0
-5	5	{tables_inserted_into=[1]}	NULL	0
+3	3	{tables_inserted_into=[1]}	NULL	0	{}
+4	4	{tables_deleted_from=[1]}	NULL	0	{}
+5	5	{tables_inserted_into=[1]}	NULL	0	{}
 
 # the snapshot of the merge stands behind the snapshots of the branch
 query I

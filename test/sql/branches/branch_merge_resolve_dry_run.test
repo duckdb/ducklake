@@ -1,0 +1,174 @@
+# name: test/sql/branches/branch_merge_resolve_dry_run.test
+# description: a dry run with answers shows each snapshot as the merge would replay it and the conflicts that are left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables a to e have the ids 1 to 5
+foreach name a b c d e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# the data files 0 to 3, of a, b, c and e
+foreach name a b c e
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# the creation is snapshot 10 of main, the branch continues from 9
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.a VALUES (9)
+
+statement ok
+DELETE FROM dev.b WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.c VALUES (9)
+
+statement ok
+INSERT INTO dev.d VALUES (9)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.e WHERE i = 1
+
+statement ok
+DETACH dev
+
+# main deletes from a, from the data file of b and from c, and inserts into e
+statement ok
+DELETE FROM dl.a WHERE i = 2
+
+statement ok
+DELETE FROM dl.b WHERE i = 2
+
+statement ok
+DELETE FROM dl.c WHERE i = 2
+
+statement ok
+INSERT INTO dl.e VALUES (7)
+
+# every snapshot of the branch meets a commit of main, the delete file on the data file of b would be written again
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+10	15	{tables_inserted_into=[1]}	snapshot 11 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0	{}
+11	16	{tables_deleted_from=[2]}	snapshot 12 of main - attempting to delete from file with index "1" - but another transaction has deleted from it	1	{}
+12	17	{tables_inserted_into=[3, 4]}	snapshot 13 of main - attempting to insert into table with index "3" - but another transaction has deleted from it	0	{}
+13	18	{tables_deleted_from=[5]}	snapshot 14 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}
+
+# main for a: its snapshot is replayed without a change and the others stand as they were
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+10	15	{}	NULL	0	{main=[1]}
+11	16	{tables_deleted_from=[2]}	snapshot 12 of main - attempting to delete from file with index "1" - but another transaction has deleted from it	1	{}
+12	17	{tables_inserted_into=[3, 4]}	snapshot 13 of main - attempting to insert into table with index "3" - but another transaction has deleted from it	0	{}
+13	18	{tables_deleted_from=[5]}	snapshot 14 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}
+
+# main for b takes the conflict of its data file, and its delete file is not written again
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+WHERE source_snapshot = 11
+----
+11	16	{}	NULL	0	{main=[2]}
+
+# main for b alone leaves the other snapshots as they were
+query IT
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {2: 'main'})
+----
+10	{}
+11	{main=[2]}
+12	{}
+13	{}
+
+# a snapshot names the tables it changed that take main, e conflicts and has no key
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main'})
+----
+10	15	{}	NULL	0	{main=[1]}
+11	16	{}	NULL	0	{main=[2]}
+12	17	{}	NULL	0	{main=[3, 4]}
+13	18	{tables_deleted_from=[5]}	snapshot 14 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}
+
+# the merge is refused with the text a merge without answers has for that conflict
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main'})
+----
+attempting to merge branch "dev" - but its snapshot 13 meets snapshot 14 of main - attempting to delete from table with index "5" - but another transaction has inserted into it
+
+# a dry run registers no write, with answers too
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+4	0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a conflict no answer reaches stays whatever the keys say: a tag in a list of the branch, written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,created_tag:"t1"'
+WHERE branch_id = 1 AND snapshot_id = 10
+
+statement ok
+CALL ducklake_create_tag('dl', 't1')
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+10	16	{tags_created=[t1]}	snapshot 15 of main - attempting to create tag with name t1 - but another transaction has created a tag with this name already	0	{main=[1]}
+11	17	{}	NULL	0	{main=[2]}
+12	18	{}	NULL	0	{main=[3, 4]}
+13	19	{}	NULL	0	{main=[5]}
+
+# the call is refused by the same conflict
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+attempting to merge branch "dev" - but its snapshot 10 meets snapshot 15 of main - attempting to create tag with name t1 - but another transaction has created a tag with this name already
+
+statement ok
+DETACH dl

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_pinned_attach.test
-# description: the dry run of a merge on a lake attached at a snapshot name or number, at the head of main and below it
+# description: the dry run and the list of the conflicts of a merge on a lake attached at the head of main or below it
 # group: [branches]
 
 require ducklake
@@ -53,6 +53,12 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_main',
 ----
 3	5	NULL
 
+# the list of the conflicts of the merge plans there as well
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('at_main', 'dev')
+----
+0
+
 # an attach at the number of the head plans as well
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_four (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -63,6 +69,11 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_four',
 ----
 3	5	NULL
 
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('at_four', 'dev')
+----
+0
+
 # a merge is planned at the head of main: an attach at an older snapshot is refused, above the fork and below it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -70,6 +81,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BAS
 
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('at_three', 'dev', dry_run => true)
+----
+Cannot merge branch "dev" on a DuckLake attached at snapshot 3, a merge is planned at the head of main, snapshot 4
+
+statement error
+SELECT count(*) FROM ducklake_merge_conflicts('at_three', 'dev')
 ----
 Cannot merge branch "dev" on a DuckLake attached at snapshot 3, a merge is planned at the head of main, snapshot 4
 

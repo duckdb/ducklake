@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_resolve_both_later_rows.test
+# description: both is refused where the branch ended a data file that holds rows main added behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, k and e are the tables 1 to 3, each with six inlined rows at 4 to 6
+foreach name t k e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t k e
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(6)
+
+endloop
+
+# the creation is snapshot 7, dev continues from 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows of t at 8 and flushes t at 9: one data file holds rows from before and behind the fork
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# main flushes k at 10 and inlines six more rows at 11: the data file of k holds the rows from before the fork alone
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+
+statement ok
+INSERT INTO dl.k SELECT range FROM range(6, 12)
+
+# e as t, at 12 and 13
+statement ok
+INSERT INTO dl.e SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'e')
+
+query IIII
+SELECT table_id, data_file_id, record_count, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+1	4	12	8
+2	5	6	5
+3	8	12	12
+
+# dev reads the six rows it continues from through each file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.k),
+    (SELECT list(i ORDER BY i) FROM dev.e)
+----
+[0, 1, 2, 3, 4, 5]	[0, 1, 2, 3, 4, 5]	[0, 1, 2, 3, 4, 5]
+
+foreach name t k e
+
+statement ok
+SET VARIABLE file_of_{name} = (SELECT data_file FROM ducklake_list_files('dl', '{name}'))
+
+endloop
+
+# dev deletes a row of e at 7 and removes the three files at 8 to 10
+statement ok
+DELETE FROM dev.e WHERE i = 0
+
+foreach name t k e
+
+statement ok
+CALL ducklake_remove_data_files('dev', '{name}', [getvariable('file_of_{name}')])
+
+endloop
+
+statement ok
+DETACH dev
+
+# the end of the file of t or of e would take the six rows main added behind the fork, which dev never read
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main]
+2	[main, both]
+3	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+table 1 cannot take both: data file 4 holds rows main added since snapshot 6, and snapshot 8 of the branch ended the file
+
+# the refusal names the snapshot of the end, not the first one of the branch on the file, and a dry run answers alike
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'both'})
+----
+table 3 cannot take both: data file 8 holds rows main added since snapshot 6, and snapshot 10 of the branch ended the file
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.k),
+    (SELECT count(*) FROM dl.e)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]	12
+
+# main keeps every row of t and of e, the end of the file of k lands beside the rows main inlined behind the fork
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
+----
+7	14
+8	15
+9	16
+10	17
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.k),
+    (SELECT count(*) FROM dl.e)
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]	[6, 7, 8, 9, 10, 11]	12
+
+query II
+SELECT (SELECT count(*) FROM dl.k AT (VERSION => 15)), (SELECT count(*) FROM dl.k AT (VERSION => 16))
+----
+12	6
+
+statement ok
+DETACH dl
