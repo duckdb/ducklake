@@ -16,7 +16,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_type_struct', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), e STRUCT(c VARCHAR), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), n STRUCT(c VARCHAR), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
 
 statement ok
 BEGIN
@@ -37,7 +37,7 @@ ALTER TABLE ducklake.t ALTER l TYPE STRUCT(o STRUCT(b INTEGER))[]
 
 # no field is kept
 statement ok
-ALTER TABLE ducklake.t ALTER e TYPE STRUCT(a BIGINT)
+ALTER TABLE ducklake.t ALTER n TYPE STRUCT(a BIGINT)
 
 statement ok
 ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, STRUCT(a BIGINT))
@@ -59,6 +59,11 @@ SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 3	{'b': 30}	{'a': NULL}	[]	{}	0.30000001192092896	3.14
 4	NULL	NULL	NULL	NULL	NULL	3.14
 
+query I
+SELECT i FROM ducklake.t WHERE f > 0.1 AND f < 0.2 AND g = 3.14
+----
+1
+
 statement ok
 UPDATE ducklake.t SET f = 0.5 WHERE s.b = 20
 
@@ -79,6 +84,8 @@ SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 statement ok
 COMMIT
 
+loop flushed 0 2
+
 query IIIIIII
 SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 ----
@@ -88,14 +95,57 @@ SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 5	{'b': 50}	{'a': 5}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
 
 query II
-SELECT min(f), max(f) FROM ducklake.t
+SELECT min(f)::VARCHAR, max(f)::VARCHAR FROM ducklake.t
 ----
 0.10000000149011612	1e+300
 
 query I
-SELECT i FROM ducklake.t WHERE f = 0.1::FLOAT::DOUBLE
+SELECT i FROM ducklake.t WHERE f > 0.1 AND f < 0.2 AND g = 3.14
 ----
 1
+
+onlyif flushed=0
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop
+
+# rows of more than one vector
+statement ok
+CREATE TABLE ducklake.many(i INTEGER, s STRUCT(a INTEGER, b INTEGER), l STRUCT(a INTEGER, b INTEGER)[])
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 5000, table_name => 'many')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.many SELECT i, {'a': i, 'b': i + 1}, [{'a': i, 'b': i + 2} FOR _ IN range(i % 3)] FROM range(5000) t(i)
+
+statement ok
+ALTER TABLE ducklake.many ALTER s TYPE STRUCT(b BIGINT)
+
+statement ok
+ALTER TABLE ducklake.many ALTER l TYPE STRUCT(b BIGINT, c VARCHAR)[]
+
+statement ok
+ALTER TABLE ducklake.many ADD COLUMN d INTEGER DEFAULT 7
+
+loop committed 0 2
+
+query III
+SELECT count(*), sum(i), sum(d)
+FROM ducklake.many
+WHERE s = {'b': i + 1} AND l = [{'b': i + 2, 'c': NULL} FOR _ IN range(i % 3)]
+----
+5000	12497500	35000
+
+onlyif committed=0
+statement ok
+COMMIT
+
+endloop
 
 # a table that the transaction created, a field is dropped and added back
 statement ok
@@ -182,7 +232,8 @@ COMMIT
 ----
 Malformed JSON
 
+# the only data file is that of the flush
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/inlining_alter_type_struct/**')
 ----
-0
+1

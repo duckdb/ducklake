@@ -11,7 +11,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_retype')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_retype', DATA_INLINING_ROW_LIMIT 10)
 
 # the log carries the signals between the connections
 statement ok
@@ -94,6 +94,24 @@ ALTER TABLE ducklake.floats ALTER v TYPE DOUBLE
 statement ok
 COMMIT
 
+# the stored bounds are those of the rows
+query III
+SELECT t.table_name, s.min_value::DOUBLE::VARCHAR, s.max_value::DOUBLE::VARCHAR
+FROM __ducklake_metadata_ducklake.ducklake_table_column_stats s
+JOIN __ducklake_metadata_ducklake.ducklake_table t USING (table_id)
+ORDER BY ALL
+----
+floats	16777220.0	16777220.0
+integers	16777219.0	16777221.0
+
+loop flushed 0 2
+
+query I
+SELECT v::VARCHAR FROM ducklake.floats ORDER BY v
+----
+16777220.0
+NULL
+
 # INTEGER rows that no FLOAT row was added to are never rounded
 query I
 SELECT v::VARCHAR FROM ducklake.integers ORDER BY v
@@ -101,15 +119,16 @@ SELECT v::VARCHAR FROM ducklake.integers ORDER BY v
 16777219.0
 16777221.0
 
-# no row is outside of the stored bounds
 query I
-SELECT count(*)
-FROM (SELECT 'integers' AS table_name, v FROM ducklake.integers UNION ALL SELECT 'floats', v FROM ducklake.floats)
-JOIN __ducklake_metadata_ducklake.ducklake_table USING (table_name)
-JOIN __ducklake_metadata_ducklake.ducklake_table_column_stats USING (table_id)
-WHERE v NOT BETWEEN min_value::DOUBLE AND max_value::DOUBLE
+SELECT v::VARCHAR FROM ducklake.integers WHERE v = 16777219
 ----
-0
+16777219.0
+
+onlyif flushed=0
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop
 
 statement ok
 CALL disable_logging()
