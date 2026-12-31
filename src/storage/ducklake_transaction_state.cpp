@@ -3734,10 +3734,12 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 	return result;
 }
 
-//! The top-level columns of each inlined table of `table_id` at the schema version it was written with
+//! The top-level columns of each inlined table of `table_id` at the schema version it was written with. A table that
+//! was registered below a later change and has no rows is left out
 static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
+	identifier_set_t tables_below_change;
 	// a commit runs on a complete layout, which has the lineage columns
 	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
 	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
@@ -3746,11 +3748,33 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (context.SupportsRowVisibility()) {
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
+		} else if (OptBoolFalse(row, 4)) {
+			tables_below_change.insert(inlined_table_name);
+			continue;
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
+	}
+	for (auto &inlined_table_name : tables_below_change) {
+		// its rows have the columns that the table had when the first one was written
+		auto first_snapshot = StringUtil::Format("(SELECT MIN(%s) FROM {METADATA_CATALOG}.%s)",
+		                                         context.InlinedColNames().begin_snapshot, inlined_table_name);
+		auto schema_sql =
+		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, false, DuckLakeBranchChain::Main());
+		columns =
+		    context.query_metadata(DuckLakeUtil::ReplacePlaceholders(schema_sql, {{"{SNAPSHOT_ID}", first_snapshot}}));
+		columns->ThrowIfError("Failed to read the columns of an inlined data table from DuckLake: ");
+		for (auto &row : *columns) {
+			if (!row.IsNull(3)) {
+				continue;
+			}
+			FieldIndex field_index(AsIdx(row, 0));
+			DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
+			                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
+			result[inlined_table_name].emplace(field_index, std::move(column));
+		}
 	}
 	return result;
 }
@@ -3854,10 +3878,14 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		vector<reference<const DuckLakeColumnSchemaEntry>> sources(columns.begin(), columns.end());
 		if (older_tables.find(inlined_table_name) != older_tables.end()) {
 			// an older inlined table has the names and types of its own schema, and lacks columns added later
-			auto &table_columns = older_columns[inlined_table_name];
+			auto table_columns = older_columns.find(inlined_table_name);
+			if (table_columns == older_columns.end()) {
+				// it has no rows
+				continue;
+			}
 			for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-				auto source = table_columns.find(columns[col_idx].field_index);
-				if (source == table_columns.end() || !IsFoldableScalarType(source->second.column_type)) {
+				auto source = table_columns->second.find(columns[col_idx].field_index);
+				if (source == table_columns->second.end() || !IsFoldableScalarType(source->second.column_type)) {
 					return false;
 				}
 				sources[col_idx] = source->second;

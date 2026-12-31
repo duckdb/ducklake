@@ -88,6 +88,25 @@ SELECT s, c FROM ducklake.extended
 ----
 old	NULL
 
+# a commit that drops a data file reads the bounds of the inlined rows again
+statement ok
+INSERT INTO ducklake.renamed VALUES ('y')
+
+statement ok
+DELETE FROM ducklake.renamed WHERE b = 'y'
+
+statement ok
+INSERT INTO ducklake.retyped VALUES (4000000000)
+
+statement ok
+DELETE FROM ducklake.retyped WHERE i = 4000000000
+
+query III
+SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id < 3 ORDER BY ALL
+----
+1	x	x
+2	3000000000	3000000000
+
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 

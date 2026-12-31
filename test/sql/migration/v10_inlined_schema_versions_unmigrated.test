@@ -1,0 +1,148 @@
+# name: test/sql/migration/v10_inlined_schema_versions_unmigrated.test
+# description: a DuckLake 1.0 catalog uses the inlined tables of DuckDB 1.5.6 with the columns of their rows
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, m and r got inlined rows in the commit of their ALTER, t after its ALTER
+unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_schema_versions_unmigrated.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+query II
+SELECT a, b FROM lake.m
+----
+100	5
+
+query I
+SELECT b FROM lake.r
+----
+5
+
+query II
+SELECT a, b FROM lake.table_changes('m', 7, 7)
+----
+100	5
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+# the bounds of a column stay unknown in DuckDB 1.5.6 when its first rows are NULL
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = true, min_value = NULL, max_value = NULL
+
+statement ok
+INSERT INTO lake.m VALUES (101, 6)
+
+statement ok
+INSERT INTO lake.r VALUES (6)
+
+statement ok
+INSERT INTO lake.t VALUES ('y', 'C')
+
+query I
+SELECT a FROM lake.m WHERE b = 5
+----
+100
+
+query I
+SELECT count(*) FROM lake.r WHERE b = 5
+----
+1
+
+query I
+SELECT a FROM lake.t WHERE b = 'B'
+----
+x
+
+# a commit that drops a data file reads the bounds of the inlined rows again
+statement ok
+DELETE FROM lake.r WHERE b = 6
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+5	5
+
+# the inlined rows of t and n are older than these changes
+statement ok
+ALTER TABLE lake.t DROP COLUMN b
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN b VARCHAR
+
+statement ok
+ALTER TABLE lake.n ALTER COLUMN a TYPE BIGINT
+
+statement ok
+DETACH lake
+
+foreach client lake lake2
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS {client} (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+endloop
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT a, b FROM lake.t ORDER BY a
+----
+x	NULL
+y	NULL
+
+# the empty inlined tables stay in the catalog
+statement ok
+CALL ducklake_flush_inlined_data('lake2')
+
+query II
+SELECT a, b FROM lake.m ORDER BY a
+----
+100	5
+101	6
+
+query I
+SELECT b FROM lake.r
+----
+5
+
+query I
+SELECT a FROM lake.n
+----
+1
+
+# an older transaction still reads the inlined row
+query II con1
+SELECT a, b FROM lake.m ORDER BY a
+----
+100	5
+101	6
+
+statement ok con1
+COMMIT
+
+# the bounds come from the data files and the newer inlined table of r
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.r VALUES (6)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO lake.r VALUES (7)
+
+statement ok
+DELETE FROM lake.r WHERE b = 7
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
+----
+5	6

@@ -4243,18 +4243,20 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
-	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
+	// each inlined table supplies the read snapshot of its columns, the begin of the latest change up to its version
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+	SELECT idt.table_id, idt.table_name, COALESCE(
+		MAX(sv.begin_snapshot) FILTER (WHERE sv.schema_version <= idt.schema_version), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
-	)) AS snapshot_id
+	)) AS snapshot_id,
+	MIN(sv.schema_version) FILTER (WHERE sv.schema_version >= idt.schema_version) > idt.schema_version AS below_change
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
-	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
-		ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version%s%s
+	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv ON sv.table_id = idt.table_id%s%s
+	GROUP BY idt.table_id, idt.table_name, idt.schema_version
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, inlined.below_change
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
