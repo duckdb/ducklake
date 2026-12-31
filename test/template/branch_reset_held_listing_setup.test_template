@@ -1,0 +1,29 @@
+# The table and the branch of a reset behind a held branch listing on dl and pg, needs {schema}
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# every insert adds the id of its snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# dev has the id 1 and continues from snapshot 4 of main, it holds 5 to 7 by hand
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+loop k 5 8
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot SELECT {k}, NOW(), schema_version,
+    next_catalog_id, next_file_id, 1 FROM {schema}.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_snapshot_changes VALUES ({k}, NULL, NULL, NULL, NULL, 1)')
+
+endloop

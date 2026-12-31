@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_merge_resolve_dry_run_then_merge.test
+# description: a merge without answers behind a dry run with answers and a commit of main is a merge without answers
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and o have the ids 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 5 of main, dev continues from 4: its snapshot 5 inserts into t, its snapshot 6 into u
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+# main deletes from t as its snapshot 6
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# calm continues from that snapshot, its snapshot 7 inserts into t and conflicts with nothing
+statement ok
+CALL ducklake_create_branch('dl', 'calm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO calm.t VALUES (30)
+
+statement ok
+DETACH calm
+
+# a merge without answers behind a dry run with answers in one transaction has the conflict of t
+statement ok
+BEGIN
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+5	8	{}	NULL	0	{main=[1]}
+6	9	{tables_inserted_into=[2]}	NULL	0	{}
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 5 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+ROLLBACK
+
+# the dry run with answers in a transaction of its own, then main commits to another table
+statement ok
+BEGIN
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+5	8	{}	NULL	0	{main=[1]}
+6	9	{tables_inserted_into=[2]}	NULL	0	{}
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# a merge without answers in a new transaction has the conflict of t, and so has one with an empty map
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 5 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {})
+----
+attempting to merge branch "dev" - but its snapshot 5 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# main and the branches stay as they were
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+8	3	[2, 3]
+
+# the merge of another branch that changed t lands its row and records no table
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'calm')
+----
+7	9	{tables_inserted_into=[1]}	NULL	0	{}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	inserted_into_table:3
+9	inserted_into_table:1
+10	merged_branch:"calm"
+
+# the dry run without answers still shows the conflict of t
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	11	{tables_inserted_into=[1]}	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has deleted from it	0	{}
+6	12	{tables_inserted_into=[2]}	NULL	0	{}
+
+# with the answer the merge commits and leaves out what the branch did to t
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+5	11	{}	NULL	0	{main=[1]}
+6	12	{tables_inserted_into=[2]}	NULL	0	{}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	NULL
+12	inserted_into_table:2
+13	merged_branch:"dev",resolved_main:1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 30]	[20]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_merge_resolve_main_dropped_altered.test
+# description: the answer main for tables main dropped, altered or rewrote lands nothing of the branch for them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables a, b, c, d and f have the ids 1 to 5 and the data files 0 to 4
+foreach name a b c d f
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3), (4)
+
+endloop
+
+# a delete file of main on the data file of f, older than the fork, snapshot 11
+statement ok
+DELETE FROM dl.f WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch inserts into a and b and deletes from c, d and f, each in a snapshot of its own
+statement ok
+INSERT INTO dev.a VALUES (9)
+
+statement ok
+INSERT INTO dev.b VALUES (9)
+
+statement ok
+DELETE FROM dev.c WHERE i = 1
+
+statement ok
+DELETE FROM dev.d WHERE i = 1
+
+statement ok
+DELETE FROM dev.f WHERE i = 2
+
+statement ok
+DETACH dev
+
+# main drops a and c, alters b and d and rewrites the data file of f
+statement ok
+DROP TABLE dl.a
+
+statement ok
+ALTER TABLE dl.b ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.c
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'f', delete_threshold => 0)
+
+query TIITT
+SELECT unit, table_id, data_file_id, regexp_extract(rule, 'has (.*)', 1), answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+table	1	NULL	dropped it	[main]
+table	2	NULL	altered it	[main]
+table	3	NULL	dropped it	[main]
+table	4	NULL	altered it	[main]
+data file	5	4	compacted it	[main]
+
+statement ok
+CREATE TEMP TABLE file_events_before AS SELECT * FROM meta.ducklake_file_visibility WHERE branch_id = 0
+
+statement ok
+CREATE TEMP TABLE delete_events_before AS SELECT * FROM meta.ducklake_delete_file_visibility WHERE branch_id = 0
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement ok
+CREATE TEMP TABLE scheduled_before AS SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion
+
+# every snapshot of the branch is replayed without a change
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main'})
+----
+12	18	{}	NULL	0	{main=[1]}
+13	19	{}	NULL	0	{main=[2]}
+14	20	{}	NULL	0	{main=[3]}
+15	21	{}	NULL	0	{main=[4]}
+16	22	{}	NULL	0	{main=[5]}
+
+# no event of the branch landed: a dropped table has no file that begins behind its drop
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_file_visibility EXCEPT SELECT * FROM file_events_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM file_events_before EXCEPT SELECT * FROM meta.ducklake_file_visibility)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_delete_file_visibility EXCEPT SELECT * FROM delete_events_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM delete_events_before EXCEPT SELECT * FROM meta.ducklake_delete_file_visibility)
+----
+0
+
+# no stats of the branch landed
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM column_stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM column_stats_before EXCEPT SELECT * FROM meta.ducklake_table_column_stats)
+----
+0
+
+# the two data files and the three delete files of the branch are scheduled
+query T
+SELECT regexp_extract(replace(path, '\', '/'), '(^|/)main/(\w+)/[^/]+$', 2) AS table_name
+FROM meta.ducklake_files_scheduled_for_deletion s
+WHERE NOT EXISTS (SELECT 1 FROM scheduled_before b WHERE b.data_file_id = s.data_file_id)
+ORDER BY table_name
+----
+a
+b
+c
+d
+f
+
+# main reads its tables as before the merge
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.b WHERE j IS NULL), (SELECT list(i ORDER BY i) FROM dl.d WHERE j IS NULL),
+    (SELECT list(i ORDER BY i) FROM dl.f)
+----
+[1, 2, 3, 4]	[1, 2, 3, 4]	[2, 3, 4]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.a AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM dl.c AT (VERSION => 14))
+----
+[1, 2, 3, 4]	[1, 2, 3, 4]
+
+statement error
+SELECT * FROM dl.a
+----
+does not exist
+
+# a cleanup takes the scheduled files and leaves no file without a row
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.f
+----
+[2, 3, 4]
+
+statement ok
+DETACH dl

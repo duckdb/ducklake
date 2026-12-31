@@ -2279,12 +2279,30 @@ FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
   AND file.partial_max > %llu
-UNION ALL
+UNION ALL)",
+	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot) +
+	       EndedDataFilesQuery(rows, after_snapshot);
+}
+
+string DuckLakeMetadataManager::EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
 SELECT data_file_id, snapshot_id, table_id, is_delete
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
-	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot,
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
+}
+
+string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
+SELECT ended.data_file_id, ended.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_file_visibility ended
+JOIN {METADATA_CATALOG}.ducklake_file_visibility added
+    ON added.data_file_id = ended.data_file_id AND added.is_delete = FALSE
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = ended.data_file_id
+WHERE %s AND ended.is_delete = TRUE AND ended.snapshot_id > %llu
+  AND NOT %s AND file.partial_max > %llu;)",
+	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot,
+	                          ChainConjunct(rows, "added", "snapshot_id"), after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,
@@ -2397,12 +2415,23 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	for (auto &snapshot : merge.snapshots) {
 		// the copies name no created branch and no snapshot the branch expired, the taker of the rows never held one
 		auto changes_made = SnapshotChangeInformation::WithoutExpiredSnapshots(snapshot.changes_made, fork);
-		if (changes_made == snapshot.changes_made) {
+		// the copy of a snapshot still names the tables the merge leaves out
+		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
 		}
+		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
 		                             SQLStringOrNull(changes_made), merge.moved_to, snapshot.snapshot);
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+	string result;
+	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
+		                             event_table, branch_id, GenerateIDList(tables));
 	}
 	return result;
 }

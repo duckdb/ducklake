@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_merge_resolve_main_expiry.test
+# description: commits, the merge of a second branch, an expiry and compactions read across a list a merge emptied
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2, dev continues from snapshot 3 and late from 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.u VALUES (7)
+
+statement ok
+DETACH late
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# the snapshot of dev lands as snapshot 7 of main with an emptied list, the merge is snapshot 8
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	7	{}	NULL	0	{main=[1]}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 6
+ORDER BY snapshot_id
+----
+6	inserted_into_table:1
+7	NULL
+8	merged_branch:"dev",resolved_main:1
+
+# a commit of main behind the merge
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# the plan of a second branch reads the lists of main since its fork, the emptied one among them
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'late')
+----
+5	10	{tables_inserted_into=[2]}	NULL	0	{}
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY new_snapshot_id
+----
+4	7
+5	10
+
+# every list of main is read by the snapshots function
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id BETWEEN 7 AND 11 ORDER BY snapshot_id
+----
+7	{}
+8	{branches_merged=[dev], tables_resolved_main=[1]}
+9	{tables_inserted_into=[2]}
+10	{tables_inserted_into=[2]}
+11	{branches_merged=[late]}
+
+# an expiry takes the emptied snapshot and its row of the record, its changes row stays
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [7])
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = 7
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+1
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY new_snapshot_id
+----
+5	10
+
+# a delete, a rewrite, an insert and a merge of files of main behind it
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+query I
+SELECT count(*) > 0 FROM ducklake_merge_adjacent_files('dl')
+----
+true
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 9, 10]	[1, 7]
+
+# the versions the merge gave main read as before
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 10))
+----
+[1, 2, 3, 9]	[1, 7]
+
+# the files the merge scheduled and those of the rewrite go, no file is left without a row
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3, 9, 10]	[1, 7]
+
+statement ok
+DETACH dl

@@ -1,0 +1,195 @@
+# name: test/sql/branches/branch_merge_resolve_main_group.test
+# description: a table takes the answer main only with every table in the same snapshots of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# orders, lines and stock have the ids 1 to 3
+statement ok
+CREATE TABLE dl.orders (id INTEGER, total INTEGER)
+
+statement ok
+CREATE TABLE dl.lines (order_id INTEGER, amount INTEGER)
+
+statement ok
+CREATE TABLE dl.stock (item INTEGER)
+
+statement ok
+INSERT INTO dl.orders VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.lines VALUES (1, 4), (1, 6)
+
+# the creation is snapshot 6 of main, the branch continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one transaction of the branch writes an order and its lines
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.orders VALUES (2, 30)
+
+statement ok
+INSERT INTO dev.lines VALUES (2, 10), (2, 20)
+
+statement ok
+COMMIT
+
+# main deletes a line
+statement ok
+DELETE FROM dl.lines WHERE amount = 4
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	8	{tables_inserted_into=[1, 2]}	snapshot 7 of main - attempting to insert into table with index "2" - but another transaction has deleted from it
+
+query ITT
+SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+2	[main, both]	[1]
+
+# main for the lines alone would land the order without its lines
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev", table 2 cannot take main alone: snapshot 6 of the branch also changed table 1, which has no answer 'main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev", table 2 cannot take main alone: snapshot 6 of the branch also changed table 1, which has no answer 'main'
+
+# the orders alone conflict with nothing
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev", resolve_tables names table 1, which has no conflict in this merge
+
+# with both keys neither change lands: the snapshot is replayed without a change
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+6	8	{}	NULL	0	{main=[1, 2]}
+
+# a later transaction writes orders and stock: stock goes with the lines through the orders
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.orders VALUES (3, 5)
+
+statement ok
+INSERT INTO dev.stock VALUES (3)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take main alone: snapshot 7 of the branch also changed table 3, which has no answer 'main'
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+6	8	{}	NULL	0	{main=[1, 2]}
+7	9	{}	NULL	0	{main=[1, 3]}
+
+# a table the branch did more to than rows takes main away from its group, a list written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:3'
+WHERE branch_id = 1 AND snapshot_id = 7
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
+
+# that refusal goes before a key without a conflict and before a key without its group
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'main'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take main: snapshot 7 of the branch altered it
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'main'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch altered table 3, which is in the same snapshots
+
+# a flush is more than rows, so a table that a snapshot of the branch flushed takes main away from its group
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,flushed_inlined:3'
+WHERE branch_id = 1 AND snapshot_id = 7
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+2
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 7 of the branch changed more than the rows of table 3, which is in the same snapshots
+
+# the list written by hand is set back to what the branch wrote, the merge commits with every key of the group
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,inserted_into_table:3'
+WHERE branch_id = 1 AND snapshot_id = 7
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+----
+6	8	{}	NULL	0	{main=[1, 2]}
+7	9	{}	NULL	0	{main=[1, 3]}
+
+# no transaction of the branch landed in half: main holds its order with the line it kept and nothing in stock
+query TTI
+SELECT (SELECT list(id ORDER BY id) FROM dl.orders), (SELECT list(amount ORDER BY amount) FROM dl.lines),
+    (SELECT count(*) FROM dl.stock)
+----
+[1]	[6]	0
+
+# both snapshots are replayed without a change
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 8
+ORDER BY snapshot_id
+----
+8	NULL
+9	NULL
+10	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3
+
+# the four data files of the branch are scheduled, the files of main keep their events
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+----
+2
+
+statement ok
+DETACH dl

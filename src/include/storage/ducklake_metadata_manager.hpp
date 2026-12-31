@@ -1236,8 +1236,12 @@ public:
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
 	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
 	                                      const set<MacroIndex> &dropped_macros);
-	//! The statement that reads the data files a branch deleted from or ended, each with the snapshots that date it
+	//! The statement that reads the data files a branch deleted from or ended, each with its table and dating snapshots
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
+	//! The statement that reads the data files a branch ended above a snapshot, each with its table
+	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
+	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
+	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
@@ -1265,6 +1269,8 @@ public:
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statements that give it the other rows of the merged branch, the changes rows as copies
 	static string MoveBranchRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables);
+	//! The statements that delete the file events of a branch for the tables a merge leaves out
+	static string LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables);
 	//! The statements that give the inlined data tables of a rebased branch to the branch that takes its rows
 	string MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 	                            const std::function<string(const string &)> &bounded_lock_wait_sql);

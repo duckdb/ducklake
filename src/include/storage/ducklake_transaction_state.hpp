@@ -392,6 +392,10 @@ public:
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files and child rows only the deleted branches name, when one can hold a snapshot
 	string WriteDroppedBranchContents(const DuckLakeCommitContext &context) const;
+	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
+	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
+	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
+	string LeftOutTablesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The next key of each dropped branch, whether a deleted one committed, fails behind a commit a reset did not read
 	map<idx_t, idx_t> DroppedBranchKeys(const DuckLakeCommitContext &context,
 	                                    const vector<DuckLakeBranchInfo> &branches, const set<idx_t> &deleted_ids,
@@ -458,6 +462,9 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
+	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
+	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
 	//! Publishes the options of the tables that the merged branch created, a file is written again under them
 	void PublishMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
@@ -626,6 +633,8 @@ public:
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges, the parent fields of each name the branch it lands on
 	vector<DuckLakeBranchInfo> merged_branches;
+	//! What the call of a merge with answers kept, by the id of its branch
+	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! What the commit attempt read of the branches it merges or rebases
@@ -638,6 +647,8 @@ public:
 	set<TableIndex> merged_stats_tables;
 	//! The inlined data tables of main that took the rows the merges of the attempt moved, by their data table
 	map<TableIndex, vector<Identifier>> merged_inlined_targets;
+	//! The tables a merge of the commit attempt left out and wrote column stats rows for
+	set<TableIndex> left_out_stats_tables;
 	//! The files the commit attempt wrote for the merged and rebased branches, which a retry or CleanupFiles removes
 	vector<string> merged_files;
 	//! Guards the list against the listing of written files by another transaction

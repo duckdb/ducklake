@@ -1,0 +1,132 @@
+# name: test/sql/branches/branch_merge_resolve_expired_branch_main.test
+# description: a merge with the answer main of a branch that expired snapshots of its own leaves their changes out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (5), (9)
+
+# the branch commits 3 to 6, its third deletes the row of its first, and expires 3 and 4; main deletes at 4
+statement ok
+CALL ducklake_create_branch('dl', 'expired')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (40)
+
+statement ok
+INSERT INTO expired.t VALUES (41)
+
+statement ok
+DELETE FROM expired.t WHERE i = 40
+
+statement ok
+INSERT INTO expired.t VALUES (42)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+statement ok
+DETACH expired
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'expired')
+----
+1	inserted_into_table	deleted_from_table	3	4	3	[main, both]
+
+# the merge with main lands every snapshot of the branch that stands and leaves the changes of the table out
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'expired', resolve_tables => MAP {1: 'main'})
+----
+3	5	NULL	{main=[1]}
+4	6	NULL	{main=[1]}
+5	7	NULL	{main=[1]}
+6	8	NULL	{main=[1]}
+7	9	NULL	{}
+
+# main gets no snapshot for an expired one, and its copy of the record of the expiry names none
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 4
+----
+[7, 8, 9, 10]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	NULL
+6	NULL
+7	NULL
+8	NULL
+9	NULL
+10	merged_branch:"expired",resolved_main:1
+
+# no row of the branch landed, at the head and at the versions the merge gave main
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10))
+----
+[1, 9]	[1, 9]	[1, 9]
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.t
+----
+true
+
+# the files of the branch are scheduled, a cleanup takes them and leaves no file without a row
+query I
+SELECT count(*) > 0 FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 9]

@@ -215,20 +215,20 @@ statement ok
 ROLLBACK
 
 # every snapshot of dev lands three above its id, a tag commit meets no commit of main
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-6	9	{tables_inserted_into=[1]}	NULL	0
-7	10	{tags_created=[v1]}	NULL	0
-8	11	{tags_created=[far]}	NULL	0
-9	12	{tables_inserted_into=[1]}	NULL	0
-10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
-11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
-12	15	{tags_created=[tmp]}	NULL	0
-13	16	{tags_dropped=[tmp]}	NULL	0
-14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0
-15	18	{tags_dropped=[gone]}	NULL	0
-16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0
+6	9	{tables_inserted_into=[1]}	NULL	0	{}
+7	10	{tags_created=[v1]}	NULL	0	{}
+8	11	{tags_created=[far]}	NULL	0	{}
+9	12	{tables_inserted_into=[1]}	NULL	0	{}
+10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0	{}
+11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0	{}
+12	15	{tags_created=[tmp]}	NULL	0	{}
+13	16	{tags_dropped=[tmp]}	NULL	0	{}
+14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0	{}
+15	18	{tags_dropped=[gone]}	NULL	0	{}
+16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0	{}
 
 # the refused calls, the transactions that rolled back and the dry run wrote nothing
 query III
@@ -243,20 +243,20 @@ SELECT count(*) FROM ducklake_tags('dl')
 ----
 3
 
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
-6	9	{tables_inserted_into=[1]}	NULL	0
-7	10	{tags_created=[v1]}	NULL	0
-8	11	{tags_created=[far]}	NULL	0
-9	12	{tables_inserted_into=[1]}	NULL	0
-10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
-11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0
-12	15	{tags_created=[tmp]}	NULL	0
-13	16	{tags_dropped=[tmp]}	NULL	0
-14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0
-15	18	{tags_dropped=[gone]}	NULL	0
-16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0
+6	9	{tables_inserted_into=[1]}	NULL	0	{}
+7	10	{tags_created=[v1]}	NULL	0	{}
+8	11	{tags_created=[far]}	NULL	0	{}
+9	12	{tables_inserted_into=[1]}	NULL	0	{}
+10	13	{tags_created=[v1], tags_dropped=[v1]}	NULL	0	{}
+11	14	{tags_created=[v1], tags_dropped=[v1]}	NULL	0	{}
+12	15	{tags_created=[tmp]}	NULL	0	{}
+13	16	{tags_dropped=[tmp]}	NULL	0	{}
+14	17	{tags_created=[rep], tags_dropped=[rep]}	NULL	0	{}
+15	18	{tags_dropped=[gone]}	NULL	0	{}
+16	19	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0	{}
 
 # every row of dev is a row of main three above, a row of main keeps its numbers
 query TIIIII
@@ -448,7 +448,7 @@ FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
 statement error
 CALL ducklake_merge_branch('dl', 'd2')
 ----
-its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has
+its snapshot 24 meets snapshot 24 of main - attempting to create tag with name Both - but another transaction has created a tag with this name already
 
 # the refused merge wrote nothing, main holds one tag of the name and the branch keeps its rows
 query II

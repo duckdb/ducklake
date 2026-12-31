@@ -1,0 +1,418 @@
+# name: test/sql/branches/branch_merge_conflicts_answers.test
+# description: the list of the conflicts of a merge names the answers of a table and what main leaves out with it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables ins, del, att, inl and rew have the ids 1 to 5 and the data files 0 to 4
+foreach name ins del att inl rew
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3), (4)
+
+endloop
+
+# a delete file of main on the data file of rew, older than the fork
+statement ok
+DELETE FROM dl.rew WHERE i = 1
+
+# orders, lines and stock have the ids 6 to 8, t and o the ids 9 and 10
+statement ok
+CREATE TABLE dl.orders (id INTEGER, total INTEGER)
+
+statement ok
+CREATE TABLE dl.lines (order_id INTEGER, amount INTEGER)
+
+statement ok
+CREATE TABLE dl.stock (item INTEGER)
+
+statement ok
+INSERT INTO dl.orders VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.lines VALUES (1, 4), (1, 6)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 20 of main, the branch continues from 19
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.ins VALUES (9)
+
+statement ok
+DELETE FROM dev.del WHERE i = 1
+
+# a delete that matches no row beside the insert of its key
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.att WHERE i = 9
+
+statement ok
+INSERT INTO dev.att VALUES (9)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dev.inl WHERE i = 1
+
+# two snapshots delete from the data file of rew: the second replaces the delete file of the first
+statement ok
+DELETE FROM dev.rew WHERE i = 2
+
+statement ok
+DELETE FROM dev.rew WHERE i = 3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+20	inserted_into_table:1
+21	deleted_from_table:2
+22	inserted_into_table:3,delete_attempted_on_table:3
+23	deleted_from_table:4
+24	deleted_from_table:5
+25	deleted_from_table:5
+
+# main writes files
+statement ok
+DELETE FROM dl.ins WHERE i = 2
+
+statement ok
+INSERT INTO dl.del VALUES (5)
+
+statement ok
+DELETE FROM dl.del WHERE i = 2
+
+statement ok
+INSERT INTO dl.att VALUES (5)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'rew', delete_threshold => 0)
+
+# main inlines what it writes
+foreach name ins del att inl
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+statement ok
+DELETE FROM dl.ins WHERE i = 3
+
+statement ok
+INSERT INTO dl.del VALUES (6)
+
+statement ok
+INSERT INTO dl.att VALUES (6)
+
+statement ok
+DELETE FROM dl.inl WHERE i = 2
+
+foreach name ins del
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 20
+ORDER BY snapshot_id
+----
+21	deleted_from_table:1
+22	inserted_into_table:2
+23	deleted_from_table:2
+24	inserted_into_table:3
+25	rewrite_delete:5
+26	inlined_delete:1
+27	inlined_insert:2
+28	inlined_insert:3
+29	inlined_delete:4
+30	altered_table:1
+31	dropped_table:1
+32	altered_table:2
+33	dropped_table:2
+
+# every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
+# of a rule that sets rows against rows where main holds nothing since the fork on a data file the branch deleted
+# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del
+query TIITTTIITTIII
+SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
+    snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	NULL	inserted_into_table	deleted_from_table	deleted from it	21	1	[main, both]	[]	1	1	0
+table	1	NULL	inserted_into_table	inlined_delete	deleted inlined data from it	26	1	[main, both]	[]	1	1	0
+table	1	NULL	inserted_into_table	altered_table	altered it	30	1	[main]	[]	1	1	0
+table	1	NULL	inserted_into_table	dropped_table	dropped it	31	1	[main]	[]	1	1	0
+table	2	NULL	deleted_from_table	inserted_into_table	inserted into it	22	1	[main]	[]	1	0	1
+data file	2	1	NULL	NULL	deleted from it	23	1	[main]	[]	1	0	1
+table	2	NULL	deleted_from_table	inlined_insert	inserted into it	27	1	[main]	[]	1	0	1
+table	2	NULL	deleted_from_table	altered_table	altered it	32	1	[main]	[]	1	0	1
+table	2	NULL	deleted_from_table	dropped_table	dropped it	33	1	[main]	[]	1	0	1
+table	3	NULL	delete_attempted_on_table	inserted_into_table	inserted into it	24	1	[main, both]	[]	1	1	0
+table	3	NULL	delete_attempted_on_table	inlined_insert	inserted into it	28	1	[main, both]	[]	1	1	0
+data file	4	3	NULL	NULL	deleted from it	29	1	[main]	[]	1	0	1
+data file	5	4	NULL	NULL	compacted it	25	2	[main]	[]	2	0	1
+
+# both for a table main altered and then dropped is refused by the drop, which is final
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 31 of main dropped it
+
+# only the list reads the data file events of the branch, once
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 20 meets snapshot 21 of main.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+13
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
+----
+1
+
+# one transaction of the branch writes an order and its lines, main deletes a line
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.orders VALUES (2, 30)
+
+statement ok
+INSERT INTO dev.lines VALUES (2, 10), (2, 20)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dl.lines WHERE amount = 4
+
+# main for lines needs main for orders, and leaves out the snapshot with the data file of each
+query ITTTTIII
+SELECT table_id, table_name, main_change, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
+    left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 26
+----
+7	lines	deleted_from_table	[main, both]	[6]	1	2	0
+
+# a later transaction writes orders and stock: stock goes with lines through orders
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.orders VALUES (3, 5)
+
+statement ok
+INSERT INTO dev.stock VALUES (3)
+
+statement ok
+COMMIT
+
+query ITTTTIII
+SELECT table_id, table_name, main_change, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
+    left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 26
+----
+7	lines	deleted_from_table	[main, both]	[6, 8]	2	4	0
+
+# snapshots of the branch on their own writes: an insert into t, a delete of one of its rows, a count of t into o,
+# an update of the other row; main deletes from t
+statement ok
+INSERT INTO dev.t VALUES (4), (5)
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+INSERT INTO dev.o SELECT count(*) FROM dev.t
+
+statement ok
+UPDATE dev.t SET i = i + 100 WHERE i = 5
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 25
+ORDER BY snapshot_id
+----
+26	inserted_into_table:6,inserted_into_table:7
+27	inserted_into_table:6,inserted_into_table:8
+28	inserted_into_table:9
+29	deleted_from_table:9
+30	inserted_into_table:10
+31	inserted_into_table:9,deleted_from_table:9
+
+# two snapshots show the rule, main leaves out the three that changed t with their two data files and the delete
+# file; o shares no snapshot with t and stays; the branch deleted from its own data files alone, so both is an answer
+query ITTIIITTIII
+SELECT table_id, table_name, main_change, first_source_snapshot, main_snapshot, snapshots, answers,
+    tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
+----
+9	t	deleted_from_table	28	35	2	[main, both]	[]	3	2	1
+
+# an inlined insert of a branch, a list written by hand, takes no answer: a row for each snapshot, without a table
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, 'inserted_into_table:9',
+    'inlined_insert:9') WHERE branch_id = 1 AND snapshot_id IN (28, 31)
+
+query TITIIITTIII
+SELECT unit, table_id, rule, first_source_snapshot, main_snapshot, snapshots, answers, tables_in_same_snapshots,
+    left_out_snapshots, left_out_data_files, left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot >= 28
+----
+other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	28	35	1	[]	NULL	NULL	NULL	NULL
+other	NULL	attempting to insert into table with index "9" - but another transaction has deleted from it	31	35	1	[]	NULL	NULL	NULL	NULL
+
+# main is no answer for a table the branch did more to than insert, delete or try to delete rows, in each of its
+# rows: lists written by hand
+foreach change altered_table inlined_insert inlined_delete merge_adjacent dropped_table
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:2,{change}:2'
+WHERE branch_id = 1 AND snapshot_id = 21
+
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+GROUP BY ALL
+----
+5	false
+
+query TI
+SELECT answers, count(*) FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2 GROUP BY answers
+----
+[]	5
+
+endloop
+
+# nor for a table in the same snapshots as such a table: stock, which goes with lines through orders; both leaves
+# nothing out and stays an answer
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:8'
+WHERE branch_id = 1 AND snapshot_id = 27
+
+query ITT
+SELECT table_id, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 7
+----
+7	[both]	[6, 8]
+
+# nor for a table that a snapshot names by a file alone: its list, written by hand, names o
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:10'
+WHERE branch_id = 1 AND snapshot_id = 24
+
+query IITTIII
+SELECT table_id, data_file_id, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files,
+    left_out_delete_files
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 5
+----
+5	4	[]	[10]	3	1	1
+
+# nor for a table the branch wrote a table row for, as a create and a rename do
+statement ok
+INSERT INTO meta.ducklake_table (table_id, begin_snapshot, branch_id) VALUES (4, 23, 1)
+
+query IIT
+SELECT table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 4
+----
+4	3	[]
+
+# nor for the tables of a snapshot that changed a view, a schema or a macro: lists written by hand
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+GROUP BY ALL
+----
+4	true
+
+query TT
+SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
+----
+altered_table	[main]
+deleted_from_table	[main, both]
+dropped_table	[main]
+inlined_delete	[main, both]
+
+foreach change created_schema:"s" dropped_schema:77 created_view:"main"."v" altered_view:77 dropped_view:77 created_scalar_macro:"main"."m" created_table_macro:"main"."m" dropped_scalar_macro:77 dropped_table_macro:77
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{change}'
+WHERE branch_id = 1 AND snapshot_id = 20
+
+query IT
+SELECT count(*), list_contains(answers, 'main') FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1
+GROUP BY ALL
+----
+4	false
+
+query TT
+SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
+----
+altered_table	[]
+deleted_from_table	[both]
+dropped_table	[]
+inlined_delete	[both]
+
+endloop
+
+statement ok
+DETACH dl
