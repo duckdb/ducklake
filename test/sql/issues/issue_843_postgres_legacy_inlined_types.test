@@ -104,3 +104,93 @@ query IIIII
 SELECT id, s, l, m, st FROM dl.nested ORDER BY id
 ----
 1	x	[1, 2]	{a=1}	{'a': 5}
+
+statement ok
+DETACH dl
+
+# the columns of an inlined table without a version row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/issue_843_renamed', METADATA_SCHEMA 'metadata_s1', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.renamed (a VARCHAR)
+
+statement ok
+CREATE TABLE dl.extended (i INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN a TO b
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.renamed VALUES ('x')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.extended ADD COLUMN b VARCHAR
+
+statement ok
+INSERT INTO dl.extended VALUES (1, 'y')
+
+statement ok
+COMMIT
+
+# DuckLake 0.3 counted a new inlined table as a schema version, which has no version row of the table
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.ducklake_inlined_data_tables SET schema_version = 4 WHERE table_name = ''ducklake_inlined_data_1_3''')
+
+foreach metadata_table ducklake_snapshot ducklake_schema_versions
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.{metadata_table} SET schema_version = 6 WHERE schema_version = 5')
+
+endloop
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_1_3 ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_2_5 ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_data_file ADD COLUMN partial_file_info VARCHAR')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.ducklake_metadata SET value = ''0.4-dev1'' WHERE key = ''version''')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'metadata_s1', DUCKLAKE_VERSION '1.0', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT b FROM dl.renamed
+----
+x
+
+statement error
+SELECT i, b FROM dl.extended
+----
+No function matches the given name and argument types 'decode(VARCHAR)'
+
+statement ok
+DETACH dl
+
+# the migration to 1.1 finds the columns of both
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'metadata_s1', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT b FROM dl.renamed
+----
+x
+
+query II
+SELECT i, b FROM dl.extended
+----
+1	y
