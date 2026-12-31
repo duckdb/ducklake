@@ -236,6 +236,15 @@ static bool TryGetCount(const VectorIterator<int64_t>::ValueEntry &entry, idx_t 
 	return entry.IsValid() && TryCast::Operation<int64_t, idx_t>(entry.GetValue(), result);
 }
 
+static string ParquetBoundToDuckLake(string_t value, const LogicalType &type) {
+	if (type.id() == LogicalTypeId::BLOB) {
+		// parquet_full_metadata renders binary bounds as escaped text.
+		auto bytes = Blob::ToBlob(value);
+		return DuckLakeColumnStats::EncodeBlobBound(string_t(bytes));
+	}
+	return value.GetString();
+}
+
 static InvalidInputException MappingError(const string &column_name, const string &file_path,
                                           const DuckLakeTableEntry &table, const string &failures) {
 	return InvalidInputException("Failed to map column \"%s\" from file \"%s\" to the column in table %s\n* %s",
@@ -446,7 +455,7 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 			    (read_deprecated || IsNewBound(stats_min, stats_entry.GetChildValue<10>())) &&
 			    !IsInvalidString(column.duckdb_type, stats_min.GetValue())) {
 				stats.has_min = true;
-				stats.min = stats_min.GetValue().GetString();
+				stats.min = ParquetBoundToDuckLake(stats_min.GetValue(), column.duckdb_type);
 				// files without the footer flag conservatively count as truncated
 				auto min_is_exact = stats_entry.GetChildValue<8>();
 				stats.min_is_exact = min_is_exact.IsValid() && min_is_exact.GetValue();
@@ -457,7 +466,7 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 			    (read_deprecated || IsNewBound(stats_max, stats_entry.GetChildValue<11>())) &&
 			    !IsInvalidString(column.duckdb_type, stats_max.GetValue())) {
 				stats.has_max = true;
-				stats.max = stats_max.GetValue().GetString();
+				stats.max = ParquetBoundToDuckLake(stats_max.GetValue(), column.duckdb_type);
 				auto max_is_exact = stats_entry.GetChildValue<9>();
 				stats.max_is_exact = max_is_exact.IsValid() && max_is_exact.GetValue();
 			}
