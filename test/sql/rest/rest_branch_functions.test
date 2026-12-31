@@ -105,6 +105,23 @@ CALL ducklake_cherry_pick('dl', 'dev', 3, end_snapshot => 2)
 ----
 DuckLake REST catalogs do not support branches
 
+# a revert names no branch, its refusal names what it does
+statement error
+CALL ducklake_revert('dl', 1)
+----
+Not implemented Error: DuckLake REST catalogs do not support reverting snapshots
+
+statement error
+DESCRIBE SELECT * FROM ducklake_revert('dl', 1)
+----
+DuckLake REST catalogs do not support reverting snapshots
+
+# its refusal answers ahead of the check of the snapshot
+statement error
+CALL ducklake_revert('dl', NULL)
+----
+DuckLake REST catalogs do not support reverting snapshots
+
 query IIII
 FROM ducklake_branches('dl')
 ----

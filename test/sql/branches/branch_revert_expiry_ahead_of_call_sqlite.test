@@ -1,0 +1,29 @@
+# name: test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test
+# description: on SQLite in WAL mode a revert behind an expiry its transaction does not see lands nothing
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# the catalog runs in the WAL journal mode
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
+
+include test/template/branch_revert_expiry_ahead_of_call.test_template
+
+statement ok
+DETACH lake

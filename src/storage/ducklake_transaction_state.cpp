@@ -205,10 +205,10 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
-[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to cherry pick snapshot %d of branch %s"
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const string &conflict_action) {
+	throw TransactionException("Transaction conflict - attempting to %s snapshot %d of branch %s"
 	                           " - but another transaction has %s",
-	                           commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
+	                           commit.Operation(), commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
 }
 
 void NameConflictCheck(const string &name, const case_insensitive_set_t &conflict_set, const char *action,
@@ -454,6 +454,14 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                  const SnapshotChangeInformation &other_changes,
                                                  const DuckLakeCommitContext &context) const {
+	for (auto &commit : picked_commits) {
+		for (auto &reverted_id : other_changes.reverted_snapshots) {
+			// a revert of a revert brings back what that one had undone
+			if (commit.standing_reverts.find(reverted_id) != commit.standing_reverts.end()) {
+				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d", reverted_id));
+			}
+		}
+	}
 	DuckLakeConflictChecks checks;
 	checks.schemas = [&]() {
 		CheckSchemaConflicts(changes, other_changes);
@@ -1339,19 +1347,11 @@ string StringConstantContent(const string &word) {
 
 //! Whether a function takes the ids of snapshots among its arguments
 bool TakesSnapshotIds(const string &function_name) {
-	static const case_insensitive_set_t NAMES = {"table_changes",
-	                                             "table_insertions",
-	                                             "table_deletions",
-	                                             "ducklake_list_files",
-	                                             "ducklake_table_changes",
-	                                             "ducklake_table_insertions",
-	                                             "ducklake_table_deletions",
-	                                             "ducklake_cherry_pick",
-	                                             "ducklake_create_branch",
-	                                             "ducklake_reset_branch",
-	                                             "ducklake_create_tag",
-	                                             "ducklake_replace_tag",
-	                                             "ducklake_expire_snapshots"};
+	static const case_insensitive_set_t NAMES = {
+	    "table_changes",          "table_insertions",          "table_deletions",          "ducklake_list_files",
+	    "ducklake_table_changes", "ducklake_table_insertions", "ducklake_table_deletions", "ducklake_cherry_pick",
+	    "ducklake_revert",        "ducklake_create_branch",    "ducklake_reset_branch",    "ducklake_create_tag",
+	    "ducklake_replace_tag",   "ducklake_expire_snapshots"};
 	return NAMES.find(function_name) != NAMES.end();
 }
 
@@ -2786,6 +2786,11 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
+	}
+	for (auto &commit : picked_commits) {
+		if (commit.revert) {
+			changes_made.push_back("reverted_snapshot:" + to_string(commit.snapshot.snapshot_id));
+		}
 	}
 	SnapshotChangeInfo change_info;
 	change_info.changes_made = StringUtil::Join(changes_made, ",");
@@ -6082,7 +6087,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			context.verify_branch_writes();
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
-				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
+				// a retry, catalog-wide names, a pick, a revert or a commit from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
 				stats = &commit_stats_snapshot.stats;
 			} else {

@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_revert_inlined_later_commits.test
+# description: a revert is refused where a later commit inlined a change of a row its commit wrote, also behind a flush
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 1 creates ins, 2 inlines two rows, 3 inlines the deletion of one of them
+statement ok
+CREATE TABLE lake.ins (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.ins VALUES (1, 'a'), (2, 'b')
+
+statement ok
+DELETE FROM lake.ins WHERE id = 2
+
+# snapshot 4 creates big, 5 writes twelve rows to a file, 6 inlines the deletion of one of them
+statement ok
+CREATE TABLE lake.big (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.big SELECT i::INTEGER, 'r' || i FROM range(1, 13) r(i)
+
+statement ok
+DELETE FROM lake.big WHERE id = 3
+
+# snapshot 7 creates upd, 8 inlines two rows, 9 updates one, 10 inlines another version of it
+statement ok
+CREATE TABLE lake.upd (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.upd VALUES (1, 'a'), (2, 'b')
+
+statement ok
+UPDATE lake.upd SET v = 'B' WHERE id = 2
+
+statement ok
+UPDATE lake.upd SET v = 'C' WHERE id = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (2, 3, 5, 6, 9, 10)
+ORDER BY snapshot_id
+----
+2	inlined_insert:1
+3	inlined_delete:1
+5	inserted_into_table:2
+6	inlined_delete:2
+9	inlined_insert:3,inlined_delete:3
+10	inlined_insert:3,inlined_delete:3
+
+include test/template/branch_lake_state.test_template
+
+# a row of the commit whose deletion a later commit inlined refuses the revert, for an inlined row and a row of a file
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 1 of table "ins", which the attached branch does not hold
+
+statement error
+CALL ducklake_revert('lake', 5)
+----
+Cannot revert snapshot 5 of branch "main": it inserted row 2 of table "big", which the attached branch does not hold
+
+# so does a row of which a later commit inlined another version
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Cannot revert snapshot 9 of branch "main": it updated row 1 of table "upd", which the attached branch holds with other
+
+include test/template/branch_lake_state.test_template
+
+# snapshot 11 flushes the inlined rows of ins and upd, the calls answer behind it what they answered
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('lake') ORDER BY table_name
+----
+main	ins	2
+main	upd	4
+
+include test/template/branch_lake_state.test_template
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 1 of table "ins", which the attached branch does not hold
+
+statement error
+CALL ducklake_revert('lake', 5)
+----
+Cannot revert snapshot 5 of branch "main": it inserted row 2 of table "big", which the attached branch does not hold
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Cannot revert snapshot 9 of branch "main": it updated row 1 of table "upd", which the attached branch holds with other
+
+include test/template/branch_lake_state.test_template
+
+# no refused call wrote a row or a file, the flush between them is the one change of the four states
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	2
+
+# the reverts of the later commits land behind the flush, the second lands since the row holds its values again
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	upd	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	upd	0	1	0
+
+query IT
+SELECT rowid, v FROM lake.upd ORDER BY rowid
+----
+0	a
+1	b
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	ins	1	0	0
+
+# the row snapshot 2 inserted stands again under another row id, so its revert stays refused
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 1 of table "ins", which the attached branch does not hold
+
+query IT
+SELECT rowid, v FROM lake.ins ORDER BY rowid
+----
+0	a
+2	b
+
+statement ok
+DETACH lake

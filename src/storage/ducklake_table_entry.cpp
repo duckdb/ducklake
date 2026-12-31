@@ -328,7 +328,7 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
 	if (!lookup_info.GetAtClause()) {
-		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		// a scan lists files at its bind and deletes at its start, a pick or a revert of its statement writes between
 		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
 	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {

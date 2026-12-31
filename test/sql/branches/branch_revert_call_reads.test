@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_revert_call_reads.test
+# description: a revert call lists the feed of its commit as the feed functions of its attach do and lists no branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table of four rows, snapshot 2 inserts a row, updates a row and deletes a row
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) r(i, v)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# what a statement of a call reads, the statement itself when it is none of these reads
+statement ok
+CREATE MACRO call_read(query) AS CASE
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
+        THEN 'branch rows'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %'
+        THEN 'snapshot rows ' || array_to_string(regexp_extract_all(query, 'snapshot_id = (\d+)', 1), ' ')
+    WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
+    WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
+    WHEN contains(query, ',rewrite_delete:1,') THEN 'rewrite markers'
+    WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
+    WHEN query LIKE '%WITH main_results AS%' THEN 'deletions'
+    WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
+    WHEN query LIKE '%SELECT data.data_file_id, del.delete_file_id, data.record_count,%' THEN 'delete map'
+    WHEN query LIKE '%SELECT data.data_file_id, data.path AS data_path, data.path_is_relative%' THEN 'table files'
+    WHEN regexp_matches(query, 'ducklake.?_inlined.?_delete.?_') THEN 'inlined deletion tables'
+    ELSE query END
+
+# a call that passes, the transaction is rolled back
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# it reads its commit, its two snapshot rows, the reverts and the columns of its table behind the head of main
+query T
+SELECT (list(call_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[head of main, commit, snapshot rows 2 1, reverts, columns]
+
+# its seven scans of the commit list the insertions and the deletions in turn, the rewrite markers are read once
+query T
+SELECT list(call_read(query) ORDER BY timestamp)
+    FILTER (WHERE call_read(query) IN ('insertions', 'deletions', 'rewrite markers'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[insertions, rewrite markers, deletions, insertions, deletions, insertions, deletions, insertions]
+
+# the reads of its delete and of its scans of the table end the seventeen reads of these kinds, none lists the branches
+query TII
+SELECT (list(call_read(query) ORDER BY timestamp))[-4:],
+    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables')),
+    count(*) FILTER (WHERE call_read(query) = 'branch rows')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[statistics, delete map, table files, table files]	17	0
+
+# no statement is of another kind, a Postgres or a Quack catalog lists its inlined deletion tables once beside them
+query II
+SELECT count(*) FILTER (WHERE call_read(query) = query),
+    count(*) FILTER (WHERE call_read(query) = 'inlined deletion tables') <= 1
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	true
+
+# the four lists of insertions are one statement, so are the three lists of deletions
+statement ok
+SET VARIABLE call_lists = (SELECT list(DISTINCT query ORDER BY query) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE call_read(query) IN ('insertions', 'deletions'))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SELECT * FROM ducklake_table_insertions('lake', 'main', 't', 2, 2)
+
+statement ok
+SELECT * FROM ducklake_table_deletions('lake', 'main', 't', 2, 2)
+
+statement ok
+CALL disable_logging()
+
+# they are the statements the feed functions of the attach issue for that snapshot
+query II
+SELECT len(getvariable('call_lists')), getvariable('call_lists') = (SELECT list(DISTINCT query ORDER BY query)
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE call_read(query) IN ('insertions', 'deletions'))
+----
+2	true
+
+# snapshot 3 updates the row that snapshot 2 inserted, the check of the rows refuses the call when it has run
+statement ok
+UPDATE lake.t SET v = 'X' WHERE i = 10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 4 of table "t", which the attached branch holds with other
+
+statement ok
+CALL disable_logging()
+
+# it reads its two snapshot rows once as a call that passes does, its last read is not that read
+query ITT
+SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 2 1'), (list(call_read(query) ORDER BY timestamp))[1:5],
+    (list(call_read(query) ORDER BY timestamp))[-1] = 'snapshot rows 2 1'
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	[head of main, commit, snapshot rows 2 1, reverts, columns]	false
+
+# the commit of a revert of snapshot 3 reads its two snapshot rows once and nothing else of the call again
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 3 2'),
+    count(*) FILTER (WHERE call_read(query) IN ('commit', 'reverts', 'columns', 'insertions', 'deletions',
+        'rewrite markers'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+statement ok
+DETACH lake

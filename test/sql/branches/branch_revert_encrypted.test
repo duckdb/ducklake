@@ -1,0 +1,91 @@
+# name: test/sql/branches/branch_revert_encrypted.test
+# description: a revert on an encrypted lake reads the encrypted files of its commit and writes encrypted files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+statement ok
+CREATE TABLE lake.e (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.e VALUES (1, 1, 'a'), (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd')
+
+# snapshot 3 writes two data files and a delete file, it inserts, updates and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.e VALUES (12, 12, 'z')
+
+statement ok
+UPDATE lake.e SET a = 30 WHERE id = 3
+
+statement ok
+DELETE FROM lake.e WHERE id = 4
+
+statement ok
+COMMIT
+
+# snapshot 4 inserts a row, snapshot 5 merges its file with the two files of snapshot 3
+statement ok
+INSERT INTO lake.e VALUES (13, 13, 'y')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+3	1
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	e	1	1	1
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.e ORDER BY rowid
+----
+0	1	1	a
+1	2	2	b
+2	3	3	c
+6	13	13	y
+8	4	4	d
+
+# the two data files and the delete file of the revert carry keys of their own
+query II
+SELECT count(*), count(DISTINCT d.encryption_key) FROM meta.ducklake_data_file d
+JOIN meta.ducklake_file_visibility v USING (data_file_id) WHERE v.snapshot_id = 6
+----
+2	2
+
+query II
+SELECT count(*), count(d.encryption_key) FROM meta.ducklake_delete_file d
+JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.snapshot_id = 6
+----
+1	1
+
+# behind a detach the keys come from the catalog alone
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list((rowid, id, a, s) ORDER BY rowid) FROM lake.e
+----
+[(0, 1, 1, a), (1, 2, 2, b), (2, 3, 3, c), (6, 13, 13, y), (8, 4, 4, d)]
+
+statement ok
+DETACH lake

@@ -1,0 +1,60 @@
+# name: test/sql/branches/branch_revert_old_marks.test
+# description: the look for a write of a later release in a lake of DuckDB 1.3 runs on every metadata catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(10) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# DuckDB 1.3.2 counts no row groups and takes the time of a snapshot in whole milliseconds
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 0b83e5d2f6' WHERE key = 'created_by'
+
+foreach kind data delete
+
+statement ok
+UPDATE meta.ducklake_{kind}_file SET row_group_count = NULL
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001+00' WHERE snapshot_id = 2
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "t" that it changed
+
+# a later release takes it in microseconds
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001001+00' WHERE snapshot_id = 2
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+query II
+SELECT count(*), count(DISTINCT i) FROM lake.t
+----
+10	10

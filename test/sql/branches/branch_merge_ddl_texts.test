@@ -153,6 +153,14 @@ CALL ducklake_merge_branch('dl', 'b_call')
 ----
 the view "fed" of the branch reads a table at a version above
 
+statement ok
+UPDATE meta.ducklake_view SET sql = 'FROM ducklake_revert(''dl'', 3)' WHERE view_name = 'fed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_call')
+----
+the view "fed" of the branch reads a table at a version above
+
 foreach call create_branch reset_branch create_tag replace_tag
 
 statement ok

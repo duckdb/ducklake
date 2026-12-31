@@ -1,0 +1,294 @@
+# A revert beside a commit of another connection between its call and its commit, needs lake with inlining 0
+
+# the snapshots 1 to 4 create a table of four rows each, a table has the id of its snapshot
+loop k 1 5
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30), (4, 40)) v(id, a)
+
+endloop
+
+# 5 inserts two rows into t1, 6 to 9 insert two rows each into t2, 10 deletes two rows of t3, 11 updates a row of t4
+statement ok
+INSERT INTO lake.t1 VALUES (11, 110), (12, 120)
+
+foreach i,j 11,12 21,22 31,32 41,42
+
+statement ok
+INSERT INTO lake.t2 VALUES ({i}, {i} * 10), ({j}, {j} * 10)
+
+endloop
+
+statement ok
+DELETE FROM lake.t3 WHERE id IN (2, 3)
+
+statement ok
+UPDATE lake.t4 SET a = 200 WHERE id = 2
+
+# the revert of an insert ends beside an insert into the table, a merge of its files and a new column, called each time
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t1	0	0	2
+
+statement ok con2
+INSERT INTO lake.t1 VALUES (21, 210)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t1	0	0	2
+
+statement ok con2
+CALL ducklake_merge_adjacent_files('lake', 't1')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from file with index "4" - but another transaction has compacted it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t1	0	0	2
+
+statement ok con2
+ALTER TABLE lake.t1 ADD COLUMN b INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has altered it
+
+# it ends beside a delete of a row it deletes, by file, and beside an update of one, by table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 6)
+----
+main	t2	0	0	2
+
+statement ok con2
+DELETE FROM lake.t2 WHERE id = 11
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from file with index "5" - but another transaction has deleted from it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 7)
+----
+main	t2	0	0	2
+
+statement ok con2
+UPDATE lake.t2 SET a = 211 WHERE id = 21
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+# it lands beside a delete of a row of another file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 8)
+----
+main	t2	0	0	2
+
+statement ok con2
+DELETE FROM lake.t2 WHERE id = 1
+
+statement ok con1
+COMMIT
+
+# the revert of a delete ends beside a delete of another row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 10)
+----
+main	t3	2	0	0
+
+statement ok con2
+DELETE FROM lake.t3 WHERE id = 1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "3" - but another transaction has deleted from it
+
+# it lands beside an insert, a row that was inserted with the values of a row that comes back stands beside it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 10)
+----
+main	t3	2	0	0
+
+statement ok con2
+INSERT INTO lake.t3 VALUES (2, 20), (21, 210)
+
+statement ok con1
+COMMIT
+
+# the revert of an update ends beside an insert into the table and beside an update of its row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 11)
+----
+main	t4	0	1	0
+
+statement ok con2
+INSERT INTO lake.t4 VALUES (21, 210)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "4" - but another transaction has inserted into it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 11)
+----
+main	t4	0	1	0
+
+statement ok con2
+UPDATE lake.t4 SET a = 222 WHERE id = 2
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "4" - but another transaction has deleted from it
+
+# beside a commit to another table a revert lands
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 9)
+----
+main	t2	0	0	2
+
+statement ok con2
+INSERT INTO lake.t3 VALUES (22, 220)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# each batch was sent behind a check that read the rows of the reverted snapshot and of the one before it
+query III
+SELECT batches > 0, checks - batches, reads - batches FROM (
+    SELECT count(*) FILTER (WHERE contains(query, 'STRING_AGG(changes_made')) AS checks,
+        count(*) FILTER (WHERE contains(query,
+            'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 9) OR (branch_id = 0 AND snapshot_id = 8)'))
+            AS reads,
+        count(*) FILTER (WHERE contains(query, 'ducklake_snapshot (snapshot_id, snapshot_time')) AS batches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+true	0	0
+
+# main holds the commits of the other connection and three reverts
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	{tables_inserted_into=[1]}
+13	{merge_adjacent=[1]}
+14	{tables_altered=[1]}
+15	{tables_deleted_from=[2]}
+16	{tables_inserted_into=[2], tables_deleted_from=[2]}
+17	{tables_deleted_from=[2]}
+18	{tables_deleted_from=[2], snapshots_reverted=[8]}
+19	{tables_deleted_from=[3]}
+20	{tables_inserted_into=[3]}
+21	{tables_inserted_into=[3], snapshots_reverted=[10]}
+22	{tables_inserted_into=[4]}
+23	{tables_inserted_into=[4], tables_deleted_from=[4]}
+24	{tables_inserted_into=[3]}
+25	{tables_deleted_from=[2], snapshots_reverted=[9]}
+
+# the rows of the tables by row id
+query IT
+SELECT 1, list((rowid, id, a) ORDER BY rowid) FROM lake.t1 UNION ALL
+SELECT 2, list((rowid, id, a) ORDER BY rowid) FROM lake.t2 UNION ALL
+SELECT 3, list((rowid, id, a) ORDER BY rowid) FROM lake.t3 UNION ALL
+SELECT 4, list((rowid, id, a) ORDER BY rowid) FROM lake.t4 ORDER BY 1
+----
+1	[(0, 1, 10), (1, 2, 20), (2, 3, 30), (3, 4, 40), (4, 11, 110), (5, 12, 120), (6, 21, 210)]
+2	[(1, 2, 20), (2, 3, 30), (3, 4, 40), (5, 12, 120), (6, 21, 211), (7, 22, 220)]
+3	[(3, 4, 40), (4, 2, 20), (5, 21, 210), (6, 2, 20), (7, 3, 30), (8, 22, 220)]
+4	[(0, 1, 10), (1, 2, 222), (2, 3, 30), (3, 4, 40), (5, 21, 210)]
+
+# a drop of the table by another connection ends the revert of an insert and of a delete
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 24)
+----
+main	t3	0	0	1
+
+statement ok con2
+DROP TABLE lake.t3
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "3" - but another transaction has dropped it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 15)
+----
+main	t2	1	0	0
+
+statement ok con2
+DROP TABLE lake.t2
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "2" - but another transaction has dropped it
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 25 ORDER BY snapshot_id
+----
+26	{tables_dropped=[3]}
+27	{tables_dropped=[2]}

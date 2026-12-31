@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_revert_expiry_of_main_statement.test
+# description: a revert beside an expiry of its snapshots in one statement is refused or keeps them, by which ran first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_nine_snapshots.test_template
+
+# with one thread and the insertion order of its result kept a statement runs the two functions in one order
+statement ok
+SET threads = 1
+
+statement ok
+SET preserve_insertion_order = true
+
+# a list of the two runs the expiry ahead of the end of the call, which is refused for the snapshot before its own
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [3]) e
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3]) e,
+    ducklake_revert('lake', 4) r
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+# and for its own snapshot
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [4]) e
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4]) e,
+    ducklake_revert('lake', 4) r
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+# so is the call behind the expiry in a union
+statement error
+SELECT snapshot_id::VARCHAR FROM ducklake_expire_snapshots('lake', versions => [3])
+UNION ALL SELECT table_name FROM ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+statement error
+SELECT snapshot_id::VARCHAR FROM ducklake_expire_snapshots('lake', versions => [4])
+UNION ALL SELECT table_name FROM ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+# a refused call ends its transaction under the lenient policy as well, the commit behind it lands nothing
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [3]) e
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the change list of snapshot 3 names an insert it did not make, its revert finds no row and is refused as well
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE snapshot_id = 3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
+    ducklake_expire_snapshots('lake', versions => [2]) e
+----
+Cannot revert snapshot 3 of branch "main": snapshot 2, the snapshot before it, is expired by this transaction
+
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 3) r,
+    ducklake_expire_snapshots('lake', versions => [3]) e
+----
+Invalid Input Error: Cannot revert snapshot 3 of branch "main": the snapshot is expired by this transaction
+
+statement ok
+CALL disable_logging()
+
+# each of the two calls read its two snapshot rows when it was bound and once more ahead of its look at the expiry
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 3) OR (')
+----
+4
+
+# none of the nine wrote a row, a snapshot or a file that stays
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# a union runs the call first, the expiry behind it keeps the snapshot before the reverted one and returns no row
+query T
+SELECT table_name FROM ducklake_revert('lake', 4)
+UNION ALL SELECT snapshot_id::VARCHAR FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+t
+
+# and the reverted snapshot
+query T
+SELECT table_name FROM ducklake_revert('lake', 9)
+UNION ALL SELECT snapshot_id::VARCHAR FROM ducklake_expire_snapshots('lake', versions => [9])
+----
+t
+
+# a dry run of the expiry is read ahead of the call, it answers the snapshot and the revert lands
+query TI
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 8) r,
+    ducklake_expire_snapshots('lake', versions => [7], dry_run => true) e
+----
+t	7
+
+statement ok
+RESET threads
+
+statement ok
+RESET preserve_insertion_order
+
+# the three reverts landed alone, no snapshot is gone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4
+11	deleted_from_table:1,reverted_snapshot:9
+12	deleted_from_table:1,reverted_snapshot:8
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]	bcefgd	0
+
+statement ok
+DETACH lake

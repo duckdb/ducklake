@@ -1,0 +1,246 @@
+# name: test/sql/branches/branch_revert_kinds.test
+# description: a revert of a commit that inserted, deleted, updated or did all three ends its files and writes files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+include test/template/branch_revert_commit_kinds.test_template
+
+statement ok
+SET explain_output = 'optimized_only'
+
+# a commit that only inserted is undone by a check and a delete, no row is written
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 5)
+----
+logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_UPDATE"|"INSERT").*
+
+# the row counter of the table, its record count, the rows of its column statistics and the file counter of the lake
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 1),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+9	9	3	18
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	k1	0	0	2
+
+# the revert ends the file of the commit by an event and writes no file, its commit takes no id
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 10 ORDER BY data_file_id
+----
+end	4	1
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 1),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+9	7	0	18
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10
+----
+deleted_from_table:1,reverted_snapshot:5
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+8	21	210	later
+
+# a commit that only deleted is undone by an insert, without a check and without a delete
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 6)
+----
+logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_CHECK"|"DUCKLAKE_REVERT_UPDATE"|"DELETE"|"UNION").*
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+7	7	3	18
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	k2	2	0	0
+
+# the revert writes one file, the rows stand again under the two row ids its commit takes
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 11 ORDER BY data_file_id
+----
+add	18	2
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+9	9	3	19
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
+----
+inserted_into_table:2,reverted_snapshot:6
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid
+----
+0	1	10	r1
+3	4	40	r4
+4	5	50	r5
+5	6	60	later
+7	2	20	r2
+8	3	30	r3
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+8	8	3	19
+
+# a commit that only updated is undone by the steps of a commit that also deleted, the last of them writes no row
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	k3	0	2	0
+
+# the revert ends the file of the new versions and writes one file that holds the old versions under their row ids
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 12 ORDER BY data_file_id
+----
+end	6	3
+add	19	3
+
+# the file moves the row counter by its two rows, which keep the row ids 3 and 4
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+10	8	0	20
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
+----
+inserted_into_table:3,deleted_from_table:3,reverted_snapshot:7
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+
+# a commit that inserted, updated and deleted is undone by four steps, the plan holds them in the order they run in
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 8)
+----
+logical_opt	<REGEX>:.*"UNION".*"DUCKLAKE_REVERT_CHECK".*"DELETE".*"DUCKLAKE_REVERT_UPDATE".*"INSERT".*
+
+statement ok
+SET explain_output = 'physical_only'
+
+# the check, the one delete, the old versions of the updated rows and the rows that stand again
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 8)
+----
+physical_plan	<REGEX>:.*"DUCKLAKE_REVERT_CHECK".*"DUCKLAKE_DELETE".*"DUCKLAKE_INSERT".*SEMI.*"DUCKLAKE_INSERT".*ANTI.*
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+9	9	3	20
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	k4	1	1	1
+
+# the revert ends the two files of the commit and writes two, the old version and the row that stands again
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 13 ORDER BY data_file_id
+----
+end	8	4
+end	9	4
+add	20	4
+add	21	4
+
+query IIII
+SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 4),
+       (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 4
+----
+11	9	0	22
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
+----
+inserted_into_table:4,deleted_from_table:4,reverted_snapshot:8
+
+# the updated row reads its old values under row id 5, the deleted row stands again under the new row id 10
+query IIIT
+SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+5	6	60	r6
+8	21	210	later
+10	5	50	r5
+
+# no revert wrote or ended a delete file, each of them ended whole files
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE snapshot_id > 9
+----
+0
+
+# the feed of every revert is the inverse of the feed of its commit
+query IIII
+SELECT not_inverse('k1', 5, 10), not_inverse('k2', 6, 11), not_inverse('k3', 7, 12), not_inverse('k4', 8, 13)
+----
+0	0	0	0
+
+# the snapshots below the reverts read what they read
+query IIIT
+SELECT rowid, id, a, s FROM lake.k4 AT (VERSION => 9) ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+5	6	6000	r6
+6	13	130	x4a
+8	21	210	later
+
+statement ok
+DETACH lake
