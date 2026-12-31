@@ -1,0 +1,324 @@
+# name: test/sql/branches/branch_merge_resolve_reset.test
+# description: a merge with answers and the list of conflicts meet a reset of the branch as a merge without answers does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3 and commits its snapshots 4 and 5, main inserts into t as its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.u VALUES (10)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# a transaction that reset the branch takes no merge of it, with answers or as a dry run, and no list
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", this transaction reset it
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev", this transaction reset it
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+Cannot merge branch "dev", this transaction reset it
+
+statement ok
+ROLLBACK
+
+# behind a reset to its snapshot 4 the branch continues from the row the reset retired
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	3
+2	dev	1	4
+
+# the commit the reset kept conflicts and takes an answer as one of the branch itself
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+4	5	inserted into it	1	0	1	[main, both]
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+4	{}	{main=[1]}
+
+statement ok
+BEGIN
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	{tables_deleted_from=[1]}	{both=[1]}
+
+statement ok
+ROLLBACK
+
+# a branch that reads the retired row too, written by hand, refuses all three
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'kid', 1, 4)
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 9
+
+# a reset to the fork leaves no row without a name and schedules the two files the rows held
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	3
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+statement ok
+DETACH dev
+
+# the new branch continues from main: the list names its conflict and the answer both merges it
+query ITT
+SELECT table_id, regexp_extract(rule, 'has (.*)', 1), answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	inserted into it	[main, both]
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+{tables_deleted_from=[1]}	{both=[1]}
+{tables_inserted_into=[2]}	{}
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 9]	[20]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+# old is reset to its snapshot 11 and commits behind the reset, last inserts into t and u
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.u VALUES (30)
+
+statement ok
+INSERT INTO old.u VALUES (31)
+
+statement ok
+DETACH old
+
+statement ok
+CALL ducklake_reset_branch('dl', 'old', version => 11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.u VALUES (32)
+
+statement ok
+DETACH old
+
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO last.t VALUES (50)
+
+statement ok
+INSERT INTO last.u VALUES (40)
+
+statement ok
+DETACH last
+
+# main deletes from t, which sets it against the insert of last
+statement ok
+DELETE FROM dl.t WHERE i = 9
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	(empty)	0	10
+5	old	4	11
+6	last	0	12
+
+# by hand the name of old goes: no named branch continues from its row or from the retired row any more
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'old'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge leaves the file last wrote for t out and its commit removes the two rows with their three files
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'last', resolve_tables => MAP {1: 'main'})
+ORDER BY source_snapshot
+----
+{}	{main=[1]}
+{tables_inserted_into=[2]}	{}
+
+statement ok
+CALL disable_logging()
+
+# two file listings name the swept rows 4 and 5, the two of the tables left out name the merged branch 6 alone
+query III
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%v.branch_id IN (4, 5))%v.branch_id NOT IN (4, 5))%'),
+    count(*) FILTER (WHERE query LIKE '%v.branch_id IN (6))%v.branch_id NOT IN (6))%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%v.branch_id NOT IN (%'
+----
+4	2	2
+
+query I
+SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch
+----
+[0]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1]	[20, 40]
+
+# the file of last for u is a file of main, the four files that left are scheduled beside the two of the reset
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+4
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+6
+
+include test/template/branch_merge_scheduled_live.test_template
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+# the cleanup leaves the five files main names and no other file
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+5
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1]	[20, 40]

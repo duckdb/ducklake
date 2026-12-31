@@ -1,0 +1,404 @@
+# name: test/sql/branches/branch_merge_into_parent_reset.test
+# description: a branch that was reset to a snapshot of its own merges into the branch it was created from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5)
+
+# dev has the id 1 and commits its snapshots 3 and 4, a reset keeps 3, dev then has the id 2 and commits its own 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+DETACH at_dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (12), (13)
+
+# kid has the id 3 and commits its snapshots 5 to 7, a reset keeps 5 and 6, kid then has the id 4 and commits its own 7
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 12
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+DETACH at_kid
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+3	(empty)	2	4
+4	kid	3	6
+
+# kid lands on dev, the nearest row below it that holds a name, behind the snapshot its creation left there
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+5	6	{tables_inserted_into=[1]}	NULL
+6	7	{tables_deleted_from=[1]}	NULL
+7	8	{tables_deleted_from=[1]}	NULL
+
+# inside a transaction that resets dev kid has no such row and stays refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+# inside the transaction that merges kid no call drops dev
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+3
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Cannot drop branch "dev", branch "kid" continues from it
+
+statement ok
+ROLLBACK
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6
+6	7
+7	8
+
+# both rows of kid are gone, the rows of dev stay
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+
+# dev reads each commit from the snapshot it got and nothing of the insert the reset of kid undid
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 2, 3, 4, 5, 10, 12, 13]	[1, 2, 3, 4, 5, 10, 12, 13, 20]	[1, 2, 3, 4, 5, 10, 13, 20]	[1, 3, 4, 5, 10, 13, 20]
+
+# the record names the row that held the name for the commits of both rows
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+2	7	4	5	6
+2	7	4	6	7
+2	7	4	7	8
+
+# dev holds copies of the change lists, the lists of kid stay under the ids of its rows, each with a bare row
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 1 ORDER BY ALL
+----
+2	4	inserted_into_table:1
+2	5	created_branch:"kid"
+2	6	inserted_into_table:1
+2	7	deleted_from_table:1
+2	8	deleted_from_table:1
+3	5	inserted_into_table:1
+3	6	deleted_from_table:1
+3	7	inserted_into_table:1
+3	8	NULL
+4	7	deleted_from_table:1
+4	8	NULL
+
+# the data file of the undone insert of kid is scheduled for deletion
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+statement ok
+DETACH at_dev
+
+# dev lands on main although its row names the commits its own reset kept, main holds no conflict with it
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+# dev merges into main with the commit its own reset kept, its commits and those of kid
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+3	8	{tables_inserted_into=[1]}
+4	9	{tables_inserted_into=[1]}
+5	10	{branches_created=[kid]}
+6	11	{tables_inserted_into=[1]}
+7	12	{tables_deleted_from=[1]}
+8	13	{tables_deleted_from=[1]}
+
+query III
+SELECT i, rowid, snapshot_id FROM dl.t WHERE i > 5 ORDER BY i
+----
+10	5	8
+13	8	9
+20	9	11
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+# a deletion that a reset of low keeps takes the place of the delete file side holds on the same data file
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+DELETE FROM at_side.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+DELETE FROM at_low.t WHERE i = 3
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement ok
+DETACH at_low
+
+statement ok
+CALL ducklake_reset_branch('dl', 'low', version => 16)
+
+# by hand side holds no snapshot row, the snapshot low continues from is none side holds
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 5
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'side')
+----
+Corrupt DuckLake - branch "low" continues from snapshot 15, which branch "side" does not hold
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 5 WHERE branch_id = 99
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'side')
+----
+16	17
+
+query I
+SELECT list(i ORDER BY i) FROM at_side.t
+----
+[4, 5, 10, 13, 20]
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 5 AND NOT is_delete
+----
+1
+
+# kept rewrites at its snapshot 21 the file it inserted at 18 and deleted from at 19 and 20, a reset keeps this
+statement ok
+CALL ducklake_create_branch('dl', 'kept', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kept (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kept')
+
+statement ok
+INSERT INTO at_kept.t VALUES (40), (41), (42)
+
+statement ok
+DELETE FROM at_kept.t WHERE i = 40
+
+statement ok
+DELETE FROM at_kept.t WHERE i = 41
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_kept', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO at_kept.t VALUES (43)
+
+statement ok
+DETACH at_kept
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => 21)
+
+# the delete file holds deletions of two snapshots, so the merge writes it again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kept', into_branch => 'side')
+----
+18	19	0
+19	20	1
+20	21	0
+21	22	0
+
+# the file written in its place ends where the rewrite lands on side
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 5 AND snapshot_id > 17 ORDER BY snapshot_id
+----
+20	false
+22	true
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_side.t AT (VERSION => 19) WHERE i > 30),
+    (SELECT list(i ORDER BY i) FROM at_side.t AT (VERSION => 20) WHERE i > 30),
+    (SELECT list(i ORDER BY i) FROM at_side.t WHERE i > 30)
+----
+[40, 41, 42]	[41, 42]	[42]
+
+# undone deletes twice from the file it inserted, a reset keeps the first delete and the file that holds both
+statement ok
+CALL ducklake_create_branch('dl', 'undone', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_undone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'undone')
+
+statement ok
+INSERT INTO at_undone.t VALUES (50), (51), (52)
+
+statement ok
+DELETE FROM at_undone.t WHERE i = 50
+
+statement ok
+DELETE FROM at_undone.t WHERE i = 51
+
+statement ok
+DETACH at_undone
+
+statement ok
+CALL ducklake_reset_branch('dl', 'undone', version => 24)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'undone', into_branch => 'side')
+----
+Cannot merge branch "undone" yet, a file of the commits its reset kept holds rows or deletions of the commits the reset undid
+
+# twice deletes from the file it inserted, a reset keeps this, and deletes from that file again behind the reset
+statement ok
+CALL ducklake_create_branch('dl', 'twice', from_branch => 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twice')
+
+statement ok
+INSERT INTO at_twice.t VALUES (60), (61), (62)
+
+statement ok
+DELETE FROM at_twice.t WHERE i = 60
+
+statement ok
+INSERT INTO at_twice.t VALUES (63)
+
+statement ok
+DETACH at_twice
+
+statement ok
+CALL ducklake_reset_branch('dl', 'twice', version => 25)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twice (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twice')
+
+statement ok
+DELETE FROM at_twice.t WHERE i = 61
+
+statement ok
+DETACH at_twice
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'twice', into_branch => 'side')
+----
+Cannot merge branch "twice" yet, it deleted from a data file before and behind the snapshot it was reset to
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

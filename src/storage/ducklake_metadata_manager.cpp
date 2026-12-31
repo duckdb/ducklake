@@ -1807,9 +1807,13 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
                                                             const DuckLakeBranchInfo &branch) {
 	DuckLakeBranchMerge merge;
 	merge.branch = branch;
+	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	// a branch without a snapshot of its own ends at the snapshot it continues from
 	merge.head = branch.parent_branch_snapshot.GetIndex();
-	merge.source = DuckLakeBranchChain::Resolve(branches, branch.branch_id).AboveRoot();
+	// the target is the nearest row below the branch that holds a name
+	auto &target = *DuckLakeBranchChain::FindNamedParent(branches, branch);
+	merge.target_name = target.name;
+	merge.source = chain.Above(target.branch_id);
 	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
 	merge.branch.parent_id = oldest.parent_id;
@@ -1955,7 +1959,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeMetadataManager::ReadMergedSnapshots(Quer
 	return snapshots;
 }
 
-string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain &rows) {
+string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain &rows, idx_t target) {
 	// a reset branch can end a file of a commit its reset kept, the end then lies on a newer row of the chain
 	auto own_end = rows.Segments().size() > 1 ? ChainConjunct(rows, "own_end", "snapshot_id")
 	                                          : string("own_end.branch_id = own.branch_id");
@@ -1975,15 +1979,15 @@ LEFT JOIN (
            their_event.snapshot_id
     FROM {METADATA_CATALOG}.ducklake_delete_file their_file
     JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility their_event
-      ON their_event.delete_file_id = their_file.delete_file_id AND their_event.branch_id = 0
+      ON their_event.delete_file_id = their_file.delete_file_id AND their_event.branch_id = %llu
      AND their_event.is_delete = FALSE
     WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility their_end
-                      WHERE their_end.delete_file_id = their_file.delete_file_id AND their_end.branch_id = 0
+                      WHERE their_end.delete_file_id = their_file.delete_file_id AND their_end.branch_id = %llu
                         AND their_end.is_delete = TRUE)
 ) theirs ON theirs.data_file_id = own_file.data_file_id
 WHERE %s AND own.is_delete = FALSE
 ORDER BY own.delete_file_id;)",
-	                          own_end, ChainConjunct(rows, "own", "snapshot_id"));
+	                          own_end, target, target, ChainConjunct(rows, "own", "snapshot_id"));
 }
 
 vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(QueryResult &result) {
@@ -2032,15 +2036,15 @@ string DuckLakeMetadataManager::MoveDeleteFileEndSql(idx_t branch_id, DataFileIn
 }
 
 string DuckLakeMetadataManager::MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files,
-                                                            idx_t fork) {
-	return StringUtil::Format("SELECT file_id, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 AND "
-	                          "begin_snapshot <= %llu AND file_id IN (%s) GROUP BY file_id;",
-	                          InlinedFileDeletionTableName(table_id), fork, GenerateIDList(data_files));
+                                                            idx_t target, idx_t fork) {
+	return StringUtil::Format("SELECT file_id, MIN(begin_snapshot) FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu "
+	                          "AND begin_snapshot <= %llu AND file_id IN (%s) GROUP BY file_id;",
+	                          InlinedFileDeletionTableName(table_id), target, fork, GenerateIDList(data_files));
 }
 
 string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files,
-                                                            idx_t branch_id, idx_t fork, const string &data_path,
-                                                            const string &separator) {
+                                                            idx_t branch_id, idx_t target, idx_t fork,
+                                                            const string &data_path, const string &separator) {
 	vector<DuckLakeOverwrittenDeleteFile> replaced_files;
 	vector<DuckLakePath> replaced_paths;
 	map<TableIndex, set<DataFileIndex>> folded_deletions;
@@ -2067,10 +2071,11 @@ string DuckLakeMetadataManager::ReplaceMergedDeleteFilesSql(const vector<DuckLak
 	// a replaced delete file goes as a commit lets the delete file go that it replaces
 	result += DeleteOverwrittenDeleteFiles(replaced_files, replaced_paths, true);
 	for (auto &entry : folded_deletions) {
-		// main counts a deleted row once, the file of the branch carries these deletions with their dates
-		result += StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = 0 AND begin_snapshot <= "
-		                             "%llu AND file_id IN (%s);\n",
-		                             InlinedFileDeletionTableName(entry.first), fork, GenerateIDList(entry.second));
+		// the target counts a deleted row once, the file of the branch carries these deletions with their dates
+		result +=
+		    StringUtil::Format("\nDELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND begin_snapshot "
+		                       "<= %llu AND file_id IN (%s);\n",
+		                       InlinedFileDeletionTableName(entry.first), target, fork, GenerateIDList(entry.second));
 	}
 	return result;
 }
@@ -2227,23 +2232,41 @@ string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
 	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
 	return StringUtil::Format(R"(
-SELECT file.data_file_id, event.snapshot_id
+SELECT file.data_file_id, event.snapshot_id, file.table_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE
   AND (event.snapshot_id > %llu OR file.delete_file_id >= %llu OR COALESCE(file.partial_max, 0) > %llu)
 UNION ALL
-SELECT file.data_file_id, file.partial_max
+SELECT file.data_file_id, file.partial_max, file.table_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
   AND file.partial_max > %llu
-UNION ALL
-SELECT data_file_id, snapshot_id
+UNION ALL)",
+	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot) +
+	       EndedDataFilesQuery(rows, after_snapshot);
+}
+
+string DuckLakeMetadataManager::EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
+SELECT data_file_id, snapshot_id, table_id
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
-	                          events, after_snapshot, next_file_id, after_snapshot, events, after_snapshot,
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
+}
+
+string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	return StringUtil::Format(R"(
+SELECT ended.data_file_id, ended.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_file_visibility ended
+JOIN {METADATA_CATALOG}.ducklake_file_visibility added
+    ON added.data_file_id = ended.data_file_id AND added.is_delete = FALSE
+JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = ended.data_file_id
+WHERE %s AND ended.is_delete = TRUE AND ended.snapshot_id > %llu
+  AND NOT %s AND file.partial_max > %llu;)",
+	                          ChainConjunct(rows, "ended", "snapshot_id"), after_snapshot,
+	                          ChainConjunct(rows, "added", "snapshot_id"), after_snapshot);
 }
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,
@@ -2279,7 +2302,6 @@ string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMer
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
 	auto source = merge.branch.branch_id;
-	auto target = merge.branch.parent_id.GetIndex();
 	string moved;
 	if (merge.snapshot_offset > 0) {
 		// the snapshots land above what the target committed since the fork, in its schema versions
@@ -2290,9 +2312,9 @@ string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET branch_id = %llu%s, next_catalog_id = {NEXT_CATALOG_ID}, "
 	    "next_file_id = {NEXT_FILE_ID}, snapshot_time = (SELECT snapshot_time FROM "
-	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu AND snapshot_id = {SNAPSHOT_ID}) WHERE branch_id "
-	    "= %llu;\n",
-	    merge.moved_to, moved, target, source);
+	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = {BRANCH_ID} AND snapshot_id = {SNAPSHOT_ID}) WHERE "
+	    "branch_id = %llu;\n",
+	    merge.moved_to, moved, source);
 }
 
 string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &merge,
@@ -2337,12 +2359,23 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	for (auto &snapshot : merge.snapshots) {
 		// the copies name no created branch and no snapshot the branch expired, the taker of the rows never held one
 		auto changes_made = SnapshotChangeInformation::WithoutExpiredSnapshots(snapshot.changes_made, fork);
-		if (changes_made == snapshot.changes_made) {
+		// the copy of a snapshot still names the tables the merge leaves out
+		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
 		}
+		// a list without an entry is NULL, an empty text breaks the list a commit reads of several snapshots
 		result += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes SET changes_made = %s WHERE "
 		                             "branch_id = %llu AND snapshot_id = %llu;\n",
 		                             SQLStringOrNull(changes_made), merge.moved_to, snapshot.snapshot);
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::LeaveOutBranchTablesSql(idx_t branch_id, const set<TableIndex> &tables) {
+	string result;
+	for (auto &event_table : {"ducklake_file_visibility", "ducklake_delete_file_visibility"}) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND table_id IN (%s);\n",
+		                             event_table, branch_id, GenerateIDList(tables));
 	}
 	return result;
 }
@@ -6336,6 +6369,7 @@ FROM main_results
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
+	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
@@ -6382,7 +6416,8 @@ FROM main_results
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
-		if (!row.IsNull(col_idx)) {
+		// a data file has an entry for each delete file, only one scans its inlined deletions
+		if (!row.IsNull(col_idx) && (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
 			auto &list_children = ListValue::GetChildren(deletions_list);
 			for (auto &child : list_children) {
@@ -9981,7 +10016,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
-//! The select list and the join a cherry pick reads a commit with, its changes row as c and its snapshot row as s
+//! The select list and the join a pick or a revert reads a commit with, its changes row as c, its snapshot row as s
 static constexpr const char *PICKED_COMMIT_COLUMNS =
     R"(c.changes_made, c.author, c.commit_message, c.commit_extra_info,
        s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
@@ -10011,7 +10046,7 @@ bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
 SELECT %s
 WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 	                             PICKED_COMMIT_COLUMNS, commit.snapshot.branch_id, commit.snapshot.snapshot_id));
-	result->ThrowIfError("Failed to read the commit of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commit of a %s from DuckLake: ", commit.Operation()));
 	bool found = false;
 	for (auto &row : *result) {
 		found = true;
@@ -10045,6 +10080,79 @@ ORDER BY c.snapshot_id ASC;)",
 		commits.emplace(read.snapshot.snapshot_id, std::move(read));
 	}
 	return commits;
+}
+
+//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
+static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false) {
+	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
+	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
+	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	auto created_by = catalog.GetConfigOption<string>("created_by", {}, "");
+	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
+}
+
+map<idx_t, SnapshotChangeInformation>
+DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	auto result = Query(StringUtil::Format(R"(
+SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
+FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
+	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
+WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
+	OR changes_made LIKE '%%compacted_table:%%';)",
+	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
+	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
+	map<idx_t, SnapshotChangeInformation> changes;
+	for (auto &row : *result) {
+		auto other_id = row.GetValue<idx_t>(0);
+		if (other_id > snapshot_id && row.GetValue<idx_t>(2) + 1 != other_id &&
+		    CreatedByOldRelease(transaction.GetCatalog())) {
+			// an expiry ahead of version 2.0 removed the changes of its snapshot
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit,
+			    StringUtil::Format("the changes of snapshot %d are gone with its expiry, it can have compacted a table",
+			                       other_id - 1));
+		}
+		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
+		changes.emplace(other_id, SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1)));
+	}
+	return changes;
+}
+
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
+	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
+	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
+		return false;
+	}
+	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
+	auto marks = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+	             R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	'inline_flush|merge_adjacent|rewrite_delete')
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
+	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
+	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
+	if (!listed) {
+		// DuckDB 1.3 lists no change of inlined rows as one, its clock counts whole milliseconds
+		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
+		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";
+	}
+	// the migration to 2.0 keeps no inlined data table
+	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
+	// DuckDB 1.4 inlines no deletion of a row in a file
+	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
+	if (!file_deletions.empty()) {
+		inlined_tables.push_back(file_deletions);
+	}
+	for (auto &inlined_table : inlined_tables) {
+		marks += StringUtil::Format("\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table,
+		                            ChainView(commit.chain, "", "begin_snapshot", "{SNAPSHOT_ID}"));
+	}
+	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
+	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
+	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

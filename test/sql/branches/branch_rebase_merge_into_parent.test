@@ -1,0 +1,246 @@
+# name: test/sql/branches/branch_rebase_merge_into_parent.test
+# description: a rebase of a branch that took the commits of a branch created from it, and what is merged into it then
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3, one data file with two rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11)
+
+# kid has the id 2, continues from snapshot 3 of dev and commits its snapshot 4, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# the merge of kid is snapshot 5 of main, the commit of kid is snapshot 5 of dev
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+# dev deletes from its data file at its snapshot 6
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+query III
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+1	5	inserted_into_table:1
+1	6	deleted_from_table:1
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+1	5	2	4	5
+
+# version 5 names the commit kid gave dev
+query IT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5))
+----
+6	[1, 10, 11, 20]
+
+statement ok
+DETACH at_dev
+
+# a rebase plans the four snapshots of dev above the head of main, the commit of kid and the record of its creation too
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+3	6	{tables_inserted_into=[1]}	NULL	0
+4	7	{branches_created=[kid]}	NULL	0
+5	8	{tables_inserted_into=[1]}	NULL	0
+6	9	{tables_deleted_from=[1]}	NULL	0
+
+# the rebase is snapshot 6 of main
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+3	6
+4	7
+5	8
+6	9
+
+# dev has the id 3 and continues from snapshot 5 of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+
+# the record of the merge of kid went with the id it stood under, the rebase records the four snapshots it moved
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+3	6	1	3	6
+3	6	1	4	7
+3	6	1	5	8
+3	6	1	6	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# dev lists the merge of kid as a snapshot of main below its fork and the commit kid gave it as its snapshot 8
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_merged=[kid]}
+6	{tables_inserted_into=[1]}
+7	{}
+8	{tables_inserted_into=[1]}
+9	{tables_deleted_from=[1]}
+
+# version 5 names a snapshot of main now, the merge of kid, and version 8 the commit kid gave dev
+query ITTT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8))
+----
+9	[1, 10, 20]	[1]	[1, 10, 11, 20]
+
+# mid is created at the commit kid gave dev, below the head of dev, its creation is snapshot 10 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev', version => 8)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	5
+4	mid	3	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'mid')
+
+query T
+SELECT list(i ORDER BY i) FROM at_mid.t
+----
+[1, 10, 11, 20]
+
+# mid deletes from the data file dev deleted from in the snapshot above its fork, the plan of its merge finds that
+statement ok
+DELETE FROM at_mid.t WHERE i = 10
+
+statement ok
+DETACH at_mid
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'mid', into_branch => 'dev', dry_run => true)
+----
+9	11	snapshot 9 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# kid has the id 5, continues from snapshot 10 of dev and commits its snapshot 11, its creation is snapshot 11 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (30)
+
+statement ok
+DETACH at_kid
+
+# the merge of kid lands on the row the rebase gave dev, its record stands beside the record of the rebase
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+11	12
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+WHERE old_branch_id <> 1 ORDER BY ALL
+----
+3	9	5	11	12
+
+query IT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+12	[1, 10, 20, 30]
+
+# kid has the id 6, continues from snapshot 12 of dev and rewrites its data file at its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (40), (41)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 40
+
+statement ok
+CALL ducklake_rewrite_data_files('at_kid', 't', delete_threshold => 0)
+
+statement ok
+DETACH at_kid
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+13	14
+14	15
+15	16
+
+# a rebase moves no rewrite, dev holds the one of kid
+statement ok
+CALL ducklake_drop_branch('dl', 'mid')
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Cannot rebase branch "dev" yet, main has committed since snapshot 5, which the branch continues from, and snapshot 16 of the branch rewrote data files
+
+query IT
+SELECT (SELECT id FROM at_dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+16	[1, 10, 20, 30, 41]
+
+include test/template/branch_write_invariants.test_template

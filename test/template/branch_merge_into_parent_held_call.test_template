@@ -1,0 +1,570 @@
+# Calls of a merge of kid into dev whose listing kid or dev changes behind, inside a loop level, needs the listing gate
+
+# the other thread works through an attach of its own, the statement log names the attach of every statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# the listings of the branches, the reads of the head of a branch and the batches of a merge that dl sent
+statement ok
+CREATE OR REPLACE TEMP MACRO merge_reads(branch) AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = ' || branch || ';')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+
+# t has the id 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1, continues from snapshot 2 of main and inserts as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2 and continues from snapshot 3 of dev, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of dev lists dev and kid, then a drop of kid lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the second listing is asked for the row of dev alone, the refusal names kid as the first listing held it
+onlyif threadid=0
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'kid')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the refused call lists a second time and reads no head
+query III
+SELECT * FROM merge_reads(1)
+----
+2	0	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# kid has the id 3, continues from snapshot 4 of dev and inserts as its snapshot 5, its creation is snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of kid lists kid and dev, then a merge of kid and an expiry of snapshot 4 of dev land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot plans the branch it listed, its commit is told that the row is gone
+onlyif threadid=0&&level=rr
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6
+
+onlyif threadid=0&&level=rr
+statement error
+COMMIT
+----
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
+
+# a call that reads the rows of the moment misses the snapshot kid continued from and is told that the row is gone
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=0&&level=rc
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('other', 'kid', into_branch => 'dev')
+----
+5	6
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [4])
+----
+4
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the call and the first attempt of its commit list and read the head, the second attempt lists and refuses
+onlyif level=rr
+query III
+SELECT * FROM merge_reads(3)
+----
+3	2	1
+
+# the refused call lists a second time and queues nothing
+onlyif level=rc
+query III
+SELECT * FROM merge_reads(3)
+----
+2	1	0
+
+# dev holds the row of kid once, by the merge of the other thread
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 10, 20]
+
+# kid has the id 4 and continues from snapshot 7 of dev, its creation is snapshot 8 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a rebase of kid lists kid and dev, then a reset of dev to its snapshot 5 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a rebase is refused for the branch kid continues from, behind it the second listing is asked for the row of kid alone
+onlyif threadid=0
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 5)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM merge_reads(4)
+----
+2	0	0
+
+# the row of the id 1 lost its name and stays for kid, dev continues from it under the id 5
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+4	kid	1	7
+5	dev	1	5
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+DETACH at_dev
+
+# dev inserts as its snapshot 6 under the id 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# kid has the id 6, continues from snapshot 6 of dev and inserts as its snapshot 7, its creation is snapshot 7 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+# dev deletes as its snapshot 8, which the insert of kid meets
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of kid lists kid and dev, then by hand the row of dev goes
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot is told the conflict, the second listing shows the rows as the first did
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert
+
+# the second listing holds no row of the branch the merge lands on, the call is told so ahead of the conflict
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM {schema}.ducklake_branch_rows WHERE branch_id = 5')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM merge_reads(6)
+----
+2	1	0
+
+# by hand the row of dev is back
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO {schema}.ducklake_branch_rows VALUES (5, ''dev'', 1, 5)')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of kid lists kid and dev, then a reset of dev to its snapshot 7 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert
+
+# the row of the branch the merge lands on lost its name, the call is told the reset ahead of the conflict
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 7)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM merge_reads(6)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+5	NULL	1	5
+6	kid	5	6
+7	dev	5	7
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+DETACH at_dev
+
+# dev inserts as its snapshot 8 under the id 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+# kid has the id 8, continues from snapshot 8 of dev and inserts as its snapshots 9 and 10
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+statement ok
+INSERT INTO at_kid.t VALUES (23)
+
+statement ok
+DETACH at_kid
+
+# the creation of kid is snapshot 9 of dev, dev deletes as its snapshot 10, which the inserts of kid meet
+statement ok
+DELETE FROM at_dev.t WHERE i = 12
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of kid lists kid and dev, then a reset of kid to its snapshot 9 and a reset of dev land
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch "kid" - but its snapshot 9 meets snapshot 10 of branch "dev" - attempting to insert
+
+# both rows lost their names, the call is told the reset of kid ahead of the branch it lands on
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'kid', version => 9)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 9)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM merge_reads(8)
+----
+2	1	0
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+5	NULL	1	5
+7	NULL	5	7
+8	NULL	7	8
+9	kid	8	9
+10	dev	7	9
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+DETACH at_dev
+
+# dev inserts as its snapshot 10 under the id 10
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+# kid has the id 11, continues from snapshot 10 of dev and inserts as its snapshots 11 and 12
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (24)
+
+statement ok
+INSERT INTO at_kid.t VALUES (25)
+
+statement ok
+DETACH at_kid
+
+# a reset of kid to its snapshot 11 gives it the id 12, the row of the id 11 keeps that snapshot without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 11)
+
+# the creation of kid is snapshot 11 of dev, dev deletes as its snapshot 12, which the kept insert of kid meets
+statement ok
+DELETE FROM at_dev.t WHERE i = 13
+
+# the call of a merge of kid lists both rows of kid and dev, then a reset of dev to its snapshot 11 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch "kid" - but its snapshot 11 meets snapshot 12 of branch "dev" - attempting to insert
+
+# the second listing asks for the row of dev, so the call is told the reset
+onlyif threadid=0&&level=rc
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 11)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+1	NULL	0	2
+5	NULL	1	5
+7	NULL	5	7
+10	NULL	7	9
+11	NULL	10	10
+12	kid	11	11
+13	dev	10	11
+
+# no call left anything on main
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH other

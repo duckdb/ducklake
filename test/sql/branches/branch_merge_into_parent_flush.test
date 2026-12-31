@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_merge_into_parent_flush.test
+# description: a merge into the parent branch writes the files of a flush of the merged branch again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with an inlined row of main at 3, z is table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'm')
+
+# dev is branch 1, continues from 3 and inlines a row at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (20, 'd')
+
+# kid is branch 2 and continues from 4 of dev, which holds its creation at 5 and commits 6
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'kid')
+
+statement ok
+INSERT INTO dev.z VALUES (21)
+
+# kid inlines two rows at 5, updates one at 6, deletes the other at 7 and flushes at 8
+statement ok
+INSERT INTO kid.t VALUES (30, 'k'), (31, 'k')
+
+statement ok
+UPDATE kid.t SET s = 'u' WHERE i = 30
+
+statement ok
+DELETE FROM kid.t WHERE i = 31
+
+statement ok
+CALL ducklake_flush_inlined_data('kid')
+
+statement ok
+DETACH kid
+
+query IITI
+SELECT source_snapshot, snapshot, changes::VARCHAR, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	7	{inlined_insert=[1]}	1
+6	8	{inlined_insert=[1], inlined_delete=[1]}	1
+7	9	{inlined_delete=[1]}	0
+8	10	{flushed_inlined=[1]}	0
+
+# dev reads each row and each change of kid under the snapshot of dev that holds it now
+query IIIT
+SELECT snapshot_id, rowid, i, s FROM dev.t ORDER BY rowid
+----
+3	0	1	m
+4	1	20	d
+8	2	30	u
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, s FROM ducklake_table_changes('dev', 'main', 't', 4, 10) ORDER BY ALL
+----
+4	1	insert	20	d
+7	2	insert	30	k
+7	3	insert	31	k
+8	2	update_postimage	30	u
+8	2	update_preimage	30	k
+9	3	delete	31	k
+
+query II
+SELECT version, rows FROM (
+    SELECT 6 AS version, (SELECT count(*) FROM dev.t AT (VERSION => 6)) AS rows
+    UNION ALL SELECT 7, (SELECT count(*) FROM dev.t AT (VERSION => 7))
+    UNION ALL SELECT 9, (SELECT count(*) FROM dev.t AT (VERSION => 9))) ORDER BY version
+----
+6	2
+7	4
+9	3
+
+# dev has no inlined data table of its own for the version of kid, its next row gets one
+statement ok
+INSERT INTO dev.t VALUES (22, 'd')
+
+query IIIT
+SELECT snapshot_id, rowid, i, s FROM dev.t ORDER BY rowid
+----
+3	0	1	m
+4	1	20	d
+8	2	30	u
+11	4	22	d
+
+statement ok
+DETACH dev
+
+# main holds the creations of dev and kid and the merge of kid at 4 to 6, the merge of dev writes the files again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+4	7	0
+5	8	0
+6	9	0
+7	10	1
+8	11	1
+9	12	0
+10	13	0
+11	14	0
+
+query IIIT
+SELECT snapshot_id, rowid, i, s FROM dl.t ORDER BY rowid
+----
+3	0	1	m
+7	1	20	d
+11	2	30	u
+14	4	22	d
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, s FROM ducklake_table_changes('dl', 'main', 't', 3, 14) ORDER BY ALL
+----
+3	0	insert	1	m
+7	1	insert	20	d
+10	2	insert	30	k
+10	3	insert	31	k
+11	2	update_postimage	30	u
+11	2	update_preimage	30	k
+12	3	delete	31	k
+14	4	insert	22	d
+
+include test/template/branch_write_invariants.test_template

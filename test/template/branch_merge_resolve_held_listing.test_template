@@ -1,0 +1,345 @@
+# A merge with answers whose branch leaves behind the listing of its commit, needs the listing gate and {batches}
+
+# t has the id 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4)
+
+# the other thread works through an attach of its own, the statement log names the attach of every statement
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA '{schema}')
+
+# dev has the id 1 and inserts as its snapshot 3, main deletes from t as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the commit of a merge of dev with an answer lists dev, then a drop of dev lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the snapshots of the id 1 left with the drop, the commit is not told that the branch committed since the call
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# every attempt lists the branches, the commit listed them twice and read the head once, none followed its refusal
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
+        AND query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	{batches}
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# far has the id 2 and inserts as its snapshot 6, main deletes from t as its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_far.t VALUES (20)
+
+statement ok
+DETACH at_far
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# the commit of a merge of far with an answer lists far, then a reset of far to its fork lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'far', resolve_tables => MAP {1: 'both'})
+----
+{tables_inserted_into=[1]}	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv', 1, {wait})
+
+endloop
+
+# the row of the id 2 left with the reset, which reads as a drop of the branch the call planned
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name far - but another transaction has dropped, merged, rebased or reset it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_2.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_2.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'far', version => 5)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
+        AND query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 2;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	{batches}
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+
+# near has the id 4 and inserts as its snapshot 9, main deletes from t as its snapshot 10
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_near.t VALUES (30)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# the commit of a merge of near with an answer lists near, then near commits its snapshot 10 and is reset to 9
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'near', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv', 1, {wait})
+
+endloop
+
+# the row of the id 4 keeps its snapshots and lost its name, the commit is told the reset and not the commit
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name near - but another transaction has reset it already
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_3.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_3.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_near.t VALUES (31)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'near', version => 9)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH at_near
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%'
+        AND query LIKE '%FROM %ducklake_branch;%'),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 4;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	{batches}
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+4	NULL	0	8
+5	near	4	9
+
+# nothing of the three merges landed
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[4]
+
+statement ok
+DETACH other
+
+statement ok
+DETACH dl

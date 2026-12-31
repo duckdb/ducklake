@@ -427,8 +427,14 @@ struct DuckLakeMergedSnapshot {
 	string changes_made;
 	//! The first commit of the target since the fork that the snapshot cannot follow, empty without one
 	string conflict;
+	//! The table that conflict stands on without an answer, unset for a rule that no answer of a call reaches
+	TableIndex conflict_table;
 	//! The files the snapshot added that the merge writes again, those that hold snapshot ids and those that name one
 	idx_t rewritten_files = 0;
+	//! The tables the snapshot changed that the answers of the call leave out of the merge
+	set<TableIndex> resolved_main;
+	//! The tables the snapshot changed whose rules on rows the answers of the call pass
+	set<TableIndex> resolved_both;
 };
 
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
@@ -501,10 +507,57 @@ struct DuckLakeMergedInlinedTable {
 	vector<Identifier> columns;
 };
 
+//! How a call of a merge answers the conflicts of a table: main leaves out what the branch did to it, both keeps it
+enum class DuckLakeMergeAnswer : uint8_t { MAIN, BOTH };
+
+//! What a merge with answers keeps from its call for the attempts of its commit
+struct DuckLakeMergeCall {
+	//! The answers the call applied, by table
+	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! The newest snapshot of the branch the plan of the call read
+	idx_t head = 0;
+};
+
+//! What a conflict of a merge is about: a table, a data file, or neither of them
+enum class DuckLakeMergeConflictUnit : uint8_t { TABLE, DATA_FILE, OTHER };
+
+//! A rule that sets snapshots of a merged branch against commits of the target, one per unit and rule
+struct DuckLakeMergeConflict {
+	DuckLakeMergeConflictUnit unit = DuckLakeMergeConflictUnit::OTHER;
+	//! The table of the rule or of the data file, and the data file
+	TableIndex table_id;
+	DataFileIndex data_file_id;
+	//! The text of the rule as the conflict of a snapshot names it
+	string rule;
+	//! The place of a rule for a table among those rules, in the order a commit checks them
+	idx_t rule_order = 0;
+	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
+	string branch_change;
+	string main_change;
+	//! Whether a rule for a table sets rows the branch changed against rows the target changed
+	bool row_rule = false;
+	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
+	idx_t first_source_snapshot = 0;
+	idx_t main_snapshot = 0;
+	//! The snapshots of the branch that show it, oldest first, and how many they are
+	vector<idx_t> source_snapshots;
+	idx_t snapshots = 0;
+	//! The answers the table can take by this conflict
+	vector<string> answers;
+	//! The other tables in the same snapshots of the branch, directly or through other tables
+	vector<TableIndex> tables_in_same_snapshots;
+	//! What main leaves out for all these tables: the snapshots that changed them and the files the branch added
+	idx_t left_out_snapshots = 0;
+	idx_t left_out_data_files = 0;
+	idx_t left_out_delete_files = 0;
+};
+
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The name of the target
+	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
@@ -528,7 +581,42 @@ struct DuckLakeBranchMerge {
 	vector<DuckLakeMergedDataFile> data_files;
 	//! The inlined data tables the branch registered
 	vector<DuckLakeMergedInlinedTable> inlined_tables;
+	//! The answers of the call by table: the plan leaves out the tables that take main and matches the conflicts
+	map<TableIndex, DuckLakeMergeAnswer> answers;
+	//! Whether a commit attempt plans the merge with the answers its call applied
+	bool commit_attempt = false;
+	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
+	bool collect_conflicts = false;
+	//! The conflicts the plan kept, in the order they are listed
+	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
+	//! for a merge with answers
+	map<TableIndex, idx_t> dropped_tables;
 
+	//! The tables the call gives one answer
+	set<TableIndex> TablesWithAnswer(DuckLakeMergeAnswer given) const {
+		set<TableIndex> tables;
+		for (const auto &answer : answers) {
+			if (answer.second == given) {
+				tables.insert(answer.first);
+			}
+		}
+		return tables;
+	}
+
+	//! The tables the answers of the call leave out of the merge, those that take main
+	set<TableIndex> LeftOutTables() const {
+		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
+	}
+
+	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
+	bool LandsOnCommit() const {
+		return !rebase && branch.parent_id.GetIndex() == 0;
+	}
+	//! How a merge or a rebase prints its target, main or branch "dev"
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 	//! The verb that names the operation in the texts of its refusals
 	static const char *Verb(bool rebase) {
 		return rebase ? "rebase" : "merge";
@@ -888,8 +976,10 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! A commit of a branch as a cherry pick reads it in the lineage of the name
+//! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach
 struct DuckLakePickedCommit {
+	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
+	bool revert = false;
 	//! The stored name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
@@ -904,8 +994,12 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
-	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
+	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
+	set<idx_t> standing_reverts;
+	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
+	map<TableIndex, idx_t> compacted_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {
@@ -914,6 +1008,12 @@ struct DuckLakePickedCommit {
 	//! The commit of the call that holds the snapshot
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
 		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
+	const char *FunctionName() const {
+		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
+	}
+	const char *Operation() const {
+		return revert ? "revert" : "cherry pick";
 	}
 };
 

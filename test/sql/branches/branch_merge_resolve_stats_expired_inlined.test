@@ -1,0 +1,170 @@
+# name: test/sql/branches/branch_merge_resolve_stats_expired_inlined.test
+# description: a merge with answers keeps the record count of main above its rows behind an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (c INTEGER)
+
+statement ok
+CREATE TABLE dl.u (c INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (100)
+
+statement ok
+DELETE FROM dl.t WHERE c = 100
+
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'second')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the expiry removed the deleted row, its count and its bound stay
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+3
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1 WHERE c = 100
+----
+0
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
+----
+1	100
+
+foreach name first second
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# each branch inserts into t and, in a snapshot of its own, into u
+statement ok
+INSERT INTO first.t VALUES (11), (12)
+
+statement ok
+INSERT INTO first.u VALUES (7)
+
+statement ok
+INSERT INTO second.t VALUES (21)
+
+statement ok
+INSERT INTO second.u VALUES (8)
+
+statement ok
+DETACH first
+
+statement ok
+DETACH second
+
+# main deletes an inlined row of t, which sets it against the inserts of both branches
+statement ok
+DELETE FROM dl.t WHERE c = 2
+
+statement ok
+CREATE TEMP TABLE t_stats_before AS SELECT * FROM meta.ducklake_table_stats WHERE table_id = 1
+
+statement ok
+CREATE TEMP TABLE t_bounds_before AS SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 1
+
+statement error
+CALL ducklake_merge_branch('dl', 'first')
+----
+attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+# main for t leaves the rows of the branch out: the stats of t stay as main has them, u takes its row
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'main'})
+ORDER BY source_snapshot
+----
+{}	{main=[1]}
+{tables_inserted_into=[2]}	{}
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats WHERE table_id = 1 EXCEPT SELECT * FROM t_stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 1
+    EXCEPT SELECT * FROM t_bounds_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM t_bounds_before
+    EXCEPT SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 1)
+----
+0
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3
+2	1
+
+query I
+SELECT max(c) FROM dl.t
+----
+1
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+1
+
+# both for t replays the insert beside the delete of main: its row joins the count, which stays above the rows
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+{tables_inserted_into=[1]}	{both=[1]}
+{tables_inserted_into=[2]}	{}
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4
+2	2
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+1	100
+
+query I
+SELECT max(c) FROM dl.t
+----
+21
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+21
+
+query TT
+SELECT (SELECT list(c ORDER BY c) FROM dl.t), (SELECT list(c ORDER BY c) FROM dl.u)
+----
+[1, 21]	[7, 8]

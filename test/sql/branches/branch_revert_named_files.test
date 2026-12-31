@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_revert_named_files.test
+# description: a revert takes a commit that added a file by its name, removed a file by its name or truncated a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# snapshot 2 adds a file of four rows by its name to a table of two rows, snapshot 3 inserts a row
+statement ok
+CREATE TABLE lake.f AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) r(id, s)
+
+statement ok
+COPY (SELECT i::INTEGER AS id, 'ext' || i AS s FROM range(100, 104) r(i))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'f', '{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet')
+
+statement ok
+INSERT INTO lake.f VALUES (3, 'c')
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 2
+----
+inserted_into_table:1
+
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter), (SELECT count(*) FROM meta.ducklake_table_column_stats)
+----
+4	2
+
+# the revert of the snapshot that added the file removes its four rows
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	f	0	0	4
+
+# no file of the table has deletions, so its commit reads the column statistics again, which takes a file id
+query II
+SELECT (SELECT next_file_id FROM meta.ducklake_id_counter), (SELECT count(*) FROM meta.ducklake_table_column_stats)
+----
+5	2
+
+# it ends the added file by an event, the file stays where its owner put it
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 4 ORDER BY data_file_id
+----
+end	2	1
+
+query IIT
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet')), rowid, id FROM lake.f ORDER BY rowid
+----
+1	0	1
+1	1	2
+1	6	3
+
+query I
+SELECT not_inverse('f', 2, 4)
+----
+0
+
+# snapshot 7 removes the first of the two files of a table by its name
+statement ok
+CREATE TABLE lake.g AS SELECT i::INTEGER AS id, 'g' || i AS s FROM range(1, 40) r(i)
+
+statement ok
+INSERT INTO lake.g SELECT i, 'g' || i FROM range(40, 80) r(i)
+
+statement ok
+SET VARIABLE first_file = (SELECT filename FROM lake.g WHERE id = 1)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 'g', getvariable('first_file'))
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 7
+----
+deleted_from_table:2
+
+query I
+SELECT count(*) FROM lake.g
+----
+40
+
+# the revert writes the rows of the removed file again
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	g	39	0	0
+
+# as a file of the lake, the removed file is not registered again
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 8 ORDER BY data_file_id
+----
+add	8	2
+
+# the rows stand again under new row ids
+query IIIII
+SELECT count(*), min(id), max(id), count(DISTINCT rowid), min(rowid) FILTER (WHERE id < 40) FROM lake.g
+----
+79	1	79	79	79
+
+query I
+SELECT not_inverse('g', 7, 8)
+----
+0
+
+# snapshot 9 truncates the table of three rows
+statement ok
+TRUNCATE lake.f
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9
+----
+deleted_from_table:1
+
+query I
+SELECT count(*) FROM lake.f
+----
+0
+
+# the revert of the truncate brings every row back under a new row id
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	f	3	0	0
+
+query ITIII
+SELECT id, s, (SELECT min(rowid) FROM lake.f), (SELECT max(rowid) FROM lake.f),
+       (SELECT count(DISTINCT rowid) FROM lake.f)
+FROM lake.f ORDER BY id
+----
+1	a	7	9	3
+2	b	7	9	3
+3	c	7	9	3
+
+query I
+SELECT not_inverse('f', 9, 10)
+----
+0
+
+statement ok
+DETACH lake

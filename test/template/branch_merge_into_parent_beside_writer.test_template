@@ -1,0 +1,536 @@
+# A merge of a branch into the branch it continues from beside a writer of that branch, of the merged branch and of main
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET ducklake_retry_wait_ms = 0
+
+statement ok con3
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# data file 0 holds the rows 1 to 3 of main
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 3 of main and commits its snapshot 4, the rows 10 to 12 in data file 1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+# kid has the id 2, continues from snapshot 4 of dev and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# an insert of dev lands while a merge of kid is open, the merge lands above it
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the first attempt lost to the snapshot of dev, the second read dev again
+skipif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2	2
+
+# a Quack catalog shows the insert of dev to the first attempt
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1
+
+endloop
+
+# snapshot 6 of dev is its own insert and snapshot 7 the commit of kid, one above the snapshot the call planned
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6) WHERE i > 12),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7) WHERE i > 12)
+----
+[13]	[13, 20]
+
+# kid has the id 3, continues from snapshot 7 of dev and commits its snapshot 8
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+# an insert of dev into t and a delete of dev from t are open across a merge of kid
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_dev.t VALUES (14)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM at_dev.t WHERE i = 12
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+8	9
+
+# the delete meets the insert of kid as a commit of dev and ends
+statement error con2
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the insert lands behind the commit of kid
+statement ok con1
+COMMIT
+
+# snapshot 9 of dev is the commit of kid and snapshot 10 the insert of dev, row 12 stands
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9) WHERE i > 11),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 10) WHERE i > 11)
+----
+[12, 13, 20, 21]	[12, 13, 14, 20, 21]
+
+# kid has the id 4, continues from snapshot 10 of dev and deletes row 2 of data file 0 at its snapshot 11
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+DETACH at_kid
+
+# an insert of dev into t and a delete of dev from data file 0 are open across the merge of kid
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_dev.t VALUES (15)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM at_dev.t WHERE i = 3
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+11	12
+
+# the insert meets the delete of kid as a commit of dev and ends
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# the delete meets the delete file of kid as a delete file of dev and ends
+statement error con2
+COMMIT
+----
+attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# dev reads the delete of kid and nothing of the two transactions
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 3, 10, 11, 12, 13, 14, 20, 21]
+
+# kid has the id 5, continues from snapshot 12 of dev and deletes row 12 at its snapshot 13
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 12
+
+statement ok
+DETACH at_kid
+
+# an insert of dev lands while the merge of kid is open, the merge plans again and ends with the conflict
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+13	14
+
+statement ok
+INSERT INTO at_dev.t VALUES (16)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "kid" - but its snapshot 13 meets snapshot 14 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# kid stands with its commit, dev holds its insert and no snapshot of kid
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id IN (1, 5) AND snapshot_id > 12 ORDER BY ALL
+----
+1	13	created_branch:"kid"
+1	14	inserted_into_table:1
+5	13	deleted_from_table:1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# dev deletes row 10 of data file 1 at its snapshot 15
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+# kid has the id 6, continues from snapshot 15 of dev, inserts into u at its snapshot 16 and tags that at its 17
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.u VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k1')
+
+statement ok
+DETACH at_kid
+
+# a delete of dev from data file 1 and a tag of dev with the name of the tag of kid are open across the merge of kid
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM at_dev.t WHERE i = 11
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_tag('at_dev', 'k1')
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+16	17
+17	18
+
+# the tag meets the tag of kid as a tag of dev and ends
+statement error con2
+COMMIT
+----
+attempting to create tag with name k1 - but another transaction has created a tag with this name already
+
+# the delete lands as snapshot 19 of dev, above the two commits of kid
+statement ok con1
+COMMIT
+
+# its delete file is written again for that snapshot, the file it wrote first is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	1
+
+# dev reads row 11 at the two snapshots the merge gave it and no longer at snapshot 19
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 17) WHERE i BETWEEN 10 AND 12),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 18) WHERE i BETWEEN 10 AND 12),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 19) WHERE i BETWEEN 10 AND 12)
+----
+[11, 12]	[11, 12]	[12]
+
+# kid has the id 7, continues from snapshot 19 of dev and commits its snapshot 20
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+# an insert and a tag of kid and an insert of main land while the merge of kid is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+20	21
+
+statement ok
+INSERT INTO at_kid.t VALUES (23)
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k2')
+
+statement ok
+DETACH at_kid
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok con1
+COMMIT
+
+# the merge took the two later commits of kid in and landed behind the insert of main
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 0 AND snapshot_id > 15) OR (branch_id = 1 AND snapshot_id > 20) ORDER BY ALL
+----
+0	16	inserted_into_table:1
+0	17	merged_branch:"kid"
+1	21	inserted_into_table:1
+1	22	inserted_into_table:1
+1	23	created_tag:"k2"
+
+# kid has the id 8, continues from snapshot 23 of dev and commits its snapshot 24
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (24)
+
+# an insert and a tag of kid and a pick of its commit are open across the merge of kid, all end with the branch gone
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_kid.t VALUES (25)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_create_tag('at_kid', 'k3')
+
+statement ok con3
+BEGIN
+
+query TTIII con3
+CALL ducklake_cherry_pick('dl', 'kid', 24)
+----
+main	t	1	0	0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+24	25
+
+statement error con1
+COMMIT
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+statement error con2
+COMMIT
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+statement error con3
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 24 of branch kid - but another transaction has removed the snapshot\n
+
+statement ok
+DETACH at_kid
+
+# dev reads the row kid had committed and not the row of the open insert
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t WHERE i > 22
+----
+[23, 24]
+
+# kid has the id 9, continues from snapshot 25 of dev and commits nothing
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# an insert of dev lands while the merge of kid is open, the merge returns no row and lands
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+0
+
+statement ok
+INSERT INTO at_dev.t VALUES (17)
+
+statement ok con1
+COMMIT
+
+# kid has the id 10, continues from snapshot 27 of dev and commits nothing
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# an insert of dev and an insert of main are open across the merge of kid, both land behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO at_dev.t VALUES (18)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+0
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# both merges gave dev no snapshot, each insert of dev follows the snapshot a creation left, main lists its insert last
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 0 AND snapshot_id > 19) OR (branch_id = 1 AND snapshot_id > 25) ORDER BY ALL
+----
+0	20	created_branch:"kid"
+0	21	merged_branch:"kid"
+0	22	created_branch:"kid"
+0	23	merged_branch:"kid"
+0	24	inserted_into_table:1
+1	26	created_branch:"kid"
+1	27	inserted_into_table:1
+1	28	created_branch:"kid"
+1	29	inserted_into_table:1
+
+# kid has the id 11, continues from snapshot 29 of dev, commits its snapshots 30 and 31 and expires its 30 at its 32
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.u VALUES (2)
+
+statement ok
+INSERT INTO at_kid.u VALUES (3)
+
+statement ok
+CALL ducklake_expire_snapshots('at_kid', versions => [30])
+
+statement ok
+DETACH at_kid
+
+# a tag of dev, a commit that takes no id, is open across the merge of kid
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('at_dev', 'd1')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+30	31
+31	32
+32	33
+
+statement ok con1
+COMMIT
+
+# dev lists no snapshot 31, the tag lands above the two snapshots the merge gave it
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 30 ORDER BY snapshot_id
+----
+32	{tables_inserted_into=[2]}
+33	{}
+34	{tags_created=[d1]}
