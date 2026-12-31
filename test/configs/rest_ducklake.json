@@ -840,6 +840,7 @@
       "paths": [
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/branches/branch_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
@@ -1757,6 +1758,9 @@
         "test/sql/branches/branch_merge_replay_refusals.test",
         "test/sql/branches/branch_merge_missing_changes_row.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
+        "test/sql/branches/branch_merge_resolve_altered.test",
+        "test/sql/branches/branch_merge_resolve_altered_bounds.test",
+        "test/sql/branches/branch_merge_resolve_altered_not_null.test",
         "test/sql/branches/branch_merge_resolve_arguments.test",
         "test/sql/branches/branch_merge_resolve_both.test",
         "test/sql/branches/branch_merge_resolve_picked.test",

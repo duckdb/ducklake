@@ -2189,6 +2189,51 @@ WHERE %s AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TR
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
+string DuckLakeMetadataManager::TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
+                                                          const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
+	// a file reads a column that main added behind the fork by its initial default
+	return StringUtil::Format(R"(
+SELECT col.column_name, col.column_type, MIN(added.data_file_id),
+       MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.data_file_id END)
+FROM {METADATA_CATALOG}.ducklake_column col
+JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.table_id = col.table_id
+LEFT JOIN (
+	SELECT col.column_id, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = %d AND %s
+) forked ON forked.column_id = col.column_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+    ON stats.data_file_id = added.data_file_id AND stats.table_id = col.table_id AND stats.column_id = col.column_id
+WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
+  AND %s AND added.is_delete = FALSE AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL)
+GROUP BY col.column_order, col.column_name, col.column_type
+ORDER BY col.column_order ASC;)",
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          ChainConjunct(source, "added", "snapshot_id"));
+}
+
+string DuckLakeMetadataManager::TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target,
+                                                          idx_t fork, idx_t head) {
+	return StringUtil::Format(R"(
+SELECT col.column_id, forked.column_type, col.column_type
+FROM {METADATA_CATALOG}.ducklake_column col
+JOIN {METADATA_CATALOG}.ducklake_column forked ON forked.table_id = col.table_id AND forked.column_id = col.column_id
+WHERE col.table_id = %d AND forked.column_type <> col.column_type AND %s AND %s;)",
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          RowVisibility(target, "forked", RowKind("column"), to_string(fork)));
+}
+
+string DuckLakeMetadataManager::ClearMergedBoundsSql(const DuckLakeBranchMerge &merge) {
+	auto column_pairs = WriteColumnIdPairs(merge.target_altered_tables);
+	if (column_pairs.empty()) {
+		return string();
+	}
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, "
+	                          "max_value = NULL WHERE (table_id, column_id) IN (%s) AND data_file_id IN (SELECT "
+	                          "data_file_id FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE is_delete = FALSE "
+	                          "AND %s);\n",
+	                          column_pairs, ChainConjunct(merge.source, "", "snapshot_id"));
+}
+
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
 	return StringUtil::Format(
 	    "SELECT DISTINCT table_id, end_snapshot, row_branch_id FROM {METADATA_CATALOG}.%s WHERE %s;",

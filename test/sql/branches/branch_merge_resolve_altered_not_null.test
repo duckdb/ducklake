@@ -1,0 +1,291 @@
+# name: test/sql/branches/branch_merge_resolve_altered_not_null.test
+# description: the answer both is refused where a file of the branch may hold a NULL in a column main set NOT NULL
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 10
+statement ok
+CREATE TABLE dl.holds_null (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.holds_none (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.not_counted (i INTEGER, j TIMETZ)
+
+statement ok
+CREATE TABLE dl.added_default (i INTEGER)
+
+statement ok
+CREATE TABLE dl.added_plain (i INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER, j STRUCT(a INTEGER) NOT NULL)
+
+statement ok
+CREATE TABLE dl.ended (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.two_columns (i INTEGER, j INTEGER, k INTEGER)
+
+statement ok
+CREATE TABLE dl.added_again (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.added_field (i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.holds_null VALUES (1, 1), (2, NULL)
+
+statement ok
+INSERT INTO dev.holds_none VALUES (1, 1), (2, 2)
+
+statement ok
+INSERT INTO dev.not_counted VALUES (1, '10:00:00+00')
+
+statement ok
+INSERT INTO dev.added_default VALUES (1)
+
+statement ok
+INSERT INTO dev.added_plain VALUES (1)
+
+statement ok
+INSERT INTO dev.renamed VALUES (1, {'a': 1})
+
+statement ok
+INSERT INTO dev.ended VALUES (1, NULL)
+
+statement ok
+DELETE FROM dev.ended
+
+statement ok
+INSERT INTO dev.two_columns VALUES (1, NULL, NULL)
+
+statement ok
+INSERT INTO dev.added_again VALUES (1, NULL)
+
+statement ok
+INSERT INTO dev.added_field VALUES (1, {'a': 1})
+
+statement ok
+DETACH dev
+
+# main holds no row of these tables, so it can set every column NOT NULL
+foreach name holds_null holds_none not_counted ended
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+ALTER TABLE dl.added_default ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.added_plain ADD COLUMN j INTEGER
+
+foreach name added_default added_plain
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN j TO k
+
+# the first column with a NULL is named as main names it now
+statement ok
+ALTER TABLE dl.two_columns ALTER COLUMN k SET NOT NULL
+
+statement ok
+ALTER TABLE dl.two_columns ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dl.two_columns ALTER COLUMN j SET TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.two_columns RENAME COLUMN j TO first
+
+# the column j of the branch is gone, the new one has a default
+statement ok
+ALTER TABLE dl.added_again DROP COLUMN j
+
+statement ok
+ALTER TABLE dl.added_again ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dl.added_again ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dl.added_field ADD COLUMN s.b INTEGER
+
+query IT
+SELECT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	[main]
+2	[main, both]
+3	[main]
+4	[main, both]
+5	[main]
+6	[main, both]
+7	[main]
+7	[main]
+8	[main]
+9	[main, both]
+10	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: main set column "j" NOT NULL since snapshot 10, and data file 0 of the branch may hold a NULL in it
+
+# the statistics are no proof for a TIMETZ
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev", table 3 cannot take both: main set column "j" NOT NULL since snapshot 10, and data file 2 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev", table 5 cannot take both: main set column "j" NOT NULL since snapshot 10, and data file 4 of the branch may hold a NULL in it
+
+# the merge replays the version that read the file the branch ended
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+----
+Cannot merge branch "dev", table 7 cannot take both: main set column "j" NOT NULL since snapshot 10, and data file 6 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {8: 'both'})
+----
+Cannot merge branch "dev", table 8 cannot take both: main set column "first" NOT NULL since snapshot 10, and data file 7 of the branch may hold a NULL in it
+
+# a file without a count may hold a NULL, written by hand
+statement ok
+UPDATE meta.ducklake_file_column_stats SET null_count = NULL WHERE table_id = 2
+
+query T
+SELECT answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 2
+----
+[main]
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET null_count = 0 WHERE table_id = 2
+
+# without the constraint both sides fit
+statement ok
+ALTER TABLE dl.holds_null ALTER COLUMN j DROP NOT NULL
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both',
+    2: 'both', 3: 'main', 4: 'both', 5: 'main', 6: 'both', 7: 'main', 8: 'main', 9: 'both', 10: 'both'})
+----
+11	30	{both=[1]}
+12	31	{both=[2]}
+13	32	{main=[3]}
+14	33	{both=[4]}
+15	34	{main=[5]}
+16	35	{both=[6]}
+17	36	{main=[7]}
+18	37	{main=[7]}
+19	38	{main=[8]}
+20	39	{both=[9]}
+21	40	{both=[10]}
+
+query II
+SELECT i, j FROM dl.holds_null ORDER BY i
+----
+1	1
+2	NULL
+
+query II
+SELECT i, j FROM dl.holds_none ORDER BY i
+----
+1	1
+2	2
+
+query II
+SELECT i, j FROM dl.added_default
+----
+1	7
+
+query IT
+SELECT i, k FROM dl.renamed
+----
+1	{'a': 1}
+
+query II
+SELECT i, j FROM dl.added_again
+----
+1	5
+
+query IT
+SELECT i, s FROM dl.added_field
+----
+1	{'a': 1, 'b': NULL}
+
+query II
+SELECT (SELECT count(*) FROM dl.not_counted), (SELECT count(*) FROM dl.added_plain)
+----
+0	0
+
+statement error
+ALTER TABLE dl.holds_null ALTER COLUMN j SET NOT NULL
+----
+Cannot SET NOT NULL on column "j" - the column has NULL values
+
+# a file of main that the branch ended is no file of the branch
+statement ok
+CREATE TABLE dl.emptied (i INTEGER, j TIMETZ)
+
+statement ok
+INSERT INTO dl.emptied VALUES (1, '10:00:00+00')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev2.emptied
+
+statement ok
+DETACH dev2
+
+statement ok
+ALTER TABLE dl.emptied ALTER COLUMN j SET NOT NULL
+
+query T
+SELECT resolved FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {11: 'both'})
+----
+{both=[11]}
+
+query I
+SELECT count(*) FROM dl.emptied
+----
+0
+
+statement ok
+DETACH dl

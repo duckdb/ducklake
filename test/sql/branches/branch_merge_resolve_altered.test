@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_merge_resolve_altered.test
+# description: a merge with the answer both keeps the rows of the branch in a table main altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 5
+foreach name added dropped renamed widened partitioned
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, range * 10 FROM range(5)
+
+endloop
+
+# the branch continues from snapshot 10 and writes to every table
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name added dropped renamed widened partitioned
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.{name} VALUES (10, 100)
+
+statement ok
+UPDATE dev.{name} SET j = j + 1 WHERE i = 1
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 2
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.dropped DROP COLUMN j
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN j SET TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.partitioned SET PARTITIONED BY (j)
+
+query ITTT
+SELECT table_id, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	deleted_from_table	altered_table	[main, both]
+1	inserted_into_table	altered_table	[main, both]
+2	deleted_from_table	altered_table	[main, both]
+2	inserted_into_table	altered_table	[main, both]
+3	deleted_from_table	altered_table	[main, both]
+3	inserted_into_table	altered_table	[main, both]
+4	deleted_from_table	altered_table	[main, both]
+4	inserted_into_table	altered_table	[main, both]
+5	deleted_from_table	altered_table	[main, both]
+5	inserted_into_table	altered_table	[main, both]
+
+# without an answer the conflict stays
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {2: 'both', 3: 'both', 4: 'both', 5: 'both'})
+----
+11	snapshot 12 of main - attempting to insert into table with index "1" - but another transaction has altered it
+12	NULL
+13	NULL
+14	NULL
+15	NULL
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both',
+    5: 'both'})
+----
+11	17	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	0	{both=[1]}
+12	18	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	0	{both=[2]}
+13	19	{tables_inserted_into=[3], tables_deleted_from=[3]}	NULL	0	{both=[3]}
+14	20	{tables_inserted_into=[4], tables_deleted_from=[4]}	NULL	0	{both=[4]}
+15	21	{tables_inserted_into=[5], tables_deleted_from=[5]}	NULL	0	{both=[5]}
+
+# main reads the rows of the branch as rows it wrote in front of the alter
+query III
+SELECT i, j, k FROM dl.added ORDER BY i
+----
+0	0	7
+1	11	7
+3	30	7
+4	40	7
+10	100	7
+
+query I
+SELECT i FROM dl.dropped ORDER BY i
+----
+0
+1
+3
+4
+10
+
+query II
+SELECT i, k FROM dl.renamed ORDER BY i
+----
+0	0
+1	11
+3	30
+4	40
+10	100
+
+query II
+SELECT i, j FROM dl.widened ORDER BY i
+----
+0	0
+1	11
+3	30
+4	40
+10	100
+
+query II
+SELECT i, j FROM dl.partitioned ORDER BY i
+----
+0	0
+1	11
+3	30
+4	40
+10	100
+
+query TT
+SELECT typeof(j), sum(j) FROM dl.widened WHERE j > 40 GROUP BY ALL
+----
+BIGINT	100
+
+# the feed names the rows of the branch with the columns of main
+query TIII
+SELECT change_type, i, j, k FROM ducklake_table_changes('dl', 'main', 'added', 11, 21) ORDER BY ALL
+----
+delete	2	20	7
+insert	10	100	7
+update_postimage	1	11	7
+update_preimage	1	10	7
+
+# a commit of the branch reads as one main made behind the alter
+query III
+SELECT i, j, k FROM dl.added AT (VERSION => 17) WHERE i > 4
+----
+10	100	7
+
+# a rewrite and a merge of files keep them
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query III
+SELECT i, j, k FROM dl.added ORDER BY i
+----
+0	0	7
+1	11	7
+3	30	7
+4	40	7
+10	100	7
+
+query II
+SELECT i, j FROM dl.widened ORDER BY i
+----
+0	0
+1	11
+3	30
+4	40
+10	100
+
+query II
+SELECT i, j FROM dl.partitioned WHERE j IN (11, 100) ORDER BY i
+----
+1	11
+10	100
+
+# the fork still reads the columns it had
+query II
+SELECT i, j FROM dl.renamed AT (VERSION => 10) WHERE i < 2 ORDER BY i
+----
+0	0
+1	10
+
+statement ok
+DETACH dl

@@ -1239,6 +1239,15 @@ public:
 	                                     idx_t target, idx_t fork);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The columns of a table the target set NOT NULL since the fork, with their type, the first data file the branch
+	//! added to the table and the first of these that counts a NULL or has no count
+	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
+	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head);
+	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
+	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
+	                                        idx_t head);
+	//! The statement that drops the bounds the files of the branch lose by a new type of the target
+	static string ClearMergedBoundsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in

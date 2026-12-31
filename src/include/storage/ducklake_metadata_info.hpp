@@ -534,8 +534,8 @@ struct DuckLakeMergeConflict {
 	//! The changes of the branch and of the target that a rule for a table joins, as the change lists spell them
 	string branch_change;
 	string main_change;
-	//! Whether a rule for a table sets rows the branch changed against rows the target changed
-	bool row_rule = false;
+	//! Whether a rule for a table leaves room for both sides
+	bool takes_both = false;
 	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;
@@ -589,6 +589,9 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
+	//! the files of the branch do not hold at their new type
+	map<TableIndex, set<FieldIndex>> target_altered_tables;
 	//! The tables the target dropped since the fork, each with the commit that dropped it, kept for the list and
 	//! for a merge with answers
 	map<TableIndex, idx_t> dropped_tables;

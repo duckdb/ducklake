@@ -34,7 +34,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 DELETE FROM dev.t WHERE i = 1
 
-foreach name u w x
+statement ok
+INSERT INTO dev.u VALUES (10), (NULL)
+
+foreach name w x
 
 statement ok
 INSERT INTO dev.{name} VALUES (10)
@@ -64,9 +67,9 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both
 11	16	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
 12	17	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
 
-# main alters u behind the call: no answer both passes that
+# main sets the column of u NOT NULL behind the call, the branch holds a NULL in it
 statement ok con2
-ALTER TABLE dl.u ADD COLUMN j INTEGER
+ALTER TABLE dl.u ALTER COLUMN i SET NOT NULL
 
 statement ok
 CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -80,7 +83,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-attempting to merge branch "dev" with answers - but table 2 cannot take both any more: snapshot 14 of main altered it. Run the dry run again, in a new transaction
+attempting to merge branch "dev" with answers - but table 2 cannot take both any more: main set column "i" NOT NULL since snapshot 8, and data file 5 of the branch may hold a NULL in it. Run the dry run again, in a new transaction
 
 statement ok
 CALL disable_logging()
@@ -185,7 +188,7 @@ COMMIT
 ----
 attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 12 and is 13. Run the dry run again, in a new transaction
 
-# main deletes from x once more behind the last call: a rule on rows again, and the branch deleted from no file of x
+# main deletes from x once more and alters it behind the last call, the branch deleted from no file of x
 statement ok con1
 BEGIN
 
@@ -199,7 +202,16 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main
 13	21	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
 
 statement ok con2
+BEGIN
+
+statement ok con2
 DELETE FROM dl.x WHERE i = 3
+
+statement ok con2
+ALTER TABLE dl.x ADD COLUMN j INTEGER
+
+statement ok con2
+COMMIT
 
 statement ok con1
 COMMIT
@@ -209,7 +221,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 16
 ORDER BY snapshot_id
 ----
-17	deleted_from_table:4
+17	deleted_from_table:4,altered_table:4
 18	NULL
 19	NULL
 20	NULL
@@ -301,6 +313,81 @@ query T
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 9, 21, 30, 31]
+
+# y and z have no row of main when dev3 writes one, and the comments are the changes of main the call passes
+foreach name y z
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name y z
+
+statement ok
+INSERT INTO dev3.{name} VALUES (1)
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'of main'
+
+endloop
+
+statement ok
+DETACH dev3
+
+statement ok con1
+BEGIN
+
+query TT con1
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {5: 'both', 6: 'both'})
+----
+{tables_inserted_into=[5]}	{both=[5]}
+{tables_inserted_into=[6]}	{both=[6]}
+
+# behind the call main adds a column and writes a value other than the one the row of the branch reads in it
+statement ok con2
+ALTER TABLE dl.y ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok con2
+INSERT INTO dl.y VALUES (2, 9)
+
+# the rewrite gives the table bounds of its VARIANT column
+statement ok con2
+ALTER TABLE dl.z ADD COLUMN v VARIANT DEFAULT 7
+
+statement ok con2
+INSERT INTO dl.z VALUES (2, 9::VARIANT), (3, 9::VARIANT)
+
+statement ok con2
+DELETE FROM dl.z WHERE i = 3
+
+statement ok con2
+CALL ducklake_rewrite_data_files('dl', 'z', delete_threshold => 0)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT i, j FROM dl.y WHERE j = 7
+----
+1	7
+
+query II
+SELECT min(j), max(j) FROM dl.y
+----
+7	9
+
+query II
+SELECT i, v::INTEGER FROM dl.z WHERE v::INTEGER = 7
+----
+1	7
 
 statement ok
 DETACH dl
