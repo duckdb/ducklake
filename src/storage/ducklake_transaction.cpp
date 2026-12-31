@@ -280,7 +280,7 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 		}
 		if (existing_data.data->Types() != new_data->data->Types()) {
 			// the commits of a REST group can start before and after another client altered the table
-			throw InvalidInputException("The rows that a commit inserts into a table have different columns");
+			throw InvalidInputException("The rows that a commit inserts into a table have different column types");
 		}
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining

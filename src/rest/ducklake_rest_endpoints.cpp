@@ -1416,6 +1416,10 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	// the rows have the columns that the requests before this one gave the table
 	auto latest_table = transaction.GetLatestEntryById(table.GetTableId());
 	new_data->fields = latest_table->Cast<DuckLakeTableEntry>().GetSharedFieldData();
+	if (new_data->data->ColumnCount() != new_data->fields->GetColumnCount()) {
+		throw InvalidInputException("insert_rows requires the %llu columns of table %s, but the rows have %llu",
+		                            new_data->fields->GetColumnCount(), table.name, new_data->data->ColumnCount());
+	}
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
 	if (table.GetInlinedDataTables().empty() ||
