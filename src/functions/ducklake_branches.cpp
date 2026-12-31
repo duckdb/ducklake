@@ -50,6 +50,19 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 	return catalog;
 }
 
+//! The branch an option names, empty for main and for a call without the option
+static string BranchFromOption(const TableFunctionBindInput &input, const string &option) {
+	Value value;
+	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, option, "string", value)) {
+		return string();
+	}
+	auto &name = StringValue::Get(value);
+	if (name.empty()) {
+		throw BinderException("The %s option cannot be empty", option);
+	}
+	return StringUtil::CIEquals(name, "main") ? string() : name;
+}
+
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchChangeCatalog(context, input);
@@ -60,16 +73,7 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(input.inputs[1], "branch");
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
-	Value from_branch;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "from_branch", "string", from_branch)) {
-		result->from_branch = StringValue::Get(from_branch);
-		if (result->from_branch.empty()) {
-			throw BinderException("The from_branch option cannot be empty");
-		}
-	}
-	if (StringUtil::CIEquals(result->from_branch, "main")) {
-		result->from_branch.clear();
-	}
+	result->from_branch = BranchFromOption(input, "from_branch");
 	if (result->from_branch.empty()) {
 		result->parent_branch_snapshot =
 		    DuckLakeTableFunctionUtil::SnapshotFromOptions(context, input, catalog, "ducklake_create_branch");
@@ -140,12 +144,14 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
+	//! The branch the call merges into, empty for main
+	string into_branch;
 	bool dry_run = false;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
-	//! Whether the name of a merged branch goes to a new branch at the snapshot of the merge
+	//! Whether the name of a merged branch goes to a new branch where the merge lands
 	bool keep_branch = false;
 };
 
@@ -198,6 +204,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = ReplayBranchBind(context, input, return_types, names, false);
+	result->Cast<DuckLakeMergeBranchData>().into_branch = BranchFromOption(input, "into_branch");
 	result->Cast<DuckLakeMergeBranchData>().keep_branch =
 	    DuckLakeTableFunctionUtil::GetBooleanOption(input, "keep_branch", false);
 	return result;
@@ -214,8 +221,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 	if (!state.executed) {
 		state.executed = true;
 		auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-		auto snapshots = data.rebase ? transaction.RebaseBranch(data.name, data.dry_run, data.changes_made)
-		                             : transaction.MergeBranch(data.name, data.dry_run, data.changes_made);
+		auto snapshots = data.rebase
+		                     ? transaction.RebaseBranch(data.name, data.dry_run, data.changes_made)
+		                     : transaction.MergeBranch(data.name, data.into_branch, data.dry_run, data.changes_made);
 		if (data.keep_branch && !data.dry_run) {
 			transaction.KeepMergedBranch();
 		}
@@ -345,7 +353,10 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
     : TableFunction("ducklake_merge_branch", ReplayBranchSignature(), MergeBranchExecute, MergeBranchBind,
                     DuckLakeRunOnceState::Init) {
-	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) { options.Add("keep_branch", LogicalType::BOOLEAN); });
+	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
+		options.Add("into_branch", LogicalType::VARCHAR);
+		options.Add("keep_branch", LogicalType::BOOLEAN);
+	});
 }
 
 DuckLakeRebaseBranchFunction::DuckLakeRebaseBranchFunction()

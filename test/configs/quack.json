@@ -172,6 +172,9 @@
         "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_held.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_held_call.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
@@ -201,6 +204,7 @@
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
         "test/sql/retry/branch_create_batch_order_postgres.test",
         "test/sql/retry/branch_drop_batch_order_postgres.test",
+        "test/sql/retry/branch_merge_into_parent_batch_order_postgres.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
@@ -509,6 +513,12 @@
       ]
     },
     {
+      "reason": "A quack catalog sends every read through quack_query_by_name, so the client log holds each as a literal and no pinned hash of a read fits",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "Quack selects an expiry at its commit, where a new branch keeps the tags it reads at its fork",
       "paths": [
         "test/sql/branches/branch_stale_tag_same_transaction.test"
@@ -537,6 +547,7 @@
     {
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
+        "test/sql/branches/branch_merge_into_parent_retried_files.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_rebase_inlined_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",

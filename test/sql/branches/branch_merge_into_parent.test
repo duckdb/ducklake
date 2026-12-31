@@ -1,0 +1,275 @@
+# name: test/sql/branches/branch_merge_into_parent.test
+# description: a merge of a branch that continues from a branch other than main lands its commits on that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# kid continues from snapshot 4 of dev, its creation is snapshot 4 of main and snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid inserts at its 5, deletes a row of main at its 6 and the row of a file of dev at its 7 and tags its 7 at its 8
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k1')
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[1, 3, 11, 20, 21]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+3
+
+statement ok
+CREATE TEMP TABLE counter_before AS SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+
+include test/template/branch_lake_state.test_template
+
+# the snapshots of kid land behind snapshot 5 of dev, the numbers are those of dev
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6	{tables_inserted_into=[1]}	NULL	0
+6	7	{tables_deleted_from=[1]}	NULL	0
+7	8	{tables_deleted_from=[1]}	NULL	0
+8	9	{tags_created=[k1]}	NULL	0
+
+include test/template/branch_lake_state.test_template
+
+# the stats and the row counters of main stand as they stood, the merge wrote no file and scheduled none
+query IIIII
+SELECT count(*), count(DISTINCT table_stats), count(DISTINCT row_counters), count(DISTINCT files),
+    (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM lake_state
+----
+2	1	1	1	0
+
+# kid is gone, main took the one snapshot that lists the merge and reads what it read
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_merged=[kid]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 6)
+----
+No snapshot found at version 6
+
+# the attach of dev stayed, dev holds the commits of kid as its snapshots 6 to 9 and no snapshot of the merge
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+4	{tables_inserted_into=[1]}
+5	{branches_created=[kid]}
+6	{tables_inserted_into=[1]}
+7	{tables_deleted_from=[1]}
+8	{tables_deleted_from=[1]}
+9	{tags_created=[k1]}
+
+# dev reads what kid read, a replayed snapshot reads dev at its 5 with the commits of kid up to it
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8))
+----
+[1, 3, 11, 20, 21]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11, 20, 21]	[1, 3, 10, 11, 20, 21]	[1, 3, 11, 20, 21]
+
+# the replayed snapshots share the time of the snapshot of main that merged them
+query III
+SELECT count(*), count(DISTINCT snapshot_time),
+    bool_and(snapshot_time = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 5))
+FROM ducklake_snapshots('at_dev') WHERE snapshot_id BETWEEN 6 AND 9
+----
+4	1	true
+
+# they hold the id counters of that snapshot, the counter row stands one file id above where it stood
+statement ok
+CREATE TEMP TABLE counter_after AS SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+
+query IIII
+SELECT count(*), count(DISTINCT (next_catalog_id, next_file_id)),
+    bool_and((next_catalog_id, next_file_id) = (SELECT (next_catalog_id, next_file_id) FROM counter_after)),
+    (SELECT c.next_file_id - b.next_file_id FROM counter_after c, counter_before b)
+FROM meta.ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 5) OR (branch_id = 1 AND snapshot_id > 5)
+----
+5	1	true	1
+
+# the tag kid created is a tag of dev on its snapshot 8, main lists no tag
+query IIIII
+SELECT tag_name, snapshot_id, snapshot_branch_id, begin_snapshot, branch_id FROM meta.ducklake_snapshot_tag
+----
+k1	8	1	9	1
+
+query II
+SELECT (SELECT list((tag_name, snapshot_id, created_snapshot_id)) FROM ducklake_tags('at_dev')),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 'k1'))
+----
+[(k1, 8, 9)]	[1, 3, 11, 20, 21]
+
+query I
+SELECT count(*) FROM ducklake_tags('dl')
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility
+----
+0
+
+# the name of kid names nothing, its attach ends and no new attach finds the branch
+statement error
+SELECT * FROM at_dev.t AT (VERSION => 'kid')
+----
+No snapshot tag with the name "kid" exists, nor does a branch
+
+statement error
+SELECT * FROM at_kid.t
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
+statement ok
+DETACH at_kid
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+----
+No branch with the name "kid" exists
+
+# the changes rows of kid stay under its id with a bare row at its next key, dev holds copies and main lists the merge
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 3 ORDER BY ALL
+----
+0	3	created_branch:"dev"
+0	4	created_branch:"kid"
+0	5	merged_branch:"kid"
+1	3	inserted_into_table:1
+1	4	inserted_into_table:1
+1	5	created_branch:"kid"
+1	6	inserted_into_table:1
+1	7	deleted_from_table:1
+1	8	deleted_from_table:1
+1	9	created_tag:"k1"
+2	5	inserted_into_table:1
+2	6	deleted_from_table:1
+2	7	deleted_from_table:1
+2	8	created_tag:"k1"
+2	9	NULL
+
+# the record names dev, the snapshot of main that merged and each snapshot of kid with the id it got
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+1	5	2	5	6
+1	5	2	6	7
+1	5	2	7	8
+1	5	2	8	9
+
+# dev merges into main with what kid gave it, a merge into main
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	6	{tables_inserted_into=[1]}	NULL
+4	7	{tables_inserted_into=[1]}	NULL
+5	8	{branches_created=[kid]}	NULL
+6	9	{tables_inserted_into=[1]}	NULL
+7	10	{tables_deleted_from=[1]}	NULL
+8	11	{tables_deleted_from=[1]}	NULL
+9	12	{tags_created=[k1]}	NULL
+
+# main lists the merge of kid once, the snapshot the creation of kid left on dev lists no change
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{branches_merged=[kid]}
+6	{tables_inserted_into=[1]}
+7	{tables_inserted_into=[1]}
+8	{}
+9	{tables_inserted_into=[1]}
+10	{tables_deleted_from=[1]}
+11	{tables_deleted_from=[1]}
+12	{tags_created=[k1]}
+13	{branches_merged=[dev]}
+
+# main reads the rows of both branches and counts their files, the tag names its snapshot 11
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9)),
+    (SELECT list((tag_name, snapshot_id, created_snapshot_id)) FROM ducklake_tags('dl'))
+----
+[1, 3, 11, 20, 21]	[1, 2, 3, 10, 11, 20, 21]	[(k1, 11, 12)]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+6
+
+# the record of the merge of kid went with dev, the record of main holds the seven snapshots of dev
+query IIIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, min(old_snapshot_id), max(new_snapshot_id), count(*)
+FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+0	13	1	3	12	7
+
+include test/template/branch_write_invariants.test_template

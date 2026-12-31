@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_merge_into_parent_reads.test
+# description: what a branch other than main and the branches created from it read before and behind a merge into it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# below continues from snapshot 3 of dev and kid from its snapshot 5, their creations are the snapshots 5 and 6 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'below', from_branch => 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_below (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'below')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid inserts a row at its 6 and a row at its 7, the second commit names an author and a message
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+CALL ducklake_set_commit_message('at_kid', 'ada', 'the second row of kid')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_kid
+
+# below reads dev at its snapshot 3, dev reads at each of its snapshots what it held there
+query I
+SELECT list(i ORDER BY i) FROM at_below.t
+----
+[1, 2, 3, 10]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11]
+
+# an expiry of dev keeps the snapshots below and kid continue from and its head, snapshot 4 alone is free
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('at_dev', dry_run => true, versions => [3, 4, 5, 6])
+----
+[4]
+
+# the commits of kid land as the snapshots 7 and 8 of dev, the merge is snapshot 6 of main and writes no file again
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+6	7	{tables_inserted_into=[1]}	NULL	0
+7	8	{tables_inserted_into=[1]}	NULL	0
+
+# below and every snapshot dev held before the merge read the rows they read
+query I
+SELECT list(i ORDER BY i) FROM at_below.t
+----
+[1, 2, 3, 10]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 3)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6))
+----
+[1, 2, 3, 10]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11]	[1, 2, 3, 10, 11]
+
+# since main dev lists the commits of kid as steps of its own, with the author and the message kid gave them
+query ITTTI
+SELECT snapshot_id, changes, author, commit_message, branch_id FROM ducklake_snapshots_since('at_dev', 'main')
+ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}	NULL	NULL	1
+4	{tables_inserted_into=[1]}	NULL	NULL	1
+5	{branches_created=[below]}	NULL	NULL	1
+6	{branches_created=[kid]}	NULL	NULL	1
+7	{tables_inserted_into=[1]}	NULL	NULL	1
+8	{tables_inserted_into=[1]}	ada	the second row of kid	1
+
+# a read of dev by the time of the merge reads the newest snapshot the merge gave dev, with both rows of kid
+statement ok
+SET VARIABLE merged_at = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 6)
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t AT (TIMESTAMP => getvariable('merged_at'))
+----
+[1, 2, 3, 10, 11, 20, 21]
+
+# mid continues from snapshot 7 of dev, the first commit of kid, and above from snapshot 9, the head of dev by then
+statement ok
+CALL ducklake_create_branch('dl', 'mid', from_branch => 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'mid')
+
+statement ok
+CALL ducklake_create_branch('dl', 'above', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_above (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'above')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	below	1	3
+4	mid	1	7
+5	above	1	9
+
+# mid reads the first row of kid and above both
+query I
+SELECT list(i ORDER BY i) FROM at_mid.t
+----
+[1, 2, 3, 10, 11, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM at_above.t
+----
+[1, 2, 3, 10, 11, 20, 21]
+
+# each of the three deletes row 1, below at its snapshot 4, mid at its 8 and above at its 10
+statement ok
+DELETE FROM at_below.t WHERE i = 1
+
+statement ok
+DELETE FROM at_mid.t WHERE i = 1
+
+statement ok
+DELETE FROM at_above.t WHERE i = 1
+
+# below meets the insert dev made above its fork, mid the second commit of kid as a commit of dev and above nothing
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'below', into_branch => 'dev', dry_run => true)
+----
+4	11	snapshot 4 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'mid', into_branch => 'dev', dry_run => true)
+----
+8	11	snapshot 8 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'above', into_branch => 'dev', dry_run => true)
+----
+10	11	NULL
+
+# a creation from dev by the time of the merge continues from snapshot 8, the newest snapshot the merge gave dev
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev', timestamp => getvariable('merged_at'))
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 5
+----
+6	late	1	8
+
+# behind the merge the same expiry of dev takes the snapshot kid continued from and the one its creation left
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('at_dev', versions => [3, 4, 5, 6])
+----
+[4, 5, 6]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+7	{tables_inserted_into=[1]}
+8	{tables_inserted_into=[1]}
+9	{branches_created=[mid]}
+10	{branches_created=[above]}
+11	{branches_created=[late]}
+12	{snapshots_expired=[4, 5, 6]}
+
+include test/template/branch_write_invariants.test_template

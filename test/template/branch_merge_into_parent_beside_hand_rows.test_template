@@ -1,0 +1,251 @@
+# A merge of a branch into the branch it continues from beside rows another connection writes by hand
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+# kid has the id 2, continues from snapshot 3 of dev and commits its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# side has the id 3, continues from snapshot 4 of main and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (30)
+
+statement ok
+DETACH at_side
+
+# the call plans kid into dev, by hand dev then holds no snapshot row and a creation moves main
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 99 WHERE branch_id = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'other1')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the attempt that reads no newest snapshot of dev ends the merge
+statement error con1
+COMMIT
+----
+Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "dev" does not hold
+
+statement ok
+CALL disable_logging()
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the second attempt read dev again, listed the branches twice and sent no batch
+skipif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	1	2
+
+# a Quack catalog shows the rows written by hand to the first attempt
+onlyif catalog=quack
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0	1
+
+endloop
+
+# by hand the snapshot rows of dev are back, no changes row of dev, of kid or of side moved
+statement ok
+UPDATE meta.ducklake_snapshot SET branch_id = 1 WHERE branch_id = 99
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+2	4	inserted_into_table:1
+3	5	inserted_into_table:1
+
+# the call plans kid into dev, by hand the row of dev is then gone and a creation moves main
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'other2')
+
+# the attempt that lists no row of dev ends the merge
+statement error con1
+COMMIT
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+# by hand the row of dev is back, no changes row moved
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 2)
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+2	4	inserted_into_table:1
+3	5	inserted_into_table:1
+
+# the call plans kid into dev, by hand its row then names side and a creation moves main
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = 3 WHERE branch_id = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'other3')
+
+# the attempt that lists the row under side, whose newest snapshot it did not read, ends the merge
+statement error con1
+COMMIT
+----
+Corrupt DuckLake - branch "kid" continues from snapshot 3, which branch "side" does not hold
+
+# by hand the row of kid names dev again, no changes row moved
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = 1 WHERE branch_id = 2
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+2	4	inserted_into_table:1
+3	5	inserted_into_table:1
+
+# the call plans kid into dev, by hand its row then names main and a creation moves main
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+UPDATE meta.ducklake_branch SET parent_id = 0 WHERE branch_id = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'other4')
+
+# the attempt that lists the row under main merges kid into main
+statement ok con1
+COMMIT
+
+# the row of kid is gone
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+WHERE branch_id < 4 ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+3	side	0	4
+
+# the commit of kid is snapshot 10 of main behind the four creations, main lists the merge and dev holds what it held
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 OR snapshot_id > 5 ORDER BY ALL
+----
+0	6	created_branch:"other1"
+0	7	created_branch:"other2"
+0	8	created_branch:"other3"
+0	9	created_branch:"other4"
+0	10	inserted_into_table:1
+0	11	merged_branch:"kid"
+1	3	inserted_into_table:1
+1	4	created_branch:"kid"
+2	4	inserted_into_table:1
+2	5	NULL
+3	5	inserted_into_table:1
+
+# the record names snapshot 4 of kid as snapshot 10 of main
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+----
+0	11	2	4	10
+
+# main reads the row of kid from its snapshot 10 on and no row of dev
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 9))
+----
+[1, 20]	[1]
