@@ -100,5 +100,29 @@ SELECT * FROM lake.s
 1	NULL
 2	20
 
+# a merge compares the name that a table had at the fork, not an older one
+statement ok
+CREATE TABLE lake.older_name AS SELECT 1 AS a
+
+statement ok
+ALTER TABLE lake.older_name RENAME TO r
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/server_default_order', BRANCH 'dev')
+
+statement ok
+CREATE OR REPLACE TABLE dev.r AS FROM dev.r
+
+statement ok
+INSERT INTO lake.r VALUES (3)
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+15	snapshot 16 of main - attempting to drop table with index "5" - but another transaction has inserted into it
+
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')

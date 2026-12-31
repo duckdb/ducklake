@@ -2325,7 +2325,7 @@ SELECT table_id, schema_id, table_name, begin_snapshot FROM {METADATA_CATALOG}.d
 WHERE (table_id IN (%s) AND %s AND begin_snapshot <= %llu) OR (%s)
 UNION ALL
 SELECT view_id, schema_id, view_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_view WHERE %s
-ORDER BY begin_snapshot;)",
+ORDER BY begin_snapshot ASC;)",
 	                          GenerateIDList(table_ids), ChainConjunct(target_rows, "", "begin_snapshot"), fork,
 	                          since_fork, since_fork);
 }
