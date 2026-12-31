@@ -1,0 +1,223 @@
+# Reverts beside merges and rebases of branches, needs lake with inlining 0 and {DUCKLAKE_CONNECTION}
+
+# 1 creates t with four rows, 2 and 3 insert two rows each into it, 4 creates u with one row
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30), (4, 40)) v(id, a)
+
+foreach i,j 11,12 21,22
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, {i} * 10), ({j}, {j} * 10)
+
+endloop
+
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS id
+
+# 5 to 7 create side, ins and late, each continues from snapshot 4 of main and inserts a row in its snapshot 5
+foreach branch,tbl side,u ins,t late,t
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {branch}.{tbl} (id) VALUES (31)
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# a branch is merged in a transaction of its own, a statement or a transaction that holds a revert as well is refused
+statement error
+SELECT r.rows_deleted, m.snapshot FROM ducklake_revert('lake', 2) r, ducklake_merge_branch('lake', 'side') m
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	2
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	2
+
+statement error
+COMMIT
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+# another connection merges a branch that inserted into the table behind the call, the revert ends as beside an insert
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'ins')
+----
+5	8
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# a merge that is open while the revert commits meets the revert as a commit of main, the branch stands behind it
+statement ok con2
+BEGIN
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'late')
+----
+5	10
+
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*merge branch "late".*5 meets snapshot 10 of main.*insert into table with index "1".*has deleted from it\n
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+5	11	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# a revert lands behind a merge of a branch that wrote another table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	2
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'side')
+----
+5	11
+
+statement ok con1
+COMMIT
+
+# 14 creates old, which continues from snapshot 13 of main and inserts a row into t in its snapshot 14
+statement ok
+CALL ducklake_create_branch('lake', 'old')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO old.t (id) VALUES (41)
+
+statement ok
+DETACH old
+
+# a branch is rebased in a transaction of its own as well
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	t	2	0	0
+
+statement error
+CALL ducklake_rebase_branch('lake', 'old')
+----
+Cannot rebase branch "old", a branch is rebased in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a rebase by another connection writes no row of main, the revert lands behind it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 13)
+----
+main	t	2	0	0
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'old')
+----
+14	15
+
+statement ok con1
+COMMIT
+
+# a rebase that is open while a revert commits meets it as a commit of main, the branch stands behind it
+statement ok con2
+BEGIN
+
+query II con2
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'old')
+----
+15	17
+
+query TTIII con1
+CALL ducklake_revert('lake', 16)
+----
+main	t	0	0	2
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*rebase branch "old".*15 meets snapshot 17 of main.*insert into table with index "1".*has deleted from it\n
+
+query T
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[main, late, old]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	inserted_into_table:1
+9	merged_branch:"ins"
+10	deleted_from_table:1,reverted_snapshot:3
+11	inserted_into_table:2
+12	merged_branch:"side"
+13	deleted_from_table:1,reverted_snapshot:2
+14	created_branch:"old"
+15	created_branch:"old",dropped_branch:"old"
+16	inserted_into_table:1,reverted_snapshot:13
+17	deleted_from_table:1,reverted_snapshot:16
+
+query TT
+SELECT (SELECT list((rowid, id) ORDER BY rowid) FROM lake.t), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.u)
+----
+[(0, 1), (1, 2), (2, 3), (3, 4), (8, 31)]	[(0, 1), (1, 31)]

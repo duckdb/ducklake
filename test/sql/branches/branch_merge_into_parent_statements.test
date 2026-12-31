@@ -1,0 +1,342 @@
+# name: test/sql/branches/branch_merge_into_parent_statements.test
+# description: the statements of a merge into a branch other than main, the reads of its attempt in order and its batch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# kid has the id 2 and continues from snapshot 4 of dev, its creation is snapshot 4 of main and snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid inserts at its 5, deletes from data file 0 at its 6 and 7, so its delete file holds both ids, and tags at its 8
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 3
+
+statement ok
+CALL ducklake_create_tag('at_kid', 'k1')
+
+statement ok
+DETACH at_kid
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the call plans the merge, the statements of its commit are logged
+statement ok
+BEGIN
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6	0
+6	7	1
+7	8	0
+8	9	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the attempt reads the head of main, the newest row of dev ahead of the branches, the head and the changes of kid, the
+# fork row of dev, the delete files, the changes of dev, the table and view rows, the files of both and the id counter
+query I
+SELECT step FROM (SELECT timestamp AS logged, CASE
+        WHEN query LIKE '%c.snapshot_id > 4 AND c.branch_id = 0%' THEN 'changes of main'
+        WHEN query LIKE '%SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, NULL, branch_id FROM %' ||
+            'ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1;%' THEN 'newest row of dev'
+        WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branches'
+        WHEN query LIKE '%SELECT MAX(snapshot_id), MAX(schema_version) FROM %ducklake_snapshot WHERE branch_id = 2;%'
+            THEN 'head of kid'
+        WHEN query LIKE '%ducklake_snapshot_changes WHERE branch_id = 2 AND snapshot_id > 4 AND snapshot_id <= 8 %'
+            THEN 'changes of kid'
+        WHEN query LIKE '%SELECT schema_version, next_file_id FROM %ducklake_snapshot WHERE branch_id = 1 AND ' ||
+            'snapshot_id = 4;%' THEN 'fork row of dev'
+        WHEN query LIKE '%their_event.branch_id = 1%their_end.branch_id = 1%own.branch_id = 2%' THEN 'delete files'
+        WHEN query LIKE '%ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 4 AND snapshot_id <= 5 %'
+            THEN 'changes of dev'
+        WHEN query LIKE '%ducklake_table WHERE branch_id = 2 OR (branch_id = 1 AND begin_snapshot > 4);%'
+            THEN 'table rows'
+        WHEN query LIKE '%ducklake_view WHERE branch_id = 2 OR (branch_id = 1 AND begin_snapshot > 4);%'
+            THEN 'view rows'
+        WHEN query LIKE '%WHERE event.branch_id = 2 AND event.is_delete = FALSE%AND (event.snapshot_id > 4 OR %'
+            THEN 'files of kid'
+        WHEN query LIKE '%WHERE event.branch_id = 1 AND event.is_delete = FALSE%AND (event.snapshot_id > 4 OR %'
+            THEN 'files of dev'
+        WHEN query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%' THEN 'id counter'
+        END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE step IS NOT NULL ORDER BY logged
+----
+changes of main
+newest row of dev
+branches
+head of kid
+changes of kid
+fork row of dev
+delete files
+changes of dev
+table rows
+view rows
+files of kid
+files of dev
+id counter
+
+# the commit batch as it was logged, quotes undoubled and white space folded
+statement ok
+CREATE MACRO commit_batch() AS (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g')
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%merged_branch%')
+
+# the last statement of the batch that names a table
+statement ok
+CREATE MACRO last_statement() AS [s FOR s IN string_split(commit_batch(), ';') IF s LIKE '%ducklake_%'][-1]
+
+# the pattern of an insert of the batch with its values
+statement ok
+CREATE MACRO insert_of(table_name, vals) AS
+'INSERT INTO \S*' || table_name || ' \([^;]*\) VALUES \(' || vals || '\)(; ?)?'
+
+# the pattern of the update that moves a snapshot column of a table from kid to dev
+statement ok
+CREATE MACRO move_of(table_name, branch_column, snapshot_column) AS
+'UPDATE \S*' || table_name || ' SET ' || branch_column || ' = 1, ' || snapshot_column || ' = CASE WHEN ' ||
+snapshot_column || ' > 4 THEN ' || snapshot_column || ' \+ 1 ELSE ' || snapshot_column || ' END WHERE ' ||
+branch_column || ' = 2; ?'
+
+# the reads of the table stats of a merge and whether its batch names a stats table
+statement ok
+CREATE MACRO stats_statements() AS TABLE
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
+        OR query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE table_id IN %'
+        OR query LIKE '%SELECT column_id, column_name, column_type, parent_column FROM %ducklake_column col %'
+        OR query LIKE '%data.end_snapshot IS NULL%'
+        OR query LIKE '%ducklake_data_file data LEFT JOIN %ducklake_file_column_stats stats %') AS reads,
+    bool_or(query LIKE '%merged_branch%' AND regexp_matches(query, 'ducklake_table(_column)?_stats')) AS written
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the batch holds the one snapshot of main, then the record and the snapshot rows of kid, which take the time of that
+# snapshot of main, ahead of the move of the id counter row
+query II
+SELECT len(regexp_extract_all(commit_batch(), 'INSERT INTO \S*ducklake_snapshot \(')),
+    regexp_matches(commit_batch(), insert_of('ducklake_snapshot', '5, [^;]*, 0') ||
+        'INSERT INTO \S*ducklake_snapshot_remap \([^;]*\) SELECT 1, 5, branch_id, snapshot_id, snapshot_id \+ 1 ' ||
+        'FROM \S*ducklake_snapshot WHERE branch_id = 2; ?' ||
+        'UPDATE \S*ducklake_snapshot SET branch_id = 1, snapshot_id = snapshot_id \+ 1, schema_version = ' ||
+        'schema_version \+ 0, next_catalog_id = \d+, next_file_id = \d+, snapshot_time = \(SELECT snapshot_time ' ||
+        'FROM \S*ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5\) WHERE branch_id = 2; ?' ||
+        'UPDATE \S*ducklake_id_counter ')
+----
+1	true
+
+# the successor of the delete file is added under kid at the snapshot kid added the file at, the moves follow it
+query II
+SELECT regexp_matches(commit_batch(),
+        'INSERT INTO \S*ducklake_delete_file_visibility VALUES \(2, 1, \d+, 6, FALSE\); ?' ||
+        move_of('ducklake_file_visibility', 'branch_id', 'snapshot_id') ||
+        move_of('ducklake_delete_file_visibility', 'branch_id', 'snapshot_id')),
+    regexp_matches(commit_batch(), 'ducklake_delete_file_visibility VALUES \(0, ')
+----
+true	false
+
+# every move gives its rows to dev and none to main, the four moves of the tags stand among them
+query III
+SELECT len(regexp_extract_all(commit_batch(), 'UPDATE \S+ SET \w+ = 1\b[^;]* WHERE \w+ = 2\b')),
+    len(regexp_extract_all(commit_batch(), 'UPDATE \S+ SET \w+ = 0\b')),
+    regexp_matches(commit_batch(),
+        move_of('ducklake_snapshot_tag_visibility', 'branch_id', 'end_snapshot') ||
+        move_of('ducklake_snapshot_tag_visibility', 'row_branch_id', 'row_snapshot') ||
+        move_of('ducklake_snapshot_tag', 'branch_id', 'begin_snapshot') ||
+        move_of('ducklake_snapshot_tag', 'snapshot_branch_id', 'snapshot_id'))
+----
+40	0	true
+
+# the batch inserts no tag and no end of a tag, and no read of the attempt names a tag table
+query II
+SELECT regexp_matches(commit_batch(), 'INSERT INTO \S*ducklake_snapshot_tag'),
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query NOT LIKE '%merged_branch%' AND query LIKE '%ducklake_snapshot_tag%')
+----
+false	0
+
+# dev gets copies of the changes rows of kid, the bare row at the next key of kid and the changes row of main come last
+query II
+SELECT regexp_matches(commit_batch(), 'INSERT INTO \S*ducklake_snapshot_changes \([^;]*\) SELECT snapshot_id \+ 1, ' ||
+        'changes_made, author, commit_message, commit_extra_info, 1 FROM \S*ducklake_snapshot_changes WHERE ' ||
+        'branch_id = 2 AND snapshot_id <= 8;'),
+    regexp_matches(commit_batch(), 'INSERT INTO \S*ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES ' ||
+        '\(9, 2\); ?' || insert_of('ducklake_snapshot_changes', '5, ''merged_branch:"kid"'', NULL, NULL, NULL, 0'))
+    AND regexp_matches(last_statement(), insert_of('ducklake_snapshot_changes', '5, [^;]*, 0'))
+----
+true	true
+
+# the merge reads and writes no table stats
+query II
+SELECT reads, written FROM stats_statements()
+----
+0	false
+
+# the one new file under the data path is the successor, its event stands under dev at snapshot 7 and none is missing
+statement ok
+CREATE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    branch_id, snapshot_id, partial_max
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+----
+1	0	1	7	8
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 3, 10, 11, 20, 21]	[1, 10, 11, 20, 21]
+
+# empty has the id 3, continues from snapshot 9 of dev and commits nothing
+statement ok
+CALL ducklake_create_branch('dl', 'empty', from_branch => 'dev')
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'empty', into_branch => 'dev')
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_lake_state.test_template
+
+# the attempt reads the newest snapshot row and the fork row of dev, the plan ends behind the delete files of empty
+query I
+SELECT step FROM (SELECT timestamp AS logged, CASE
+        WHEN query LIKE '%ducklake_snapshot WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1;%'
+            THEN 'newest row of dev'
+        WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branches'
+        WHEN query LIKE '%SELECT schema_version, next_file_id FROM %ducklake_snapshot WHERE branch_id = 1 AND ' ||
+            'snapshot_id = 9;%' THEN 'fork row of dev'
+        WHEN query LIKE '%their_event.branch_id = 1%their_end.branch_id = 1%own.branch_id = 3%' THEN 'delete files'
+        WHEN query LIKE '%ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 9 %' THEN 'changes of dev'
+        WHEN query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%' THEN 'id counter'
+        END AS step
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+WHERE step IS NOT NULL ORDER BY logged
+----
+newest row of dev
+branches
+fork row of dev
+delete files
+id counter
+
+# the statements of the batch name dev and change no row of it, the merge is one snapshot of main and the key of empty
+query IIII
+SELECT regexp_matches(commit_batch(), 'UPDATE \S*ducklake_snapshot SET branch_id = 1, snapshot_id = snapshot_id \+ 1' ||
+        ', [^;]* WHERE branch_id = 3; ?'),
+    (SELECT count(*) = 2 AND count(DISTINCT branch_1) = 1 AND count(DISTINCT files) = 1 FROM lake_state),
+    regexp_matches(commit_batch(), 'INSERT INTO \S*ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES ' ||
+        '\(10, 3\); ?' || insert_of('ducklake_snapshot_changes', '7, ''merged_branch:"empty"'', NULL, NULL, NULL, 0')),
+    (SELECT reads = 0 AND NOT written FROM stats_statements())
+----
+true	true	true	true
+
+# side continues from main and merges into it, a merge into main reads the table stats and writes them
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (30)
+
+statement ok
+DETACH at_side
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'side')
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT reads > 0, written FROM stats_statements()
+----
+true	true
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

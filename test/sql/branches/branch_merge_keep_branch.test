@@ -216,7 +216,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [3, 4, 10, 11, 12, 13, 14]
 
-# a branch of a branch and the branch it continues from are refused as without the option
+# a branch of a branch lands on that one and goes on from there, so that one is refused as without the option
 statement ok
 DETACH at_dev
 
@@ -230,10 +230,8 @@ INSERT INTO at_dev.t VALUES (16)
 statement ok
 CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
 
-statement error
-CALL ducklake_merge_branch('dl', 'kid', keep_branch => true)
-----
-Cannot merge branch "kid" yet, a branch is merged into main
+statement ok
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', keep_branch => true)

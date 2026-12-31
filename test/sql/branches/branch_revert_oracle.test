@@ -1,0 +1,298 @@
+# name: test/sql/branches/branch_revert_oracle.test
+# description: a revert writes what a cherry pick writes when it is fed the inverse of the commit from a helper branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# two lakes with one history, lake takes the reverts and twin the cherry picks of the inverses
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_twin.db' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_twin_files',
+    METADATA_CATALOG 'twin_meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach l lake twin
+
+# snapshot 1 creates four tables with their rows
+statement ok
+BEGIN
+
+foreach t tm ti td tu
+
+statement ok
+CREATE TABLE {l}.{t} AS SELECT * FROM (VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c'), (4, 40, 'd')) r(i, a, v)
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 2 is the commit that is undone, it inserts, updates and deletes in one table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {l}.tm VALUES (5, 50, 'e'), (6, 60, 'f')
+
+statement ok
+UPDATE {l}.tm SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM {l}.tm WHERE i = 4
+
+# it inserts into a second table, deletes from a third and updates a fourth
+statement ok
+INSERT INTO {l}.ti VALUES (5, 50, 'e'), (6, 60, 'f')
+
+statement ok
+DELETE FROM {l}.td WHERE i IN (2, 3)
+
+statement ok
+UPDATE {l}.tu SET a = a + 100, v = upper(v) WHERE i IN (2, 3)
+
+statement ok
+COMMIT
+
+# snapshot 3 changes other rows of every table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {l}.tm VALUES (9, 90, 'later')
+
+statement ok
+UPDATE {l}.tm SET a = 11 WHERE i = 1
+
+statement ok
+INSERT INTO {l}.ti VALUES (9, 90, 'later')
+
+statement ok
+UPDATE {l}.td SET v = 'later' WHERE i = 1
+
+statement ok
+DELETE FROM {l}.tu WHERE i = 4
+
+statement ok
+COMMIT
+
+endloop
+
+# the two lakes stand at the same row counters, a row below the counter of its table keeps its row id
+statement ok
+CREATE TEMP TABLE counters AS SELECT t.table_name, s.next_row_id FROM meta.ducklake_table_stats s
+    JOIN meta.ducklake_table t USING (table_id)
+
+statement ok
+CREATE TEMP TABLE twin_counters AS SELECT t.table_name, s.next_row_id FROM twin_meta.ducklake_table_stats s
+    JOIN twin_meta.ducklake_table t USING (table_id)
+
+query TI
+FROM counters ORDER BY ALL
+----
+td	5
+ti	7
+tm	9
+tu	6
+
+query I
+SELECT count(*) FROM (FROM counters EXCEPT FROM twin_counters)
+----
+0
+
+# the helper branch of twin continues from its head, the inverse of the commit is typed through its attach
+statement ok
+CALL ducklake_create_branch('twin', 'undo')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_twin.db' AS undo (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_twin_files',
+    METADATA_CATALOG 'twin_meta', BRANCH 'undo', DATA_INLINING_ROW_LIMIT 0)
+
+# the inverse of snapshot 2 is snapshot 4 of the helper
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM undo.ti WHERE rowid IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'ti', 2, 2))
+
+statement ok
+INSERT INTO undo.td SELECT i, a, v FROM ducklake_table_deletions('undo', 'main', 'td', 2, 2) ORDER BY rowid
+
+statement ok
+UPDATE undo.tu AS w SET i = d.i, a = d.a, v = d.v
+FROM (SELECT rowid AS rid, * FROM ducklake_table_deletions('undo', 'main', 'tu', 2, 2)) d WHERE w.rowid = d.rid
+
+statement ok
+DELETE FROM undo.tm
+WHERE rowid IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'tm', 2, 2))
+  AND rowid NOT IN (SELECT rowid FROM ducklake_table_deletions('undo', 'main', 'tm', 2, 2))
+
+statement ok
+UPDATE undo.tm AS w SET i = d.i, a = d.a, v = d.v
+FROM (SELECT rowid AS rid, * FROM ducklake_table_deletions('undo', 'main', 'tm', 2, 2)) d
+WHERE w.rowid = d.rid AND d.rid IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'tm', 2, 2))
+
+statement ok
+INSERT INTO undo.tm SELECT i, a, v
+FROM (SELECT rowid AS rid, * FROM ducklake_table_deletions('undo', 'main', 'tm', 2, 2)) d
+WHERE d.rid NOT IN (SELECT rowid FROM ducklake_table_insertions('undo', 'main', 'tm', 2, 2))
+
+statement ok
+COMMIT
+
+# a revert returns the rows the pick of the inverse returns, counted as what it wrote
+query TTIII rowsort
+CALL ducklake_revert('lake', 2)
+----
+main	td	2	0	0
+main	ti	0	0	2
+main	tm	1	1	2
+main	tu	0	2	0
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('twin', 'undo', 4)
+----
+main	td	2	0	0
+main	ti	0	0	2
+main	tm	1	1	2
+main	tu	0	2	0
+
+# the rows of the four tables with their row ids, the feed of a commit by kind and value with the row ids it kept
+foreach l lake twin
+
+statement ok
+CREATE TEMP TABLE {l}_rows AS SELECT 'tm' AS t, rowid, * FROM {l}.tm UNION ALL SELECT 'ti', rowid, * FROM {l}.ti
+    UNION ALL SELECT 'td', rowid, * FROM {l}.td UNION ALL SELECT 'tu', rowid, * FROM {l}.tu
+
+statement ok
+CREATE TEMP TABLE {l}_feed (t VARCHAR, change_type VARCHAR, rowid BIGINT, i INTEGER, a INTEGER, v VARCHAR)
+
+endloop
+
+# the revert is snapshot 4 of lake, the pick snapshot 5 of twin
+foreach t tm ti td tu
+
+statement ok
+INSERT INTO lake_feed SELECT '{t}', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
+FROM lake.table_changes('{t}', 4, 4)
+
+statement ok
+INSERT INTO twin_feed SELECT '{t}', change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END, i, a, v
+FROM twin.table_changes('{t}', 5, 5)
+
+endloop
+
+# the tables are equal by value
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (rowid) FROM lake_rows
+                              EXCEPT ALL SELECT * EXCLUDE (rowid) FROM twin_rows)),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (rowid) FROM twin_rows
+                              EXCEPT ALL SELECT * EXCLUDE (rowid) FROM lake_rows))
+----
+0	0
+
+# the rows that keep their row id, those below the row counter of their table, are equal by row id
+statement ok
+CREATE TEMP VIEW lake_kept AS SELECT r.* FROM lake_rows r JOIN counters c ON c.table_name = r.t
+    WHERE r.rowid < c.next_row_id
+
+statement ok
+CREATE TEMP VIEW twin_kept AS SELECT r.* FROM twin_rows r JOIN counters c ON c.table_name = r.t
+    WHERE r.rowid < c.next_row_id
+
+query II
+SELECT (SELECT count(*) FROM (FROM lake_kept EXCEPT ALL FROM twin_kept)),
+       (SELECT count(*) FROM (FROM twin_kept EXCEPT ALL FROM lake_kept))
+----
+0	0
+
+query TIIIT
+FROM lake_kept ORDER BY ALL
+----
+td	0	1	10	later
+td	3	4	40	d
+ti	0	1	10	a
+ti	1	2	20	b
+ti	2	3	30	c
+ti	3	4	40	d
+ti	6	9	90	later
+tm	0	1	11	a
+tm	1	2	20	b
+tm	2	3	30	c
+tm	7	9	90	later
+tu	0	1	10	a
+tu	1	2	20	b
+tu	2	3	30	c
+
+# the rows that stand again have new row ids, on twin behind the row ids its helper took
+query TIIIT
+SELECT r.* FROM lake_rows r JOIN counters c ON c.table_name = r.t WHERE r.rowid >= c.next_row_id ORDER BY ALL
+----
+td	5	2	20	b
+td	6	3	30	c
+tm	10	4	40	d
+
+query TIIIT
+SELECT r.* FROM twin_rows r JOIN counters c ON c.table_name = r.t WHERE r.rowid >= c.next_row_id ORDER BY ALL
+----
+td	7	2	20	b
+td	8	3	30	c
+tm	12	4	40	d
+
+# the feed of the revert is the feed of the pick of the inverse
+query II
+SELECT (SELECT count(*) FROM (FROM lake_feed EXCEPT ALL FROM twin_feed)),
+       (SELECT count(*) FROM (FROM twin_feed EXCEPT ALL FROM lake_feed))
+----
+0	0
+
+query TTIIIT
+FROM lake_feed ORDER BY ALL
+----
+td	insert	NULL	2	20	b
+td	insert	NULL	3	30	c
+ti	delete	4	5	50	e
+ti	delete	5	6	60	f
+tm	delete	4	5	50	e
+tm	delete	5	6	60	f
+tm	insert	NULL	4	40	d
+tm	update_postimage	2	3	30	c
+tm	update_preimage	2	3	30	C
+tu	update_postimage	1	2	20	b
+tu	update_postimage	2	3	30	c
+tu	update_preimage	1	2	120	B
+tu	update_preimage	2	3	130	C
+
+# the commit of lake lists three tables it inserted into, three it deleted from and its commit, no author and no message
+query IIITTT
+SELECT snapshot_id, len(regexp_extract_all(changes_made, 'inserted_into_table:')),
+       len(regexp_extract_all(changes_made, 'deleted_from_table:')),
+       regexp_replace(changes_made, '(inserted_into_table|deleted_from_table):\d+,?', '', 'g'),
+       author, commit_message
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	3	3	reverted_snapshot:2	NULL	NULL
+
+# ahead of the reverted snapshot it is the list of the pick of twin
+query I
+SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
+       = (SELECT changes_made || ',reverted_snapshot:2' FROM twin_meta.ducklake_snapshot_changes
+          WHERE snapshot_id = 5 AND branch_id = 0)
+----
+true
+
+statement ok
+DETACH undo
+
+statement ok
+DETACH twin
+
+statement ok
+DETACH lake

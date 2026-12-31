@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_revert_scale.test
+# description: a revert of a commit of 59,870 rows in four files lands whole behind a rewrite and a merge of files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates the table, the snapshots 2 and 3 write a file each, snapshot 4 deletes rows of both
+statement ok
+CREATE TABLE lake.big (id BIGINT, a BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO lake.big SELECT i, i * 10, 'r' || i FROM range(150000) r(i)
+
+statement ok
+INSERT INTO lake.big SELECT i, i * 10, 'r' || i FROM range(150000, 230000) r(i)
+
+statement ok
+DELETE FROM lake.big WHERE id % 97 = 3
+
+# snapshot 5 inserts rows, updates rows of both files and deletes rows of both, what it writes lies in two more files
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.big SELECT i, i * 10, 'x' || i FROM range(400000, 430000) r(i)
+
+statement ok
+UPDATE lake.big SET a = a + 1, s = s || '_u' WHERE id % 13 = 5 AND id < 400000
+
+statement ok
+DELETE FROM lake.big WHERE id % 17 = 2 AND id < 400000
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), max(row_group_count) FROM meta.ducklake_data_file
+----
+4	2
+
+# the snapshots 6 to 8 insert, delete and update other rows
+statement ok
+INSERT INTO lake.big SELECT i, i * 10, 'later' || i FROM range(900000, 900010) r(i)
+
+statement ok
+DELETE FROM lake.big WHERE id % 101 = 7 AND id % 13 <> 5 AND id < 400000
+
+statement ok
+UPDATE lake.big SET a = -a WHERE id % 103 = 9 AND id % 13 <> 5 AND id < 400000
+
+# snapshot 9 rewrites the three files with deleted rows into one, snapshot 10 merges every row into one file
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', delete_threshold => 0.01)
+----
+3	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
+----
+4	1
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	big	13390	16480	30000
+
+# the rows that snapshot 5 deleted return as they were, the snapshots 7 and 8 did not meet them
+statement ok
+CREATE TEMP TABLE expected AS
+SELECT i AS id, CASE WHEN i % 103 = 9 AND i % 13 <> 5 AND i % 17 <> 2 THEN -i * 10 ELSE i * 10 END AS a, 'r' || i AS s
+FROM range(230000) r(i) WHERE i % 97 <> 3 AND (i % 101 <> 7 OR i % 13 = 5 OR i % 17 = 2)
+UNION ALL SELECT i, i * 10, 'later' || i FROM range(900000, 900010) r(i)
+
+query II
+SELECT (SELECT count(*) FROM (SELECT id, a, s FROM lake.big EXCEPT ALL FROM expected)),
+       (SELECT count(*) FROM (FROM expected EXCEPT ALL SELECT id, a, s FROM lake.big))
+----
+0	0
+
+# each updated row stands with its old values under the row id it had ahead of snapshot 5
+query I
+SELECT count(*) FROM (SELECT rowid, id, a, s FROM lake.big AT (VERSION => 4) WHERE id % 13 = 5 AND id % 17 <> 2
+                      INTERSECT SELECT rowid, id, a, s FROM lake.big)
+----
+16480
+
+# each row that snapshot 5 deleted stands under a new row id
+query I
+SELECT count(*) FROM (SELECT rowid FROM lake.big AT (VERSION => 4) WHERE id % 17 = 2
+                      INTERSECT SELECT rowid FROM lake.big)
+----
+0
+
+# no row id stands twice and the counter stands above each
+query I
+SELECT count(*) - count(DISTINCT rowid) FROM lake.big
+----
+0
+
+statement ok
+SET VARIABLE max_row_id = (SELECT max(rowid) FROM lake.big)
+
+query I
+SELECT next_row_id > getvariable('max_row_id') FROM meta.ducklake_table_stats
+----
+true
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

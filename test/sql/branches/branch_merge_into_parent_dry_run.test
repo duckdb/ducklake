@@ -1,0 +1,355 @@
+# name: test/sql/branches/branch_merge_into_parent_dry_run.test
+# description: the dry run of a merge of a branch that continues from a branch other than main plans against that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+# kid continues from snapshot 4 of dev, its creation is snapshot 5 of dev, without a commit it plans no row
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+0
+
+# kid inserts at its 5, deletes from data file 0 of main at its 6 and ends data file 1 of dev at its 7
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+DETACH at_kid
+
+include test/template/branch_lake_state.test_template
+
+# the snapshots of kid land behind snapshot 5 of dev, the numbers are those of dev
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+5	6	{tables_inserted_into=[1]}	NULL	0
+6	7	{tables_deleted_from=[1]}	NULL	0
+7	8	{tables_deleted_from=[1]}	NULL	0
+
+# a merge is planned at the head of main, an attach of main at an older snapshot refuses the plan of a child as well
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, SNAPSHOT_VERSION 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_three', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid" on a DuckLake attached at snapshot 3, a merge is planned at the head of main, snapshot 4
+
+statement ok
+DETACH at_three
+
+# a read only attach of main plans the same rows
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, READ_ONLY)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+5	6
+6	7
+7	8
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+include test/template/branch_lake_state.test_template
+
+# the plans and the refused plan wrote no row of the metadata catalog and no file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# dev deletes from data file 0 at its 6 and ends data file 1 at its 7, each commit of kid meets one of the two
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+5	8	snapshot 6 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+6	9	snapshot 6 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+7	10	snapshot 7 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# with the file counter of the fork row of kid raised by hand the event above the fork finds that delete file alone
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 100 WHERE branch_id = 1 AND snapshot_id = 4
+
+query IT
+SELECT snapshot, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true) WHERE source_snapshot = 6
+----
+9	snapshot 6 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id - 100 WHERE branch_id = 1 AND snapshot_id = 4
+
+# late continues from snapshot 7 of dev and deletes from data file 0, then dev deletes from it again at its 9
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late')
+
+statement ok
+DELETE FROM at_late.t WHERE i = 3
+
+statement ok
+DETACH at_late
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+# dev replaced its delete file in place, the event stays at snapshot 6 below the fork of late and the newest date is 9
+statement ok
+CREATE TEMP TABLE dev_delete_file_events AS
+SELECT delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+
+query II
+SELECT snapshot_id, partial_max FROM dev_delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+----
+6	9
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
+----
+8	10	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# with the file counter of the fork row of late raised by hand the dates inside the file find it alone
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 100 WHERE branch_id = 1 AND snapshot_id = 7
+
+query IT
+SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
+----
+10	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id - 100 WHERE branch_id = 1 AND snapshot_id = 7
+
+# dev expires the snapshot the creation of kid left on it, the changes row stays and the plan still compares
+statement ok
+CALL ducklake_expire_snapshots('at_dev', versions => [5])
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+5	11
+6	12
+7	13
+
+# with the newest date of the file lowered to the fork of late by hand its id finds it alone and names the head of dev
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 7 WHERE data_file_id = 0 AND partial_max = 9
+
+query IT
+SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
+----
+11	snapshot 10 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 9 WHERE data_file_id = 0 AND partial_max = 7
+
+# a child that rewrote a data file is planned as well, its snapshots land behind the one its creation left on dev
+statement ok
+CALL ducklake_create_branch('dl', 'rewritten', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'rewritten')
+
+statement ok
+INSERT INTO at_rewritten.t VALUES (30), (31)
+
+statement ok
+DELETE FROM at_rewritten.t WHERE i = 30
+
+statement ok
+CALL ducklake_rewrite_data_files('at_rewritten', 't', delete_threshold => 0)
+
+statement ok
+DETACH at_rewritten
+
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'rewritten', into_branch => 'dev', dry_run => true)
+----
+11	12	{tables_inserted_into=[1]}	NULL	0
+12	13	{tables_deleted_from=[1]}	NULL	0
+13	14	{rewrite_delete=[1]}	NULL	0
+
+# low is created through dev at a snapshot dev reads from main, so it is stored under main and planned at its head
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'low')
+
+statement ok
+INSERT INTO at_low.t VALUES (40)
+
+statement ok
+DETACH at_low
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'low', dry_run => true)
+----
+3	8	NULL
+
+# tagged continues from snapshot 11 of dev and tags its snapshot 12 at its 13, the tag commit is a row of the plan
+statement ok
+CALL ducklake_create_branch('dl', 'tagged', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_tagged (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'tagged')
+
+statement ok
+INSERT INTO at_tagged.t VALUES (50)
+
+statement ok
+CALL ducklake_create_tag('at_tagged', 'mark')
+
+statement ok
+DETACH at_tagged
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'tagged', into_branch => 'dev', dry_run => true)
+----
+12	13	{tables_inserted_into=[1]}	NULL
+13	14	{tags_created=[mark]}	NULL
+
+# dev takes the name at its 13 behind the fork, the tag commit of tagged meets that commit
+statement ok
+CALL ducklake_create_tag('at_dev', 'mark')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'tagged', into_branch => 'dev', dry_run => true)
+----
+12	14	NULL
+13	15	snapshot 13 of branch "dev" - attempting to create tag with name mark - but another transaction has created a tag with this name already
+
+# by hand orphan continues from a branch that holds no snapshot and far from a snapshot above the head of dev
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (7, 'bare', 0, 2), (8, 'orphan', 7, 2), (9, 'far', 1, 99),
+    (10, 'adrift', 1, NULL)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'orphan', into_branch => 'bare', dry_run => true)
+----
+Corrupt DuckLake - branch "orphan" continues from snapshot 2, which branch "bare" does not hold
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'far', into_branch => 'dev', dry_run => true)
+----
+Corrupt DuckLake - branch "far" continues from snapshot 99, which branch "dev" does not hold
+
+# adrift names dev and no snapshot it continues from, its chain does not resolve
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'adrift', into_branch => 'dev', dry_run => true)
+----
+Corrupt DuckLake - branch 10 has a parent but no parent snapshot
+
+statement ok
+DELETE FROM meta.ducklake_branch WHERE branch_id >= 7
+
+# inside a transaction that resets dev the plan answers for the row the commit of the reset leaves without a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+3
+
+# a reset of dev leaves its row without a name, kid is not planned while other branches continue from that row
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+include test/template/branch_write_invariants.test_template

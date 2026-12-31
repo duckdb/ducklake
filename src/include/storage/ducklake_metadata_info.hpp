@@ -505,6 +505,8 @@ struct DuckLakeMergedInlinedTable {
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The name of the target
+	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
@@ -529,6 +531,14 @@ struct DuckLakeBranchMerge {
 	//! The inlined data tables the branch registered
 	vector<DuckLakeMergedInlinedTable> inlined_tables;
 
+	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
+	bool LandsOnCommit() const {
+		return !rebase && branch.parent_id.GetIndex() == 0;
+	}
+	//! How a merge or a rebase prints its target, main or branch "dev"
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 	//! The verb that names the operation in the texts of its refusals
 	static const char *Verb(bool rebase) {
 		return rebase ? "rebase" : "merge";
@@ -888,8 +898,10 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! A commit of a branch as a cherry pick reads it in the lineage of the name
+//! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach
 struct DuckLakePickedCommit {
+	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
+	bool revert = false;
 	//! The stored name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
@@ -904,8 +916,12 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
-	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
+	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
+	set<idx_t> standing_reverts;
+	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
+	map<TableIndex, idx_t> compacted_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {
@@ -914,6 +930,12 @@ struct DuckLakePickedCommit {
 	//! The commit of the call that holds the snapshot
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
 		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
+	const char *FunctionName() const {
+		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
+	}
+	const char *Operation() const {
+		return revert ? "revert" : "cherry pick";
 	}
 };
 

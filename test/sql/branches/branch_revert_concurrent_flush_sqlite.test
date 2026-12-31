@@ -1,0 +1,35 @@
+# name: test/sql/branches/branch_revert_concurrent_flush_sqlite.test
+# description: on SQLite in WAL mode a revert behind a flush its transaction misses is refused, then lands whole
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# the catalog runs in the WAL journal mode
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3, DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+query I
+SELECT * FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+wal
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+include test/template/branch_revert_concurrent_flush.test_template
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake

@@ -1,0 +1,419 @@
+# name: test/sql/branches/branch_revert_old_releases.test
+# description: a revert is refused where DuckDB 1.4 compacted the table behind the commit or flushed its inlined rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, whose rewrite and flush keep no record of the deletes they applied or left out
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the stored files are read where they are, a flush and a merge write new ones to the test directory
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/compacted_behind_deletes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+# the reverts inline the few rows they write
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+# 9 rewrites r, 10 flushes f, every other commit inserts, updates or deletes rows of a table
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 0 ORDER BY snapshot_id
+----
+1	created_table:"main"."r",inserted_into_table:1
+2	deleted_from_table:1
+3	created_table:"main"."k",inserted_into_table:2
+4	deleted_from_table:2
+5	created_table:"main"."f",inserted_into_table:3
+6	inlined_insert:3
+7	inserted_into_table:3,deleted_from_table:3,inlined_delete:3
+8	inlined_insert:3
+9	compacted_table:1
+10	flushed_inlined:3
+11	deleted_from_table:1
+12	created_table:"main"."d",inserted_into_table:4
+13	inlined_insert:4
+14	inserted_into_table:4,deleted_from_table:4,inlined_delete:4
+15	inlined_insert:4
+16	inserted_into_table:4,inlined_delete:4
+
+# 10 compacts r once more, and 5 creates a table with the name that DuckDB 1.5 lists for a flush
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made ||
+    CASE snapshot_id WHEN 10 THEN ',compacted_table:1' ELSE ',created_table:"main"."inline_flush:3"' END
+WHERE snapshot_id IN (5, 10)
+
+# snapshot 2 deleted a row of r, the refusal names the first compaction behind it
+statement error
+CALL ducklake_revert('lake', 2)
+----
+<REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
+
+# the first deletion and the first row that this version inlines on main
+statement ok
+DELETE FROM lake.r WHERE i = 1
+
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	r	1	0	0
+
+statement ok
+INSERT INTO lake.f VALUES (8, 80)
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	f	0	0	1
+
+# a branch from snapshot 5 inlines a row of f, flushes it and inlines a deletion, dated 6 to 8 as commits of main are
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.f VALUES (9, 90)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DELETE FROM dev.f WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+statement ok
+DELETE FROM lake.f WHERE i = 2
+
+# snapshot 7 updated an inlined row of 6 and a row of a file, the flush of 10 dropped the row that 6 inserted
+foreach snapshot 6 7 8
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*snapshot [678] of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed\n
+
+endloop
+
+# 14 updated every row of d and 16 the two of 15, a flush behind them found only the old versions and listed nothing
+foreach snapshot 13 14 15 16
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*snapshot 1[3456] of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed\n
+
+endloop
+
+# DuckDB 1.4 lists each change of inlined rows, a list that an expiry removed ahead of a delete from files hides none
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 2
+
+# snapshot 4 changed no inlined row of k and its time is no sign of DuckDB 1.3, r was compacted ahead of snapshot 11
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001+00' WHERE snapshot_id = 4
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	k	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	r	1	0	0
+
+query TT
+SELECT 'f', list((i, v) ORDER BY i) FROM lake.f UNION ALL
+SELECT 'k', list((i, v) ORDER BY i) FROM lake.k UNION ALL
+SELECT 'r', list((i, v) ORDER BY i) FROM lake.r ORDER BY 1
+----
+f	[(1, 11), (3, 30), (4, 40), (5, 51), (6, 60), (7, 70)]
+k	[(1, 10), (2, 20), (3, 30), (4, 40)]
+r	[(1, 10), (3, 30), (4, 40)]
+
+# DuckDB 1.5 lists a flush and a compaction by these names, and DuckDB 1.4 no longer opens a catalog that it wrote to
+foreach change inline_flush merge_adjacent rewrite_delete
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3,{change}:1' WHERE snapshot_id = 5
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	f	0	0	1
+
+statement ok
+ROLLBACK
+
+endloop
+
+# no mark is left with the list that 5 had
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 5
+
+statement error
+CALL ducklake_revert('lake', 8)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
+# and only later releases count the row groups of the files that they write
+foreach kind data delete
+
+statement ok
+UPDATE meta.ducklake_{kind}_file SET row_group_count = 1 WHERE {kind}_file_id < 5
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	f	0	0	1
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_{kind}_file SET row_group_count = NULL WHERE {kind}_file_id < 5
+
+endloop
+
+statement ok
+DETACH lake
+
+# the same lake where DuckDB 1.4.4 expired snapshot 10 by its version, which deletes the changes of the flush
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}_expired.db
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
+
+foreach table ducklake_snapshot ducklake_snapshot_changes
+
+statement ok
+DELETE FROM old.{table} WHERE snapshot_id = 10
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'expired',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+# a branch holds a snapshot 10 of its own, its file is the first that a later release writes behind snapshot 16
+statement ok
+CALL ducklake_create_branch('lake', 'ops', version => 9)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS ops (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'expired',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_ops', DATA_INLINING_ROW_LIMIT 0, BRANCH 'ops')
+
+statement ok
+INSERT INTO ops.k VALUES (6, 60)
+
+statement ok
+DETACH ops
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed
+
+# neither is a delete file of that id older than snapshot 16
+query I
+UPDATE expired.ducklake_delete_file SET row_group_count = 1, delete_file_id = 17 WHERE delete_file_id = 11
+----
+1
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed
+
+# no entry tells which table snapshot 10 flushed, so the insert into f and the delete of k ahead of it are refused
+foreach snapshot 6 4
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+the changes of snapshot 10 are gone with its expiry, it can have compacted a table
+
+endloop
+
+# a commit behind it is not
+statement ok
+INSERT INTO lake.k VALUES (5, 50)
+
+query TTIII
+CALL ducklake_revert('lake', 18)
+----
+main	k	0	0	1
+
+statement ok
+DETACH lake
+
+# each release from 1.3.0 to 1.3.2 and from 1.4.0 to 1.4.5 is known by its source id
+foreach id 71c5c07cdd 2063dda3e6 0b83e5d2f6 b8a06e4a22 b390a7c376 68d7555f68 d1dc88f950 6ddac802ff f31be57c18
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
+
+statement ok
+UPDATE old.ducklake_metadata SET value = 'DuckDB {id}' WHERE key = 'created_by'
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE,
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+the changes of snapshot 10 are gone with its expiry, it can have compacted a table
+
+statement ok
+DETACH lake
+
+endloop
+
+# neither is a commit in a lake that DuckDB 1.5 created
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS old
+
+statement ok
+UPDATE old.ducklake_metadata SET value = 'DuckDB 7dbb2e646f' WHERE key = 'created_by'
+
+# a commit that adds a file without rows by name leaves a NULL list
+statement ok
+UPDATE old.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id = 11
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_PATH TRUE,
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	f	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	k	1	0	0
+
+statement ok
+DETACH lake
+
+# DuckDB 1.3 lists no change of inlined rows as one, so a delete of them reads as that of 4 and an insert as that of 8
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}_unlisted.db
+
+foreach id 71c5c07cdd 2063dda3e6 0b83e5d2f6
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS old
+
+statement ok
+UPDATE old.ducklake_metadata SET value = 'DuckDB {id}' WHERE key = 'created_by'
+
+statement ok
+UPDATE old.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 8
+
+# the clock of DuckDB 1.3 counts whole milliseconds
+statement ok
+UPDATE old.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001+00' WHERE snapshot_id IN (4, 8)
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+snapshot 4 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "k" that it changed
+
+statement error
+CALL ducklake_revert('lake', 8)
+----
+snapshot 8 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
+
+# a pick of the same commit asks for no mark
+statement ok
+CALL ducklake_create_branch('lake', 'qa', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_unlisted.db' AS qa (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'unlisted',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, BRANCH 'qa')
+
+query TTIII
+CALL ducklake_cherry_pick('qa', 'main', 4)
+----
+main	k	0	0	1
+
+statement ok
+DETACH qa
+
+# the snapshot 4 of the branch counts microseconds, that of main does not
+statement error
+CALL ducklake_revert('lake', 4)
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "k" that it changed
+
+# the clock of a later release counts microseconds
+statement ok
+UPDATE unlisted.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001001+00' WHERE snapshot_id IN (4, 8)
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	k	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	f	0	0	1
+
+statement ok
+DETACH lake

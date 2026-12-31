@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_revert_range_failed_read.test
+# description: a failed read of the commit or of its snapshots names what the call does, a pick, a range or a revert
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# snapshot 2 of main inserts a row, dev continues from it and inserts a row in each of its snapshots 3 and 4
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# a view in the place of the changes rows fails where a call reads its commits
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_rows
+
+statement ok
+CREATE VIEW meta.ducklake_snapshot_changes AS SELECT snapshot_id, CASE WHEN snapshot_id > 0
+    THEN error('changes_probe_failure') ELSE changes_made END AS changes_made, author, commit_message,
+    commit_extra_info, branch_id FROM meta.ducklake_snapshot_changes_rows
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Failed to read the commit of a revert from DuckLake: changes_probe_failure
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Failed to read the commit of a cherry pick from DuckLake: changes_probe_failure
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+Failed to read the commits of a cherry pick from DuckLake: changes_probe_failure
+
+statement ok
+DROP VIEW meta.ducklake_snapshot_changes
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes_rows RENAME TO ducklake_snapshot_changes
+
+# a view in the place of the snapshot rows fails where a call reads the snapshot of its commit and the one before it
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_rows
+
+statement ok
+CREATE VIEW meta.ducklake_snapshot AS SELECT * FROM meta.ducklake_snapshot_rows
+    WHERE CASE WHEN current_query() LIKE '% AND snapshot_id = _) OR (%' THEN error('snapshots_probe_failure')
+    ELSE true END
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Failed to read the snapshots of a revert from DuckLake: snapshots_probe_failure
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Failed to read the snapshots of a cherry pick from DuckLake: snapshots_probe_failure
+
+statement ok
+DROP VIEW meta.ducklake_snapshot
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_rows RENAME TO ducklake_snapshot
+
+# with the rows back both calls land
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
+----
+main	t	2	0	0
