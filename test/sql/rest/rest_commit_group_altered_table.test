@@ -1,0 +1,68 @@
+# name: test/sql/rest/rest_commit_group_altered_table.test
+# description: A group commit holds inlined rows of clients that started before and after the table was altered
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN s VARCHAR
+
+# each commit inserts one row as an Arrow stream, the first one for the columns before the ALTER
+statement ok
+CREATE TABLE commits AS SELECT i, encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n'
+    || '{"snapshot_id": ' || snapshot_id || ', "requests": [{"insert_rows": {"table_id": 1}}]}'
+    || E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
+    || from_hex(stream) || encode(E'\r\n--part--\r\n') AS body
+FROM (VALUES
+    (0, 1, 'FFFFFFFF700000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E3000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A00000014000000380000000100000000000000000000000200000000000000000000000000000000000000000000000000000004000000000000000000000001000000010000000000000000000000000000000100000000000000FFFFFFFF00000000'),
+    (1, 2, 'FFFFFFFFA80000001000000000000A000C000A00090004000A0000001000000000010400080008000000040008000000040000000200000044000000100000000C0010000C000B000A0004000C00000010000000000005010C000000040004000400000007000000636F6C756D6E31000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E300000000000FFFFFFFFC800000014000000000000000C001600140013000C0004000C0000003800000000000000140000000000000304000A0018000C00080004000A000000140000006800000001000000000000000000000005000000000000000000000000000000000000000000000000000000040000000000000008000000000000000000000000000000080000000000000008000000000000001000000000000000220000000000000000000000020000000100000000000000000000000000000001000000000000000000000000000000020000000000000000000000220000006120737472696E672074686174206973206E6F742073746F72656420696E6C696E65000000000000FFFFFFFF00000000')
+) commits(i, snapshot_id, stream)
+
+statement ok
+CREATE TABLE outcomes(i INTEGER, status INTEGER, message VARCHAR)
+
+# the server holds the commits back until both wait
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(300)
+
+statement ok
+SET VARIABLE body = (SELECT body FROM commits WHERE i = {i})
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'), content_type := 'multipart/mixed; boundary=part')
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# the commits run one by one, the first one is a conflict with the ALTER
+query III
+SELECT i, status, message LIKE '%altered it%' FROM outcomes ORDER BY i
+----
+0	409	true
+1	200	NULL
+
+query II
+FROM dl.t
+----
+2	a string that is not stored inline
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
