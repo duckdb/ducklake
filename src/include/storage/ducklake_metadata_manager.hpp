@@ -1211,8 +1211,8 @@ public:
 	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
 	//! The statement that reads the variant columns of such files with shredded fields in the catalog
 	static string MergedVariantColumnsQuery(const DuckLakeBranchChain &rows);
-	//! The statement that reads the views, macros and defaults a branch wrote above a snapshot as texts
-	static string MergedVersionTextsQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
+	//! The statement that reads the texts a branch wrote, each view and macro of main and the time of the fork
+	static string MergedVersionTextsQuery(const DuckLakeBranchMerge &merge);
 	//! The statements that let the rows of such files name the files a merge wrote for them
 	static string ReplaceMergedDataFilesSql(const vector<DuckLakeMergedDataFile> &files,
 	                                        const vector<DuckLakePath> &written_paths,

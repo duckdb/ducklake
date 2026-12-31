@@ -243,7 +243,7 @@ CALL ducklake_reset_branch('dl', 'b_tbl', version => 3)
 statement ok
 CALL ducklake_merge_branch('dl', 'b_tbl')
 
-# the snapshots of a branch get new times too, a view at a fixed time is refused, one that moves with the clock is not
+# the snapshots of a branch get new times too, a view at a time since its fork is refused, one beside the clock is not
 statement ok
 CALL ducklake_create_branch('dl', 'b_time')
 
@@ -285,11 +285,20 @@ CALL ducklake_{call}_branch('dl', 'b_time')
 
 endloop
 
+statement ok
+SET VARIABLE today = now()::TIMESTAMP::DATE
+
 # no other time passes, also none beside the clock and none whose brackets a query closes when it is put together
-foreach time getvariable(''t'') least(now(),''2020-01-01'') least(now(),to_timestamp(5)) now(
+statement ok
+SET VARIABLE times = ['getvariable(''t'')', 'least(now(), ''' || getvariable('today') || ''')',
+    'least(now(), to_timestamp(5))',
+    '(CAST(''2020-01-01'' AS TIMESTAMP) + to_days(4000))', '(CAST(''2099-01-01'' AS TIMESTAMP) - to_days(26000))',
+    'now(']
+
+foreach time <variable:times>
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => {time})' WHERE view_name = 'timed'
+UPDATE meta.ducklake_view SET sql = $$SELECT i FROM t AT (TIMESTAMP => {time})$$ WHERE view_name = 'timed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_time')
@@ -298,11 +307,16 @@ the view "timed" of the branch reads a table at a version above
 
 endloop
 
-# behind a time of the clock an id or a time from an expression, and a time in quotes
-foreach argument (1+2) list_value((1+2)) coalesce(getvariable(''t''),now()) ''2020-01-01''
+# behind a time of the clock an id or a time from an expression, a time in quotes and one with spaces and a zone
+statement ok
+SET VARIABLE arguments = ['(1 + 2)', 'list_value((1 + 2))', 'coalesce(getvariable(''t''), now())',
+    '''' || getvariable('today') || '''',
+    'CAST('' ' || getvariable('today') || ' 10:00 Europe/Amsterdam '' AS TIMESTAMP WITH TIME ZONE)']
+
+foreach argument <variable:arguments>
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', now(), {argument})' WHERE view_name = 'timed'
+UPDATE meta.ducklake_view SET sql = $$SELECT i FROM table_changes('t', now(), {argument})$$ WHERE view_name = 'timed'
 
 statement error
 CALL ducklake_merge_branch('dl', 'b_time')
@@ -311,21 +325,21 @@ the view "timed" of the branch reads a table at a version above
 
 endloop
 
-# a cast also takes a date with spaces around the string and the zone of a place behind it
+# a time ahead of the fork names the same snapshot behind the merge
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM table_changes(''t'', ' ||
-    'CAST('' 2020-01-01 10:00 Europe/Amsterdam '' AS TIMESTAMP WITH TIME ZONE), now())' WHERE view_name = 'timed'
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => ''2020-01-01'') UNION ALL ' ||
+    'SELECT i FROM table_changes(''t'', ''1970-01-01'', ''2020-01-01'')' WHERE view_name = 'timed'
 
-statement error
-CALL ducklake_merge_branch('dl', 'b_time')
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'b_time', dry_run => true)
 ----
-the view "timed" of the branch reads a table at a version above
+3
 
-# every word for the current time, a time up to the epoch lies ahead of every snapshot
+# every word for the current time
 foreach time today() current_date current_timestamp get_current_timestamp() transaction_timestamp() localtimestamp current_localtimestamp()
 
 statement ok
-UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => ({time} - (2 * to_days(0)))) UNION ALL ' ||
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t AT (TIMESTAMP => {time}) UNION ALL ' ||
     'SELECT i FROM table_changes(''t'', ''1970-01-01'', date_trunc(''second'', {time}))' WHERE view_name = 'timed'
 
 query I
@@ -360,6 +374,9 @@ statement ok
 CREATE VIEW b_time.numbered_too AS SELECT i FROM t AT (VERSION => {inserted})
 
 statement ok
+CREATE VIEW b_time.picked AS SELECT i FROM t WHERE snapshot_id = {inserted}
+
+statement ok
 CREATE OR REPLACE VIEW b_time.timed AS SELECT i FROM t AT (TIMESTAMP => TIMESTAMPTZ '{written}')
 
 statement ok
@@ -375,12 +392,21 @@ CALL ducklake_{call}_branch('dl', 'b_time')
 endloop
 
 statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT snapshot_id FROM snapshots() WHERE (snapshot_time > ''' ||
+    getvariable('today') || ''')' WHERE view_name = 'timed'
+
+statement error
+CALL ducklake_merge_branch('dl', 'b_time')
+----
+the view "timed" of the branch reads a table at a time or a version the merge cannot judge
+
+statement ok
 UPDATE meta.ducklake_view SET sql = 'SELECT i FROM t' WHERE view_name = 'timed'
 
 statement ok
 CALL ducklake_merge_branch('dl', 'b_time')
 
-query I
-SELECT max(i) FROM dl.numbered_too
+query II
+SELECT (SELECT max(i) FROM dl.numbered_too), (SELECT i FROM dl.picked)
 ----
-10
+10	10

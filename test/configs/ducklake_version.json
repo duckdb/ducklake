@@ -1264,6 +1264,7 @@
         "test/sql/branches/branch_merge_ddl.test",
         "test/sql/branches/branch_merge_ddl_conflicts.test",
         "test/sql/branches/branch_merge_ddl_texts.test",
+        "test/sql/branches/branch_merge_snapshot_id_filter.test",
         "test/sql/branches/branch_merge_ddl_kept.test",
         "test/sql/branches/branch_rebase_ddl.test",
         "test/sql/branches/branch_ddl_create_table.test",

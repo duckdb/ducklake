@@ -1355,10 +1355,11 @@ bool TakesSnapshotIds(const string &function_name) {
 	return NAMES.find(function_name) != NAMES.end();
 }
 
-//! Whether the constants between the brackets behind a word are values of the argument itself
+//! Whether a word in front of brackets hands on one of the values in them, up to a time zone
 bool KeepsConstants(const string &word) {
-	return StringUtil::CIEquals(word, "cast") || StringUtil::CIEquals(word, "try_cast") ||
-	       StringUtil::CIEquals(word, "list_value");
+	static const case_insensitive_set_t NAMES = {"cast",     "try_cast", "list_value", "coalesce",
+	                                             "greatest", "least",    "timezone"};
+	return NAMES.find(word) != NAMES.end();
 }
 
 //! Whether a word gives the current time, as the name of a function or on its own
@@ -1374,69 +1375,218 @@ bool GivesCurrentTime(const string &word) {
 	return NAMES.find(word) != NAMES.end();
 }
 
-//! Whether a function belongs to those that the text of an interval calls
+//! Whether a function belongs to those that the text of an interval calls beside a cast
 bool BuildsInterval(const string &function_name) {
 	static const case_insensitive_set_t NAMES = {
 	    "trunc",    "to_millennia", "to_centuries", "to_decades", "to_years",   "to_quarters",     "to_months",
 	    "to_weeks", "to_days",      "to_hours",     "to_minutes", "to_seconds", "to_milliseconds", "to_microseconds"};
-	return KeepsConstants(function_name) || NAMES.find(function_name) != NAMES.end();
+	return NAMES.find(function_name) != NAMES.end();
 }
 
-//! Whether a string can name a point in time that has a snapshot, each of them begins with a date behind the epoch
-bool NamesTime(const string &content) {
+//! The date that begins at a position of a string, as each string that names a point in time holds one
+optional<date_t> DateOfTime(const string &content, idx_t offset = 0) {
 	idx_t position;
 	date_t date;
 	bool special;
-	return Date::TryConvertDate(content.c_str(), content.size(), position, date, special) == DateCastResult::SUCCESS &&
-	       date > date_t::epoch();
+	auto result = Date::TryConvertDate(content.c_str() + offset, content.size() - offset, position, date, special);
+	// a year has four digits, numbers beside each other can read as the date of an earlier one
+	if (result != DateCastResult::SUCCESS || date < Date::FromDate(1000, 1, 1)) {
+		return optional<date_t>();
+	}
+	return date;
 }
 
-//! Whether the expression in the brackets that open at a word takes its time from the clock alone
-bool MovesWithTheClock(const vector<string> &words, const vector<SimplifiedTokenType> &types, idx_t bracket_idx) {
+//! Whether a word is a name in quotes
+bool IsQuotedName(const string &word) {
+	return StringUtil::StartsWith(word, "\"") || StringUtil::StartsWith(word, "`");
+}
+
+//! What stands in the quotes of a name, everything behind the first one where they never close
+string QuotedNameContent(const string &word) {
+	idx_t position = 0;
+	string name;
+	return StringUtil::TryParseQuotedString(word, position, name, word.front()) ? name : word.substr(1);
+}
+
+//! Whether the arguments of the call whose bracket opens at a word are whole strings, lists of them or a boolean
+bool HasWholeArguments(const vector<string> &words, const vector<SimplifiedTokenType> &types, idx_t bracket_idx) {
+	static const case_insensitive_set_t PARTS = {",", "[", "]", "list_value", "true", "false"};
+	idx_t depth = 0;
+	for (idx_t word_idx = bracket_idx; word_idx < words.size(); word_idx++) {
+		if (words[word_idx] == "(") {
+			depth++;
+		} else if (words[word_idx] == ")") {
+			depth--;
+			if (depth == 0) {
+				return true;
+			}
+		} else if (types[word_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT &&
+		           PARTS.find(words[word_idx]) == PARTS.end()) {
+			return false;
+		}
+	}
+	return false;
+}
+
+//! Whether a function reads the history of a table or of the catalog, as nearly every function of DuckLake does
+bool ReadsHistory(const string &function_name) {
+	// a query in the form of JSON spells its calls and clauses in another way
+	static const case_insensitive_set_t NAMES = {"snapshots", "current_snapshot", "last_committed_snapshot",
+	                                             "json_execute_serialized_sql"};
+	static const case_insensitive_set_t WITHOUT_HISTORY = {"ducklake_table_info", "ducklake_options",
+	                                                       "ducklake_settings"};
+	return TakesSnapshotIds(function_name) || NAMES.find(function_name) != NAMES.end() ||
+	       (StringUtil::StartsWith(StringUtil::Lower(function_name), "ducklake_") &&
+	        WITHOUT_HISTORY.find(function_name) == WITHOUT_HISTORY.end());
+}
+
+//! Whether a function runs the query or reads the table that a string gives it
+bool TakesText(const string &function_name) {
+	return StringUtil::CIEquals(function_name, "query") || StringUtil::CIEquals(function_name, "query_table");
+}
+
+//! The snapshots that a move gives other ids and new times
+struct MovedSnapshots {
+	//! The last id that stays with its snapshot, and the last one the move gives
+	idx_t last_kept;
+	idx_t last_given;
+	//! The dates around the times that the move changes, with some days for the time zones
+	date_t after_date;
+	date_t before_date;
+
+	//! Whether a time that the move changes begins at a position of a string
+	bool HoldsTime(const string &content, idx_t offset = 0) const {
+		auto date = DateOfTime(content, offset);
+		return date && *date > after_date && *date < before_date;
+	}
+	//! Whether a constant names another snapshot behind the move, as an id or as a time
+	bool Changes(const string &content) const {
+		if (HoldsTime(content)) {
+			return true;
+		}
+		auto version = DuckLakeUtil::TryParseSnapshotId(Value(content));
+		if (!version || version->IsNull()) {
+			return false;
+		}
+		auto snapshot_id = version->GetValue<int64_t>();
+		return snapshot_id > NumericCast<int64_t>(last_kept) && snapshot_id <= NumericCast<int64_t>(last_given);
+	}
+};
+
+//! Whether the brackets that open at a word give a time from the clock alone or one that the move does not change
+bool KeepsTime(const vector<string> &words, const vector<SimplifiedTokenType> &types, idx_t bracket_idx,
+               const MovedSnapshots &moved) {
 	// the open brackets, each with whether the current time stands in it or gives it its name
 	vector<pair<idx_t, bool>> brackets;
+	bool holds_date = false;
+	bool is_computed = false;
 	for (idx_t word_idx = bracket_idx; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
 		if (types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
-			if (NamesTime(StringConstantContent(word))) {
+			auto content = StringConstantContent(word);
+			// a number in quotes is the length of an interval
+			bool is_date = DateOfTime(content).has_value();
+			if (is_date && moved.Changes(content)) {
 				return false;
 			}
+			holds_date |= is_date;
 		} else if (word == "(") {
 			brackets.emplace_back(word_idx, GivesCurrentTime(words[word_idx - 1]));
 		} else if (word == ")") {
 			auto bracket = brackets.back();
 			brackets.pop_back();
-			if (brackets.empty()) {
-				return bracket.second;
-			}
-			// a function that does not read the current time can give another one
+			// a function can give another time than the one it is handed
 			auto name_idx = bracket.first - 1;
-			if (!bracket.second && types[name_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_OPERATOR &&
-			    !BuildsInterval(words[name_idx])) {
+			bool is_function = types[name_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_OPERATOR &&
+			                   !KeepsConstants(words[name_idx]) && !BuildsInterval(words[name_idx]) &&
+			                   !StringUtil::CIEquals(words[name_idx], "at");
+			if (brackets.empty()) {
+				return holds_date ? !is_computed && !is_function : bracket.second;
+			}
+			if (!bracket.second && is_function) {
 				return false;
 			}
 			brackets.back().second = brackets.back().second || bracket.second;
 		} else if (GivesCurrentTime(word)) {
 			brackets.back().second = true;
+		} else {
+			is_computed |= word == "+" || word == "-";
 		}
 	}
 	// a bracket that never closes belongs to a piece of a query that is put together when it runs
 	return false;
 }
 
-//! Whether a text reads a table at a snapshot id above the fork or at a version or a time that cannot be judged
-bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) {
-	// no text a user writes holds a query in a string in a string this often
-	static constexpr idx_t MAXIMUM_STRING_DEPTH = 16;
+//! Whether a constant of a printed text counts rows or is the length of a type or of an interval, which is no id
+bool IsLength(const vector<string> &words, idx_t word_idx) {
+	static const case_insensitive_set_t COUNTS = {"limit", "offset"};
+	static const case_insensitive_set_t TYPES = {"decimal", "varchar"};
+	auto before = [&](idx_t distance) {
+		return distance > word_idx ? string() : words[word_idx - distance];
+	};
+	if (before(1) == "-" && before(2) == "(") {
+		// the sign of the number
+		word_idx--;
+	}
+	// such a call hands on its value, and an interval cuts its number to a whole one
+	while (before(1) == "(" && (KeepsConstants(before(2)) || StringUtil::CIEquals(before(2), "trunc"))) {
+		word_idx -= 2;
+	}
+	// every expression is printed in brackets of its own
+	if (before(1) == "(") {
+		return TYPES.find(before(2)) != TYPES.end() || BuildsInterval(before(2));
+	}
+	if (before(1) == "-" || before(1) == "+") {
+		// a number of days beside a time from the clock, which holds no query, no condition and no id
+		static const case_insensitive_set_t OTHERS = {"select", "where", "when", "\"if\"", "snapshot_id"};
+		bool holds_clock = false;
+		idx_t depth = 1;
+		for (idx_t distance = 2; depth > 0 && distance <= word_idx; distance++) {
+			const auto &word = words[word_idx - distance];
+			if (OTHERS.find(word) != OTHERS.end() || (depth == 1 && word == ",")) {
+				return false;
+			}
+			depth += word == ")" ? 1 : 0;
+			depth -= word == "(" ? 1 : 0;
+			holds_clock |= GivesCurrentTime(word);
+		}
+		return holds_clock;
+	}
+	// the scale of a type stands behind its width
+	return COUNTS.find(before(1)) != COUNTS.end() || (before(1) == "," && TYPES.find(before(4)) != TYPES.end());
+}
+
+//! A text of the catalog, that of a view, of a macro or of a default
+struct CatalogText {
+	string kind;
+	string name;
+	string sql;
+	bool of_branch;
+	//! Whether it holds an id or a time that the move changes
+	bool holds_moved = false;
+	//! Whether it or a text that it names reads the history, and whether such a text names it
+	bool reads_history = false;
+	bool serves_history = false;
+	//! Every word that can name a view or a macro
+	case_insensitive_set_t names;
+};
+
+//! The versions of a name, whether one of them reads the history and whether a text that reads it names them
+struct NameState {
+	bool reads_history = false;
+	bool serves_history = false;
+};
+
+// no text a user writes holds a query in a string in a string this often
+constexpr idx_t MAXIMUM_STRING_DEPTH = 16;
+
+//! Cuts a text into its words without the comments, strings that the parser joins are one word
+void SplitCatalogText(const string &catalog_text, vector<string> &words, vector<SimplifiedTokenType> &types) {
 	// the parser reads the spaces of unicode as spaces before it cuts a text into tokens
 	string text;
 	if (!Parser::StripUnicodeSpaces(catalog_text, text)) {
 		text = catalog_text;
 	}
-	// the words of the text without its comments, and whether the parser joins a string to the string before it
-	vector<string> words;
-	vector<SimplifiedTokenType> types;
-	vector<bool> continues;
 	for (idx_t offset = 0; offset < text.size();) {
 		auto rest = text.substr(offset);
 		auto holds_new_line = [&](idx_t begin, idx_t end) {
@@ -1464,30 +1614,109 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 				offset = text.size() - rest.size() + token.start + tag_size;
 				break;
 			}
-			continues.push_back(new_line && !block_comment && !word.empty() && word.front() == '\'');
+			bool is_joined = new_line && !block_comment && StringUtil::StartsWith(word, "'") && !words.empty() &&
+			                 types.back() == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT &&
+			                 words.back().front() != '$';
 			new_line = holds_new_line(token.start + word.size(), end);
 			block_comment = false;
+			if (is_joined) {
+				words.back().pop_back();
+				words.back() += word.substr(1);
+				continue;
+			}
 			words.push_back(std::move(word));
 			types.push_back(token.type);
 		}
 	}
-	auto fork_snapshot = NumericCast<int64_t>(fork);
+}
+
+//! Reads what a text says about snapshots, also inside its strings, which can hold a query that a function runs
+void ReadCatalogText(const string &content, const MovedSnapshots &moved, CatalogText &text, idx_t depth = 0) {
+	if (depth > 0) {
+		text.names.insert(content);
+		text.holds_moved |= moved.Changes(content);
+		for (idx_t offset = 1; offset < content.size(); offset++) {
+			// a pattern or a list can hold a time behind something else, it begins with the first digit of a number
+			bool begins_number =
+			    StringUtil::CharacterIsDigit(content[offset]) && !StringUtil::CharacterIsDigit(content[offset - 1]);
+			text.holds_moved |= begins_number && moved.HoldsTime(content, offset);
+		}
+		// a piece of a query that begins with a time closes the quotes of that time
+		bool is_piece = content.find_first_of("'$") != string::npos;
+		if (!is_piece && (DateOfTime(content) || Value(content).DefaultTryCastAs(LogicalType::INTERVAL))) {
+			// the numbers in a time are no ids
+			return;
+		}
+	}
+	vector<string> words;
+	vector<SimplifiedTokenType> types;
+	SplitCatalogText(content, words, types);
+	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
+		const auto &word = words[word_idx];
+		bool is_string = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
+		bool is_number = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_NUMERIC_CONSTANT;
+		// a date is no length
+		bool can_be_length = is_number || (is_string && !DateOfTime(StringConstantContent(word)));
+		if (can_be_length && depth == 0 && IsLength(words, word_idx)) {
+			continue;
+		}
+		if (is_number) {
+			text.holds_moved |= moved.Changes(word);
+			continue;
+		}
+		bool is_quoted = IsQuotedName(word);
+		auto name = is_string ? StringConstantContent(word) : is_quoted ? QuotedNameContent(word) : word;
+		if (is_quoted && depth > 0 && !name.empty() && !StringUtil::CharacterIsSpace(name.front()) &&
+		    !StringUtil::CharacterIsOperator(name.front())) {
+			// a name or a value in JSON
+			text.holds_moved |= moved.Changes(name);
+		} else if (is_string || (is_quoted && depth > 0)) {
+			// a query around a name is cut into pieces that begin with the quote and a blank or a sign behind the name
+			if (depth < MAXIMUM_STRING_DEPTH) {
+				ReadCatalogText(name, moved, text, depth + 1);
+			} else {
+				// a string this deep can hold an id
+				text.holds_moved = true;
+			}
+		}
+		if (is_string) {
+			continue;
+		}
+		bool is_call = word_idx + 1 < words.size() && words[word_idx + 1] == "(";
+		// a string that does not stand in the text as a whole can hold and name everything
+		text.reads_history |=
+		    StringUtil::CIEquals(name, "snapshot_id") ||
+		    (is_call && (ReadsHistory(name) || (TakesText(name) && !HasWholeArguments(words, types, word_idx + 1))));
+		text.names.insert(name);
+	}
+}
+
+//! Whether a text reads a table at a snapshot id above the fork or at a version or a time that cannot be judged
+bool ReadsMovedVersion(const string &catalog_text, const MovedSnapshots &moved, idx_t depth = 0) {
+	vector<string> words;
+	vector<SimplifiedTokenType> types;
+	SplitCatalogText(catalog_text, words, types);
+	auto last_kept = NumericCast<int64_t>(moved.last_kept);
 	// the open brackets of a call that takes the ids of snapshots, and those of an expression among its arguments
 	idx_t call_depth = 0;
 	idx_t expression_depth = 0;
 	// what stands right behind the bracket of such a call is the name of a table or of a catalog
 	idx_t name_idx = 0;
+	// what an argument of such a call holds, inside of a string an expression can stand without brackets
+	bool holds_date = false;
+	bool is_computed = false;
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
 		bool is_string = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
 		if (word == "(" && call_depth > 0) {
-			if (expression_depth == 0 && KeepsConstants(words[word_idx - 1])) {
+			if (expression_depth > 0 || word_idx <= name_idx + 1 || KeepsTime(words, types, word_idx, moved)) {
+				expression_depth++;
+			} else if (KeepsConstants(words[word_idx - 1])) {
+				// each of its values is judged for itself
 				call_depth++;
-			} else if (expression_depth == 0 && word_idx > name_idx + 1 && !MovesWithTheClock(words, types, word_idx)) {
+			} else {
 				// an id or a time that is computed
 				return true;
-			} else {
-				expression_depth++;
 			}
 		} else if (word == "(" && word_idx > 0 && TakesSnapshotIds(words[word_idx - 1])) {
 			call_depth++;
@@ -1496,29 +1725,21 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			expression_depth--;
 		} else if (word == ")" && call_depth > 0) {
 			call_depth--;
-		} else if (call_depth > 0 && expression_depth == 0 && (!is_string || word_idx != name_idx)) {
-			// every other argument that reads as an integer counts as an id, a string that begins with a date as a time
-			auto argument = is_string ? StringConstantContent(word) : word;
-			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(argument));
-			if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
-				return true;
-			}
-			if (is_string && NamesTime(argument)) {
-				return true;
-			}
 		}
-		if (is_string) {
+		bool in_argument = call_depth > 0 && word != ",";
+		holds_date = in_argument && (holds_date || (is_string && DateOfTime(StringConstantContent(word))));
+		is_computed = in_argument && (is_computed || word == "+" || word == "-");
+		if (holds_date && is_computed) {
+			return true;
+		}
+		if (is_string || (depth > 0 && IsQuotedName(word))) {
 			// a string can hold a query that a function runs
-			auto content = StringConstantContent(words[word_idx]);
-			while (words[word_idx].front() != '$' && word_idx + 1 < words.size() && continues[word_idx + 1] &&
-			       types[word_idx + 1] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
-				content += StringConstantContent(words[++word_idx]);
-			}
+			auto content = is_string ? StringConstantContent(word) : QuotedNameContent(word);
 			// a content without an opening bracket holds no clause and no call, however it is cut into strings
 			if (content.find('(') == string::npos) {
 				continue;
 			}
-			if (depth >= MAXIMUM_STRING_DEPTH || ReadsMovedVersion(content, fork, depth + 1)) {
+			if (depth >= MAXIMUM_STRING_DEPTH || ReadsMovedVersion(content, moved, depth + 1)) {
 				return true;
 			}
 			continue;
@@ -1527,7 +1748,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		    words[word_idx + 1] != "(" || words[word_idx + 3] != "=>") {
 			continue;
 		}
-		if (StringUtil::CIEquals(words[word_idx + 2], "timestamp") && !MovesWithTheClock(words, types, word_idx + 1)) {
+		if (StringUtil::CIEquals(words[word_idx + 2], "timestamp") && !KeepsTime(words, types, word_idx + 1, moved)) {
 			return true;
 		}
 		if (!StringUtil::CIEquals(words[word_idx + 2], "version")) {
@@ -1543,7 +1764,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			auto snapshot_id = std::all_of(version.begin(), version.end(), StringUtil::CharacterIsDigit)
 			                       ? DuckLakeUtil::TryParseSnapshotId(Value(version))
 			                       : optional<Value>();
-			if (!snapshot_id || snapshot_id->IsNull() || snapshot_id->GetValue<int64_t>() > fork_snapshot) {
+			if (!snapshot_id || snapshot_id->IsNull() || snapshot_id->GetValue<int64_t>() > last_kept) {
 				return true;
 			}
 			continue;
@@ -1555,11 +1776,70 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		}
 		// a string that is no number names a tag or a branch, a tag moves with its snapshot
 		auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(StringConstantContent(version)));
-		if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
+		if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > last_kept) {
 			return true;
 		}
 	}
 	return false;
+}
+
+//! Reads the texts of a branch and finds those that read the history or that a text that reads it names
+void ReadBranchTexts(vector<CatalogText> &texts, const MovedSnapshots &moved) {
+	bool holds_moved = false;
+	for (auto &text : texts) {
+		if (text.of_branch) {
+			ReadCatalogText(text.sql, moved, text);
+			holds_moved |= text.holds_moved;
+		}
+	}
+	if (!holds_moved) {
+		return;
+	}
+	case_insensitive_map_t<NameState> states;
+	vector<pair<reference<CatalogText>, reference<NameState>>> versions;
+	for (auto &text : texts) {
+		if (!text.of_branch) {
+			ReadCatalogText(text.sql, moved, text);
+			// it can take a version or a time from the text that names it
+			text.reads_history |= ReadsMovedVersion(text.sql, moved);
+		}
+		if (text.kind == "parameter default of macro") {
+			// it is an argument of its macro
+			text.names.insert(text.name);
+		}
+		// the default of a column holds no query and no other text names it
+		if (text.kind != "default of column") {
+			versions.emplace_back(text, states[text.name]);
+		}
+	}
+	// a name counts in every schema and wherever it stands
+	vector<pair<reference<CatalogText>, reference<NameState>>> mentions;
+	for (auto &text : texts) {
+		for (auto &name : text.names) {
+			auto entry = states.find(name);
+			if (entry != states.end()) {
+				mentions.emplace_back(text, entry->second);
+			}
+		}
+	}
+	bool changed = true;
+	auto pass_on = [&](bool from, bool &to) {
+		changed |= from && !to;
+		to |= from;
+	};
+	while (changed) {
+		changed = false;
+		for (auto &version : versions) {
+			pass_on(version.first.get().reads_history, version.second.get().reads_history);
+			pass_on(version.second.get().serves_history, version.first.get().serves_history);
+		}
+		for (auto &mention : mentions) {
+			auto &text = mention.first.get();
+			auto &named = mention.second.get();
+			pass_on(named.reads_history, text.reads_history);
+			pass_on(text.reads_history || text.serves_history, named.serves_history);
+		}
+	}
 }
 
 } // namespace
@@ -1627,23 +1907,45 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		               !changes.altered_views.empty();
 	}
 	// no statement of the move changes an id or a time inside the query of a view, a macro or a default
-	auto check_texts = [&](const string &refusal, idx_t last_kept, const char *moved) {
+	auto check_texts = [&](const string &refusal, idx_t last_kept, const char *moved_reads) {
 		if (!wrote_texts) {
 			return;
 		}
-		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
-		                  "the views, macros and defaults of the branch");
-		for (auto &row : *texts) {
-			if (ReadsMovedVersion(row.GetValue<string>(2), last_kept)) {
-				// a rebase takes no branch that continues from commits a reset kept
-				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
-				throw NotImplementedException(
-				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at %s the %s cannot judge: "
-				                                 "drop or replace it and expire the snapshots of the branch that show "
-				                                 "it%s",
-				                                 row.GetValue<string>(0), row.GetValue<string>(1), moved, merge.Verb(),
-				                                 reset));
+		// the date of a time can be two days off between two time zones
+		static constexpr int32_t TIME_ZONE_DAYS = 3;
+		MovedSnapshots moved;
+		moved.last_kept = last_kept;
+		moved.last_given = merge.head + merge.snapshot_offset;
+		moved.after_date = date_t::epoch();
+		moved.before_date = Timestamp::GetDate(Timestamp::GetCurrentTimestamp()) + TIME_ZONE_DAYS;
+		vector<CatalogText> texts;
+		auto text_rows = read(DuckLakeMetadataManager::MergedVersionTextsQuery(merge),
+		                      "the views, macros and defaults of the branch");
+		for (auto &row : *text_rows) {
+			CatalogText text;
+			text.kind = row.GetValue<string>(0);
+			text.name = row.GetValue<string>(1);
+			text.sql = row.GetValue<string>(2);
+			text.of_branch = row.GetValue<bool>(3);
+			if (text.kind != "time of the fork") {
+				texts.push_back(std::move(text));
+			} else if (auto fork_date = DateOfTime(text.sql)) {
+				moved.after_date = *fork_date - TIME_ZONE_DAYS;
 			}
+		}
+		ReadBranchTexts(texts, moved);
+		for (auto &text : texts) {
+			// a text of main keeps its ids, and its times mean there what they meant before
+			bool is_moved = text.holds_moved && (text.reads_history || text.serves_history);
+			if (!text.of_branch || (!is_moved && !ReadsMovedVersion(text.sql, moved))) {
+				continue;
+			}
+			// a rebase takes no branch that continues from commits a reset kept
+			auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
+			throw NotImplementedException(
+			    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at %s the %s cannot judge: "
+			                                 "drop or replace it and expire the snapshots of the branch that show it%s",
+			                                 text.kind, text.name, moved_reads, merge.Verb(), reset));
 		}
 	};
 	if (merge.snapshot_offset == 0) {

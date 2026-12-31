@@ -1816,6 +1816,7 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
 	// by default the rows move to the branch the source continues from
 	merge.moved_to = oldest.parent_id.GetIndex();
+	merge.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	return merge;
 }
 
@@ -2120,26 +2121,41 @@ WHERE %s AND event.is_delete = FALSE AND file.partial_max IS NOT NULL;)",
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
-string DuckLakeMetadataManager::MergedVersionTextsQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
-	auto own = ChainConjunct(rows, "", "begin_snapshot");
-	auto own_macros = ChainConjunct(rows, "m", "begin_snapshot");
+string DuckLakeMetadataManager::MergedVersionTextsQuery(const DuckLakeBranchMerge &merge) {
+	auto fork = to_string(merge.branch.parent_branch_snapshot.GetIndex());
+	auto written = [&](const string &alias) {
+		auto of_branch = ChainConjunct(merge.source, alias, "begin_snapshot");
+		return StringUtil::Format("(%s AND %s.begin_snapshot > %s)", of_branch, alias, fork);
+	};
+	auto view_written = written("v");
+	auto macro_written = written("m");
+	// the texts of the branch and every version of a view or a macro of main can name each other
+	auto read = [&](const string &alias) {
+		return StringUtil::Format("(%s OR %s.branch_id = %llu)", ChainConjunct(merge.chain, alias, "begin_snapshot"),
+		                          alias, merge.branch.parent_id.GetIndex());
+	};
+	auto view_read = read("v");
+	auto macro_read = read("m");
 	return StringUtil::Format(R"(
-SELECT 'view', view_name, sql FROM {METADATA_CATALOG}.ducklake_view
-WHERE %s AND begin_snapshot > %llu
+SELECT 'view', v.view_name, v.sql, %s FROM {METADATA_CATALOG}.ducklake_view v WHERE %s
 UNION ALL
-SELECT 'macro', m.macro_name, i.sql FROM {METADATA_CATALOG}.ducklake_macro m
+SELECT 'macro', m.macro_name, i.sql, %s FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_impl i ON i.macro_id = m.macro_id
-WHERE %s AND m.begin_snapshot > %llu
+WHERE %s
 UNION ALL
-SELECT 'parameter default of macro', m.macro_name, p.default_value FROM {METADATA_CATALOG}.ducklake_macro m
+SELECT 'parameter default of macro', m.macro_name, CASE WHEN p.default_value_type = 'expression' THEN p.default_value
+    ELSE '''' || REPLACE(p.default_value, '''', '''''') || '''' END, %s FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_parameters p ON p.macro_id = m.macro_id
-WHERE %s AND m.begin_snapshot > %llu AND p.default_value IS NOT NULL
+WHERE %s AND p.default_value IS NOT NULL
 UNION ALL
-SELECT 'default of column', column_name, default_value FROM {METADATA_CATALOG}.ducklake_column
-WHERE %s AND begin_snapshot > %llu AND default_value_type = 'expression'
+SELECT 'default of column', c.column_name, c.default_value, TRUE FROM {METADATA_CATALOG}.ducklake_column c
+WHERE %s AND c.default_value_type = 'expression'
+UNION ALL
+SELECT 'time of the fork', '', CAST(s.snapshot_time AS VARCHAR), FALSE FROM {METADATA_CATALOG}.ducklake_snapshot s
+WHERE %s AND s.snapshot_id = %s
 ORDER BY 1, 2;)",
-	                          own, after_snapshot, own_macros, after_snapshot, own_macros, after_snapshot, own,
-	                          after_snapshot);
+	                          view_written, view_read, macro_written, macro_read, macro_written, macro_read,
+	                          written("c"), ChainConjunct(merge.chain, "s", "snapshot_id"), fork);
 }
 
 vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles(QueryResult &result) {

@@ -1,0 +1,366 @@
+# name: test/sql/branches/branch_merge_snapshot_id_filter.test
+# description: a merge and a rebase refuse a text of the branch that reads the history with an id or a time they change
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+USE dl
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE t (i INTEGER)
+
+statement ok
+CREATE VIEW dropped AS SELECT snapshot_id AS s FROM snapshots()
+
+statement ok
+COMMIT
+
+# dev forks from main at 2, its texts can name these and give them an id or a time
+statement ok
+BEGIN
+
+statement ok
+DROP VIEW dropped
+
+statement ok
+CREATE VIEW feed AS SELECT snapshot_id AS s, i FROM table_changes('t', '1970-01-01', now())
+
+statement ok
+CREATE VIEW "2 days" AS SELECT s AS n, i FROM feed
+
+statement ok
+CREATE MACRO changed(a, b) AS TABLE SELECT i FROM table_changes('t', a, b)
+
+statement ok
+CREATE MACRO picked(source, x := 4) AS TABLE SELECT i FROM query_table(source) WHERE s = x
+
+statement ok
+CREATE MACRO at_version(x) AS TABLE SELECT i FROM query(printf('SELECT i FROM t AT (VERSION => %d)', x))
+
+statement ok
+CREATE MACRO at_time(x) AS TABLE SELECT i FROM query('SELECT i FROM t AT (TIMESTAMP => ''' || x || ''')')
+
+statement ok
+CREATE MACRO release() AS 1
+
+statement ok
+CREATE MACRO latest() AS least(release(), 9)
+
+statement ok
+CREATE VIEW released AS SELECT i FROM feed WHERE s = latest()
+
+statement ok
+CREATE MACRO oldest() AS 1
+
+statement ok
+CREATE VIEW first_version AS SELECT i FROM t AT (VERSION => oldest())
+
+statement ok
+CREATE MACRO chosen() AS 1
+
+statement ok
+CREATE MACRO later() AS 1
+
+statement ok
+CREATE MACRO handed(q := 'chosen()') AS TABLE SELECT i FROM query('SELECT i FROM feed WHERE s = ' || q)
+
+statement ok
+CREATE VIEW recent AS SELECT s AS i FROM feed
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE dev
+
+statement ok
+INSERT INTO t VALUES (1)
+
+statement ok
+INSERT INTO t VALUES (2)
+
+statement ok
+CREATE VIEW v AS SELECT i FROM table_changes('t', '1970-01-01', now()) WHERE snapshot_id = 4
+
+statement ok
+CREATE OR REPLACE MACRO release() AS 2
+
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO oldest() AS 2
+
+statement ok
+CREATE OR REPLACE MACRO chosen() AS 2
+
+statement ok
+CREATE OR REPLACE MACRO later() AS 2
+
+statement ok
+COMMIT
+
+statement ok
+CREATE OR REPLACE VIEW recent AS SELECT i FROM t
+
+statement ok
+CREATE MACRO own(x := 2) AS TABLE SELECT i FROM t WHERE snapshot_id = x
+
+# the default of a column says nothing about a text that names the column
+statement ok
+CREATE TABLE made (i INTEGER DEFAULT abs(4))
+
+query I
+SELECT i FROM v
+----
+2
+
+statement ok
+USE memory
+
+# main has the ids 3 to 5 too, so the snapshots 3 to 10 of dev become 6 to 13
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+CREATE VIEW dl.w AS SELECT i FROM t WHERE snapshot_id = later()
+
+# a view of another branch, which no text of dev reads
+statement ok
+INSERT INTO meta.ducklake_view SELECT * REPLACE ('sibling' AS view_name, 7 AS branch_id) FROM meta.ducklake_view
+WHERE view_name = 'w'
+
+statement ok
+DETACH dev
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'dev')
+----
+<REGEX>:.*the view "v" of the branch reads a table at a version above that snapshot or at one the .* cannot judge.*
+
+endloop
+
+statement ok
+SET VARIABLE today = now()::TIMESTAMP::DATE
+
+# an id behind another name, in a string, handed to a macro of the fork, in a query put together or nested too deep
+statement ok
+SET VARIABLE refused = [
+    'SELECT CAST(i AS DECIMAL(9,2)) AS i FROM t WHERE (snapshot_id = CAST(''4'' AS BIGINT))',
+    'SELECT i FROM table_changes(''t'', ''1970-01-01'', now()) AS c(s, r, k, i) WHERE (s = 3)',
+    'SELECT count_star() AS i FROM snapshots() AS c(id) WHERE (id >= 13)',
+    'SELECT (id = 4) AS i FROM current_snapshot()',
+    'SELECT (id = 4) AS i FROM last_committed_snapshot()',
+    'SELECT 1 AS i FROM DUCKLAKE_SNAPSHOTS(''dl'') WHERE (snapshot_time > ''' || getvariable('today') || ''')',
+    'SELECT i FROM "2 days" WHERE (n = CAST(''0x4'' AS BIGINT))',
+    'SELECT i FROM query_table(''2 days'') WHERE (n > 3.5)',
+    'SELECT i FROM query(''FROM feed WHERE s = 4'')',
+    'SELECT i FROM query(''FROM feed WHERE s = ''''0''''' || chr(10) || '''''x4'''''')',
+    'SELECT i FROM changed(4, 4)',
+    'SELECT i FROM changed(''3.6'', ''4.4'')',
+    'SELECT i FROM changed(''' || (getvariable('today') - 1) || ''', now())',
+    'SELECT 1 AS i FROM snapshots() WHERE (CAST(snapshot_time AS VARCHAR) ~~ ''%' || getvariable('today') || '%'')',
+    'SELECT count_star() AS i FROM snapshots() WHERE ((current_date - CAST(snapshot_time AS DATE)) < ' ||
+        '(current_date - CAST(''' || getvariable('today') || ''' AS DATE)))',
+    'SELECT i FROM t WHERE (CAST(snapshot_id AS VARCHAR) = ANY(SELECT unnest(string_split(''4 4 4'', '' ''))))',
+    'SELECT i FROM table_changes(''t'', date_add(''' || (getvariable('today') - 20) || ''', to_days(20)), now())',
+    'SELECT 1 AS i FROM query(''FROM table_changes(''''t'''', DATE ''''' || (getvariable('today') - 20) ||
+        ''''' + 20, now())'')',
+    'SELECT 1 AS i FROM query(''FROM table_changes(''''t'''', (DATE ''''' || (getvariable('today') + 20) ||
+        ''''') - 20, now())'')',
+    'SELECT i FROM picked((''fe'' || ''ed''), x := 4)',
+    'SELECT i FROM at_version(4)',
+    'SELECT i FROM at_time(''' || (getvariable('today') + 1) || ''')',
+    'SELECT s AS i FROM dropped AT (VERSION => 1) WHERE (s = 4)',
+    'SELECT i FROM recent WHERE (i > 4)',
+    'SELECT i FROM t WHERE (i < 4) ORDER BY to_days(CAST(snapshot_id AS INTEGER))',
+    'SELECT i FROM t WHERE (snapshot_id = trunc(4))',
+    'SELECT (now() + to_days((s - 4))) AS i FROM feed',
+    'SELECT ((SELECT max(s) FROM changed(1, now())) - 4) AS i',
+    'SELECT (max(s) FILTER (WHERE (now() > current_date)) - 4) AS i FROM feed',
+    'SELECT (CASE  WHEN ((now() > current_date)) THEN (s) ELSE NULL END - 4) AS i FROM feed',
+    'SELECT ("if"((now() > current_date), s, 0) - 4) AS i FROM feed',
+    'SELECT (arg_max(snapshot_id, least(snapshot_time, now())) - 4) AS i FROM snapshots()',
+    'SELECT concat(now(), -4) AS i FROM feed',
+    'SELECT i FROM t WHERE ((CAST(snapshot_id AS VARCHAR)) = ''4'')',
+    'SELECT i FROM feed LIMIT (4 - (SELECT max(s) FROM feed))',
+    'SELECT to_days((SELECT CAST(count_star() AS INTEGER) FROM table_changes(''t'', 4, 4))) AS i',
+    'SELECT i FROM query(''SELECT i, to_days(CAST(4 = snapshot_id AS INTEGER)) FROM t'')',
+    'SELECT i FROM query((''SELECT i FROM t WHERE snapshot_'' || ''id = 4''))',
+    'SELECT i FROM query(''SELECT i FROM t WHERE `snapshot_id` = 4'')',
+    'SELECT i FROM query(((''SELECT i FROM t AT (VERSION => '' || (2 + 2)) || '')''))',
+    'SELECT i FROM query((''SELECT i FROM t WHERE i IN (DATE '''''' || ''1970-01-01'''', snapshot_id - 4)''))',
+    'SELECT i FROM query((''SELECT i FROM t WHERE TIME $a$'' || ''02:00:00$a$ IS NOT NULL AND snapshot_id = 4''))',
+    'SELECT i FROM query(((''SELECT "'' || ''i'') || ''", snapshot_id - 4 FROM t''))',
+    'SELECT i FROM query(((''SELECT i FROM `'' || ''t'') || ''` WHERE snapshot_id = 4 AND `i` > 0''))',
+    'SELECT i FROM query(((((''SELECT i FROM "'' || ''t'') || ''" AT (VERSION => '') || (2 + 2)) || '')''))',
+    'SELECT i FROM query_table((''fe'' || ''ed'')) WHERE (s = 4)',
+    'SELECT i FROM query(''SELECT i FROM query(''''SELECT i FROM fe'''' || ''''ed WHERE s = 4'''')'')',
+    'SELECT i FROM json_execute_serialized_sql(''{"at_clause": {"unit": "VERSION", "text": "4"}}'')',
+    list_reduce(['SELECT i FROM t WHERE snapshot_id = ''4'''] || range(16)::VARCHAR[],
+                lambda x, y: 'SELECT i FROM query($q' || y || '$' || x || '$q' || y || '$)')]
+
+foreach text <variable:refused>
+
+statement ok
+UPDATE meta.ducklake_view SET sql = $$ {text}$$ WHERE view_name = 'v'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the view "v" of the branch reads a table at a version above
+
+endloop
+
+# ids and times that stay, numbers that are no ids, and texts that read no history
+statement ok
+SET VARIABLE judged = [
+    'SELECT i FROM feed WHERE ((s > 2) AND (s < 14))',
+    'SELECT i FROM changed(1, 2)',
+    'SELECT 1 AS i FROM snapshots() WHERE (snapshot_time > ''' || (getvariable('today') - 5) || ''')',
+    'SELECT 1 AS i FROM snapshots() WHERE (snapshot_time < ''' || (getvariable('today') + 5) || ''')',
+    'SELECT 1 AS i FROM snapshots() WHERE (snapshot_time > ''2020-04-04 04:00:00 Europe/Amsterdam'')',
+    'SELECT count_star() AS i FROM snapshots() WHERE (snapshot_time > (now() - CAST(''4 days'' AS INTERVAL)))',
+    'SELECT count_star() AS i FROM snapshots() WHERE ((snapshot_time + CAST(''4 days'' AS INTERVAL)) > now())',
+    'SELECT 1 AS i FROM snapshots() WHERE (snapshot_time > (now() - to_days(CAST(CAST(4 AS BIGINT) AS INTEGER))))',
+    'SELECT i FROM table_changes(''t'', (now() - to_days(CAST(trunc(CAST(''4'' AS DOUBLE)) AS INTEGER))), now())',
+    'SELECT i FROM table_changes(''t'', (now() - to_days((2 * 20))), now())',
+    'SELECT i FROM table_changes(''t'', ((today() - 1) - CAST(''4'' AS INTEGER)), (CAST(now() AS DATE) + 4))',
+    'SELECT i FROM table_changes(''t'', greatest((i - to_days(1)), (now() - to_days(20))), now())',
+    'SELECT i FROM table_changes(''t'', (CAST(CAST(now() AS TIMESTAMP) AS DATE) - 4), ' ||
+        'date_add(now(), to_days(CAST(trunc(CAST(-4 AS DOUBLE)) AS INTEGER))))',
+    'SELECT i FROM table_changes(''t'', COALESCE(NULL, TRY_CAST(''2020-01-01'' AS TIMESTAMP)), ' ||
+        'greatest(now(), least(''2099-01-01'', timezone(''UTC'', CAST(''2020-01-01'' AS TIMESTAMP)))))',
+    'SELECT i FROM feed WHERE (CAST(''1955-10-05'' AS DATE) < current_date)',
+    'SELECT i, (current_date - 4) AS d, (greatest(today(), ''2020-01-01'') + -4) AS e FROM feed',
+    'SELECT CAST(i AS DECIMAL(9,4)) AS i, CAST(i AS VARCHAR(4)) AS s FROM feed LIMIT ''4'' OFFSET 3',
+    'SELECT i AS "4", i AS "' || getvariable('today') || '" FROM feed WHERE (s = (SELECT max(s) FROM feed))',
+    'SELECT i AS "t AT (VERSION => 4)" FROM feed',
+    'SELECT i AS snapshots, i AS sibling FROM t WHERE (i > 4)',
+    'SELECT i FROM query(''SELECT i FROM t WHERE i < 4 LIMIT 5'')',
+    'SELECT i FROM query((''SELECT i AS "über 4 Tage" FROM '' || ''t''))',
+    'SELECT i, (''{"line 4": 1}'' -> ''$."line 4"'') AS n FROM feed',
+    'SELECT i FROM query(''SELECT i FROM table_changes(''''t'''', ''''1970-01-01'''', now() - INTERVAL 20 DAY)'')',
+    'SELECT i FROM query(''SELECT i FROM table_changes(''''t'''', now() - INTERVAL 20 DAY, ''''2020-01-01'''')'')',
+    'SELECT i FROM changed(1, 2) WHERE (((i - 1) > 0) AND (''2020-01-01'' < current_date))',
+    'SELECT i FROM query_table(''t'') WHERE (i > 4)',
+    'SELECT i FROM query_table(list_value(''t'', ''made''), true) WHERE (i > 4)',
+    'SELECT i FROM query(''SELECT i FROM query_table([''''t'''', ''''made''''], false) WHERE i > 4'')',
+    'SELECT 4 AS i FROM ducklake_table_info(''dl''), ducklake_options(''dl''), ducklake_settings(''dl'')']
+
+foreach text <variable:judged>
+
+statement ok
+UPDATE meta.ducklake_view SET sql = $$ {text}$$ WHERE view_name = 'v'
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+8
+
+endloop
+
+# the default of a parameter is an argument of its macro
+statement ok
+SET VARIABLE defaults = ['4', CAST(getvariable('today') AS VARCHAR), 'to_days(CAST(4 = snapshot_id AS INTEGER))']
+
+foreach default <variable:defaults>
+
+statement ok
+UPDATE meta.ducklake_macro_parameters SET default_value = '{default}', default_value_type = 'varchar'
+WHERE parameter_name = 'x' AND default_value IS NOT NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+the parameter default of macro "own" of the branch reads a table at a version above
+
+endloop
+
+# a number of days is no id
+statement ok
+UPDATE meta.ducklake_macro_parameters SET default_value = '(today() - 4)', default_value_type = 'expression'
+WHERE parameter_name = 'x' AND default_value IS NOT NULL
+
+# a view or a macro of main reads the id that a macro of the branch gives
+foreach macro release oldest chosen later
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET sql = '4'
+WHERE macro_id = (SELECT max(macro_id) FROM meta.ducklake_macro WHERE macro_name = '{macro}')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*the macro "(release|oldest|chosen|later)" of the branch reads a table at a version above.*
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET sql = '2'
+WHERE macro_id = (SELECT max(macro_id) FROM meta.ducklake_macro WHERE macro_name = '{macro}')
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM dl.released
+----
+0
+
+# a time inside of a pattern, no part of a date is one of the ids above 31
+loop i 0 20
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dated')
+
+set variable day <variable:today>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dated (METADATA_CATALOG 'meta', BRANCH 'dated')
+
+statement ok
+USE dated
+
+statement ok
+CREATE VIEW pattern AS SELECT 1 AS i FROM snapshots() WHERE snapshot_time::VARCHAR LIKE '%{day}%'
+
+statement ok
+USE memory
+
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+DETACH dated
+
+statement error
+CALL ducklake_merge_branch('dl', 'dated')
+----
+the view "pattern" of the branch reads a table at a version above
