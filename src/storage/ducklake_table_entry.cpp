@@ -1176,6 +1176,9 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	} else {
 		// the catalog stores the default as text and casts it to the type of the column
 		column_data.initial_default = Value(column_data.initial_default.ToString()).DefaultCastAs(target);
+		if (DuckLakeUtil::DependsOnTimeZone(target) && !DuckLakeUtil::DependsOnTimeZone(source_type)) {
+			result.reads_default_in_utc = true;
+		}
 	}
 	DuckLakeNewColumn new_col;
 	if (!parent_idx.IsValid()) {
@@ -1224,6 +1227,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto new_default = new_field_id->GetDefault();
 	if (new_default) {
 		col.SetDefaultValue(std::move(new_default));
+	}
+	if (change_info->reads_default_in_utc) {
+		// the inlined rows of the transaction get the default as this session reads it, before the type changes
+		transaction.EvolveInlinedData(context, GetTableId(), field_data);
 	}
 	table_info.columns.SetAllowDuplicates(false);
 	return AlterColumnType(context, transaction, table_info, col, std::move(new_field_id), std::move(change_info),

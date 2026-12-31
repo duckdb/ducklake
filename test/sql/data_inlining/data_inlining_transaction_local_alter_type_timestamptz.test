@@ -22,6 +22,9 @@ statement ok
 CREATE TABLE ducklake.t(ts TIMESTAMP, s STRUCT(ts TIMESTAMP))
 
 statement ok
+CREATE TABLE ducklake.defaults(i INTEGER)
+
+statement ok
 BEGIN
 
 statement ok
@@ -37,6 +40,31 @@ query II
 SELECT ts, s.ts FROM ducklake.t
 ----
 2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+
+# the defaults of added columns
+statement ok
+INSERT INTO ducklake.defaults VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.defaults ADD COLUMN ts TIMESTAMP DEFAULT TIMESTAMP '2020-01-01 00:00:00'
+
+statement ok
+ALTER TABLE ducklake.defaults ADD COLUMN d DATE DEFAULT DATE '2020-01-01'
+
+statement ok
+ALTER TABLE ducklake.defaults ALTER ts TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO ducklake.defaults(i) VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.defaults ALTER d TYPE TIMESTAMPTZ
+
+query III
+FROM ducklake.defaults ORDER BY i
+----
+1	2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+2	2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
 
 statement ok
 COMMIT
@@ -58,3 +86,9 @@ query I
 SELECT count(*) FROM ducklake.t WHERE ts = TIMESTAMPTZ '2020-01-01 05:00:00+00'
 ----
 1
+
+query I
+SELECT i FROM ducklake.defaults WHERE ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' AND d = ts ORDER BY i
+----
+1
+2

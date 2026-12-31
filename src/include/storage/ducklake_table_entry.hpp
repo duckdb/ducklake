@@ -37,6 +37,8 @@ struct ColumnChangeInfo {
 	vector<FieldIndex> dropped_fields;
 	//! Fields retyped to a finer timestamp unit
 	vector<FieldIndex> refined_timestamp_fields;
+	//! Whether the catalog now reads an initial default in UTC, which this session reads in its time zone
+	bool reads_default_in_utc = false;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };
