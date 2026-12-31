@@ -105,8 +105,8 @@ struct DuckLakeInlinedColumns {
 	DuckLakeSnapshot snapshot;
 	//! The rows under these columns, empty if the inlined data table has the columns itself
 	string row_source;
-	//! The first snapshot of the transactions that see the inlined data table like this
-	idx_t valid_from = 0;
+	//! The first transaction that started after the rows were looked up
+	transaction_t valid_from = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table

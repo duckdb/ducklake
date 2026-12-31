@@ -1819,20 +1819,22 @@ void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t s
 	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
-bool DuckLakeCatalog::TryGetInlinedColumns(const Identifier &inlined_table_name, idx_t snapshot_id,
+bool DuckLakeCatalog::TryGetInlinedColumns(const DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
                                            DuckLakeInlinedColumns &result) {
 	lock_guard<mutex> guard(inlined_columns_lock);
 	auto entry = inlined_columns.find(inlined_table_name);
-	if (entry == inlined_columns.end() || snapshot_id < entry->second.valid_from) {
+	if (entry == inlined_columns.end() || transaction.GetTransactionNumber() < entry->second.valid_from) {
 		return false;
 	}
 	result = entry->second;
 	return true;
 }
 
-void DuckLakeCatalog::CacheInlinedColumns(const Identifier &inlined_table_name, const DuckLakeInlinedColumns &columns) {
+void DuckLakeCatalog::CacheInlinedColumns(const Identifier &inlined_table_name, DuckLakeInlinedColumns columns) {
+	// an older transaction can still see rows that a flush or an expiry removed
+	columns.valid_from = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
 	lock_guard<mutex> guard(inlined_columns_lock);
-	inlined_columns[inlined_table_name] = columns;
+	inlined_columns.emplace(inlined_table_name, std::move(columns));
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {

@@ -3910,8 +3910,7 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedColumnsSnapshot(TableIndex t
 		}
 	}
 	DuckLakeInlinedColumns columns;
-	if (!transaction.GetCatalog().TryGetInlinedColumns(inlined_table.table_name,
-	                                                   transaction.GetNewestVisibleSnapshotId(), columns)) {
+	if (!transaction.GetCatalog().TryGetInlinedColumns(transaction, inlined_table.table_name, columns)) {
 		columns = ReadInlinedColumns(table_id, inlined_table);
 	}
 	// both lookups of a scan use the same columns, on Quack a flush can remove the rows between them
@@ -3955,10 +3954,6 @@ LIMIT 1)",
 			columns.snapshot = GetSchemaVersionRowSnapshot(table_id, schema_version);
 			// LCOV_EXCL_STOP
 		}
-	}
-	if (!has_rows) {
-		// an older transaction can still see the rows that a flush removed
-		columns.valid_from = transaction.GetNewestVisibleSnapshotId();
 	}
 	if (superseded && !transaction.ChangesMade()) {
 		// no version writes rows into an inlined table beside a newer one

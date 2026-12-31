@@ -558,9 +558,11 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
-	//! Look up the columns of a superseded inlined data table, if they were resolved before for the snapshot
-	bool TryGetInlinedColumns(const Identifier &inlined_table_name, idx_t snapshot_id, DuckLakeInlinedColumns &result);
-	void CacheInlinedColumns(const Identifier &inlined_table_name, const DuckLakeInlinedColumns &columns);
+	//! Look up the columns of a superseded inlined data table, if they were cached before the transaction started
+	bool TryGetInlinedColumns(const DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+	                          DuckLakeInlinedColumns &result);
+	//! Cache the columns of a superseded inlined data table for the transactions that start from now on
+	void CacheInlinedColumns(const Identifier &inlined_table_name, DuckLakeInlinedColumns columns);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);

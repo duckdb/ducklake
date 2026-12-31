@@ -194,6 +194,12 @@ statement ok
 ALTER TABLE lake.r RENAME b TO c
 
 statement ok con1
+SET VARIABLE with_seven = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+DELETE FROM lake2.r WHERE c = 7
+
+statement ok con1
 BEGIN
 
 query I con1
@@ -201,22 +207,18 @@ SELECT count(*) FROM lake.n
 ----
 1
 
-# a flush of DuckDB 1.5.6 keeps the emptied inlined table
+# an expiry empties the older inlined table without a new snapshot
 statement ok
-DELETE FROM meta.ducklake_inlined_data_3_8
-
-statement ok
-INSERT INTO lake.r VALUES (9)
+CALL ducklake_expire_snapshots('lake', older_than => now())
 
 query I
 SELECT c FROM lake.r ORDER BY c
 ----
 5
 6
-9
 
 query I con1
-SELECT c FROM lake.r ORDER BY c
+SELECT c FROM lake.r AT (VERSION => getvariable('with_seven')) ORDER BY c
 ----
 5
 6
