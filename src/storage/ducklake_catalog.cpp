@@ -575,9 +575,9 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 	return entry->Cast<DuckLakeTableEntry>().DataPath();
 }
 
-optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version,
-                                                                          idx_t registrar) {
+optional_ptr<DuckLakeTableEntry>
+DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id, idx_t schema_version,
+                                         optional_ptr<const DuckLakeInlinedTableInfo> inlined_table) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
@@ -588,7 +588,8 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
+	auto snapshot =
+	    transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, inlined_table);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		return nullptr;
@@ -1800,22 +1801,25 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
-bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, idx_t snapshot_id,
                                                      DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
 	auto entry = schema_version_row_snapshots.find(make_pair(table_id.index, schema_version));
-	if (entry == schema_version_row_snapshots.end()) {
+	if (entry == schema_version_row_snapshots.end() || snapshot_id < entry->second.valid_from) {
 		return false;
 	}
-	result = DuckLakeSnapshot(entry->second.first, entry->second.second, 0, 0);
+	result = DuckLakeSnapshot(entry->second.begin_snapshot, entry->second.schema_version, 0, 0);
 	return true;
 }
 
 void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
-                                                    DuckLakeSnapshot snapshot) {
+                                                    DuckLakeSnapshot snapshot, idx_t valid_from) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
-	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
+	SchemaVersionRow row {snapshot.snapshot_id, snapshot.schema_version, valid_from};
+	auto entry = schema_version_row_snapshots.emplace(make_pair(table_id.index, schema_version), row).first;
+	if (valid_from < entry->second.valid_from) {
+		entry->second = row;
+	}
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {

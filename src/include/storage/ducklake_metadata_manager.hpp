@@ -641,13 +641,17 @@ public:
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
-	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
-	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
+	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema.
+	//! An inlined data table without a row at its version can belong to the next one, see GetInlinedTableChange
+	virtual DuckLakeSnapshot
+	GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+	                            optional_ptr<const DuckLakeInlinedTableInfo> inlined_table = nullptr);
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
-	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
+	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version,
+	                                             optional_ptr<const DuckLakeInlinedTableInfo> inlined_table = nullptr);
 	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
 	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
 	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
@@ -1507,6 +1511,13 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
 	string AttachedSnapshotFilter() const;
+	//! The change whose columns an inlined data table without a version row has, the given one below it or the next
+	//! one. DuckDB 1.5 registered it below the version row of its own commit when that commit also changed the table,
+	//! then it holds no row from before that commit
+	DuckLakeSnapshot GetInlinedTableChange(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
+	                                       DuckLakeSnapshot change);
+	//! Whether the inlined reader can read the columns of the table at the snapshot from rows of an inlined data table
+	bool HasReadableColumns(const QueryResult &inlined_rows, TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The conjunct that keeps the files that began on the attached branch, empty on main
 	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on

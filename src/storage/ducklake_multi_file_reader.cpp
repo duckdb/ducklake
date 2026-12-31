@@ -544,7 +544,7 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
 		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
-		                                             inlined_table.schema_version, inlined_table.branch_id);
+		                                             inlined_table.schema_version, inlined_table);
 		if (!entry) {
 			throw InvalidInputException(
 			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",

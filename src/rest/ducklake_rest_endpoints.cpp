@@ -416,8 +416,8 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	unique_ptr<ColumnDataCollection> collection;
 	for (auto &inlined_table : inlined_tables) {
 		// a table a branch registered binds through the version rows of that branch
-		auto table_at_version = request.catalog->GetTableAtSchemaVersion(
-		    *request.transaction, table.GetTableId(), inlined_table.schema_version, inlined_table.branch_id);
+		auto table_at_version = request.catalog->GetTableAtSchemaVersion(*request.transaction, table.GetTableId(),
+		                                                                 inlined_table.schema_version, inlined_table);
 		if (!table_at_version) {
 			continue; // LCOV_EXCL_LINE: every schema version of an inlined table has its table
 		}

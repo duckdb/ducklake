@@ -1,0 +1,113 @@
+# name: test/sql/quack/flush_between_version_lookups.test
+# description: on Quack a scan keeps the columns of the inlined tables that another client flushes
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1, e table 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+# the listing of the files only reads the delete files of a table with a data file
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+# DuckDB 1.5 registers the inlined table below the version of the ALTER when one commit writes both
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 2 WHERE table_id = 1
+
+# the first inlined table of e has no version row and is empty, the next flush drops it because there is a newer one
+statement ok
+INSERT INTO dl.e VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'e')
+
+statement ok
+ALTER TABLE dl.e ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.e VALUES (2, 20)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta2')
+
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO delete_files
+
+# the listing of the files waits, a scan reads the inlined rows before it and looks up their columns again after it
+statement ok
+CREATE VIEW meta.ducklake_delete_file AS SELECT * FROM meta.delete_files
+UNION ALL SELECT 99, 1, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(1500) IS NOT NULL
+UNION ALL SELECT 99, 2, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(1500) IS NOT NULL
+
+concurrentloop i 0 3
+
+# both scans are in transactions with changes
+onlyif i<2
+statement ok
+BEGIN
+
+onlyif i<2
+statement ok
+INSERT INTO dl.e VALUES (5, 50)
+
+onlyif i=0
+query II
+SELECT sum(i), sum(b) FROM dl.t
+----
+1	10
+
+onlyif i=1
+query II
+SELECT sum(i), sum(b) FROM dl.e
+----
+8	70
+
+onlyif i<2
+statement ok
+ROLLBACK
+
+onlyif i=2
+statement ok
+SELECT sleep_ms(500)
+
+onlyif i=2
+statement ok
+CALL ducklake_flush_inlined_data('dl2')
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+----
+1

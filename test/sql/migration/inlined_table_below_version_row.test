@@ -1,0 +1,94 @@
+# name: test/sql/migration/inlined_table_below_version_row.test
+# description: an inlined table without a version row has the columns that the table had when its first row was written
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.renamed (a VARCHAR)
+
+statement ok
+CREATE TABLE ducklake.retyped (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.extended (s VARCHAR)
+
+statement ok
+INSERT INTO ducklake.extended VALUES ('old')
+
+# one commit with schema version 4
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME a TO b
+
+statement ok
+ALTER TABLE ducklake.retyped ALTER i SET DATA TYPE BIGINT
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.renamed VALUES ('x')
+
+statement ok
+INSERT INTO ducklake.retyped VALUES (3000000000)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE ducklake.extended ADD COLUMN c INTEGER
+
+# DuckDB 1.5 registers renamed and retyped at 3 when their first rows are in the commit of the ALTER, extended at 4
+# when another table changed since it was created
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 7 - schema_version WHERE schema_version IN (3, 4)
+
+# the version of each inlined table and the versions of the changes of its table
+query III
+SELECT i.table_id, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
+FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id)
+WHERE i.schema_version IN (3, 4) GROUP BY ALL ORDER BY ALL
+----
+1	3	1 4
+2	3	2 4
+3	4	3 5
+
+foreach rows inlined flushed
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query I
+SELECT b FROM ducklake.renamed
+----
+x
+
+query I
+SELECT i FROM ducklake.retyped
+----
+3000000000
+
+query II
+SELECT s, c FROM ducklake.extended
+----
+old	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop

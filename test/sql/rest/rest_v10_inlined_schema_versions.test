@@ -1,0 +1,28 @@
+# name: test/sql/rest/rest_v10_inlined_schema_versions.test
+# description: the server of a DuckLake 1.0 catalog reads inlined tables without a version row with their own columns
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# written by DuckDB 1.5.6, m and r got inlined rows in the commit of their ALTER
+unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_v10.db
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT a, b FROM dl.m
+----
+100	5
+
+query I
+SELECT b FROM dl.r
+----
+5
