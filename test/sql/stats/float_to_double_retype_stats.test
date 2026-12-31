@@ -166,7 +166,7 @@ SELECT count(*) FROM dl.j WHERE v > 0.1
 ----
 1
 
-# the retype casts the inlined rows of its transaction
+# inlined rows that are written before the retype have the bounds of their DOUBLE values
 statement ok
 CREATE TABLE dl.k (v FLOAT)
 
@@ -257,16 +257,18 @@ ALTER TABLE dl.q ALTER COLUMN v TYPE DOUBLE
 statement ok
 COMMIT
 
-statement ok
-SET VARIABLE q_value = (SELECT v FROM dl.q)
-
 query I
-SELECT getvariable('q_value') BETWEEN s.min_value::DOUBLE AND s.max_value::DOUBLE
+FROM dl.q
+----
+16777219.0
+
+query II
+SELECT s.min_value, s.max_value
 FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'q'
 ----
-true
+16777219	16777219
 
 # queries in the retyping transaction
 statement ok

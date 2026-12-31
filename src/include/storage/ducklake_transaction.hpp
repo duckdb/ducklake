@@ -170,16 +170,11 @@ public:
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
-	void DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id, set<idx_t> new_deletes);
-	//! Casts the inlined rows to the columns of an altered table, rows that are appended later are cast to them too
-	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &old_table,
-	                          const DuckLakeTableEntry &table);
-	//! Recompute the inlined column stats that are outdated
-	void RecomputeOutdatedStats(DuckLakeTransaction &transaction);
-	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
-	                                 FieldIndex new_field_index, const Value &default_value);
-	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-	                                      LogicalIndex removed_column_index);
+	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
+	//! Records the fields of an altered table, its inlined rows keep the fields that they were written with
+	void SetAlteredFields(TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields);
+	//! Turns the inlined rows into rows of the tables as they are now, and computes the column stats that are missing
+	void FinalizeInlinedData(ClientContext &context, DuckLakeTransaction &transaction);
 	//! Records what the files written before the fields were added read for them
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
@@ -354,13 +349,7 @@ public:
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
-	void DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id, set<idx_t> new_deletes);
-	void CastLocalInlinedData(ClientContext &context, const DuckLakeTableEntry &old_table,
-	                          const DuckLakeTableEntry &table);
-	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
-	                                 FieldIndex new_field_index, const Value &default_value = Value());
-	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-	                                      LogicalIndex removed_column_index);
+	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 
 	//! Add inlined file deletions (deletions from parquet files stored in metadata)

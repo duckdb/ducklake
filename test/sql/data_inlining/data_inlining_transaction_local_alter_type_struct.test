@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/data_inlining_transaction_local_alter_type_struct.test
-# description: a type change casts the rows that its transaction inlined before it
+# description: the rows that a transaction inlined before a type change are read and committed with the new type
 # group: [data_inlining]
 
 require ducklake
@@ -43,32 +43,46 @@ statement ok
 ALTER TABLE ducklake.t ALTER f TYPE DOUBLE
 
 statement ok
+ALTER TABLE ducklake.t ADD COLUMN g FLOAT DEFAULT 3.14
+
+statement ok
+ALTER TABLE ducklake.t ALTER g TYPE DOUBLE
+
+query IIIIII
+FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	[]	{}	0.20000000298023224	3.14
+3	{'b': 30}	[]	{}	0.30000001192092896	3.14
+4	NULL	NULL	NULL	NULL	3.14
+
+statement ok
 UPDATE ducklake.t SET f = 0.5 WHERE s.b = 20
 
 statement ok
 DELETE FROM ducklake.t WHERE s.b = 30
 
 statement ok
-INSERT INTO ducklake.t VALUES (5, {'b': 50}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300)
+INSERT INTO ducklake.t VALUES (5, {'b': 50}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300, NULL)
 
-query IIIII
+query IIIIII
 FROM ducklake.t ORDER BY i
 ----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
-2	{'b': 20}	[]	{}	0.5
-4	NULL	NULL	NULL	NULL
-5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
 
 statement ok
 COMMIT
 
-query IIIII
+query IIIIII
 FROM ducklake.t ORDER BY i
 ----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612
-2	{'b': 20}	[]	{}	0.5
-4	NULL	NULL	NULL	NULL
-5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300
+1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
 
 query II
 SELECT min(f), max(f) FROM ducklake.t
@@ -154,10 +168,10 @@ CREATE TABLE ducklake.texts(v VARCHAR)
 statement ok
 INSERT INTO ducklake.texts VALUES ('{')
 
-statement error
+statement ok
 ALTER TABLE ducklake.texts ALTER v TYPE JSON
+
+statement error
+COMMIT
 ----
 Malformed JSON
-
-statement ok
-ROLLBACK

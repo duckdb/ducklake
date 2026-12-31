@@ -833,15 +833,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	new_table.field_data = DuckLakeFieldData::AddColumn(*field_data, new_col, next_col, context, initial_default);
 	new_table.next_column_id = next_col;
 
-	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		if (!transaction.GetMetadataManager().InlinedTableFits(new_table.columns.LogicalColumnCount())) {
-			throw NotImplementedException("Cannot add column %s to a table with rows inlined in this transaction, the "
-			                              "inlined data table would exceed the column limit of the metadata catalog",
-			                              info.new_column.Name());
-		}
-		auto &field_id = new_table.GetFieldData().GetByRootIndex(new_col.Physical());
-		transaction.AddColumnToLocalInlinedData(context, GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
-		                                        field_id.GetColumnData().initial_default);
+	if (transaction.HasTransactionInlinedData(GetTableId()) &&
+	    !transaction.GetMetadataManager().InlinedTableFits(new_table.columns.LogicalColumnCount())) {
+		throw NotImplementedException("Cannot add column %s to a table with rows inlined in this transaction, the "
+		                              "inlined data table would exceed the column limit of the metadata catalog",
+		                              info.new_column.Name());
 	}
 
 	return std::move(new_entry);
@@ -890,9 +886,6 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 				    }
 			    });
 		}
-	}
-	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		transaction.RemoveColumnFromLocalInlinedData(context, GetTableId(), removed_index);
 	}
 
 	for (idx_t c_idx = 0; c_idx < table_info.constraints.size(); c_idx++) {
@@ -1542,20 +1535,17 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 		return Alter(transaction, info.Cast<SetColumnCommentInfo>());
 	}
 	auto result = AlterEntry(context, transaction, info.Cast<AlterTableInfo>());
-	if (!result) {
+	if (!result || !transaction.HasTransactionInlinedData(GetTableId())) {
 		return result;
 	}
-	auto &new_table = result->Cast<DuckLakeTableEntry>();
-	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		// the inlined rows of the transaction are committed with the altered columns
-		auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(new_table.GetColumns());
-		if (!obstacle.empty()) {
-			throw NotImplementedException("ALTER on a table with transaction-local inlined data is not supported when "
-			                              "%s, commit the rows first",
-			                              obstacle);
-		}
+	// the inlined rows of the transaction are committed with the altered columns
+	auto &columns = result->Cast<DuckLakeTableEntry>().GetColumns();
+	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	if (!obstacle.empty()) {
+		throw NotImplementedException(
+		    "ALTER on a table with transaction-local inlined data is not supported when %s, commit the rows first",
+		    obstacle);
 	}
-	transaction.CastLocalInlinedData(context, *this, new_table);
 	return result;
 }
 

@@ -64,6 +64,8 @@ public:
 	}
 	const DuckLakeFieldId &GetChildByIndex(idx_t index) const;
 	optional_ptr<const DuckLakeFieldId> GetChildByName(const Identifier &name) const;
+	//! Whether both have the same type and the same (nested) field ids
+	bool HasSameFields(const DuckLakeFieldId &other) const;
 	unique_ptr<DuckLakeFieldId> Copy() const;
 	unique_ptr<ParsedExpression> GetDefault() const;
 	//! The value of this field in rows written before it existed
@@ -121,6 +123,8 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! Whether both have the same columns, which can differ in their names and defaults
+	bool HasSameFields(const DuckLakeFieldData &other) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

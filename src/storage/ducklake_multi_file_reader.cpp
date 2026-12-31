@@ -578,7 +578,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 		if (!transaction_local_data) {
 			throw InternalException("No transaction local data");
 		}
-		auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(read_info.table.GetFieldData(), true);
+		auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(*transaction_local_data->fields, true);
 		if (transaction_local_data->HasPreservedRowIds()) {
 			// expose the preserved row ids as a row id column, so file row numbers stay positions
 			columns.push_back(*row_id_column);

@@ -318,7 +318,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 					break;
 				}
 				if (chunk.data[c].GetType() != scan_chunk.data[column_id].GetType()) {
-					// another connection of the transaction changed the type after the scan was bound
+					// a REST client can send rows with other types than the ones of the columns
 					VectorOperations::Cast(context, scan_chunk.data[column_id], chunk.data[c], scan_chunk.size());
 				} else {
 					chunk.data[c].Reference(scan_chunk.data[column_id]);

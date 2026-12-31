@@ -272,27 +272,11 @@ static string MissingFieldExpression(const DuckLakeFieldId &field) {
 	                          field.Type().ToString());
 }
 
-//! Whether a field was written with the type and the (nested) field ids that it has
-static bool SameFields(const DuckLakeFieldId &written, const DuckLakeFieldId &field) {
-	auto &written_children = written.Children();
-	auto &children = field.Children();
-	if (written.GetFieldIndex() != field.GetFieldIndex() || written.Type() != field.Type() ||
-	    written_children.size() != children.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < children.size(); i++) {
-		if (!SameFields(*written_children[i], *children[i])) {
-			return false;
-		}
-	}
-	return true;
-}
-
 //! The expression that turns a value of a field as it was written into a value of the field as it is, matching the
 //! (nested) fields by their field ids
 static string EvolveFieldExpression(const string &expression, const DuckLakeFieldId &written,
                                     const DuckLakeFieldId &field, idx_t depth) {
-	if (SameFields(written, field)) {
+	if (written.HasSameFields(field)) {
 		return expression;
 	}
 	auto &written_children = written.Children();
@@ -1429,6 +1413,9 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	// the server reads the rows of a request into a collection of its own
 	D_ASSERT(parameters.rows.owned_rows);
 	new_data->data = std::move(parameters.rows.owned_rows);
+	// the rows have the columns that the requests before this one gave the table
+	auto latest_table = transaction.GetLatestEntryById(table.GetTableId());
+	new_data->fields = latest_table->Cast<DuckLakeTableEntry>().GetSharedFieldData();
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
 	if (table.GetInlinedDataTables().empty() ||

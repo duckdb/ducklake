@@ -354,6 +354,27 @@ const DuckLakeFieldId &DuckLakeFieldId::GetChildByIndex(idx_t index) const {
 	return *children[index];
 }
 
+static bool SameFields(const vector<unique_ptr<DuckLakeFieldId>> &fields,
+                       const vector<unique_ptr<DuckLakeFieldId>> &other_fields) {
+	if (fields.size() != other_fields.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < fields.size(); i++) {
+		if (!fields[i]->HasSameFields(*other_fields[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool DuckLakeFieldId::HasSameFields(const DuckLakeFieldId &other) const {
+	return GetFieldIndex() == other.GetFieldIndex() && type == other.type && SameFields(children, other.children);
+}
+
+bool DuckLakeFieldData::HasSameFields(const DuckLakeFieldData &other) const {
+	return SameFields(field_ids, other.field_ids);
+}
+
 optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByNames(PhysicalIndex id,
                                                                   const vector<Identifier> &column_names,
                                                                   optional_ptr<optional_idx> name_offset) const {

@@ -491,7 +491,6 @@ static vector<DuckLakeBaseColumnStats> GetColumnStats(DuckLakeTableEntry &table,
 
 void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data) {
 	auto &data = *inlined_data.data;
-	inlined_data.column_stats.clear();
 	for (auto &column_stats : GetColumnStats(table, data, data.ColumnCount())) {
 		SetFinalStats(column_stats, inlined_data);
 	}
@@ -560,6 +559,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	}
 	auto &table = insert_gstate.table;
 	auto result = make_uniq<DuckLakeInlinedData>();
+	result->fields = table.GetSharedFieldData();
 	auto &inlined_data = *gstate.global_inlined_data;
 	// set the insert count to the total number of inlined rows
 	insert_gstate.total_insert_count = inlined_data.Count();

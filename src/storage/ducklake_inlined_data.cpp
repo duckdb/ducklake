@@ -1,7 +1,14 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "storage/ducklake_field_data.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -62,6 +69,104 @@ void DuckLakeInlinedData::MergeRowIds(const DuckLakeInlinedData &new_data, idx_t
 		row_ids.resize(new_start + new_data_count);
 		std::iota(row_ids.begin() + NumericCast<int64_t>(new_start), row_ids.end(), next_id);
 	}
+}
+
+//! The value of a field in rows that were written before the field existed
+static Value MissingFieldValue(const DuckLakeFieldId &field) {
+	return field.GetColumnData().initial_default.DefaultCastAs(field.Type());
+}
+
+//! Collects the arguments of remap_struct: the old name of each child of a nested field, and the values of new children
+static void MapChildren(const DuckLakeFieldData &old_fields, const DuckLakeFieldId &field, child_list_t<Value> &mapping,
+                        child_list_t<Value> &defaults) {
+	for (auto &child : field.Children()) {
+		// remap_struct has its own name for the element of a list
+		auto name = field.Type().id() == LogicalTypeId::LIST ? Identifier("list") : child->Name();
+		auto old_child = old_fields.GetByFieldIndex(child->GetFieldIndex());
+		if (!old_child) {
+			defaults.emplace_back(name, MissingFieldValue(*child));
+			continue;
+		}
+		Value old_name(old_child->Name().GetIdentifierName());
+		if (!child->HasChildren()) {
+			mapping.emplace_back(name, std::move(old_name));
+			continue;
+		}
+		child_list_t<Value> child_mapping;
+		child_list_t<Value> child_defaults;
+		MapChildren(old_fields, *child, child_mapping, child_defaults);
+		mapping.emplace_back(name, Value::TUPLE({std::move(old_name), Value::STRUCT(std::move(child_mapping))}));
+		if (!child_defaults.empty()) {
+			defaults.emplace_back(name, Value::STRUCT(std::move(child_defaults)));
+		}
+	}
+}
+
+void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const DuckLakeFieldData> new_fields) {
+	if (fields->HasSameFields(*new_fields)) {
+		return;
+	}
+	map<FieldIndex, idx_t> old_columns;
+	for (auto &old_field : fields->GetFieldIds()) {
+		old_columns.emplace(old_field->GetFieldIndex(), old_columns.size());
+	}
+	bool adds_fields = false;
+	vector<LogicalType> new_types;
+	vector<unique_ptr<Expression>> expressions;
+	for (auto &field : new_fields->GetFieldIds()) {
+		auto &type = field->Type();
+		new_types.push_back(type);
+		auto entry = old_columns.find(field->GetFieldIndex());
+		if (entry == old_columns.end()) {
+			adds_fields = true;
+			expressions.push_back(make_uniq<BoundConstantExpression>(MissingFieldValue(*field)));
+			continue;
+		}
+		auto old_column = entry->second;
+		unique_ptr<Expression> expr = make_uniq<BoundReferenceExpression>(data->Types()[old_column], old_column);
+		if (!field->HasChildren() || field->HasSameFields(fields->GetByRootIndex(PhysicalIndex(old_column)))) {
+			expressions.push_back(BoundCastExpression::AddCastToType(context, std::move(expr), type));
+			continue;
+		}
+		child_list_t<Value> mapping;
+		child_list_t<Value> defaults;
+		MapChildren(*fields, *field, mapping, defaults);
+		adds_fields = adds_fields || !defaults.empty();
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(std::move(expr));
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value(type)));
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(mapping))));
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(defaults))));
+		// a commit has no active transaction to look the function up in the catalog
+		FunctionBinder binder(context);
+		expressions.push_back(binder.BindScalarFunction(RemapStructFun::GetFunction(), std::move(arguments)));
+	}
+	auto new_data = CreateCollection(context, new_types);
+	ColumnDataAppendState append_state;
+	new_data->InitializeAppend(append_state);
+	ExpressionExecutor executor(context, expressions);
+	DataChunk new_chunk;
+	new_chunk.Initialize(context, new_types);
+	for (auto &chunk : data->Chunks()) {
+		new_chunk.Reset();
+		executor.Execute(chunk, new_chunk);
+		new_data->Append(append_state, new_chunk);
+	}
+	for (auto entry = column_stats.begin(); entry != column_stats.end();) {
+		auto field = new_fields->GetByFieldIndex(entry->first);
+		if (!field) {
+			entry = column_stats.erase(entry);
+			continue;
+		}
+		if (field->Type().id() == LogicalTypeId::DOUBLE) {
+			// the text of a FLOAT bound reads as another DOUBLE, other bounds stay as the insert computed them
+			entry->second.WidenFloatBounds();
+		}
+		entry++;
+	}
+	outdated_stats = outdated_stats || adds_fields;
+	data = std::move(new_data);
+	fields = std::move(new_fields);
 }
 
 } // namespace duckdb

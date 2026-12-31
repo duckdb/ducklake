@@ -13,15 +13,18 @@
 #include "common/index.hpp"
 
 namespace duckdb {
+class DuckLakeFieldData;
 
 struct DuckLakeInlinedData {
 	unique_ptr<ColumnDataCollection> data;
+	//! The fields of the table version that the rows were written for, set for the rows of a transaction
+	shared_ptr<const DuckLakeFieldData> fields;
 	//! Explicit row count used when `data` is null.
 	idx_t external_row_count = 0;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 	//! Row Ids for update inlining
 	vector<int64_t> row_ids;
-	//! Set when rows were deleted or written for an older table version, column_stats are recomputed before the commit
+	//! Set when rows were deleted or got new fields, the column_stats that are missing are computed before the commit
 	bool outdated_stats = false;
 
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
@@ -33,6 +36,9 @@ struct DuckLakeInlinedData {
 	int64_t GetOutputRowId(idx_t position) const;
 	//! Merge preserved row_ids from update inlining
 	void MergeRowIds(const DuckLakeInlinedData &new_data, idx_t new_data_count);
+	//! Turn the rows into rows of another version of the table, which has the given fields. The (nested) fields are
+	//! matched by their field ids, as when a data file is read
+	void EvolveTo(ClientContext &context, shared_ptr<const DuckLakeFieldData> new_fields);
 };
 
 //! The committed rows of an inlined table, read before the file list of a scan
