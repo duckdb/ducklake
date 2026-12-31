@@ -1440,6 +1440,7 @@
         "test/sql/branches/branch_merge_ddl_dropped.test",
         "test/sql/branches/branch_merge_ddl_dropped_conflicts.test",
         "test/sql/branches/branch_merge_ddl_dropped_rows.test",
+        "test/sql/branches/branch_merge_ddl_replaced_rows.test",
         "test/sql/branches/branch_merge_ddl_dropped_deletes.test",
         "test/sql/branches/branch_merge_ddl_dropped_inlined.test",
         "test/sql/branches/branch_merge_ddl_dropped_ends.test",

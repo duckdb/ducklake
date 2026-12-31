@@ -180,7 +180,7 @@ r	7	12	6	[{'i': 1}, {'i': 2}]
 r	13	16	4	[{'i': 2}, {'i': 4}]
 s.x	7	15	9	[{'i': 1}]
 
-# dev drops its replacement at 17 and inserts at 18, main inserts into the table dev dropped at 12
+# dev drops its replacement at 17 and inserts at 18, main inserts at 12 into the table dev dropped with its schema
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -192,7 +192,7 @@ statement ok
 INSERT INTO dev.a VALUES ('y')
 
 statement ok
-INSERT INTO dl.a VALUES (2, 40)
+INSERT INTO dl.s.x VALUES (2)
 
 include test/template/branch_write_invariants.test_template
 
@@ -221,9 +221,8 @@ query TIIIT
 SELECT name, min(version), max(version), count(*), value FROM table_reads WHERE lineage = 'main'
 GROUP BY name, value ORDER BY 1, 2
 ----
-a	7	11	5	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]
-a	12	12	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 2, 'j': 40}]
-a	13	13	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}, {'i': 2, 'j': 40}]
+a	7	12	6	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]
+a	13	13	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}]
 a	16	16	1	NULL
 a	17	19	3	[{'k': x}]
 a	20	21	2	[{'k': x}, {'k': y}]
@@ -232,7 +231,8 @@ o	9	9	1	[{'i': 1}]
 o	10	21	12	[{'i': 1, 'x': 7}]
 r	7	14	8	[{'i': 1}, {'i': 2}]
 r	15	18	4	[{'i': 2}, {'i': 4}]
-s.x	7	17	11	[{'i': 1}]
+s.x	7	11	5	[{'i': 1}]
+s.x	12	17	6	[{'i': 1}, {'i': 2}]
 
 include test/template/branch_file_spans.test_template
 
@@ -240,9 +240,9 @@ include test/template/branch_file_spans.test_template
 query TIT
 FROM file_spans ORDER BY kind, table_id
 ----
-data	1	main 7 to main 14, main 12 to main 14, main 13 to main 14
+data	1	main 7 to main 14, main 13 to main 14
 data	4	main 7 to main 15
-data	6	main 7 to main 18
+data	6	main 7 to main 18, main 12 to main 18
 data	7	main 9 to now
 data	8	main 15 to main 19
 data	9	main 17 to now, main 20 to now

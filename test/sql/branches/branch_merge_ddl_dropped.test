@@ -97,7 +97,7 @@ CREATE TABLE dev.s.y AS SELECT 5 AS i
 statement ok
 DROP SCHEMA dev.s CASCADE
 
-# the replacement goes at 20, the schema and its table come back under new ids at 21
+# the replacement goes at 20, the schema comes back under a new id at 21, with a table of another name
 statement ok
 DROP TABLE dev.r
 
@@ -108,7 +108,7 @@ statement ok
 CREATE SCHEMA dev.s
 
 statement ok
-CREATE TABLE dev.s.x AS SELECT 6 AS i
+CREATE TABLE dev.s.z AS SELECT 6 AS i
 
 statement ok
 COMMIT
@@ -161,7 +161,7 @@ WHERE branch_id = 0 AND snapshot_id > 11 ORDER BY snapshot_id
 21	14	created_table:"s"."y",inserted_into_table:12
 22	15	dropped_schema:6,dropped_table:7,dropped_table:12
 23	16	dropped_table:10
-24	17	created_schema:"s",created_table:"s"."x",inserted_into_table:14
+24	17	created_schema:"s",created_table:"s"."z",inserted_into_table:14
 25	17	merged_branch:"dev"
 
 # main reads its tables up to the drop that landed on them and those of dev behind it
@@ -191,8 +191,8 @@ r	18	18	1	NULL
 r	19	22	4	[{'i': 3, 'j': 4}]
 s.x	10	10	1	[{'i': 1}]
 s.x	11	21	11	[{'i': 1}, {'i': 2}]
-s.x	24	25	2	[{'i': 6}]
 s.y	21	21	1	[{'i': 5}]
+s.z	24	25	2	[{'i': 6}]
 
 # everything a dropped table held has ended under main where the drop landed
 include test/template/branch_table_row_ends.test_template
@@ -227,7 +227,7 @@ table	9	0	a	0	16	NULL	NULL
 table	10	0	r	0	18	0	23
 table	11	0	q	0	20	NULL	NULL
 table	12	0	y	0	21	0	22
-table	14	0	x	0	24	NULL	NULL
+table	14	0	z	0	24	NULL	NULL
 
 include test/template/branch_file_spans.test_template
 
@@ -271,7 +271,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 4
 
 query TTTT
-SELECT (SELECT list(a) FROM dl.a), (SELECT list(q ORDER BY q) FROM dl.q), (SELECT list(x) FROM dl.s.x),
+SELECT (SELECT list(a) FROM dl.a), (SELECT list(q ORDER BY q) FROM dl.q), (SELECT list(z) FROM dl.s.z),
        (SELECT list(o) FROM dl.o)
 ----
 [{'k': x}]	[{'i': 2}, {'i': 4}]	[{'i': 6}]	[{'i': 1, 'x': 7}]

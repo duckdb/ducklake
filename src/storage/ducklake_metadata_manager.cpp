@@ -2315,6 +2315,21 @@ ORDER BY begin_snapshot DESC;)",
 	                          after_snapshot);
 }
 
+string DuckLakeMetadataManager::MergedTableNamesQuery(const DuckLakeBranchChain &rows,
+                                                      const DuckLakeBranchChain &target_rows, idx_t fork,
+                                                      const set<TableIndex> &table_ids) {
+	auto since_fork =
+	    StringUtil::Format("%s AND begin_snapshot > %llu", ChainConjunct(rows, "", "begin_snapshot"), fork);
+	return StringUtil::Format(R"(
+SELECT table_id, schema_id, table_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_table
+WHERE (table_id IN (%s) AND %s AND begin_snapshot <= %llu) OR (%s)
+UNION ALL
+SELECT view_id, schema_id, view_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_view WHERE %s
+ORDER BY begin_snapshot;)",
+	                          GenerateIDList(table_ids), ChainConjunct(target_rows, "", "begin_snapshot"), fork,
+	                          since_fork, since_fork);
+}
+
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                        idx_t next_file_id) {
 	auto events = ChainConjunct(rows, "event", "snapshot_id");

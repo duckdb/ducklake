@@ -1257,6 +1257,9 @@ public:
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
 	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
 	                                      const set<MacroIndex> &dropped_macros);
+	//! The statement that reads the names of tables at a snapshot, then those a branch gave its tables and views since
+	static string MergedTableNamesQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_rows,
+	                                    idx_t fork, const set<TableIndex> &table_ids);
 	//! The statement that reads the data files a branch deleted from or ended, with table, dates and delete file
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file

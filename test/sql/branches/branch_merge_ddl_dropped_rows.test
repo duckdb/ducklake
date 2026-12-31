@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_ddl_dropped_rows.test
-# description: a table that a branch dropped or replaced leaves main with the rows main wrote and removed since the fork
+# description: a table that a branch dropped leaves main with the rows main wrote and removed since the fork
 # group: [branches]
 
 require ducklake
@@ -71,12 +71,8 @@ BEGIN
 
 foreach branch merged rebased
 
-foreach name inserted replaced
-
 statement ok
-INSERT INTO dl.{branch}_{name} VALUES (7)
-
-endloop
+INSERT INTO dl.{branch}_inserted VALUES (7)
 
 foreach name thinned rewritten
 
@@ -88,12 +84,8 @@ endloop
 statement ok
 DELETE FROM dl.{branch}_emptied WHERE i >= 3
 
-foreach name updated replaced
-
 statement ok
-UPDATE dl.{branch}_{name} SET i = i + 10 WHERE i IN (3, 4)
-
-endloop
+UPDATE dl.{branch}_updated SET i = i + 10 WHERE i IN (3, 4)
 
 endloop
 
@@ -107,7 +99,7 @@ CALL ducklake_rewrite_data_files('dl', '{branch}_rewritten', delete_threshold =>
 
 endloop
 
-# each branch drops five of its tables at 4 and replaces the sixth at 5
+# each branch drops five of its tables at 4 and replaces the sixth, which main leaves alone, at 5
 foreach branch merged rebased
 
 statement ok
@@ -162,7 +154,7 @@ USING (table_id) WHERE kind = 'data' AND starts_with(table_name, 'rebased') ORDE
 ----
 rebased_emptied	main 2 to rebased 9, main 3 to main 6
 rebased_inserted	main 2 to rebased 9, main 3 to rebased 9, main 6 to rebased 9
-rebased_replaced	main 2 to rebased 10, main 3 to main 6, main 6 to rebased 10, main 6 to rebased 10
+rebased_replaced	main 2 to rebased 10, main 3 to rebased 10
 rebased_replaced	rebased 10 to now
 rebased_rewritten	main 2 to rebased 9, main 3 to main 8, main 8 to rebased 9
 rebased_thinned	main 2 to rebased 9, main 3 to rebased 9
@@ -182,7 +174,7 @@ GROUP BY name, value ORDER BY 1, 2
 ----
 rebased_emptied	8	8	[{'i': 1}, {'i': 2}]
 rebased_inserted	8	8	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
-rebased_replaced	8	9	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}, {'i': 7}]
+rebased_replaced	8	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 rebased_replaced	10	10	[{'i': 5}]
 rebased_rewritten	8	8	[{'i': 1}, {'i': 2}, {'i': 4}]
 rebased_thinned	8	8	[{'i': 1}, {'i': 2}, {'i': 4}]
@@ -231,8 +223,7 @@ merged_emptied	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 merged_emptied	6	9	4	[{'i': 1}, {'i': 2}]
 merged_inserted	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 merged_inserted	6	9	4	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
-merged_replaced	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
-merged_replaced	6	10	5	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}, {'i': 7}]
+merged_replaced	3	10	8	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 merged_replaced	11	16	6	[{'i': 5}]
 merged_rewritten	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 merged_rewritten	6	9	4	[{'i': 1}, {'i': 2}, {'i': 4}]
@@ -245,8 +236,7 @@ rebased_emptied	6	13	8	[{'i': 1}, {'i': 2}]
 rebased_inserted	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 rebased_inserted	6	12	7	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
 rebased_inserted	13	13	1	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}, {'i': 8}]
-rebased_replaced	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
-rebased_replaced	6	14	9	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}, {'i': 7}]
+rebased_replaced	3	14	12	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 rebased_replaced	15	16	2	[{'i': 5}]
 rebased_rewritten	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
 rebased_rewritten	6	13	8	[{'i': 1}, {'i': 2}, {'i': 4}]
@@ -266,14 +256,14 @@ USING (table_id) WHERE kind = 'data' ORDER BY ALL
 merged_emptied	main 2 to main 10, main 3 to main 6
 merged_inserted	main 2 to main 10, main 3 to main 10, main 6 to main 10
 merged_replaced	main 11 to now
-merged_replaced	main 2 to main 11, main 3 to main 6, main 6 to main 11, main 6 to main 11
+merged_replaced	main 2 to main 11, main 3 to main 11
 merged_rewritten	main 2 to main 10, main 3 to main 7, main 7 to main 10
 merged_thinned	main 2 to main 10, main 3 to main 10
 merged_updated	main 2 to main 10, main 3 to main 6, main 6 to main 10
 rebased_emptied	main 2 to main 14, main 3 to main 6
 rebased_inserted	main 2 to main 14, main 3 to main 14, main 6 to main 14, main 13 to main 14
 rebased_replaced	main 15 to now
-rebased_replaced	main 2 to main 15, main 3 to main 6, main 6 to main 15, main 6 to main 15
+rebased_replaced	main 2 to main 15, main 3 to main 15
 rebased_rewritten	main 2 to main 14, main 3 to main 8, main 8 to main 14
 rebased_thinned	main 2 to main 14, main 3 to main 14
 rebased_updated	main 2 to main 14, main 3 to main 6, main 6 to main 14
