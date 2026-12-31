@@ -29,7 +29,7 @@ struct DuckLakeInlinedData {
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
 	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
 	//! Orders rows by one or two BIGINT columns without NULLs, also rows that are larger than the memory limit
-	//! A sort in DuckDB holds up to a row group of rows in memory, even when it spills to disk
+	//! A sort in DuckDB holds up to a row group of rows in memory, so it sorts one range of the rows after another
 	static unique_ptr<ColumnDataCollection> OrderRows(Connection &connection, unique_ptr<ColumnDataCollection> rows,
 	                                                  const vector<column_t> &order_columns);
 	//! Row count of the inlined collection.

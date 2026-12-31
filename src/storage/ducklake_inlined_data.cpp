@@ -1,5 +1,6 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -19,33 +20,42 @@ unique_ptr<ColumnDataCollection> DuckLakeInlinedData::CreateCollection(ClientCon
 	return make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), std::move(types));
 }
 
-//! Whether rows are stored in the order of one or two BIGINT columns
+//! One key per row that orders the rows of a chunk by one or two BIGINT columns
+static vector<hugeint_t> GetOrderKeys(const DataChunk &chunk, column_t first_column, column_t last_column) {
+	auto first_values = chunk.data[first_column].Values<int64_t>();
+	auto last_values = chunk.data[last_column].Values<int64_t>();
+	vector<hugeint_t> keys;
+	keys.reserve(chunk.size());
+	for (idx_t i = 0; i < chunk.size(); i++) {
+		keys.emplace_back(first_values[i].GetValue(), static_cast<uint64_t>(last_values[i].GetValue()));
+	}
+	return keys;
+}
+
+//! Whether rows are stored in the order of their keys
 static bool IsOrdered(const ColumnDataCollection &rows, const vector<column_t> &order_columns) {
-	auto previous = make_pair(NumericLimits<int64_t>::Minimum(), NumericLimits<int64_t>::Minimum());
+	auto previous = NumericLimits<hugeint_t>::Minimum();
 	for (auto &chunk : rows.Chunks(order_columns)) {
-		auto first_keys = chunk.data.front().Values<int64_t>();
-		auto last_keys = chunk.data.back().Values<int64_t>();
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			auto keys = make_pair(first_keys[i].GetValue(), last_keys[i].GetValue());
-			if (keys < previous) {
+		for (auto &key : GetOrderKeys(chunk, 0, order_columns.size() - 1)) {
+			if (key < previous) {
 				return false;
 			}
-			previous = keys;
+			previous = key;
 		}
 	}
 	return true;
 }
 
-//! The positions of rows in the order of some columns
-static unique_ptr<ColumnDataCollection> OrderPositions(Connection &connection, ColumnDataCollection &rows,
-                                                       const vector<column_t> &order_columns) {
+//! Sorts rows in DuckDB, which holds up to a row group of them in memory
+static unique_ptr<ColumnDataCollection> SortRows(Connection &connection, ColumnDataCollection &rows,
+                                                 const vector<column_t> &order_columns) {
 	vector<string> order;
 	for (auto &column : order_columns) {
 		order.push_back("col" + to_string(column + 1) + " ASC");
 	}
 	auto parser = Parser::GetBuiltinParser();
 	auto select = make_uniq<SelectNode>();
-	select->select_list = parser.ParseExpressionList("row_number() OVER () - 1 AS position");
+	select->select_list = parser.ParseExpressionList("*");
 	select->from_table = make_uniq<ColumnDataRef>(rows);
 	select->from_table->alias = "inlined_data";
 	auto modifier = make_uniq<OrderModifier>();
@@ -58,41 +68,33 @@ static unique_ptr<ColumnDataCollection> OrderPositions(Connection &connection, C
 	return result->TakeCollection();
 }
 
-//! The positions of the next rows of the result with their places in it, in the order in which the rows are stored
-static vector<pair<idx_t, idx_t>> StoredOrder(const ColumnDataCollection &positions, ColumnDataScanState &state,
-                                              DataChunk &chunk, idx_t offset, idx_t count) {
-	vector<pair<idx_t, idx_t>> stored_rows;
-	stored_rows.reserve(count);
-	while (stored_rows.size() < count) {
-		auto row = offset + stored_rows.size();
-		positions.Seek(row, state, chunk);
-		auto chunk_positions = chunk.data[0].Values<int64_t>();
-		for (; row < MinValue(state.next_row_index, offset + count); row++) {
-			auto position = chunk_positions[row - state.current_row_index].GetValue();
-			stored_rows.emplace_back(NumericCast<idx_t>(position), row - offset);
+//! Splits rows into parts, each holds the rows of one range of keys
+static vector<unique_ptr<ColumnDataCollection>> SplitRows(ClientContext &context, const ColumnDataCollection &rows,
+                                                          const vector<column_t> &order_columns, hugeint_t first_key,
+                                                          hugeint_t range_size, idx_t part_count) {
+	vector<unique_ptr<ColumnDataCollection>> parts;
+	for (idx_t i = 0; i < part_count; i++) {
+		parts.push_back(make_uniq<ColumnDataCollection>(context, rows.Types()));
+	}
+	for (auto &chunk : rows.Chunks()) {
+		vector<vector<sel_t>> part_rows(part_count);
+		auto keys = GetOrderKeys(chunk, order_columns.front(), order_columns.back());
+		for (idx_t i = 0; i < keys.size(); i++) {
+			auto part_idx = Hugeint::Cast<idx_t>((keys[i] - first_key) / range_size);
+			part_rows[part_idx].push_back(NumericCast<sel_t>(i));
+		}
+		for (idx_t i = 0; i < part_count; i++) {
+			auto &selected = part_rows[i];
+			if (selected.empty()) {
+				continue;
+			}
+			// a part is only pinned while rows are added to it
+			ColumnDataAppendState append_state;
+			parts[i]->InitializeAppend(append_state);
+			parts[i]->Append(append_state, chunk, SelectionVector(selected.data(), selected.size()), selected.size());
 		}
 	}
-	std::sort(stored_rows.begin(), stored_rows.end());
-	return stored_rows;
-}
-
-//! Copies rows to a part of the result, returns false when they need more than a number of bytes
-static bool GatherRows(const ColumnDataCollection &rows, ColumnDataScanState &state, DataChunk &chunk,
-                       const vector<pair<idx_t, idx_t>> &stored_rows, DataChunk &part, idx_t max_bytes) {
-	SelectionVector chunk_rows(STANDARD_VECTOR_SIZE);
-	while (part.size() < stored_rows.size()) {
-		auto row = part.size();
-		rows.Seek(stored_rows[row].first, state, chunk);
-		idx_t chunk_count = 0;
-		for (; row < stored_rows.size() && stored_rows[row].first < state.next_row_index; row++) {
-			chunk_rows.set_index(chunk_count++, stored_rows[row].first - state.current_row_index);
-		}
-		part.Append(chunk, chunk_rows, chunk_count);
-		if (part.GetAllocationSize() > max_bytes) {
-			return false;
-		}
-	}
-	return true;
+	return parts;
 }
 
 unique_ptr<ColumnDataCollection> DuckLakeInlinedData::OrderRows(Connection &connection,
@@ -102,46 +104,36 @@ unique_ptr<ColumnDataCollection> DuckLakeInlinedData::OrderRows(Connection &conn
 	if (IsOrdered(*rows, order_columns)) {
 		return rows;
 	}
-	auto &context = *connection.context;
-	auto positions = OrderPositions(connection, *rows, order_columns);
-	ColumnDataScanState position_state;
-	DataChunk position_chunk;
-	positions->InitializeScan(position_state);
-	positions->InitializeScanChunk(position_chunk);
-	ColumnDataScanState row_state;
-	DataChunk row_chunk;
-	rows->InitializeScan(row_state);
-	rows->InitializeScanChunk(row_chunk);
-	auto result = make_uniq<ColumnDataCollection>(context, rows->Types());
-	ColumnDataAppendState append_state;
-	result->InitializeAppend(append_state);
-
-	// a part of the result reads each stored chunk once, its size follows the size of the rows before it
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
-	auto max_part_bytes = BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION;
-	idx_t part_size = 1;
-	idx_t offset = 0;
-	while (offset < rows->Count()) {
-		auto count = MinValue(part_size, rows->Count() - offset);
-		auto stored_rows = StoredOrder(*positions, position_state, position_chunk, offset, count);
-		DataChunk part;
-		part.Initialize(BufferAllocator::Get(context), rows->Types(), count);
-		if (!GatherRows(*rows, row_state, row_chunk, stored_rows, part, max_part_bytes) && count > 1) {
-			part_size = count / 2;
-			continue;
+	auto &context = *connection.context;
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	auto max_bytes = MaxValue<idx_t>(buffer_manager.GetMaxMemory() / MAX_MEMORY_FRACTION, 1);
+	// a sort holds every value of its rows, a collection can store repeated values once
+	CopyBatchSlicer slicer(rows->Types(), max_bytes);
+	idx_t total_bytes = 0;
+	auto first_key = NumericLimits<hugeint_t>::Maximum();
+	auto last_key = NumericLimits<hugeint_t>::Minimum();
+	for (auto &chunk : rows->Chunks()) {
+		for (auto row_size : slicer.ComputeRowSizes(chunk).Values<idx_t>()) {
+			total_bytes += row_size.GetValue();
 		}
-		SelectionVector part_order(count);
-		for (idx_t i = 0; i < count; i++) {
-			part_order.set_index(stored_rows[i].second, i);
+		for (auto &key : GetOrderKeys(chunk, order_columns.front(), order_columns.back())) {
+			first_key = MinValue(first_key, key);
+			last_key = MaxValue(last_key, key);
 		}
-		for (idx_t i = 0; i < count; i += STANDARD_VECTOR_SIZE) {
-			auto append_count = MinValue<idx_t>(count - i, STANDARD_VECTOR_SIZE);
-			result->Append(append_state, part, SelectionVector(part_order.data() + i, append_count), append_count);
-		}
-		offset += count;
-		if (part.GetAllocationSize() < max_part_bytes / 4) {
-			part_size = MinValue<idx_t>(2 * part_size, DEFAULT_ROW_GROUP_SIZE);
-		}
+	}
+	if (total_bytes <= max_bytes) {
+		return SortRows(connection, *rows, order_columns);
+	}
+	// the last chunks of all parts have to fit in memory, a part that is still too large is split again
+	auto chunk_bytes = MaxValue(total_bytes / rows->Count() * STANDARD_VECTOR_SIZE, buffer_manager.GetBlockAllocSize());
+	auto part_count = MaxValue<idx_t>(2 * MinValue(total_bytes / max_bytes, max_bytes / chunk_bytes), 2);
+	auto range_size = (last_key - first_key) / Hugeint::Convert(part_count) + 1;
+	auto parts = SplitRows(context, *rows, order_columns, first_key, range_size, part_count);
+	auto result = make_uniq<ColumnDataCollection>(context, rows->Types());
+	rows.reset();
+	for (auto &part : parts) {
+		result->Combine(*OrderRows(connection, std::move(part), order_columns));
 	}
 	return result;
 }
