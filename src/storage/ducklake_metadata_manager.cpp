@@ -4927,6 +4927,8 @@ static constexpr idx_t MAX_COMPARED_LIST_VALUES = 10;
 static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
 //! The lists of one column that its CTE looks up, as each one takes time and memory for the values of all of them
 static constexpr idx_t MAX_LIST_LOOKUPS = 100;
+//! When the catalog has fewer file ids, sorting the maximums of all files takes no longer than finding the live files
+static constexpr idx_t MIN_FILES_FOR_LIVE_LOOKUP = 10000;
 
 string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, CTERequirement &requirement,
                                                    const string &stats_alias) {
@@ -5947,8 +5949,12 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	                [](const pair<const idx_t, CTERequirement> &entry) { return !entry.second.lookups.lists.empty(); });
 	// a scan of another database reads the statistics of all files anyway and would wait for the live files
 	if (has_lookups && IsDuckDBMetadataType(catalog.MetadataType())) {
-		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
-		data_files = "live_files";
+		// the statistics also hold the files that later snapshots added
+		auto newest_snapshot = transaction.HasLatestSnapshot() ? transaction.GetLatestSnapshot() : snapshot;
+		if (newest_snapshot.next_file_id >= MIN_FILES_FOR_LIVE_LOOKUP) {
+			live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
+			data_files = "live_files";
+		}
 	}
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
 	                                                  partition_files, live_files);
