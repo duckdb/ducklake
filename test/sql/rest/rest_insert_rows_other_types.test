@@ -9,13 +9,13 @@ include test/template/rest_setup.test_template
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
 
-# commits the requests, the ones at the given positions insert a row, which is an Arrow stream
+# commits the requests, arrow_rows has the Arrow stream of each request that inserts rows
 statement ok
-CREATE MACRO commit_row(positions, arrow_row, requests) AS TABLE
+CREATE MACRO commit_rows(arrow_rows, requests) AS TABLE
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
     encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [' || requests || ']}')
-    || list_reduce([encode(E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.' || position || E'"\r\n\r\n')
-        || arrow_row FOR position IN positions], lambda x, y: x || y)
+    || list_reduce([encode(E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.' || (position - 1) || E'"\r\n\r\n')
+        || stream FOR stream, position IN arrow_rows IF stream IS NOT NULL], lambda x, y: x || y)
     || encode(E'\r\n--part--\r\n'), content_type := 'multipart/mixed; boundary=part')
 
 # the FLOAT value 0.1
@@ -27,7 +27,7 @@ statement ok
 CREATE TABLE dl.retyped(v FLOAT)
 
 query II
-FROM commit_row([1], getvariable('float_row'), '{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["v"], "column_type": {"id": "float64"}, "expression": "CAST(v AS DOUBLE)"}}}},
+FROM commit_rows([NULL, getvariable('float_row')], '{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["v"], "column_type": {"id": "float64"}, "expression": "CAST(v AS DOUBLE)"}}}},
     {"insert_rows": {"table_id": 1, "column_stats": [{"column_id": 1, "type": {"id": "float32"}, "min_value": "0.1", "max_value": "0.1", "null_count": 0, "contains_nan": false}]}}')
 ----
 200	NULL
@@ -50,7 +50,7 @@ statement ok
 INSERT INTO dl.more VALUES (0.5)
 
 query II
-FROM commit_row([0], getvariable('float_row'), '{"insert_rows": {"table_id": 2}}')
+FROM commit_rows([getvariable('float_row')], '{"insert_rows": {"table_id": 2}}')
 ----
 200	NULL
 
@@ -75,7 +75,7 @@ statement ok
 INSERT INTO dl.partly VALUES (0, 0)
 
 query II
-FROM commit_row([0], getvariable('integers_row'), '{"insert_rows": {"table_id": 3, "column_stats": [{"column_id": 1, "type": {"id": "int32"}, "min_value": "1", "max_value": "1", "null_count": 0}]}}')
+FROM commit_rows([getvariable('integers_row')], '{"insert_rows": {"table_id": 3, "column_stats": [{"column_id": 1, "type": {"id": "int32"}, "min_value": "1", "max_value": "1", "null_count": 0}]}}')
 ----
 200	NULL
 
@@ -85,7 +85,7 @@ FROM dl.partly WHERE b = 100
 1	100
 
 query II
-FROM commit_row([0, 1], getvariable('integers_row'), '{"insert_rows": {"table_id": 3, "column_stats": [{"column_id": 1, "type": {"id": "int32"}, "min_value": "1", "max_value": "1", "null_count": 0}]}},
+FROM commit_rows([getvariable('integers_row'), getvariable('integers_row')], '{"insert_rows": {"table_id": 3, "column_stats": [{"column_id": 1, "type": {"id": "int32"}, "min_value": "1", "max_value": "1", "null_count": 0}]}},
     {"insert_rows": {"table_id": 3}}')
 ----
 200	NULL
@@ -95,20 +95,35 @@ SELECT count(*), min(b), max(b) FROM dl.partly
 ----
 4	0	100
 
-# a TIMESTAMP and a TIMESTAMPTZ in a struct, the server does not know the time zone of the client
+# the first request has only the schema of the stream and no rows
 statement ok
-SET VARIABLE timestamps_row = from_hex('FFFFFFFFF00000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001C00000000000D018C000000020000005C0000001800000004000400040000000C0010000C000B000A0004000C0000001400000000000A012000000008000C000A000400080000000800000000000200030000005554430002000000747A00000C0012000C000B000A0004000C0000001400000000000A011400000000000600080006000600000000000200020000007473000007000000636F6C756D6E300000000000FFFFFFFFD800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A000000140000006800000001000000000000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800000000000000080000000000000000000000000000000800000000000000080000000000000000000000030000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000040FAC1089B05000040FAC1089B0500FFFFFFFF00000000')
-
-statement ok
-CREATE TABLE dl.nanoseconds(s STRUCT(ts TIMESTAMP_NS, tz TIMESTAMPTZ))
+CREATE TABLE dl.no_rows_first(a INTEGER, b INTEGER)
 
 query II
-FROM commit_row([0], getvariable('timestamps_row'), '{"insert_rows": {"table_id": 4}}')
+FROM commit_rows([getvariable('integers_row')[:184] || from_hex('FFFFFFFF00000000'), getvariable('integers_row')],
+    '{"insert_rows": {"table_id": 4}}, {"insert_rows": {"table_id": 4}}')
+----
+200	NULL
+
+query III
+SELECT count(*), min(b), max(b) FROM dl.no_rows_first
+----
+1	100	100
+
+# a TIMESTAMP and a TIMESTAMPTZ_NS in a struct, the server does not know the time zone of the client
+statement ok
+SET VARIABLE timestamps_row = from_hex('FFFFFFFFF00000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001C00000000000D018C000000020000005C0000001800000004000400040000000C0010000C000B000A0004000C0000001400000000000A012000000008000C000A000400080000000800000000000300030000005554430002000000747A00000C0012000C000B000A0004000C0000001400000000000A011400000000000600080006000600000000000200020000007473000007000000636F6C756D6E300000000000FFFFFFFFD800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A000000140000006800000001000000000000000000000005000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800000000000000080000000000000000000000000000000800000000000000080000000000000000000000030000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000040FAC1089B050000008AB9359AE515FFFFFFFF00000000')
+
+statement ok
+CREATE TABLE dl.precisions(s STRUCT(ts TIMESTAMP_NS, tz TIMESTAMPTZ))
+
+query II
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 5}}')
 ----
 200	NULL
 
 query I
-SELECT count(*) FROM dl.nanoseconds WHERE s.ts = TIMESTAMP_NS '2020-01-01 00:00:00' AND s.tz = TIMESTAMPTZ '2020-01-01 00:00:00+00'
+SELECT count(*) FROM dl.precisions WHERE s.ts = TIMESTAMP_NS '2020-01-01 00:00:00' AND s.tz = TIMESTAMPTZ '2020-01-01 00:00:00+00'
 ----
 1
 
@@ -116,9 +131,31 @@ statement ok
 CREATE TABLE dl.instants(s STRUCT(ts TIMESTAMPTZ, tz TIMESTAMPTZ))
 
 query II
-FROM commit_row([0], getvariable('timestamps_row'), '{"insert_rows": {"table_id": 5}}')
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 6}}')
 ----
-400	The cast of column "s" from STRUCT(ts TIMESTAMP, tz TIMESTAMP WITH TIME ZONE) to STRUCT(ts TIMESTAMP WITH TIME ZONE, tz TIMESTAMP WITH TIME ZONE) depends on the time zone, send the rows with the new type
+400	The cast of column "s" from STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS) to STRUCT(ts TIMESTAMP WITH TIME ZONE, tz TIMESTAMP WITH TIME ZONE) depends on the time zone, send the rows with the new type
+
+statement ok
+CREATE TABLE dl.times(s STRUCT(ts TIMESTAMP, tz TIMETZ))
+
+query II
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 7}}')
+----
+400	The cast of column "s" from STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS) to STRUCT(ts TIMESTAMP, tz TIME WITH TIME ZONE) depends on the time zone, send the rows with the new type
+
+# a NULL of the type NULL
+statement ok
+CREATE TABLE dl.nulls(v TIMESTAMPTZ)
+
+query II
+FROM commit_rows([from_hex('FFFFFFFF680000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000010000000000001010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFF58000000140000000000000000000A000E000C000B0004000A000000140000000000000304000A0014000C00080004000A00000010000000100000000100000000000000000000000100000001000000000000000100000000000000FFFFFFFF00000000')], '{"insert_rows": {"table_id": 8}}')
+----
+200	NULL
+
+query I
+FROM dl.nulls
+----
+NULL
 
 statement ok
 DETACH dl

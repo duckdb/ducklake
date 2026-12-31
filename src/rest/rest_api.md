@@ -763,7 +763,7 @@ Request:
 | Field | Type | Description |
 |-------|------|-------------|
 | `table_id` | `int64` | The table. |
-| `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. The server casts them to the types of the columns, and rejects a cast that depends on the time zone, as it does not know the time zone of the client. |
+| `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. The server casts them to the types of the columns, and rejects a cast that can depend on the time zone, as it does not know the time zone of the client. |
 | `row_ids` | list of `int64` (default `[]`) | The row ids of the rows (for updates that keep the row ids of the updated rows). |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. The server computes them if a column has none. |
 

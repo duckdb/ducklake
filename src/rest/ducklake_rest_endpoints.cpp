@@ -1409,23 +1409,27 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
-//! Whether a cast depends on the time zone of the session, the fields of structs are cast by name
+//! Whether a cast can depend on the time zone of the session, the fields of structs are cast by name
 static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
-	if (source == target) {
+	if (source == target || source.id() == LogicalTypeId::SQLNULL) {
 		return false;
 	}
-	if (source.id() != target.id() || !DuckLakeTypes::IsNested(source)) {
-		return DuckLakeUtil::DependsOnTimeZone(source) != DuckLakeUtil::DependsOnTimeZone(target);
-	}
-	for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
-		for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
-			if (source_child.first == target_child.first &&
-			    CastDependsOnTimeZone(source_child.second, target_child.second)) {
-				return true;
+	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
+		for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
+			for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+				if (source_child.first == target_child.first &&
+				    CastDependsOnTimeZone(source_child.second, target_child.second)) {
+					return true;
+				}
 			}
 		}
+		return false;
 	}
-	return false;
+	if (StatsBoundsRequireOffset(source) && StatsBoundsRequireOffset(target)) {
+		// a TIMESTAMPTZ is the same instant in another precision
+		return false;
+	}
+	return DuckLakeUtil::DependsOnTimeZone(source) || DuckLakeUtil::DependsOnTimeZone(target);
 }
 
 //! Casts the rows of a client that sends them with the types from before it altered the table
