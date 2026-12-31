@@ -553,15 +553,16 @@ public:
 
 	//! The schema versions of the table at the snapshot of the transaction
 	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
-	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before for
-	//! transactions at the snapshot
-	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, idx_t snapshot_id,
-	                                    DuckLakeSnapshot &result);
+	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
+	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
-	//! The one of an empty inlined data table only holds for transactions from the snapshot valid_from on
-	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot,
-	                                   idx_t valid_from = 0);
+	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! Look up the change whose columns an inlined data table without a version row has, if it has been resolved before
+	//! for transactions at the snapshot
+	bool TryGetInlinedTableChange(const Identifier &inlined_table_name, idx_t snapshot_id, DuckLakeSnapshot &result);
+	//! Cache that change for transactions from the snapshot valid_from on
+	void CacheInlinedTableChange(const Identifier &inlined_table_name, DuckLakeSnapshot change, idx_t valid_from);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -708,16 +709,18 @@ private:
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	struct SchemaVersionRow {
-		idx_t begin_snapshot;
-		idx_t schema_version;
-		//! The first snapshot of the transactions that can use the row
+	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
+	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
+	mutex schema_version_snapshot_lock;
+	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
+	struct InlinedTableChange {
+		DuckLakeSnapshot change;
+		//! The first snapshot of the transactions that can use the change
 		idx_t valid_from;
 	};
-	//! Cache of (table_id, schema_version) -> the latest version row at or below it, or the next one for an inlined
-	//! data table that has the columns of that one. Version rows are never updated (only committed rows are cached)
-	mutex schema_version_snapshot_lock;
-	map<pair<idx_t, idx_t>, SchemaVersionRow> schema_version_row_snapshots;
+	//! The changes whose columns the inlined data tables without a version row have
+	mutex inlined_table_changes_lock;
+	identifier_map_t<InlinedTableChange> inlined_table_changes;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

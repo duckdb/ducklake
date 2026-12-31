@@ -35,7 +35,7 @@ ALTER TABLE dl.t ADD COLUMN b INTEGER
 statement ok
 INSERT INTO dl.t VALUES (1, 10)
 
-# DuckDB 1.5 registers the inlined table below the version of the ALTER when one commit writes both
+# DuckDB 1.5 can register an inlined table below the version row of the commit that creates it
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET schema_version = 2 WHERE table_id = 1
 
@@ -67,8 +67,11 @@ ALTER TABLE meta.ducklake_delete_file RENAME TO delete_files
 # the listing of the files waits, a scan reads the inlined rows before it and looks up their columns again after it
 statement ok
 CREATE VIEW meta.ducklake_delete_file AS SELECT * FROM meta.delete_files
-UNION ALL SELECT 99, 1, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(1500) IS NOT NULL
-UNION ALL SELECT 99, 2, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(1500) IS NOT NULL
+UNION ALL SELECT 99, 1, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(2000) IS NOT NULL
+UNION ALL SELECT 99, 2, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(2000) IS NOT NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop i 0 3
 
@@ -99,11 +102,27 @@ ROLLBACK
 
 onlyif i=2
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(1000)
 
 onlyif i=2
 statement ok
 CALL ducklake_flush_inlined_data('dl2')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# each scan read its inlined rows before the first batch of the flush and still listed the files at the last one
+foreach table_id 1 2
+
+query II
+SELECT min(timestamp) FILTER (catalog = 'dl' AND query LIKE '%ducklake_inlined_data_{table_id}_% inlined_data%') < min(batch),
+    max(timestamp) FILTER (catalog = 'dl' AND query LIKE '%ducklake_data_file data%table_id={table_id} %') > max(batch)
+FROM (SELECT *, CASE WHEN catalog = 'dl2' AND query LIKE '%BEGIN TRANSACTION;%' THEN timestamp END AS batch
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+true	true
 
 endloop
 

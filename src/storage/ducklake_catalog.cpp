@@ -1801,24 +1801,42 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
-bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, idx_t snapshot_id,
+bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
                                                      DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
 	auto entry = schema_version_row_snapshots.find(make_pair(table_id.index, schema_version));
-	if (entry == schema_version_row_snapshots.end() || snapshot_id < entry->second.valid_from) {
+	if (entry == schema_version_row_snapshots.end()) {
 		return false;
 	}
-	result = DuckLakeSnapshot(entry->second.begin_snapshot, entry->second.schema_version, 0, 0);
+	result = DuckLakeSnapshot(entry->second.first, entry->second.second, 0, 0);
 	return true;
 }
 
 void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
-                                                    DuckLakeSnapshot snapshot, idx_t valid_from) {
+                                                    DuckLakeSnapshot snapshot) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	SchemaVersionRow row {snapshot.snapshot_id, snapshot.schema_version, valid_from};
-	auto entry = schema_version_row_snapshots.emplace(make_pair(table_id.index, schema_version), row).first;
+	schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
+	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
+}
+
+bool DuckLakeCatalog::TryGetInlinedTableChange(const Identifier &inlined_table_name, idx_t snapshot_id,
+                                               DuckLakeSnapshot &result) {
+	lock_guard<mutex> guard(inlined_table_changes_lock);
+	auto entry = inlined_table_changes.find(inlined_table_name);
+	if (entry == inlined_table_changes.end() || snapshot_id < entry->second.valid_from) {
+		return false;
+	}
+	result = entry->second.change;
+	return true;
+}
+
+void DuckLakeCatalog::CacheInlinedTableChange(const Identifier &inlined_table_name, DuckLakeSnapshot change,
+                                              idx_t valid_from) {
+	lock_guard<mutex> guard(inlined_table_changes_lock);
+	InlinedTableChange new_entry {change, valid_from};
+	auto entry = inlined_table_changes.emplace(inlined_table_name, new_entry).first;
 	if (valid_from < entry->second.valid_from) {
-		entry->second = row;
+		entry->second = new_entry;
 	}
 }
 

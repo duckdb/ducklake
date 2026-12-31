@@ -1,5 +1,5 @@
 # name: test/sql/migration/inlined_table_below_version_row.test
-# description: an inlined table without a version row has the columns that the table had when its first row was written
+# description: an inlined table without a version row is read with the columns that it was created with
 # group: [migration]
 
 require ducklake
@@ -20,12 +20,62 @@ statement ok
 CREATE TABLE ducklake.retyped (i INTEGER)
 
 statement ok
-CREATE TABLE ducklake.extended (s VARCHAR)
+CREATE TABLE ducklake.renamed_twice (a VARCHAR)
 
 statement ok
-INSERT INTO ducklake.extended VALUES ('old')
+CREATE TABLE ducklake.readded (i INTEGER, s VARCHAR)
 
-# one commit with schema version 4
+statement ok
+CREATE TABLE ducklake.swapped (a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE ducklake.widened (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.replaced (i INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE ducklake.other (i INTEGER)
+
+statement ok
+INSERT INTO ducklake.readded VALUES (1, 'old')
+
+statement ok
+INSERT INTO ducklake.swapped VALUES (1, 10)
+
+statement ok
+INSERT INTO ducklake.widened VALUES (1)
+
+foreach table swapped widened
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => '{table}')
+
+endloop
+
+loop i 0 2
+
+statement ok
+INSERT INTO ducklake.replaced VALUES ({i}, 'old')
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'replaced')
+
+endloop
+
+statement ok
+SET VARIABLE flushed_at = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+INSERT INTO ducklake.swapped VALUES (2, 20)
+
+statement ok
+INSERT INTO ducklake.widened VALUES (2)
+
+statement ok
+INSERT INTO ducklake.replaced VALUES (2, 'new')
+
+# this commit has schema version 9
 statement ok
 BEGIN
 
@@ -36,7 +86,7 @@ statement ok
 ALTER TABLE ducklake.retyped ALTER i SET DATA TYPE BIGINT
 
 statement ok
-COMMIT
+ALTER TABLE ducklake.renamed_twice RENAME a TO b
 
 statement ok
 INSERT INTO ducklake.renamed VALUES ('x')
@@ -45,25 +95,90 @@ statement ok
 INSERT INTO ducklake.retyped VALUES (3000000000)
 
 statement ok
+INSERT INTO ducklake.renamed_twice VALUES ('z')
+
+statement ok
+COMMIT
+
+statement ok
 CALL ducklake.set_option('data_inlining_row_limit', 0)
 
 statement ok
-ALTER TABLE ducklake.extended ADD COLUMN c INTEGER
+ALTER TABLE ducklake.renamed_twice RENAME b TO c
 
-# DuckDB 1.5 registers renamed and retyped at 3 when their first rows are in the commit of the ALTER, extended at 4
-# when another table changed since it was created
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET schema_version = 7 - schema_version WHERE schema_version IN (3, 4)
+BEGIN
 
-# the version of each inlined table and the versions of the changes of its table
-query III
-SELECT i.table_id, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
+statement ok
+ALTER TABLE ducklake.readded DROP COLUMN s
+
+statement ok
+ALTER TABLE ducklake.readded ADD COLUMN s VARCHAR
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME a TO c
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME b TO a
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME c TO b
+
+statement ok
+ALTER TABLE ducklake.widened ALTER i SET DATA TYPE BIGINT
+
+statement ok
+COMMIT
+
+loop i 0 2
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.replaced DROP COLUMN s
+
+statement ok
+ALTER TABLE ducklake.replaced ADD COLUMN s VARCHAR
+
+statement ok
+COMMIT
+
+endloop
+
+# DuckDB 1.5 counts each new inlined table as a schema version, the version rows of a commit have the last one
+foreach metadata_table ducklake_snapshot ducklake_schema_versions
+
+statement ok
+UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schema_version >= 9
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 7
+
+# it writes rows by position into an older inlined table after an ALTER without inlining
+foreach inlined_table 3_9 5_5 6_6 7_7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_{inlined_table}
+SET begin_snapshot = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+endloop
+
+# the schema versions of the changes of each table
+query IIII
+SELECT table_id, i.table_name, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
 FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id)
-WHERE i.schema_version IN (3, 4) GROUP BY ALL ORDER BY ALL
+WHERE i.schema_version > 7 AND table_id < 8 GROUP BY ALL ORDER BY ALL
 ----
-1	3	1 4
-2	3	2 4
-3	4	3 5
+1	ducklake_inlined_data_1_9	9	1 10
+2	ducklake_inlined_data_2_9	9	2 10
+3	ducklake_inlined_data_3_9	9	3 10 11
+4	ducklake_inlined_data_4_4	8	4 12
+5	ducklake_inlined_data_5_5	8	5 12
+6	ducklake_inlined_data_6_6	8	6 12
+7	ducklake_inlined_data_7_7	8	7 13 14
 
 foreach rows inlined flushed
 
@@ -84,28 +199,66 @@ SELECT i FROM ducklake.retyped
 3000000000
 
 query II
-SELECT s, c FROM ducklake.extended
+SELECT i, s FROM ducklake.readded
 ----
-old	NULL
+1	NULL
 
-# a commit that drops a data file reads the bounds of the inlined rows again
+query II
+SELECT b, a FROM ducklake.swapped ORDER BY b
+----
+1	10
+2	20
+
+query I
+SELECT i FROM ducklake.widened ORDER BY i
+----
+1
+2
+
+query II
+SELECT i, s FROM ducklake.replaced ORDER BY i
+----
+0	NULL
+1	NULL
+2	new
+
+# the data files with the schema version of the inlined table keep the columns from before the change
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'replaced')
+
+query II
+SELECT i, s FROM ducklake.replaced AT (VERSION => getvariable('flushed_at')) ORDER BY i
+----
+0	old
+1	old
+
+query I
+SELECT c FROM ducklake.renamed_twice
+----
+z
+
+# a commit that drops a data file keeps the inlined rows within the bounds of the table
 statement ok
 INSERT INTO ducklake.renamed VALUES ('y')
 
 statement ok
 DELETE FROM ducklake.renamed WHERE b = 'y'
 
-statement ok
-INSERT INTO ducklake.retyped VALUES (4000000000)
-
-statement ok
-DELETE FROM ducklake.retyped WHERE i = 4000000000
-
-query III
-SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id < 3 ORDER BY ALL
+query I
+SELECT b FROM ducklake.renamed WHERE b = 'x'
 ----
-1	x	x
-2	3000000000	3000000000
+x
+
+statement ok
+INSERT INTO ducklake.swapped VALUES (3, 30)
+
+statement ok
+DELETE FROM ducklake.swapped WHERE b = 3
+
+query II
+SELECT b, a FROM ducklake.swapped WHERE a = 20
+----
+2	20
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
