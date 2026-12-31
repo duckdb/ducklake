@@ -5327,17 +5327,25 @@ string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequir
 string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements,
                                                                    TableIndex table_id,
                                                                    const string &metadata_table_prefix,
-                                                                   const PartitionFiles &partition_files) {
+                                                                   const PartitionFiles &partition_files,
+                                                                   const string &live_files) {
 	vector<string> ctes;
 	if (!partition_files.cte.empty()) {
 		ctes.push_back(partition_files.cte);
+	}
+	if (!live_files.empty()) {
+		ctes.push_back("live_files AS (\n" + live_files + ")");
 	}
 	// a single stats join is planned well either way
 	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
-		auto &file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		auto file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		if (!live_files.empty() && !req.lookups.lists.empty()) {
+			// the maximums of files that only older snapshots hold would be sorted as well
+			file_ids = "SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids);
+		}
 		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
 		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix, file_ids) + ")");
 	}
@@ -5923,8 +5931,22 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		entry->second.referenced_stats.insert(order.use_max ? "max_value" : "min_value");
 		partition_files.settled_columns.erase(order.column_field_index);
 	}
+	auto data_files =
+	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids);
+	auto live_condition = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
+	                                         "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
+	                                         table_id.index);
+	string live_files;
+	const bool has_lookups =
+	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
+	                [](const pair<const idx_t, CTERequirement> &entry) { return !entry.second.lookups.lists.empty(); });
+	// a scan of another database reads the statistics of all files anyway and would wait for the live files
+	if (has_lookups && IsDuckDBMetadataType(catalog.MetadataType())) {
+		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
+		data_files = "live_files";
+	}
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
-	                                                  partition_files);
+	                                                  partition_files, live_files);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
 
@@ -5966,10 +5988,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	}
 
 	// the live delete files of the table, on a branch one per data file
-	auto delete_filter = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
-	                                        "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
-	                                        table_id.index) +
-	                     FileIdFilter("data_file_id", partition_files.file_ids);
+	auto delete_filter = live_condition + FileIdFilter("data_file_id", partition_files.file_ids);
 	string delete_files;
 	if (catalog.OnBranch()) {
 		delete_files = ChosenDeleteFiles(
@@ -5990,9 +6009,7 @@ LEFT JOIN (
     ) del ON del.data_file_id = data.data_file_id
 WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 		)",
-	    select_list,
-	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids),
-	    stats_join_list, delete_files, table_id.index);
+	    select_list, data_files, stats_join_list, delete_files, table_id.index);
 
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
