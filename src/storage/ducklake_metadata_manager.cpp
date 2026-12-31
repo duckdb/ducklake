@@ -1813,6 +1813,7 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	// the target is the nearest row below the branch that holds a name
 	auto &target = *DuckLakeBranchChain::FindNamedParent(branches, branch);
 	merge.target_name = target.name;
+	merge.target_chain = DuckLakeBranchChain::Resolve(branches, target.branch_id);
 	merge.source = chain.Above(target.branch_id);
 	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
@@ -2362,7 +2363,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 	if (merge.snapshot_offset > 0) {
 		// a replayed drop of a table ends the files the table holds where it lands, not those the branch saw
 		auto chain = merge.rebase ? DuckLakeBranchChain::ForkOfMain(merge.moved_to, fork + merge.snapshot_offset)
-		                          : DuckLakeBranchChain::OfBranch(merge.moved_to);
+		                          : merge.target_chain;
 		for (auto &snapshot : merge.snapshots) {
 			auto dropped_tables = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made).dropped_tables;
 			if (dropped_tables.empty()) {
