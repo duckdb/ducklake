@@ -196,6 +196,7 @@ ALTER TABLE lake.r RENAME b TO c
 statement ok con1
 SET VARIABLE with_seven = (SELECT max(snapshot_id) FROM lake.snapshots())
 
+# the other client deletes the row, so that this one has not read the older inlined table yet
 statement ok
 DELETE FROM lake2.r WHERE c = 7
 

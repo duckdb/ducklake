@@ -160,8 +160,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	if (!global_state.written_files.empty()) {
 		DuckLakeInlinedRowEnds read_ends;
 		if (!row_ends) {
-			read_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table.table_name,
-			                                                                       snapshot, read_ends.rehomed_rows);
+			read_ends.deleted_rows =
+			    metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table, snapshot, read_ends.rehomed_rows);
 		}
 		auto &ends = row_ends ? *row_ends : read_ends;
 		if (!ends.deleted_rows.empty() || !ends.rehomed_rows.empty()) {
@@ -298,7 +298,7 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
                                                         TableIndex table_id,
                                                         const DuckLakeInlinedTableInfo &inlined_table) {
 	auto table_entry =
-	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table);
+	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table.branch_id);
 	if (!table_entry) {
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
 	}
@@ -667,7 +667,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			continue;
 		}
 		// the listing of a branch leaves out the local changes, a flush beside others is refused where it is planned
-		auto inlined_tables = table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot(), !on_branch);
+		auto inlined_tables = table_entry.GetSplitInlinedTables(transaction, transaction.GetSnapshot(), !on_branch);
 		for (auto &inlined_table : inlined_tables) {
 			if (on_branch && inlined_table.branch_id != ducklake_catalog.AttachedBranchId()) {
 				// the rows of a table another branch registered leave by a flush of that branch

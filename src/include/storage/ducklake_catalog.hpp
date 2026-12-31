@@ -519,10 +519,9 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
-	//! The table at the schema version of a data file, or of the inlined data table when one is given
-	optional_ptr<DuckLakeTableEntry>
-	GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id, idx_t schema_version,
-	                        optional_ptr<const DuckLakeInlinedTableInfo> inlined_table = nullptr);
+	//! The table at a schema version, the registrar is the branch whose inlined data table binds there, 0 for main
+	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
+	                                                         idx_t schema_version, idx_t registrar = 0);
 
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
@@ -558,11 +557,12 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
-	//! Look up the columns of a superseded inlined data table, if they were cached before the transaction started
-	bool TryGetInlinedColumns(const DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
-	                          DuckLakeInlinedColumns &result);
-	//! Cache the columns of a superseded inlined data table for the transactions that start from now on
-	void CacheInlinedColumns(const Identifier &inlined_table_name, DuckLakeInlinedColumns columns);
+	//! Look up the parts of an inlined data table, if they were cached and hold for the transaction
+	bool TryGetSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+	                             vector<DuckLakeInlinedTableInfo> &parts);
+	//! Cache them, a superseded inlined data table gets no rows anymore
+	void CacheSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+	                            const vector<DuckLakeInlinedTableInfo> &parts, bool superseded);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -713,9 +713,8 @@ private:
 	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
-	//! The columns of the superseded inlined data tables, which get no rows anymore
-	mutex inlined_columns_lock;
-	identifier_map_t<DuckLakeInlinedColumns> inlined_columns;
+	mutex split_inlined_tables_lock;
+	identifier_map_t<DuckLakeSplitInlinedTable> split_inlined_tables;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

@@ -10,6 +10,7 @@
 
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "storage/ducklake_inlined_data.hpp"
+#include "storage/ducklake_metadata_info.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
@@ -25,7 +26,8 @@ class DuckLakeInlinedDataReader : public BaseFileReader {
 public:
 	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog, without its
 	//! columns
-	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name);
+	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
+	                          DuckLakeInlinedTableInfo inlined_table);
 	//! Initialize an inlined data reader over a set of data
 	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
 	                          shared_ptr<DuckLakeInlinedData> data, vector<MultiFileColumnDefinition> columns);
@@ -48,7 +50,7 @@ public:
 
 	//! Read the columns of a committed inlined table, with its rows the file counter the attach checks files against
 	static shared_ptr<DuckLakeCommittedInlinedRows> ReadCommittedRows(DuckLakeFunctionInfo &read_info,
-	                                                                  const Identifier &table_name,
+	                                                                  const DuckLakeInlinedTableInfo &inlined_table,
 	                                                                  const vector<MultiFileColumnDefinition> &columns,
 	                                                                  optional_idx &next_file_id);
 
@@ -61,7 +63,7 @@ private:
 
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;
-	Identifier table_name;
+	DuckLakeInlinedTableInfo inlined_table;
 	shared_ptr<DuckLakeInlinedData> data;
 	shared_ptr<DuckLakeCommittedInlinedRows> committed_rows;
 	bool initialized_scan = false;

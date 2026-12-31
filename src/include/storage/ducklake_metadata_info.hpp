@@ -94,19 +94,21 @@ struct DuckLakeColumnInfo {
 
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
-	idx_t schema_version;
+	idx_t schema_version {};
 	//! The branch that registered the table, 0 for main
 	idx_t branch_id = 0;
+	//! The rows that have the columns of the schema version, empty when all rows of the table have them
+	string row_source;
 };
 
-//! The columns that the rows of an inlined data table have
-struct DuckLakeInlinedColumns {
-	//! The snapshot of the change that gave the table these columns
-	DuckLakeSnapshot snapshot;
-	//! The rows under these columns, empty if the inlined data table has the columns itself
-	string row_source;
-	//! The first transaction that started after the rows were looked up
+//! An inlined data table split by the columns that its rows have
+struct DuckLakeSplitInlinedTable {
+	vector<DuckLakeInlinedTableInfo> parts;
+	//! The transaction that looked up the rows, and the first one that started later
+	transaction_t transaction_number = 0;
 	transaction_t valid_from = 0;
+	//! The only snapshot that the split holds for, invalid if the table gets no rows anymore
+	optional_idx snapshot_id;
 };
 
 //! The schema versions of the creation and the last schema change of a table

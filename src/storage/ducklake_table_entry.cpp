@@ -469,6 +469,13 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
 	return result;
 }
 
+vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetSplitInlinedTables(DuckLakeTransaction &transaction,
+                                                                           DuckLakeSnapshot snapshot,
+                                                                           bool include_local_changes) const {
+	return transaction.GetMetadataManager().SplitInlinedTables(
+	    GetTableId(), GetInlinedDataTables(transaction, snapshot, include_local_changes));
+}
+
 idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	idx_t total = 0;

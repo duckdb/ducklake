@@ -575,9 +575,9 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 	return entry->Cast<DuckLakeTableEntry>().DataPath();
 }
 
-optional_ptr<DuckLakeTableEntry>
-DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id, idx_t schema_version,
-                                         optional_ptr<const DuckLakeInlinedTableInfo> inlined_table) {
+optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          idx_t registrar) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
@@ -588,8 +588,7 @@ DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction, Table
 			}
 		}
 	}
-	auto snapshot =
-	    transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, inlined_table);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		return nullptr;
@@ -1819,22 +1818,40 @@ void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t s
 	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
-bool DuckLakeCatalog::TryGetInlinedColumns(const DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
-                                           DuckLakeInlinedColumns &result) {
-	lock_guard<mutex> guard(inlined_columns_lock);
-	auto entry = inlined_columns.find(inlined_table_name);
-	if (entry == inlined_columns.end() || transaction.GetTransactionNumber() < entry->second.valid_from) {
+bool DuckLakeCatalog::TryGetSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+                                              vector<DuckLakeInlinedTableInfo> &parts) {
+	DuckLakeSplitInlinedTable split;
+	{
+		lock_guard<mutex> guard(split_inlined_tables_lock);
+		auto entry = split_inlined_tables.find(inlined_table_name);
+		if (entry == split_inlined_tables.end()) {
+			return false;
+		}
+		split = entry->second;
+	}
+	auto transaction_number = transaction.GetTransactionNumber();
+	if (transaction_number < split.valid_from && transaction_number != split.transaction_number) {
+		// an older transaction can still see rows that a flush or an expiry removed
 		return false;
 	}
-	result = entry->second;
+	if (split.snapshot_id.IsValid() && split.snapshot_id.GetIndex() != transaction.GetNewestVisibleSnapshotId()) {
+		return false;
+	}
+	parts = std::move(split.parts);
 	return true;
 }
 
-void DuckLakeCatalog::CacheInlinedColumns(const Identifier &inlined_table_name, DuckLakeInlinedColumns columns) {
-	// an older transaction can still see rows that a flush or an expiry removed
-	columns.valid_from = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
-	lock_guard<mutex> guard(inlined_columns_lock);
-	inlined_columns.emplace(inlined_table_name, std::move(columns));
+void DuckLakeCatalog::CacheSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+                                             const vector<DuckLakeInlinedTableInfo> &parts, bool superseded) {
+	DuckLakeSplitInlinedTable split;
+	split.parts = parts;
+	split.transaction_number = transaction.GetTransactionNumber();
+	split.valid_from = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
+	if (!superseded) {
+		split.snapshot_id = transaction.GetNewestVisibleSnapshotId();
+	}
+	lock_guard<mutex> guard(split_inlined_tables_lock);
+	split_inlined_tables[inlined_table_name] = std::move(split);
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {

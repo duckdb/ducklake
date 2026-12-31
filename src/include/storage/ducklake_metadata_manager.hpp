@@ -398,7 +398,7 @@ public:
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
-	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
+	string InlinedFlushSource(const DuckLakeInlinedTableInfo &inlined_table, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
 	//! The order of the rows in a flushed file
 	string InlinedFlushOrder(const string &sort_order_sql) const;
@@ -485,7 +485,7 @@ public:
 	//! The inlined rows to read, from 2.0 on those born on the branch with its end under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0);
-	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
+	string InlinedRowSource(const DuckLakeInlinedTableInfo &inlined_table, idx_t branch_id = 0) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -647,8 +647,7 @@ public:
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
-	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version,
-	                                             optional_ptr<const DuckLakeInlinedTableInfo> inlined_table = nullptr);
+	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
 	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
 	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
 	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
@@ -978,24 +977,25 @@ public:
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
-	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot,
+	                                                const DuckLakeInlinedTableInfo &inlined_table,
 	                                                const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
 	                                                          DuckLakeSnapshot end_snapshot,
-	                                                          const Identifier &inlined_table_name,
+	                                                          const DuckLakeInlinedTableInfo &inlined_table,
 	                                                          const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
 	                                                         DuckLakeSnapshot end_snapshot,
-	                                                         const Identifier &inlined_table_name,
+	                                                         const DuckLakeInlinedTableInfo &inlined_table,
 	                                                         const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
-	                                                           const Identifier &inlined_table_name,
+	                                                           const DuckLakeInlinedTableInfo &inlined_table,
 	                                                           const DuckLakeTableEntry &table,
 	                                                           const string &sort_order_sql,
 	                                                           const vector<string> &columns_to_read);
 	//! The deleted versions of the inlined rows that a flush writes, the ends of other branches on them rehomed
 	virtual DuckLakeDeletedRowVersions GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
-	                                                                const Identifier &inlined_table_name,
+	                                                                const DuckLakeInlinedTableInfo &inlined_table,
 	                                                                DuckLakeSnapshot snapshot,
 	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
@@ -1509,14 +1509,6 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
 	string AttachedSnapshotFilter() const;
-	//! The snapshot whose columns the rows of an inlined data table have, that of its schema version or of the last
-	//! change before its first row. DuckDB 1.5 can register an inlined data table below the version row of the commit
-	//! that creates it, and can write rows into it by position after later changes
-	DuckLakeSnapshot GetInlinedColumnsSnapshot(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table);
-	//! Finds them in the metadata catalog, an inlined data table without rows has only NULL columns
-	DuckLakeInlinedColumns ReadInlinedColumns(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table);
-	//! The rows of an inlined data table under the columns of the table by position
-	string InlinedRowsByPosition(const Identifier &inlined_table_name, const DuckLakeTableEntry &table, bool has_rows);
 	//! The conjunct that keeps the files that began on the attached branch, empty on main
 	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
@@ -1691,6 +1683,11 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> own_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
+	//! Splits each inlined data table by the columns of its rows, by position those of the last change of the table up
+	//! to the snapshot of the row. Before 2.0 that change can come after the one of the inlined data table, as DuckDB
+	//! 1.5 can register one below the version row of its own commit and can write rows into it after another change
+	vector<DuckLakeInlinedTableInfo> SplitInlinedTables(TableIndex table_id,
+	                                                    const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 
 private:
 	static unordered_map<string /* name */, create_t> metadata_managers;
@@ -1698,17 +1695,21 @@ private:
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                               const Identifier &inlined_table_name,
+	                                               const DuckLakeInlinedTableInfo &inlined_table,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
+	vector<DuckLakeInlinedTableInfo> SplitInlinedTable(TableIndex table_id,
+	                                                   const DuckLakeInlinedTableInfo &inlined_table);
+	//! The rows of an inlined data table under the columns of the table by position, NULL without a stored column
+	string InlinedRowsByPosition(const Identifier &inlined_table_name, optional_ptr<QueryResult> stored_columns,
+	                             const DuckLakeTableEntry &table, const string &filter);
+	//! A stored column in the form that the readers expect for the type, whose values it can hold with another type
+	string StoredColumnAs(const string &column, const LogicalType &stored_type, const LogicalType &type);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
 	unordered_set<idx_t> delete_inlined_table_cache;
-	//! The columns that this transaction reads the inlined data tables with
-	mutable mutex inlined_columns_lock;
-	identifier_map_t<DuckLakeInlinedColumns> inlined_columns;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog

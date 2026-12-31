@@ -1,5 +1,5 @@
 # name: test/sql/migration/inlined_table_below_version_row.test
-# description: the rows of an inlined table are read with the columns of the last change before the first one
+# description: each row of an inlined table is read with the columns of the last change before it
 # group: [migration]
 
 require ducklake
@@ -23,7 +23,7 @@ statement ok
 CREATE TABLE ducklake.renamed_twice (a VARCHAR)
 
 statement ok
-CREATE TABLE ducklake.readded (i INTEGER, s VARCHAR)
+CREATE TABLE ducklake.readded (i INTEGER, s BLOB, u BLOB)
 
 statement ok
 CREATE TABLE ducklake.swapped (a INTEGER, b INTEGER)
@@ -38,13 +38,19 @@ statement ok
 CREATE TABLE ducklake.nested (s STRUCT(a INTEGER))
 
 statement ok
-INSERT INTO ducklake.readded VALUES (1, 'old')
+CREATE TABLE ducklake.shrunk (a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO ducklake.readded VALUES (1, 'old', 'old')
 
 statement ok
 INSERT INTO ducklake.swapped VALUES (1, 10)
 
 statement ok
 INSERT INTO ducklake.widened VALUES (1)
+
+statement ok
+INSERT INTO ducklake.shrunk VALUES (1, 2, 3)
 
 foreach table swapped widened
 
@@ -75,7 +81,7 @@ INSERT INTO ducklake.widened VALUES (2)
 statement ok
 INSERT INTO ducklake.replaced VALUES (2, 20)
 
-# this commit has schema version 9
+# this commit has schema version 10
 statement ok
 BEGIN
 
@@ -122,7 +128,13 @@ statement ok
 ALTER TABLE ducklake.readded DROP COLUMN s
 
 statement ok
+ALTER TABLE ducklake.readded DROP COLUMN u
+
+statement ok
 ALTER TABLE ducklake.readded ADD COLUMN s VARCHAR
+
+statement ok
+ALTER TABLE ducklake.readded ADD COLUMN u UUID
 
 statement ok
 ALTER TABLE ducklake.swapped RENAME a TO c
@@ -135,6 +147,9 @@ ALTER TABLE ducklake.swapped RENAME c TO b
 
 statement ok
 ALTER TABLE ducklake.widened ALTER i SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE ducklake.shrunk DROP COLUMN a
 
 statement ok
 COMMIT
@@ -162,7 +177,7 @@ ALTER TABLE ducklake.replaced RENAME COLUMN s TO t
 foreach metadata_table ducklake_snapshot ducklake_schema_versions
 
 statement ok
-UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schema_version >= 9
+UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schema_version >= 10
 
 endloop
 
@@ -170,7 +185,7 @@ statement ok
 UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 6
 
 # it writes rows by position into an older inlined table after an ALTER without inlining
-foreach inlined_table 3_9 5_5 6_6 7_7
+foreach inlined_table 3_10 5_5 6_6 7_7
 
 statement ok
 UPDATE meta.ducklake_inlined_data_{inlined_table}
@@ -179,7 +194,15 @@ SET begin_snapshot = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
 endloop
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 1, max(snapshot_id), NULL, 3, 'late' FROM meta.ducklake_snapshot
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 1, max(snapshot_id), NULL, 3, 'it''s late', '11111111-2222-3333-4444-555555555555'::UUID FROM meta.ducklake_snapshot
+
+# Postgres fills the last column of a row that has fewer columns than the inlined table
+statement ok
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
+
+statement ok
+SET VARIABLE late_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
 
 # the schema versions of the changes of each table
 query IIII
@@ -187,14 +210,15 @@ SELECT table_id, i.table_name, i.schema_version, string_agg(v.schema_version::VA
 FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id)
 WHERE i.schema_version > 8 OR table_id BETWEEN 4 AND 7 GROUP BY ALL ORDER BY ALL
 ----
-1	ducklake_inlined_data_1_9	9	1 10
-2	ducklake_inlined_data_2_9	9	2 10
-3	ducklake_inlined_data_3_9	9	3 10 11
-4	ducklake_inlined_data_4_4	8	4 12
-5	ducklake_inlined_data_5_5	8	5 12
-6	ducklake_inlined_data_6_6	8	6 12
-7	ducklake_inlined_data_7_7	7	7 13 14 15
-8	ducklake_inlined_data_8_9	9	8 10
+1	ducklake_inlined_data_1_10	10	1 11
+2	ducklake_inlined_data_2_10	10	2 11
+3	ducklake_inlined_data_3_10	10	3 11 12
+4	ducklake_inlined_data_4_4	8	4 13
+5	ducklake_inlined_data_5_5	8	5 13
+6	ducklake_inlined_data_6_6	8	6 13
+7	ducklake_inlined_data_7_7	7	7 14 15 16
+8	ducklake_inlined_data_8_10	10	8 11
+9	ducklake_inlined_data_9_9	9	9 13
 
 foreach rows inlined flushed
 
@@ -224,11 +248,38 @@ SELECT s FROM ducklake.nested
 ----
 {'b': 1}
 
-# a row from before the change keeps its columns beside a later row
+# the inlined tables of readded and shrunk hold rows from before and after the change
+query III
+SELECT i, s, u FROM ducklake.readded ORDER BY i
+----
+1	NULL	NULL
+3	it's late	11111111-2222-3333-4444-555555555555
+
 query II
-SELECT i, s FROM ducklake.readded WHERE rowid = 0
+SELECT b, c FROM ducklake.shrunk ORDER BY b
+----
+2	3
+20	30
+
+query III
+SELECT change_type, i, s FROM ducklake.table_changes('readded', 0, getvariable('late_at')) ORDER BY i
+----
+insert	1	NULL
+insert	3	it's late
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.readded WHERE s = 'it''s late'
+
+query II
+SELECT i, s FROM ducklake.readded
 ----
 1	NULL
+
+statement ok
+ROLLBACK
 
 query II
 SELECT b, a FROM ducklake.swapped ORDER BY b
@@ -293,17 +344,38 @@ SELECT i FROM ducklake.replaced WHERE t = 2
 20
 
 statement ok
+INSERT INTO ducklake.shrunk VALUES (5, 5)
+
+statement ok
+DELETE FROM ducklake.shrunk WHERE b = 5
+
+query I
+SELECT b FROM ducklake.shrunk WHERE c = 30
+----
+20
+
+statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
-# DuckDB 1.5 can write into an emptied inlined table while it is attached here
+query III
+SELECT i, s, u FROM ducklake.readded ORDER BY i
+----
+1	NULL	NULL
+3	it's late	11111111-2222-3333-4444-555555555555
+
+# DuckDB 1.5 can write into the emptied inlined table in a later snapshot while it is attached here
 statement ok
-INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 2, max(snapshot_id), NULL, 2, 'new' FROM meta.ducklake_snapshot
+CREATE TABLE ducklake.{rows} (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 2, max(snapshot_id), NULL, 2, 'new', NULL FROM meta.ducklake_snapshot
 
 query II
-SELECT i, s FROM ducklake.readded WHERE rowid <> 1 ORDER BY i
+SELECT i, s FROM ducklake.readded ORDER BY i
 ----
 1	NULL
 2	new
+3	it's late
 
 statement ok
 DELETE FROM meta.ducklake_inlined_data_4_4

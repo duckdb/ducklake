@@ -73,12 +73,12 @@ public:
 	                         const FilterPushdownInfo *filter_info = nullptr,
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
 	unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                                  const Identifier &inlined_table_name,
+	                                                  const DuckLakeInlinedTableInfo &inlined_table,
 	                                                  const vector<string> &columns_to_read) override;
 	unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                                 const Identifier &inlined_table_name,
+	                                                 const DuckLakeInlinedTableInfo &inlined_table,
 	                                                 const vector<string> &columns_to_read) override;
-	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const DuckLakeInlinedTableInfo &inlined_table,
 	                                        const vector<string> &columns_to_read) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;

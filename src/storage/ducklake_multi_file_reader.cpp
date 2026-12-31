@@ -544,7 +544,7 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
 		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
-		                                             inlined_table.schema_version, inlined_table);
+		                                             inlined_table.schema_version, inlined_table.branch_id);
 		if (!entry) {
 			throw InvalidInputException(
 			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",
@@ -586,7 +586,10 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 		return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, transaction_local_data, std::move(columns));
 	}
 	// we are reading from a table - set up the inlined data reader that will read this data when requested
-	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)));
+	DuckLakeInlinedTableInfo inlined_table;
+	inlined_table.table_name = Identifier(std::move(inlined_table_name));
+	file.extended_info->TryGetOption("row_source", inlined_table.row_source);
+	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, std::move(inlined_table));
 }
 
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,
