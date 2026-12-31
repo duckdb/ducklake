@@ -201,7 +201,8 @@ EXPLAIN ANALYZE FROM query(getvariable('list_query'))
 analyzed_plan	<REGEX>:.*Total Files Read: 3\s.*
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, ' BETWEEN ')) > 10 * 51 + 1
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE len(string_split(query, ' BETWEEN ')) > 10 * 51 + 1 OR contains(query, 'list_100')
 ----
 0
 
