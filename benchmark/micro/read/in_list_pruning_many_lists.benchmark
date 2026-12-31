@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/in_list_pruning_many_lists.benchmark
-# description: Prune ~4096 files with 21 branches that each hold a list of 15 integers and a list of 15 strings
+# description: Prune ~4096 files with 21 branches that each hold a list of 15 integers and a list of 51 strings
 # group: [read]
 
 name In List Pruning Many Lists
@@ -20,7 +20,7 @@ OR (id IN (0
 , @{1000000 + b * 300000 + k * 10}
 @end
 ) AND s IN ('v0000000'
-@for k in range(14)
+@for k in range(50)
 , 'v@{1000000 + b * 300000 + k * 10}'
 @end
 ))
