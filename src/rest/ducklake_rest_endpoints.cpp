@@ -8,6 +8,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_inline_data.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -1407,6 +1409,22 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const ColumnDataCollection &rows,
+                                                 const vector<LogicalType> &types) {
+	auto result = DuckLakeInlinedData::CreateCollection(context, types);
+	DataChunk result_chunk;
+	result_chunk.Initialize(context, types);
+	for (auto &chunk : rows.Chunks()) {
+		result_chunk.Reset();
+		for (idx_t c = 0; c < types.size(); c++) {
+			VectorOperations::Cast(context, chunk.data[c], result_chunk.data[c], chunk.size());
+		}
+		result_chunk.SetChildCardinality(chunk.size());
+		result->Append(result_chunk);
+	}
+	return result;
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto new_data = make_uniq<DuckLakeInlinedData>();
@@ -1414,14 +1432,23 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	D_ASSERT(parameters.rows.owned_rows);
 	new_data->data = std::move(parameters.rows.owned_rows);
 	// the rows have the columns that the requests before this one gave the table
-	auto latest_table = transaction.GetLatestEntryById(table.GetTableId());
-	new_data->fields = latest_table->Cast<DuckLakeTableEntry>().GetSharedFieldData();
-	if (new_data->data->ColumnCount() != new_data->fields->GetColumnCount()) {
+	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+	new_data->fields = latest_table.GetSharedFieldData();
+	auto types = latest_table.GetTypes();
+	if (new_data->data->ColumnCount() != types.size()) {
 		throw InvalidInputException("insert_rows requires the %llu columns of table %s, but the rows have %llu",
-		                            new_data->fields->GetColumnCount(), table.name, new_data->data->ColumnCount());
+		                            types.size(), table.name, new_data->data->ColumnCount());
 	}
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
+	bool cast_rows = new_data->data->Types() != types;
+	if (cast_rows) {
+		// a client can send rows that it wrote before it altered the table
+		new_data->data = CastRows(context, *new_data->data, types);
+	}
+	if (cast_rows || new_data->column_stats.empty()) {
+		DuckLakeInlineData::RecomputeColumnStats(latest_table, *new_data);
+	}
 	if (table.GetInlinedDataTables().empty() ||
 	    !table.HasCurrentInlinedDataTable(
 	        catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change)) {
