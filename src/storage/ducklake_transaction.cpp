@@ -2208,11 +2208,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		auto table = get_table_entry(table_id);
 		return table ? table->GetNetDataFileRowCount(*this) : 0;
 	};
-	context.build_stats_map = [&](vector<DuckLakeGlobalStatsInfo> &stats) {
+	context.build_table_stats = [&](const DuckLakeGlobalStatsInfo &stats) {
 		// flushed data commits across a concurrent alter, so its stats take the latest schema
 		auto stats_snapshot = transaction_changes.tables_flushed_inlined.empty() ? transaction_snapshot : GetSnapshot();
-		auto &schema = ducklake_catalog.GetSchemaForSnapshot(*this, stats_snapshot);
-		return DuckLakeCatalog::ConstructStatsMap(stats, schema);
+		auto table_entry = ducklake_catalog.GetEntryById(*this, stats_snapshot, stats.table_id);
+		return DuckLakeCatalog::ConstructTableStats(table_entry, stats);
 	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
 		ducklake_catalog.InvalidateSchemaCache(schema_version);

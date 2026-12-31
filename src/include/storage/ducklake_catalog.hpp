@@ -523,8 +523,9 @@ public:
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
 	                                                         idx_t schema_version, idx_t registrar = 0);
 
-	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
-	                                                   DuckLakeCatalogSet &schema);
+	//! The stats of a table with the types that its columns have in the entry, nullptr without an entry
+	static unique_ptr<DuckLakeTableStats> ConstructTableStats(optional_ptr<CatalogEntry> table_entry,
+	                                                          const DuckLakeGlobalStatsInfo &global_stats);
 	//! Return the schema for the given snapshot - loading it if it is not yet loaded
 	DuckLakeCatalogSet &GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! The catalog version of the set that GetSchemaForSnapshot returns

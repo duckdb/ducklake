@@ -1182,26 +1182,19 @@ MappingIndex DuckLakeCatalog::TryGetCompatibleNameMap(DuckLakeTransaction &trans
 	return name_maps.TryGetCompatibleNameMap(name_map);
 }
 
-unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
-                                                             DuckLakeCatalogSet &schema) {
-	auto lake_stats = make_uniq<DuckLakeStats>();
-	for (auto &stats : global_stats) {
-		// find the referenced table entry
-		auto table_entry = schema.GetEntryById(stats.table_id);
-		if (!table_entry) {
-			// failed to find the referenced table entry - this means the table does not exist for this snapshot
-			// since the global stats are not versioned this is not an error - just skip
-			continue;
-		}
-		auto &table = table_entry->Cast<DuckLakeTableEntry>();
-		auto table_stats =
-		    DuckLakeTableStats::FromGlobalStats(stats, [&](FieldIndex field_index) -> optional_ptr<const LogicalType> {
-			    auto field = table.GetFieldId(field_index);
-			    return field ? &field->Type() : nullptr;
-		    });
-		lake_stats->table_stats.insert(make_pair(stats.table_id, std::move(table_stats)));
+unique_ptr<DuckLakeTableStats> DuckLakeCatalog::ConstructTableStats(optional_ptr<CatalogEntry> table_entry,
+                                                                    const DuckLakeGlobalStatsInfo &global_stats) {
+	if (!table_entry) {
+		// failed to find the referenced table entry - this means the table does not exist for this snapshot
+		// since the global stats are not versioned this is not an error
+		return nullptr;
 	}
-	return lake_stats;
+	auto &table = table_entry->Cast<DuckLakeTableEntry>();
+	return DuckLakeTableStats::FromGlobalStats(global_stats,
+	                                           [&](FieldIndex field_index) -> optional_ptr<const LogicalType> {
+		                                           auto field = table.GetFieldId(field_index);
+		                                           return field ? &field->Type() : nullptr;
+	                                           });
 }
 
 shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id) {
@@ -1269,15 +1262,18 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 	}
 	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
 	    snapshot, load_tables ? cache_tables : vector<TableIndex>());
-	auto lake_stats = ConstructStatsMap(global_stats, catalog_set);
+	map<TableIndex, unique_ptr<DuckLakeTableStats>> table_stats;
+	for (auto &stats : global_stats) {
+		table_stats[stats.table_id] = ConstructTableStats(catalog_set.GetEntryById(stats.table_id), stats);
+	}
 
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
 	vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> cache_entries_to_put;
 	cache_entries_to_put.reserve(cache_tables.size());
 	for (auto &current_id : cache_tables) {
 		shared_ptr<DuckLakeTableStatsCacheEntry> entry;
-		auto stats_entry = lake_stats->table_stats.find(current_id);
-		if (stats_entry == lake_stats->table_stats.end()) {
+		auto stats_entry = table_stats.find(current_id);
+		if (stats_entry == table_stats.end() || !stats_entry->second) {
 			// cache negative result to avoid repeated metadata queries on empty tables
 			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version);
 		} else {
