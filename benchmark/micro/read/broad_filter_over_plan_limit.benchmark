@@ -1,0 +1,51 @@
+# name: benchmark/micro/read/broad_filter_over_plan_limit.benchmark
+# description: Read 20000 files that a filter leaves, which are too many to list them for the plan
+# group: [read]
+
+name Broad Filter Over Plan Limit
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file broad_filter_over_plan_limit_ready.marker
+
+# The metadata of one file is repeated for 19999 more
+load
+@create broad_filter_over_plan_limit
+@attach broad_filter_over_plan_limit AS lake (DATA_PATH '${BENCHMARK_DIR}/broad_filter_over_plan_limit_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.t (id BIGINT);
+INSERT INTO lake.t FROM range(1000);
+CREATE TEMP TABLE files AS FROM __ducklake_metadata_lake.ducklake_data_file;
+CREATE TEMP TABLE visibility AS FROM __ducklake_metadata_lake.ducklake_file_visibility;
+CREATE TEMP TABLE column_stats AS FROM __ducklake_metadata_lake.ducklake_file_column_stats;
+INSERT INTO __ducklake_metadata_lake.ducklake_data_file
+SELECT f.* REPLACE (n AS data_file_id, 1000 * n AS row_id_start) FROM files f, range(1, 20000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
+SELECT v.* REPLACE (n AS data_file_id) FROM visibility v, range(1, 20000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_column_stats
+SELECT s.* REPLACE (n AS data_file_id) FROM column_stats s, range(1, 20000) r(n);
+UPDATE __ducklake_metadata_lake.ducklake_table_stats SET record_count = 20000000, next_row_id = 20000000;
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 20000 WHERE next_file_id = 1;
+DROP TABLE files;
+DROP TABLE visibility;
+DROP TABLE column_stats;
+SELECT CASE WHEN (SELECT count(*) <> 20000 FROM ducklake_list_files('lake', 't'))
+THEN error('broad_filter_over_plan_limit: expected 20000 files') END;
+DETACH lake;
+@seal broad_filter_over_plan_limit
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/broad_filter_over_plan_limit_ready.marker' (FORMAT CSV);
+@attach broad_filter_over_plan_limit AS lake (READ_ONLY)
+
+reload
+@attach broad_filter_over_plan_limit AS lake (READ_ONLY)
+
+run
+SELECT count(*), sum(id) FROM lake.t WHERE id >= 10;
+
+result_query II
+SELECT * FROM __answer
+----
+19800000	9989100000

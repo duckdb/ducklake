@@ -1,0 +1,29 @@
+# name: benchmark/micro/read/filter_after_inlined_inserts.benchmark
+# description: Filter a table of 50000 inlined rows after each of 20 single-row autocommit INSERTs into it
+# group: [read]
+
+name Filter After Inlined Inserts
+group micro
+subgroup read
+
+require ducklake
+
+argument work filter_after_inlined_inserts_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+INSERT INTO lake.t (a) FROM range(50000);
+@for i in range(20)
+INSERT INTO lake.t (a) VALUES (50000 + @{i});
+SELECT CASE WHEN count(*) <> @{i + 11} THEN error('the filter must leave the last rows') END
+FROM lake.t WHERE a >= 49990;
+@end
+
+# A data file means the rows were not inlined
+result_query II
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM ducklake_list_files('lake', 't'))
+----
+50020	0
