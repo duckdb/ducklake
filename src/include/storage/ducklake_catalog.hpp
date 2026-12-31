@@ -56,15 +56,19 @@ class LogicalGet;
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
-	DuckLakeTableStatsCacheEntry(idx_t schema_version, DuckLakeTableStats stats_p)
-	    : schema_version(schema_version), stats(std::move(stats_p)), has_stats(true) {
+	DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot, DuckLakeTableStats stats_p)
+	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), stats(std::move(stats_p)),
+	      has_stats(true) {
 	}
 	//! Negative entry: table has no stats at this snapshot.
-	explicit DuckLakeTableStatsCacheEntry(idx_t schema_version) : schema_version(schema_version), has_stats(false) {
+	explicit DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot)
+	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), has_stats(false) {
 	}
 
 	//! Schema version that stamped the stats types
 	idx_t schema_version;
+	//! The snapshot that the stats were loaded for
+	idx_t snapshot_id;
 	DuckLakeTableStats stats;
 	bool has_stats;
 
@@ -75,6 +79,8 @@ struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 		return ObjectType();
 	}
 	optional_idx GetEstimatedCacheMemory() const override;
+	//! Whether a read, or a commit, at the snapshot can use the stats, its next file id is in the key of the entry
+	bool HoldAt(const DuckLakeSnapshot &snapshot, bool in_commit) const;
 };
 
 //! Cached net row count of a table at a snapshot
@@ -333,10 +339,10 @@ public:
 	                                              unique_ptr<AlterTableInfo> alter_info) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id);
-	//! With load_tables, caches the stats of table_id and load_tables from one query instead of every table
+	//! A commit gives its tables, whose stats load in one query instead of those of every table
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                             TableIndex table_id,
-	                                             optional_ptr<const vector<TableIndex>> load_tables = nullptr);
+	                                             optional_ptr<const vector<TableIndex>> commit_tables = nullptr);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	//! Returns zero when the table has no stats
@@ -591,7 +597,7 @@ private:
 	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
-	                                                        optional_ptr<const vector<TableIndex>> load_tables);
+	                                                        optional_ptr<const vector<TableIndex>> commit_tables);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);

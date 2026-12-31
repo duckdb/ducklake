@@ -301,6 +301,14 @@ optional_idx DuckLakeTableStatsCacheEntry::GetEstimatedCacheMemory() const {
 	return estimate;
 }
 
+bool DuckLakeTableStatsCacheEntry::HoldAt(const DuckLakeSnapshot &snapshot, bool in_commit) const {
+	if (schema_version != snapshot.schema_version) {
+		return false;
+	}
+	// a commit adds to the row count, which another one that only drops files lowers without a new file id
+	return !in_commit || snapshot_id == snapshot.snapshot_id;
+}
+
 optional_idx DuckLakeTableRecordCountCacheEntry::GetEstimatedCacheMemory() const {
 	return sizeof(DuckLakeTableRecordCountCacheEntry) + record_counts.size() * ESTIMATED_BYTES_PER_TABLE;
 }
@@ -1210,11 +1218,11 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 
 shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction,
                                                               DuckLakeSnapshot snapshot, TableIndex table_id,
-                                                              optional_ptr<const vector<TableIndex>> load_tables) {
+                                                              optional_ptr<const vector<TableIndex>> commit_tables) {
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version) {
+	if (cached && cached->HoldAt(snapshot, commit_tables != nullptr)) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1230,13 +1238,13 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		return nullptr;
 	}
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
-	if (load_tables) {
-		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, load_tables);
+	if (commit_tables) {
+		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, commit_tables);
 	} else {
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
 		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-		if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
+		if (!requested_entry || !requested_entry->HoldAt(snapshot, false)) {
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
 		}
 	}
@@ -1249,11 +1257,11 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 
 shared_ptr<DuckLakeTableStatsCacheEntry>
 DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id,
-                                DuckLakeCatalogSet &catalog_set, optional_ptr<const vector<TableIndex>> load_tables) {
+                                DuckLakeCatalogSet &catalog_set, optional_ptr<const vector<TableIndex>> commit_tables) {
 	auto &table_map = catalog_set.GetTableIdMap();
 	// one query for the whole snapshot or for the given tables, caching the tables without stats as well
 	vector<TableIndex> cache_tables;
-	if (!load_tables) {
+	if (!commit_tables) {
 		for (auto &table_entry : table_map) {
 			cache_tables.push_back(table_entry.first);
 		}
@@ -1261,14 +1269,14 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		unordered_set<idx_t> seen;
 		cache_tables.push_back(table_id);
 		seen.insert(table_id.index);
-		for (auto &load_table : *load_tables) {
-			if (table_map.find(load_table) != table_map.end() && seen.insert(load_table.index).second) {
-				cache_tables.push_back(load_table);
+		for (auto &commit_table : *commit_tables) {
+			if (table_map.find(commit_table) != table_map.end() && seen.insert(commit_table.index).second) {
+				cache_tables.push_back(commit_table);
 			}
 		}
 	}
 	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
-	    snapshot, load_tables ? cache_tables : vector<TableIndex>());
+	    snapshot, commit_tables ? cache_tables : vector<TableIndex>());
 	map<TableIndex, unique_ptr<DuckLakeTableStats>> table_stats;
 	for (auto &stats : global_stats) {
 		table_stats[stats.table_id] = ConstructTableStats(catalog_set.GetEntryById(stats.table_id), stats);
@@ -1282,10 +1290,9 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		auto stats_entry = table_stats.find(current_id);
 		if (stats_entry == table_stats.end() || !stats_entry->second) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot);
 		} else {
-			entry =
-			    make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, std::move(*stats_entry->second));
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot, std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;
