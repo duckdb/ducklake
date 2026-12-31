@@ -193,6 +193,12 @@
       ]
     },
     {
+      "reason": "A Postgres catalog sends its head read, its conflict read and its listing of the deletion tables through postgres_query, so the log holds them as literals and their pinned hashes do not fit",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",

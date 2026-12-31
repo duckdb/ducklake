@@ -52,25 +52,22 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 2	kid	1	4
 3	low	0	2
 
-# a branch another branch continues from is not merged, nor is a branch that continues from a branch other than main
+# a branch another branch continues from is not merged, kid holds no commit and merges into dev
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
 Cannot merge branch "dev", branch "kid" continues from it
 
-statement error
-CALL ducklake_merge_branch('dl', 'kid')
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
-Cannot merge branch "kid" yet, a branch is merged into main, on a DuckLake attached at main, and it has to continue
+0
 
 # low continues from main although the call named dev, it merges beside the branches of dev
 query I
 SELECT count(*) FROM ducklake_merge_branch('dl', 'low')
 ----
 0
-
-statement ok
-CALL ducklake_drop_branch('dl', 'kid')
 
 # a branch this transaction creates continues from dev as well
 statement ok
@@ -172,6 +169,17 @@ query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 7
 ----
 8	timed	0	11
+
+# kid holds no commit, so timed continues from main and is merged there
+statement error
+CALL ducklake_merge_branch('dl', 'timed', into_branch => 'kid')
+----
+Cannot merge branch "timed" into "kid", it continues from "main" and is merged there with into_branch => 'main'
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'timed', into_branch => 'MAIN', dry_run => true)
+----
+0
 
 # side takes its snapshot 15 for the creation of more and is reset to it, its two old rows keep three snapshots
 statement ok

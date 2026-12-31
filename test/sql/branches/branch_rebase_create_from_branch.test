@@ -82,6 +82,35 @@ SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
 ----
 Not implemented Error: Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
 
+# inside a transaction that resets dev the rebase of kid answers for the row the reset leaves without a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid')
+----
+Not implemented Error: Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_rebase_branch('dl', 'kid', dry_run => true)
+----
+Not implemented Error: Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
 include test/template/branch_lake_state.test_template
 
 # no refused call wrote a row of the metadata catalog or left a file
@@ -89,6 +118,14 @@ query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 2	1
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+3	low	0	2
 
 # the attaches of dev and of kid go on
 query T

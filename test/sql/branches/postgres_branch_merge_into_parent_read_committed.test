@@ -1,0 +1,391 @@
+# name: test/sql/branches/postgres_branch_merge_into_parent_read_committed.test
+# description: a merge into a parent on Postgres under READ COMMITTED beside open readers and commits behind its reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_parent_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# a commit reads the id counter behind its plan, in the server the first such read behind an arming waits
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_merge_parent_rc.counter_read_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE branch_merge_parent_rc.counter_read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION branch_merge_parent_rc.hold_first_counter_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''branch_merge_parent_rc.counter_read_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM branch_merge_parent_rc.counter_read_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the read of the id counter was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+# no read waits until one is armed
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''branch_merge_parent_rc.counter_read_began'')')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE branch_merge_parent_rc.ducklake_id_counter RENAME TO ducklake_id_counter_row')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW branch_merge_parent_rc.ducklake_id_counter AS
+    SELECT * FROM branch_merge_parent_rc.ducklake_id_counter_row
+    WHERE branch_merge_parent_rc.hold_first_counter_read()')
+
+statement ok
+SET VARIABLE arm = 'CALL postgres_execute(''pg'', ''SELECT
+    setval(''''branch_merge_parent_rc.counter_read_began'''', 1, false),
+    setval(''''branch_merge_parent_rc.counter_read_released'''', 1, false)'')'
+
+set variable arm <variable:arm>
+
+# the other thread starts once the armed read waits
+statement ok
+SET VARIABLE began = 'CALL postgres_execute(''pg'', ''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM branch_merge_parent_rc.counter_read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no read of the id counter waited'''';
+END $w$'')'
+
+set variable began <variable:began>
+
+statement ok
+SET VARIABLE release = 'CALL postgres_execute(''pg'', ''DO $r$
+BEGIN
+    PERFORM nextval(''''branch_merge_parent_rc.counter_read_released'''');
+END $r$'')'
+
+set variable release <variable:release>
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 2 of main and commits on a metadata catalog of its own at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta_writer', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_writer', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# data file 1 holds the rows 10 to 12 of dev, snapshot 4 of dev deletes row 10 with a delete file
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+# kid has the id 2 and continues from snapshot 4 of dev, sib has the id 3 and continues from its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta_writer', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# kid deletes row 11 of data file 1 at its snapshot 5, its delete file holds the deletion of dev too, and inserts at 6
+statement ok
+DELETE FROM at_kid.t WHERE i = 11
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# attaches of dev, of kid and of sib on the metadata catalog of main read at READ COMMITTED and write nothing
+foreach branch dev kid sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS read_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the attaches whose transactions the first template begins ahead of the merge of kid and leaves open behind it
+set variable reader_dev read_dev
+
+set variable reader_kid read_kid
+
+set variable reader_sib read_sib
+
+include test/template/branch_merge_into_parent_open_readers.test_template
+
+statement ok con_kid
+COMMIT
+
+include test/template/branch_merge_into_parent_open_readers_end.test_template
+
+# kid has the id 4, continues from snapshot 8 of dev and inserts as its snapshot 9, its creation is snapshot 9 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta_writer', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first attempt of a merge of kid reads the head of dev and plans, then dev commits its snapshot 10
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+9	10
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the first batch moved the snapshot of kid by 1 onto the key dev had taken and failed, the second moved it by 2
+query I
+SELECT list(regexp_extract(query, 'snapshot_id = snapshot_id \+ (\d+)', 1)::BIGINT ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl' AND regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+[1, 2]
+
+# snapshot 10 of dev is its own insert and snapshot 11 the commit of kid, one above the snapshot the call planned
+query II
+SELECT (SELECT list(i ORDER BY i) FROM read_dev.t AT (VERSION => 10) WHERE i > 12),
+    (SELECT list(i ORDER BY i) FROM read_dev.t AT (VERSION => 11) WHERE i > 12)
+----
+[13, 20]	[13, 20, 21]
+
+# kid has the id 5, continues from snapshot 11 of dev and inserts as its snapshot 12
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta_writer', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first attempt of a merge of kid reads the head of kid and plans, then kid tags its snapshot 12 as its snapshot 13
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+12	13
+
+# a tag takes no id, of the keys the batch of the merge asks for the commit of kid takes the one above its head alone
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_create_tag('at_kid', 'late')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH at_kid
+
+# the first batch copied the changes of kid up to its snapshot 12 and asked for its key 13, which the tag had taken
+query II
+SELECT list(regexp_extract(query, 'branch_id = 5 AND snapshot_id <= (\d+)', 1)::BIGINT ORDER BY timestamp),
+    list(regexp_extract(query, 'ducklake_snapshot_changes \(snapshot_id, branch_id\) VALUES \((\d+), 5\)', 1)::BIGINT
+        ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl' AND regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+[12, 13]	[13, 14]
+
+# one snapshot of main lists the merge, dev holds the insert and the tag of kid above the snapshot the creation left
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 0 AND snapshot_id > 8) OR (branch_id = 1 AND snapshot_id > 11) ORDER BY ALL
+----
+0	9	created_branch:"kid"
+0	10	merged_branch:"kid"
+1	12	created_branch:"kid"
+1	13	inserted_into_table:1
+1	14	created_tag:"late"
+
+# kid has the id 6, continues from snapshot 14 of dev and inserts as its snapshot 15
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_parent_rc', METADATA_CATALOG 'meta_writer', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (23)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the first attempt of a merge of kid lists kid and dev and plans, then a reset of dev to its snapshot 14 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the batch fails on the snapshot of main the reset took, the next attempt lists the row of dev without its name
+onlyif threadid=0
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 14)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the one batch of the merge asked for snapshot 12 of main, which the reset had taken
+query I
+SELECT list(regexp_extract(query, 'ducklake_snapshot \([^;]*\) VALUES \((\d+), [^;]*, 0\);', 1)::BIGINT
+    ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl' AND regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap')
+----
+[12]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY ALL
+----
+11	created_branch:"kid"
+12	created_branch:"dev",dropped_branch:"dev"
+
+# kid stands under the row that lost its name, the name stands under the id 7 and nothing of the merge landed
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+3	sib	1	5
+6	kid	1	14
+7	dev	1	14
+
+# every file an event of main names is under the data path with its row
+include test/template/branch_merge_named_files.test_template
+
+# so is every file an event of another branch names
+include test/template/branch_named_files.test_template
+
+# no id stands twice, no counter lies below an id in use and no record falls along a lineage behind the merges
+include test/template/branch_write_invariants.test_template

@@ -1238,14 +1238,16 @@ public:
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
 	static string MergedInlinedFileChangesQuery(const Identifier &deletion_table, const DuckLakeBranchChain &rows,
 	                                            idx_t after_snapshot);
-	//! The statement that reads the delete files a branch added, each with the live one of main on its data file
-	static string MergedDeleteFilesQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the delete files a branch added, each with the live one of the target on its data file
+	static string MergedDeleteFilesQuery(const DuckLakeBranchChain &rows, idx_t target);
 	static vector<DuckLakeMergedDeleteFile> ReadMergedDeleteFiles(QueryResult &result);
-	//! The statement that reads the earliest inlined deletion of main per data file up to the fork of a branch
-	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t fork);
-	//! The statements that let the delete files of a merged branch stand in for the delete files of main
+	//! The statement that reads the earliest inlined deletion of the target per data file up to the fork of a branch
+	static string MergedInlinedDeletionsQuery(TableIndex table_id, const set<DataFileIndex> &data_files, idx_t target,
+	                                          idx_t fork);
+	//! The statements that let the delete files of a merged branch stand in for the delete files of the target
 	static string ReplaceMergedDeleteFilesSql(const vector<DuckLakeMergedDeleteFile> &files, idx_t branch_id,
-	                                          idx_t fork, const string &data_path, const string &separator);
+	                                          idx_t target, idx_t fork, const string &data_path,
+	                                          const string &separator);
 	//! The statement that gives the end event of a delete file of a branch to the file written in its place
 	static string MoveDeleteFileEndSql(idx_t branch_id, DataFileIndex predecessor, DataFileIndex successor);
 	//! The statement that reads the data file events of a branch
