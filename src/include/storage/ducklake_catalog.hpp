@@ -159,6 +159,8 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Holds the stats version that the transaction reads, in place of the one it read before
+	void PinStats(shared_ptr<unordered_set<idx_t>> stats_version);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -174,6 +176,8 @@ private:
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
 	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
 	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+	//! The tables of the stats version that the transaction reads
+	shared_ptr<unordered_set<idx_t>> stats_version_pin;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -569,6 +573,8 @@ public:
 	void AdvanceColumnsWithValues(idx_t from_snapshot, idx_t to_snapshot, optional_ptr<const set<TableIndex>> changed);
 	void ForgetColumnsWithValues(const set<TableIndex> &table_ids);
 
+	//! Marks the stats as used, keeps them until the transaction ends and evicts those no longer read
+	void UseStatsVersion(DuckLakeTransaction &transaction, idx_t next_file_id);
 	//! Invalidate the cached table stats entry for a given stats cache key.
 	void InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id);
 	//! Invalidate the cached table stats entries of this DuckLake for the given next file ids.
@@ -619,17 +625,44 @@ private:
 		//! The load of the caller, nullptr after a wait for the load of another caller
 		shared_ptr<SharedLoad> load;
 	};
-	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table
-	struct TrackedStatsEntry {
-		idx_t next_file_id;
-		TableIndex table_id;
+	//! A schema version this DuckLake put in the object cache
+	struct TrackedSchemaVersion {
+		//! The key holds the name of the DuckLake, which can change
+		string key;
 		weak_ptr<ObjectCacheEntry> entry;
+		//! The number of new versions seen at its last use
+		idx_t last_use = 0;
+	};
+	//! The tables whose stats this DuckLake put in the object cache for a next file id
+	struct TrackedStatsVersion {
+		//! Shared with the transactions that read these stats
+		shared_ptr<unordered_set<idx_t>> table_ids;
+		idx_t last_use = 0;
+	};
+	//! The cached versions, and how many times a version newer than all before it was used
+	template <class T>
+	struct TrackedVersions {
+		unordered_map<idx_t, T> versions;
+		optional_idx newest;
+		idx_t new_versions = 0;
+
+		//! Tracks the version as used now
+		T &Use(idx_t key);
+		//! Evicts the versions that were not used while many new ones came, except those try_evict refuses
+		template <class FUN>
+		void EvictUnused(FUN &&try_evict);
 	};
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
 	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
 	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
 	//! Requires cache_entries_lock
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
+	//! Mark the version as used and evict those no longer read that no transaction holds
+	void UseSchemaVersion(idx_t schema_version, const string &key, const shared_ptr<ObjectCacheEntry> &entry);
+	//! Requires cache_entries_lock
+	TrackedStatsVersion &TrackStatsVersion(idx_t next_file_id);
+	//! Requires cache_entries_lock
+	void EvictStatsVersion(idx_t next_file_id, const TrackedStatsVersion &version);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
@@ -678,12 +711,13 @@ private:
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
 	mutex cache_entries_lock;
-	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
+	//! The row and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;
-	vector<TrackedStatsEntry> stats_cache_entries;
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;
-	idx_t stats_cache_entries_prune_size = 512;
+	//! The cached schema versions by schema version, and the cached stats by next file id
+	TrackedVersions<TrackedSchemaVersion> schema_versions;
+	TrackedVersions<TrackedStatsVersion> stats_versions;
 	mutex shared_loads_lock;
 	//! The catalog and stats loads in progress by key
 	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;

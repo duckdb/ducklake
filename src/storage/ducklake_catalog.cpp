@@ -305,6 +305,12 @@ void DuckLakeSchemaPinState::Clear() {
 	lock_guard<mutex> guard(lock);
 	pins.clear();
 	query_entries.clear();
+	stats_version_pin.reset();
+}
+
+void DuckLakeSchemaPinState::PinStats(shared_ptr<unordered_set<idx_t>> stats_version) {
+	lock_guard<mutex> guard(lock);
+	stats_version_pin = std::move(stats_version);
 }
 
 void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
@@ -612,12 +618,11 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
-			lock_guard<mutex> guard(cache_entries_lock);
 			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
 			                                                     GetNewUncommittedCatalogVersion());
-			TrackCacheEntry(key, cached);
 		}
 	}
+	UseSchemaVersion(snapshot.schema_version, key, cached);
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
@@ -1196,6 +1201,35 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 	return lake_stats;
 }
 
+//! The new versions after which an older one that was not read meanwhile is evicted
+static constexpr idx_t MAX_UNUSED_VERSIONS = 8;
+
+template <class T>
+T &DuckLakeCatalog::TrackedVersions<T>::Use(idx_t key) {
+	if (!newest.IsValid() || key > newest.GetIndex()) {
+		newest = key;
+		new_versions++;
+	}
+	auto &version = versions[key];
+	version.last_use = new_versions;
+	return version;
+}
+
+template <class T>
+template <class FUN>
+void DuckLakeCatalog::TrackedVersions<T>::EvictUnused(FUN &&try_evict) {
+	if (versions.size() <= MAX_UNUSED_VERSIONS) {
+		return;
+	}
+	for (auto it = versions.begin(); it != versions.end();) {
+		if (new_versions - it->second.last_use >= MAX_UNUSED_VERSIONS && try_evict(it->first, it->second)) {
+			it = versions.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
 shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id) {
 	return GetTableStats(transaction, transaction.GetSnapshot(), table_id);
 }
@@ -1207,6 +1241,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 	if (cached && cached->schema_version == snapshot.schema_version) {
+		UseStatsVersion(transaction, snapshot.next_file_id);
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1232,6 +1267,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
 		}
 	}
+	UseStatsVersion(transaction, snapshot.next_file_id);
 	if (!requested_entry || !requested_entry->has_stats) {
 		return nullptr;
 	}
@@ -1908,24 +1944,21 @@ void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex t
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &next_file_ids) {
-	auto &cache = GetObjectCacheInstance();
 	lock_guard<mutex> guard(cache_entries_lock);
 	// only the entries this DuckLake put in the object cache can be there
-	auto evict = [&](const TrackedStatsEntry &entry) {
-		if (next_file_ids.find(entry.next_file_id) == next_file_ids.end()) {
-			return false;
+	for (auto &next_file_id : next_file_ids) {
+		auto entry = stats_versions.versions.find(next_file_id);
+		if (entry != stats_versions.versions.end()) {
+			EvictStatsVersion(next_file_id, entry->second);
+			stats_versions.versions.erase(entry);
 		}
-		if (!entry.entry.expired()) {
-			cache.Delete(StatsCacheKey(entry.next_file_id, entry.table_id));
-		}
-		return true;
-	};
-	stats_cache_entries.erase(std::remove_if(stats_cache_entries.begin(), stats_cache_entries.end(), evict),
-	                          stats_cache_entries.end());
+	}
 }
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
+	lock_guard<mutex> guard(cache_entries_lock);
 	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+	schema_versions.versions.erase(schema_version);
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {
@@ -1998,20 +2031,63 @@ void DuckLakeCatalog::PutStatsCacheEntries(idx_t next_file_id,
                                            vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries) {
 	auto &cache = GetObjectCacheInstance();
 	lock_guard<mutex> guard(cache_entries_lock);
+	auto &version = TrackStatsVersion(next_file_id);
 	for (auto &entry : entries) {
-		stats_cache_entries.push_back(TrackedStatsEntry {next_file_id, entry.first, entry.second});
+		version.table_ids->insert(entry.first.index);
 		cache.Put(StatsCacheKey(next_file_id, entry.first), std::move(entry.second));
 	}
-	if (stats_cache_entries.size() < stats_cache_entries_prune_size) {
-		return;
+}
+
+void DuckLakeCatalog::EvictStatsVersion(idx_t next_file_id, const TrackedStatsVersion &version) {
+	auto &cache = GetObjectCacheInstance();
+	for (auto &table_id : *version.table_ids) {
+		cache.Delete(StatsCacheKey(next_file_id, TableIndex(table_id)));
 	}
-	// the object cache evicts entries on its own, and a put replaces the entry of a key
-	auto expired = [](const TrackedStatsEntry &entry) {
-		return entry.entry.expired();
-	};
-	stats_cache_entries.erase(std::remove_if(stats_cache_entries.begin(), stats_cache_entries.end(), expired),
-	                          stats_cache_entries.end());
-	stats_cache_entries_prune_size = MaxValue<idx_t>(stats_cache_entries_prune_size, stats_cache_entries.size() * 2);
+}
+
+void DuckLakeCatalog::UseSchemaVersion(idx_t schema_version, const string &key,
+                                       const shared_ptr<ObjectCacheEntry> &entry) {
+	auto &cache = GetObjectCacheInstance();
+	// declared before the lock is taken, so a large catalog is destroyed after it is released
+	vector<shared_ptr<ObjectCacheEntry>> evicted;
+	lock_guard<mutex> guard(cache_entries_lock);
+	auto &used_version = schema_versions.Use(schema_version);
+	if (!used_version.key.empty() && used_version.key != key) {
+		// the DuckLake was renamed, nothing reads the entry under the old name
+		cache.Delete(used_version.key);
+	}
+	used_version.key = key;
+	used_version.entry = entry;
+	schema_versions.EvictUnused([&](idx_t, const TrackedSchemaVersion &version) {
+		auto cached = version.entry.lock();
+		// one reference is of the object cache and one is ours
+		if (cached.use_count() > 2) {
+			return false;
+		}
+		cache.Delete(version.key);
+		evicted.push_back(std::move(cached));
+		return true;
+	});
+}
+
+DuckLakeCatalog::TrackedStatsVersion &DuckLakeCatalog::TrackStatsVersion(idx_t next_file_id) {
+	auto &version = stats_versions.Use(next_file_id);
+	if (!version.table_ids) {
+		version.table_ids = make_shared_ptr<unordered_set<idx_t>>();
+	}
+	return version;
+}
+
+void DuckLakeCatalog::UseStatsVersion(DuckLakeTransaction &transaction, idx_t next_file_id) {
+	lock_guard<mutex> guard(cache_entries_lock);
+	transaction.PinStatsVersion(TrackStatsVersion(next_file_id).table_ids);
+	stats_versions.EvictUnused([&](idx_t unused_id, const TrackedStatsVersion &version) {
+		if (version.table_ids.use_count() > 1) {
+			return false;
+		}
+		EvictStatsVersion(unused_id, version);
+		return true;
+	});
 }
 
 void DuckLakeCatalog::EvictCacheEntries() {
@@ -2022,13 +2098,15 @@ void DuckLakeCatalog::EvictCacheEntries() {
 			cache.Delete(entry.first);
 		}
 	}
-	for (auto &entry : stats_cache_entries) {
-		if (!entry.entry.expired()) {
-			cache.Delete(StatsCacheKey(entry.next_file_id, entry.table_id));
-		}
+	for (auto &entry : schema_versions.versions) {
+		cache.Delete(entry.second.key);
+	}
+	for (auto &entry : stats_versions.versions) {
+		EvictStatsVersion(entry.first, entry.second);
 	}
 	cache_entries.clear();
-	stats_cache_entries.clear();
+	schema_versions.versions.clear();
+	stats_versions.versions.clear();
 }
 
 void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_branch) {

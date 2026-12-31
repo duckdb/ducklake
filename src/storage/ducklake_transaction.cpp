@@ -905,6 +905,10 @@ DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLa
 	return schema_pins->Pin(GetActiveQuery(), schema_version, std::move(entry));
 }
 
+void DuckLakeTransaction::PinStatsVersion(shared_ptr<unordered_set<idx_t>> stats_version) {
+	schema_pins->PinStats(std::move(stats_version));
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version) {
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
@@ -3719,6 +3723,8 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		// the stats cached for it may be the only ones as of the snapshot, a later load can read newer ones
+		ducklake_catalog.UseStatsVersion(*this, snapshot->next_file_id);
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
