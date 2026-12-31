@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_merge_resolve_picked.test
+# description: the answers of a merge behind a cherry pick from the merged branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# tables 1 to 3 at snapshots 1 to 3, their rows at 4 to 6
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+INSERT INTO dl.a VALUES (0), (1)
+
+statement ok
+INSERT INTO dl.b VALUES (0), (1)
+
+statement ok
+INSERT INTO dl.c VALUES (0), (1)
+
+# a branch a table, created at 7 to 9: each inserts a row, the first two delete one behind it
+statement ok
+CALL ducklake_create_branch('dl', 'dev_a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_b')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_a', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_a.a VALUES (9)
+
+statement ok
+DELETE FROM dev_a.a WHERE i = 0
+
+statement ok
+DETACH dev_a
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_b', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_b.b VALUES (9)
+
+statement ok
+DELETE FROM dev_b.b WHERE i = 0
+
+statement ok
+DETACH dev_b
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_c (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_c', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_c.c VALUES (9)
+
+statement ok
+DETACH dev_c
+
+# main picks the insert of each branch at 10 to 12
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev_a', 7)
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev_b', 8)
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev_c', 9)
+
+# the delete of the branch meets the picked insert as an insert of main
+query TIT
+SELECT unit, main_snapshot, answers FROM ducklake_merge_conflicts('dl', 'dev_a')
+----
+table	10	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev_a', dry_run => true)
+----
+7	13	NULL
+8	14	snapshot 10 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# both lands the insert of the branch beside the picked one and its delete
+statement ok
+CALL ducklake_merge_branch('dl', 'dev_a', resolve_tables => MAP {1: 'both'})
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.a
+----
+[1, 9, 9]	3
+
+# main keeps the picked insert alone
+statement error
+CALL ducklake_merge_branch('dl', 'dev_b')
+----
+snapshot 11 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev_b', resolve_tables => MAP {2: 'main'})
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.b
+----
+[0, 1, 9]	3
+
+# a picked insert alone is no conflict, the merge takes no answer and lands the insert of the branch as well
+statement error
+CALL ducklake_merge_branch('dl', 'dev_c', resolve_tables => MAP {3: 'main'})
+----
+Cannot merge branch "dev_c", resolve_tables names table 3, which has no conflict in this merge
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev_c')
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.c
+----
+[0, 1, 9, 9]	4

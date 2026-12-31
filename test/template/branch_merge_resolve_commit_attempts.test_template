@@ -1,0 +1,283 @@
+# A refused commit of a merge with answers is not retried and leaves no file, a retried one keeps its call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t, k, u and o have the ids 1 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.k SELECT * FROM range(10)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+# the creation is snapshot 8 of main, dev continues from 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshots 8 and 9 insert into t and u
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+# its snapshots 10 and 11 delete from k, the delete file of the second holds both deletions with their snapshots
+statement ok
+DELETE FROM dev.k WHERE i = 1
+
+statement ok
+DELETE FROM dev.k WHERE i = 2
+
+# main deletes from t as its snapshot 9
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# a merge above that snapshot writes the delete file of k again
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+8	10	{}	NULL	0	{main=[1]}
+9	11	{tables_inserted_into=[3]}	NULL	0	{}
+10	12	{tables_deleted_from=[2]}	NULL	1	{}
+11	13	{tables_deleted_from=[2]}	NULL	0	{}
+
+# the branch commits its snapshot 12 behind the call
+statement ok con2
+INSERT INTO dev.u VALUES (21)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 11 and is 12. Run the dry run again, in a new transaction
+
+statement ok
+CALL disable_logging()
+
+# one attempt read the old head and failed with its batch on the key of the branch, the next refused, none followed
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the refusal left no file of the first attempt
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# main and the branch stay as they were, the one file scheduled is the first delete file of the branch
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+9	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.k
+----
+[0, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+# a call in a new transaction sees the five snapshots of the branch
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+8	10	{}	NULL	0	{main=[1]}
+9	11	{tables_inserted_into=[3]}	NULL	0	{}
+10	12	{tables_deleted_from=[2]}	NULL	1	{}
+11	13	{tables_deleted_from=[2]}	NULL	0	{}
+12	14	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main deletes from u behind the call, a table without an answer
+statement ok con2
+DELETE FROM dl.u WHERE i = 1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "3" - but another transaction has deleted from it. Table 3 had no conflict at the call. Run the dry run again, in a new transaction
+
+statement ok
+CALL disable_logging()
+
+# one attempt failed with its batch on the snapshot main had taken, the next met the conflict and refused, none followed
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+10	2	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+# with an answer for u as well the call resolves both tables
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 3: 'main'})
+----
+8	11	{}	NULL	0	{main=[1]}
+9	12	{}	NULL	0	{main=[3]}
+10	13	{tables_deleted_from=[2]}	NULL	1	{}
+11	14	{tables_deleted_from=[2]}	NULL	0	{}
+12	15	{}	NULL	0	{main=[3]}
+
+# main commits to another table behind the call
+statement ok con2
+INSERT INTO dl.o VALUES (8)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# one attempt failed with its batch on the snapshot main had taken, the next committed
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# the merge did what its call returned, one snapshot higher
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+8	12
+9	13
+10	14
+11	15
+12	16
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	inserted_into_table:4
+12	NULL
+13	NULL
+14	deleted_from_table:2
+15	deleted_from_table:2
+16	NULL
+17	merged_branch:"dev",resolved_main:1,resolved_main:3
+
+# the delete file of the first attempt is gone, the one new file is the delete file the second attempt wrote
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# it holds the deletions of k with the snapshots they landed at
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 15))
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 2, 3, 4, 5, 6, 7, 8, 9]	[0, 3, 4, 5, 6, 7, 8, 9]
+
+query I
+SELECT partial_max FROM meta.ducklake_delete_file WHERE partial_max IS NOT NULL
+----
+15
+
+query TTTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.o), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[2, 3]	[2]	[8]	1
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

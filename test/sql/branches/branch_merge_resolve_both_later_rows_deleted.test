@@ -1,0 +1,110 @@
+# name: test/sql/branches/branch_merge_resolve_both_later_rows_deleted.test
+# description: both names what main holds on an ended data file ahead of the rows main added to that file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and k are the tables 1 and 2, each with six inlined rows at 3 and 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+statement ok
+INSERT INTO dl.k SELECT range FROM range(6)
+
+# the creation is snapshot 5, dev continues from 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows of each table and flushes it, at 6 to 9: each data file holds rows from before and
+# behind the fork
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+INSERT INTO dl.k SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+
+# main deletes a row of t from its file at 10, an inlined deletion
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query IIII
+SELECT table_id, data_file_id, record_count, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+1	3	12	6
+2	5	12	8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE file_of_t = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+SET VARIABLE file_of_k = (SELECT data_file FROM ducklake_list_files('dl', 'k'))
+
+# dev removes the two files at 5 and 6
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('file_of_t')])
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'k', [getvariable('file_of_k')])
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main]
+2	[main]
+
+# the file of t holds the deletion of main and the rows main added: the refusal names the deletion
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+table 1 cannot take both: main holds an inlined deletion made since snapshot 4 on data file 3, which snapshot 5 of the branch deleted from
+
+# the file of k holds the added rows alone
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+table 2 cannot take both: data file 5 holds rows main added since snapshot 4, and snapshot 6 of the branch ended the file
+
+# with main for both tables neither end lands
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+5	11
+6	12
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+statement ok
+DETACH dl

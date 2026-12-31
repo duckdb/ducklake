@@ -139,6 +139,8 @@ public:
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
 	//! The change list of a snapshot as the snapshots function shows it
 	static Value ChangesMadeToValue(const string &changes_made);
+	//! The tables of a merged snapshot that an answer of the merge resolved, by answer
+	static Value ResolvedTablesToValue(const set<TableIndex> &main_tables, const set<TableIndex> &both_tables);
 };
 
 class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {
@@ -259,6 +261,11 @@ public:
 class DuckLakeMergeBranchFunction : public TableFunction {
 public:
 	DuckLakeMergeBranchFunction();
+};
+
+class DuckLakeMergeConflictsFunction : public TableFunction {
+public:
+	DuckLakeMergeConflictsFunction();
 };
 
 class DuckLakeRebaseBranchFunction : public TableFunction {

@@ -206,11 +206,11 @@ CALL ducklake_create_tag('dev', 'same')
 statement ok con1
 BEGIN
 
-query IITT con1
+query IITTT con1
 SELECT * EXCLUDE (rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
 ----
-18	19	{tables_inserted_into=[1]}	NULL
-19	20	{tags_created=[same]}	NULL
+18	19	{tables_inserted_into=[1]}	NULL	{}
+19	20	{tags_created=[same]}	NULL	{}
 
 # main creates the name between the call and the commit of the merge, as its snapshot 19
 statement ok
@@ -220,7 +220,7 @@ CALL ducklake_create_tag('dl', 'same')
 statement error con1
 COMMIT
 ----
-its snapshot 19 meets snapshot 19 of main - attempting to create tag with name same - but another transaction has
+its snapshot 19 meets snapshot 19 of main - attempting to create tag with name same - but another transaction has created a tag with this name already
 
 # the refused merge wrote nothing, each lineage keeps its tag of the name
 query IIII

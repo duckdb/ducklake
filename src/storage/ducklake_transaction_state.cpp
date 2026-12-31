@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 namespace duckdb {
 
@@ -174,11 +175,16 @@ void DuckLakeTransactionState::ThrowNameConflict(const string &name, const char 
 
 namespace {
 
+//! The text of a rule: what a commit attempted on an entry and what another transaction did to it
+template <class T>
+string ConflictText(T index, const char *action, const char *conflict_action) {
+	return StringUtil::Format("attempting to %s with index \"%d\" - but another transaction has %s", action,
+	                          index.index, conflict_action);
+}
+
 template <class T>
 [[noreturn]] void ThrowConflict(T index, const char *action, const char *conflict_action) {
-	throw TransactionException("Transaction conflict - attempting to %s with index \"%d\""
-	                           " - but another transaction has %s",
-	                           action, index.index, conflict_action);
+	throw TransactionException("Transaction conflict - %s", ConflictText(index, action, conflict_action));
 }
 
 template <class T, class MAP>
@@ -203,6 +209,114 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 			ConflictCheck(index, conflict.entries, action, conflict.conflict_action);
 		}
 	}
+}
+
+//! A rule of a commit: a change it made to a table conflicts with a change others made to that table
+struct TableRule {
+	set<TableIndex> SnapshotChangeInformation::*other_tables;
+	const char *action;
+	const char *conflict_action;
+	//! The change of the others as a change list spells it
+	const char *other_change;
+	//! Whether the change of the others is one to the rows of the table
+	bool other_rows;
+};
+
+//! The rules for a table the commit inserted into, in the order they are checked
+constexpr TableRule INSERT_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "insert into table", "dropped it", "dropped_table", false},
+    {&SnapshotChangeInformation::altered_tables, "insert into table", "altered it", "altered_table", false},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", "deleted from it", "deleted_from_table",
+     true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", "deleted inlined data from it",
+     "inlined_delete", true}};
+
+//! The rules for a table the commit deleted from
+constexpr TableRule DELETE_RULES[] = {
+    {&SnapshotChangeInformation::dropped_tables, "delete from table", "dropped it", "dropped_table", false},
+    {&SnapshotChangeInformation::altered_tables, "delete from table", "altered it", "altered_table", false},
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it", "inserted_into_table", true},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
+     true}};
+
+//! The rules for a table the commit tried to delete from
+constexpr TableRule DELETE_ATTEMPT_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it", "inserted_into_table", true},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
+     true}};
+
+//! Whether a rule sets a change of the commit against a drop of the table by the others
+bool IsDropRule(const TableRule &rule) {
+	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
+}
+
+//! Checks each table against the rules of an array in their order
+template <idx_t RULE_COUNT>
+void ConflictCheck(const set<TableIndex> &tables, const TableRule (&rules)[RULE_COUNT],
+                   const SnapshotChangeInformation &other_changes) {
+	for (auto &table_id : tables) {
+		for (auto &rule : rules) {
+			ConflictCheck(table_id, other_changes.*rule.other_tables, rule.action, rule.conflict_action);
+		}
+	}
+}
+
+//! A rule that holds for a table a commit changed
+struct TableConflict {
+	TableIndex table_id;
+	reference<const TableRule> rule;
+	//! The place of the rule among the rules of the three arrays
+	idx_t rule_order;
+	//! The change of the commit as a change list spells it
+	const char *change;
+};
+
+//! Adds the rules of an array that hold for the tables a commit changed in one way
+template <idx_t RULE_COUNT>
+void CollectTableConflicts(const set<TableIndex> &tables, const char *change, const TableRule (&rules)[RULE_COUNT],
+                           const SnapshotChangeInformation &other_changes, idx_t &rule_order,
+                           vector<TableConflict> &conflicts) {
+	for (auto &rule : rules) {
+		auto &other_tables = other_changes.*rule.other_tables;
+		for (auto &table_id : tables) {
+			if (other_tables.find(table_id) != other_tables.end()) {
+				conflicts.push_back(TableConflict {table_id, rule, rule_order, change});
+			}
+		}
+		rule_order++;
+	}
+}
+
+//! Every rule of the three arrays that holds between what a commit and what others changed, none is thrown
+vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
+                                            const SnapshotChangeInformation &other_changes) {
+	vector<TableConflict> conflicts;
+	idx_t rule_order = 0;
+	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_deleted_from, "deleted_from_table", DELETE_RULES, other_changes, rule_order,
+	                      conflicts);
+	CollectTableConflicts(changes.tables_delete_attempted, "delete_attempted_on_table", DELETE_ATTEMPT_RULES,
+	                      other_changes, rule_order, conflicts);
+	return conflicts;
+}
+
+//! The changes of a commit without the three sets a merge lists by table, its inlined inserts stay
+TransactionChangeInformation WithoutTableRules(TransactionChangeInformation changes) {
+	changes.tables_inserted_into.clear();
+	changes.tables_deleted_from.clear();
+	changes.tables_delete_attempted.clear();
+	return changes;
+}
+
+//! The changes of a commit without its inserts, deletes and attempted deletes of rows of the given tables
+TransactionChangeInformation WithoutRowChanges(TransactionChangeInformation changes, const set<TableIndex> &tables) {
+	for (auto &table_id : tables) {
+		changes.tables_inserted_into.erase(table_id);
+		changes.tables_deleted_from.erase(table_id);
+		changes.tables_delete_attempted.erase(table_id);
+	}
+	return changes;
 }
 
 [[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const string &conflict_action) {
@@ -384,21 +498,11 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	              {{other_changes.dropped_table_macros, "dropped it already"}});
 	checks.schemas();
 	for (auto inserted_tables : {&changes.tables_inserted_into, &changes.tables_inserted_inlined}) {
-		ConflictCheck(*inserted_tables, "insert into table",
-		              {{other_changes.dropped_tables, "dropped it"},
-		               {other_changes.altered_tables, "altered it"},
-		               {other_changes.tables_deleted_from, "deleted from it"},
-		               {other_changes.tables_deleted_inlined, "deleted inlined data from it"}});
+		ConflictCheck(*inserted_tables, INSERT_RULES, other_changes);
 	}
-	ConflictCheck(changes.tables_deleted_from, "delete from table",
-	              {{other_changes.dropped_tables, "dropped it"},
-	               {other_changes.altered_tables, "altered it"},
-	               {other_changes.inserted_tables, "inserted into it"},
-	               {other_changes.tables_inserted_inlined, "inserted into it"}});
+	ConflictCheck(changes.tables_deleted_from, DELETE_RULES, other_changes);
 	// a delete that matched no rows must still conflict with concurrent inserts to the same table
-	ConflictCheck(changes.tables_delete_attempted, "delete from table",
-	              {{other_changes.inserted_tables, "inserted into it"},
-	               {other_changes.tables_inserted_inlined, "inserted into it"}});
+	ConflictCheck(changes.tables_delete_attempted, DELETE_ATTEMPT_RULES, other_changes);
 	checks.files();
 	for (auto &table_id : changes.tables_deleted_inlined) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "delete from table", "dropped it");
@@ -891,6 +995,19 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
 		merge.rebase = rebase;
+		auto call = merge_calls.find(branch.branch_id);
+		if (call != merge_calls.end()) {
+			if (merge.head != call->second.head) {
+				throw TransactionException(
+				    "Transaction conflict - attempting to merge branch \"%s\" with answers - but "
+				    "the branch has committed since the call, its newest snapshot was %d and is "
+				    "%d. Run the dry run again, in a new transaction",
+				    merge.branch.name, call->second.head, merge.head);
+			}
+			// every attempt plans with the answers the call applied
+			merge.answers = call->second.answers;
+			merge.commit_attempt = true;
+		}
 		auto target_head = main_head;
 		auto parent_id = merge.branch.parent_id.GetIndex();
 		if (parent_id != 0) {
@@ -1221,11 +1338,8 @@ struct MergeSideSnapshot {
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
 	set<TableIndex> tables_set_not_null;
 	set<TableIndex> tables_deleted_inlined_rows;
-	//! The data files that were deleted from or ended
-	set<DataFileIndex> files;
-	//! Whether the other side deleted from or compacted a table this snapshot deleted from
-	bool deleted_by_others = false;
-	bool compacted_by_others = false;
+	//! The data files that were deleted from or ended, each with its table
+	map<DataFileIndex, TableIndex> files;
 };
 
 //! The snapshot of a side that a row with the given snapshot counts for, the list is ordered by id
@@ -1271,6 +1385,325 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.created_snapshot_tags = changes.created_snapshot_tags;
 	result.dropped_snapshot_tags = changes.dropped_snapshot_tags;
 	return result;
+}
+
+//! A rule that holds for a table a snapshot of a merged branch changed, as a conflict of the merge
+DuckLakeMergeConflict TableMergeConflict(const TableConflict &found) {
+	auto &rule = found.rule.get();
+	DuckLakeMergeConflict conflict;
+	conflict.unit = DuckLakeMergeConflictUnit::TABLE;
+	conflict.table_id = found.table_id;
+	conflict.rule = ConflictText(found.table_id, rule.action, rule.conflict_action);
+	conflict.rule_order = found.rule_order;
+	conflict.branch_change = found.change;
+	conflict.main_change = rule.other_change;
+	conflict.row_rule = rule.other_rows;
+	return conflict;
+}
+
+//! The unit and the rule of a conflict
+auto UnitAndRule(const DuckLakeMergeConflict &conflict) {
+	return std::tie(conflict.unit, conflict.table_id, conflict.data_file_id, conflict.rule_order, conflict.rule);
+}
+
+//! Leaves one conflict per unit and rule: its first snapshot, its oldest commit and how many snapshots show it
+void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
+	// the snapshots that show a rule on a unit stand together, oldest first
+	std::stable_sort(conflicts.begin(), conflicts.end(),
+	                 [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
+		                 return UnitAndRule(left) < UnitAndRule(right);
+	                 });
+	vector<DuckLakeMergeConflict> rows;
+	for (auto &conflict : conflicts) {
+		// a conflict without a unit stays the row of its snapshot
+		if (conflict.unit == DuckLakeMergeConflictUnit::OTHER || rows.empty() ||
+		    UnitAndRule(rows.back()) != UnitAndRule(conflict)) {
+			rows.push_back(std::move(conflict));
+			continue;
+		}
+		auto &row = rows.back();
+		row.main_snapshot = MinValue(row.main_snapshot, conflict.main_snapshot);
+		row.source_snapshots.push_back(conflict.first_source_snapshot);
+		row.snapshots++;
+	}
+	std::sort(rows.begin(), rows.end(), [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
+		return std::tie(left.first_source_snapshot, left.main_snapshot, left.unit, left.table_id, left.data_file_id,
+		                left.rule_order, left.rule) < std::tie(right.first_source_snapshot, right.main_snapshot,
+		                                                       right.unit, right.table_id, right.data_file_id,
+		                                                       right.rule_order, right.rule);
+	});
+	conflicts = std::move(rows);
+}
+
+//! The tables a snapshot of a merged branch changed, dropped or wrote a version row for
+set<TableIndex> SnapshotTables(const MergeSideSnapshot &snapshot, const TransactionChangeInformation &changes) {
+	auto tables = snapshot.renamed_tables;
+	tables.insert(changes.dropped_tables.begin(), changes.dropped_tables.end());
+	auto changed_tables = changes.GetChangedTables();
+	tables.insert(changed_tables.begin(), changed_tables.end());
+	return tables;
+}
+
+//! Whether a snapshot of a merged branch changed a view, a schema or a macro
+bool ChangesOtherEntries(const MergeSideSnapshot &snapshot) {
+	auto &changes = snapshot.changes;
+	for (auto &schema : changes.created_tables) {
+		for (auto &entry : schema.second) {
+			if (entry.second == "view") {
+				return true;
+			}
+		}
+	}
+	return !changes.created_schemas.empty() || !changes.dropped_schemas.empty() ||
+	       !changes.created_scalar_macros.empty() || !changes.created_table_macros.empty() ||
+	       !changes.dropped_scalar_macros.empty() || !changes.dropped_table_macros.empty() ||
+	       !changes.altered_views.empty() || !changes.dropped_views.empty() || !snapshot.renamed_views.empty();
+}
+
+//! A change of a merged branch to a table that is more than rows: its snapshot and what it did, without the table
+struct MergedOtherChange {
+	idx_t snapshot_id;
+	const char *action;
+};
+
+//! A data file the branch deleted from and main changed since the fork, it keeps the answer both from its table
+struct MergeBothObstacle {
+	//! What main holds on the file: a delete file or its end, an inlined deletion, no row any more, or later rows
+	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, LATER_ROWS };
+	Kind kind = Kind::NONE;
+	DataFileIndex data_file_id;
+	//! The first snapshot of the branch that deleted from the file or ended it, for later rows the one of the end
+	idx_t source_snapshot = 0;
+};
+
+//! What main holds on such a data file, as a refusal of the answer both words it
+string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ended) {
+	auto file_id = obstacle.data_file_id.index;
+	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
+		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
+		                          "ended the file",
+		                          file_id, fork, obstacle.source_snapshot);
+	}
+	string held;
+	switch (obstacle.kind) {
+	case MergeBothObstacle::Kind::FILE_CHANGE:
+		held = ended ? StringUtil::Format("the end of data file %d since snapshot %d", file_id, fork)
+		             : StringUtil::Format("a delete file added since snapshot %d on data file %d", fork, file_id);
+		break;
+	case MergeBothObstacle::Kind::INLINED_DELETION:
+		held = StringUtil::Format("an inlined deletion made since snapshot %d on data file %d", fork, file_id);
+		break;
+	default:
+		held = StringUtil::Format("no row of data file %d any more", file_id);
+	}
+	return StringUtil::Format("main holds %s, which snapshot %d of the branch deleted from", held,
+	                          obstacle.source_snapshot);
+}
+
+//! Refuses a merge with the answer both for a table that cannot take it, yet where a later merge may take it
+[[noreturn]] void ThrowCannotTakeBoth(const DuckLakeBranchMerge &merge, TableIndex table_id, const string &reason,
+                                      bool yet) {
+	auto &name = merge.branch.name;
+	if (merge.commit_attempt) {
+		// the call took the answer, so a commit of main behind it keeps both from the table
+		throw TransactionException("Transaction conflict - attempting to merge branch \"%s\" with answers - but table "
+		                           "%d cannot take both any more: %s. Run the dry run again, in a new transaction",
+		                           name, table_id.index, reason);
+	}
+	if (yet) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take both: %s", name,
+		                              table_id.index, reason);
+	}
+	throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take both: %s", name, table_id.index,
+	                            reason);
+}
+
+//! What the snapshots of a merged branch changed by table, kept for the answers of the conflicts
+struct MergedTableChanges {
+	//! The snapshots that changed a table and the tables a snapshot changed
+	map<TableIndex, set<idx_t>> snapshots;
+	map<idx_t, set<TableIndex>> tables;
+	//! The tables a snapshot did more to than insert, delete or try to delete rows, each with the first such change
+	map<TableIndex, MergedOtherChange> other_changes;
+	//! How many data files and delete files the branch added to a table
+	map<TableIndex, idx_t> data_files;
+	map<TableIndex, idx_t> delete_files;
+
+	//! Keeps a change that is more than rows for the tables that hold none yet
+	void AddOtherChange(idx_t snapshot_id, const set<TableIndex> &changed, const char *action) {
+		for (auto &table_id : changed) {
+			other_changes.emplace(table_id, MergedOtherChange {snapshot_id, action});
+		}
+	}
+
+	//! Takes in the changes of a snapshot, the rest of them is what it did besides the three changes of rows
+	void AddSnapshot(const MergeSideSnapshot &snapshot, const TransactionChangeInformation &changes,
+	                 const TransactionChangeInformation &rest) {
+		auto snapshot_id = snapshot.snapshot_id;
+		auto &changed = tables[snapshot_id];
+		changed = SnapshotTables(snapshot, changes);
+		AddOtherChange(snapshot_id, rest.dropped_tables, "dropped");
+		AddOtherChange(snapshot_id, rest.altered_tables, "altered");
+		AddOtherChange(snapshot_id, rest.tables_inserted_inlined, "inserted inlined data into");
+		AddOtherChange(snapshot_id, rest.tables_deleted_inlined, "deleted inlined data from");
+		AddOtherChange(snapshot_id, rest.tables_merge_adjacent, "compacted");
+		AddOtherChange(snapshot_id, snapshot.renamed_tables, "created or renamed");
+		AddOtherChange(snapshot_id, SnapshotTables(snapshot, rest), "changed more than the rows of");
+		for (auto &file : snapshot.files) {
+			// a table that only a file of the snapshot names has no entry that says what was done to it
+			if (changed.insert(file.second).second) {
+				AddOtherChange(snapshot_id, {file.second}, "changed a file without listing");
+			}
+		}
+		if (ChangesOtherEntries(snapshot)) {
+			// a view, a schema or a macro of the snapshot would land without the rows of its tables
+			AddOtherChange(snapshot_id, changed, "changed a view, a schema or a macro beside");
+		}
+		for (auto &table_id : changed) {
+			snapshots[table_id].insert(snapshot_id);
+		}
+	}
+};
+
+//! The table and the tables in the same snapshots of the branch, directly or through other tables
+set<TableIndex> TablesInSameSnapshots(TableIndex table_id, const MergedTableChanges &changes) {
+	set<TableIndex> group {table_id};
+	set<idx_t> visited_snapshots;
+	vector<TableIndex> pending {table_id};
+	while (!pending.empty()) {
+		auto snapshots = changes.snapshots.find(pending.back());
+		pending.pop_back();
+		if (snapshots == changes.snapshots.end()) {
+			continue;
+		}
+		for (auto &snapshot_id : snapshots->second) {
+			if (!visited_snapshots.insert(snapshot_id).second) {
+				continue;
+			}
+			for (auto &other : changes.tables.at(snapshot_id)) {
+				if (group.insert(other).second) {
+					pending.push_back(other);
+				}
+			}
+		}
+	}
+	return group;
+}
+
+//! How many files of a kind the branch added to a table
+idx_t AddedFileCount(const map<TableIndex, idx_t> &files, TableIndex table_id) {
+	auto added = files.find(table_id);
+	return added == files.end() ? 0 : added->second;
+}
+
+//! Gives each conflict with a table its answers, the tables in the same snapshots and what main leaves out
+void AnswerMergeConflicts(vector<DuckLakeMergeConflict> &conflicts, const MergedTableChanges &changes,
+                          const set<TableIndex> &both_tables) {
+	for (auto &conflict : conflicts) {
+		if (conflict.unit == DuckLakeMergeConflictUnit::OTHER) {
+			continue;
+		}
+		// main is an answer where the branch changed nothing but rows in these tables
+		bool rows_only = true;
+		set<idx_t> snapshots;
+		for (auto &table_id : TablesInSameSnapshots(conflict.table_id, changes)) {
+			rows_only = rows_only && changes.other_changes.find(table_id) == changes.other_changes.end();
+			auto changed = changes.snapshots.find(table_id);
+			if (changed != changes.snapshots.end()) {
+				snapshots.insert(changed->second.begin(), changed->second.end());
+			}
+			conflict.left_out_data_files += AddedFileCount(changes.data_files, table_id);
+			conflict.left_out_delete_files += AddedFileCount(changes.delete_files, table_id);
+			if (table_id != conflict.table_id) {
+				conflict.tables_in_same_snapshots.push_back(table_id);
+			}
+		}
+		conflict.left_out_snapshots = snapshots.size();
+		if (rows_only) {
+			conflict.answers.emplace_back("main");
+		}
+		// both is an answer where each side changed rows alone and the data files of the table pass its test
+		if (conflict.row_rule && both_tables.find(conflict.table_id) != both_tables.end()) {
+			conflict.answers.emplace_back("both");
+		}
+	}
+}
+
+//! The table of the rule with the given text among the rules that hold for a commit, unset when it is none of them
+TableIndex ConflictTable(const vector<TableConflict> &conflicts, const string &rule_text) {
+	for (auto &found : conflicts) {
+		auto &rule = found.rule.get();
+		if (ConflictText(found.table_id, rule.action, rule.conflict_action) == rule_text) {
+			return found.table_id;
+		}
+	}
+	return TableIndex();
+}
+
+//! Fails unless every answer of a call fits its plan, the refusals come in the order a call names them
+void CheckMergeAnswers(const DuckLakeBranchMerge &merge, const MergedTableChanges &changes,
+                       const set<TableIndex> &conflict_tables) {
+	auto &name = merge.branch.name;
+	auto takes_main = [&](TableIndex table_id) {
+		auto answer = merge.answers.find(table_id);
+		return answer != merge.answers.end() && answer->second == DuckLakeMergeAnswer::MAIN;
+	};
+	for (auto &answer : merge.answers) {
+		if (answer.second != DuckLakeMergeAnswer::MAIN) {
+			continue;
+		}
+		for (auto &table_id : TablesInSameSnapshots(answer.first, changes)) {
+			auto other = changes.other_changes.find(table_id);
+			if (other == changes.other_changes.end()) {
+				continue;
+			}
+			auto object = table_id == answer.first
+			                  ? string("it")
+			                  : StringUtil::Format("table %d, which is in the same snapshots", table_id.index);
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, table %d cannot take main: snapshot %d of "
+			                              "the branch %s %s",
+			                              name, answer.first.index, other->second.snapshot_id, other->second.action,
+			                              object);
+		}
+	}
+	for (auto &answer : merge.answers) {
+		// both names a table by a conflict of its own, main can name one by a conflict of its group
+		bool conflicts = conflict_tables.find(answer.first) != conflict_tables.end();
+		if (answer.second == DuckLakeMergeAnswer::MAIN) {
+			for (auto &table_id : TablesInSameSnapshots(answer.first, changes)) {
+				conflicts =
+				    conflicts || (takes_main(table_id) && conflict_tables.find(table_id) != conflict_tables.end());
+			}
+		}
+		if (!conflicts) {
+			throw InvalidInputException("Cannot merge branch \"%s\", resolve_tables names table %d, which has no "
+			                            "conflict in this merge",
+			                            name, answer.first.index);
+		}
+	}
+	for (auto &answer : merge.answers) {
+		auto snapshots = changes.snapshots.find(answer.first);
+		if (answer.second != DuckLakeMergeAnswer::MAIN || snapshots == changes.snapshots.end()) {
+			continue;
+		}
+		for (auto &snapshot_id : snapshots->second) {
+			for (auto &table_id : changes.tables.at(snapshot_id)) {
+				if (!takes_main(table_id)) {
+					throw InvalidInputException("Cannot merge branch \"%s\", table %d cannot take main alone: snapshot "
+					                            "%d of the branch also changed table %d, which has no answer 'main'",
+					                            name, answer.first.index, snapshot_id, table_id.index);
+				}
+			}
+		}
+	}
+}
+
+//! Takes the files of the given tables out of a list of files of a merged branch
+template <class T>
+void LeaveOutFiles(vector<T> &files, const set<TableIndex> &tables) {
+	files.erase(std::remove_if(files.begin(), files.end(),
+	                           [&](const T &file) { return tables.find(file.table_id) != tables.end(); }),
+	            files.end());
 }
 
 //! The rules of a commit for schemas and created entries, over the change lists of a merged snapshot and of others
@@ -1473,13 +1906,19 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 
 } // namespace
 
+//! Whether other transactions deleted from or compacted the table
+static void GetOtherFileChanges(TableIndex table_id, const SnapshotChangeInformation &other_changes, bool &deleted,
+                                bool &compacted) {
+	deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end();
+	compacted |= other_changes.tables_merge_adjacent.find(table_id) != other_changes.tables_merge_adjacent.end() ||
+	             other_changes.tables_rewrite_delete.find(table_id) != other_changes.tables_rewrite_delete.end();
+}
+
 //! Whether other transactions deleted from or compacted one of the tables
 static void GetOtherFileChanges(const set<TableIndex> &tables, const SnapshotChangeInformation &other_changes,
                                 bool &deleted, bool &compacted) {
 	for (auto &table_id : tables) {
-		deleted |= other_changes.tables_deleted_from.find(table_id) != other_changes.tables_deleted_from.end();
-		compacted |= other_changes.tables_merge_adjacent.find(table_id) != other_changes.tables_merge_adjacent.end() ||
-		             other_changes.tables_rewrite_delete.find(table_id) != other_changes.tables_rewrite_delete.end();
+		GetOtherFileChanges(table_id, other_changes, deleted, compacted);
 	}
 }
 
@@ -1566,6 +2005,18 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                              name);
 		}
 	}
+	// a call with answers collects every conflict as the list does, the tables that take main are left out
+	bool answered = !merge.answers.empty();
+	bool collect = merge.collect_conflicts || answered;
+	auto left_out = merge.LeftOutTables();
+	// the rows of a table that takes both are replayed, the rules that set them against rows of main are passed
+	auto passed = merge.TablesWithAnswer(DuckLakeMergeAnswer::BOTH);
+	// an attempt of a commit holds answers that its call checked against the same head of the branch
+	bool check_answers = answered && !merge.commit_attempt;
+	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
+		// nothing conflicts, so no answer names a conflict
+		CheckMergeAnswers(merge, MergedTableChanges(), {});
+	}
 	if (merge.snapshot_offset == 0) {
 		return;
 	}
@@ -1638,6 +2089,10 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &row : *variant_columns) {
 		file_variant_columns[row.GetValue<idx_t>(0)].insert(row.GetValue<idx_t>(1));
 	}
+	if (!left_out.empty()) {
+		// a table that takes main keeps none of the files the branch wrote for it, so none is written again
+		LeaveOutFiles(merge.data_files, left_out);
+	}
 	set<DataFileIndex> moved_data_files;
 	for (auto &file : merge.data_files) {
 		file.variant_columns = file_variant_columns[file.data_file_id.index];
@@ -1645,6 +2100,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		count_rewritten_file(file.begin_snapshot);
 	}
 	merge.delete_files = ReadMergedDeleteFiles(merge, deletion_table_exists, executor);
+	if (!left_out.empty()) {
+		LeaveOutFiles(merge.delete_files, left_out);
+	}
 	CheckMergedDeleteFileTables(merge, merge.delete_files);
 	for (auto &file : merge.delete_files) {
 		// a delete file names its data file inside
@@ -1732,7 +2190,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	for (auto &row : *own_file_rows) {
-		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
+		    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), TableIndex(row.GetValue<idx_t>(2)));
 	}
 	map<idx_t, idx_t> other_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target_rows, fork, fork_next_file_id),
@@ -1746,64 +2205,87 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	map<idx_t, idx_t> other_inlined_files;
-	for (auto &table_id : own_deleted_tables) {
-		if (!deletion_table_exists(table_id)) {
-			continue;
+	// the inlined deletions each side made since the fork on the data files of a table, read once
+	set<TableIndex> own_inlined_tables;
+	auto read_own_inlined_files = [&](TableIndex table_id) {
+		if (!deletion_table_exists(table_id) || !own_inlined_tables.insert(table_id).second) {
+			return;
 		}
 		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		auto own_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, source, fork),
 		                             "the inlined deletions of the branch");
 		for (auto &row : *own_inlined_rows) {
 			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
-			    .files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+			    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), table_id);
 		}
-		if (all_others.tables_deleted_inlined.find(table_id) == all_others.tables_deleted_inlined.end()) {
-			continue;
+	};
+	set<TableIndex> other_inlined_tables;
+	auto read_other_inlined_files = [&](TableIndex table_id) {
+		if (!deletion_table_exists(table_id) || !other_inlined_tables.insert(table_id).second) {
+			return;
 		}
+		auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 		auto other_inlined_rows = read(DuckLakeMetadataManager::MergedInlinedFileChangesQuery(table, target_rows, fork),
 		                               "the inlined deletions of " + merge.Target());
 		for (auto &row : *other_inlined_rows) {
 			// the rows come newest first, the oldest deletion of the target on a file is the one a snapshot meets
 			other_inlined_files[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
 		}
+	};
+	for (auto &table_id : own_deleted_tables) {
+		read_own_inlined_files(table_id);
+		if (all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end()) {
+			read_other_inlined_files(table_id);
+		}
 	}
+	// only a compaction of main removes the row of a data file the branch deleted from
+	bool ignored_deleted = false;
 	bool compacted_by_others = false;
+	GetOtherFileChanges(own_deleted_tables, all_others, ignored_deleted, compacted_by_others);
 	set<DataFileIndex> own_files;
 	for (auto &snapshot : own) {
-		// a file of the snapshot that the target holds as well belongs to a table the snapshot deleted from
-		auto tables = snapshot.changes.tables_deleted_from;
-		tables.insert(snapshot.changes.tables_deleted_inlined.begin(), snapshot.changes.tables_deleted_inlined.end());
-		GetOtherFileChanges(tables, all_others, snapshot.deleted_by_others, snapshot.compacted_by_others);
-		for (auto &table_id : tables) {
-			// a flush writes the deletions of inlined rows to a delete file without listing a delete
-			snapshot.deleted_by_others |=
-			    all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
+		for (auto &file : snapshot.files) {
+			own_files.insert(file.first);
 		}
-		compacted_by_others |= snapshot.compacted_by_others;
-		own_files.insert(snapshot.files.begin(), snapshot.files.end());
 	}
-	set<DataFileIndex> compacted_files;
-	if (compacted_by_others && !own_files.empty()) {
-		// a compaction removes the files it merged from the metadata
-		compacted_files = own_files;
+	// the data files among the given ones that have no row any more
+	auto files_without_row = [&](set<DataFileIndex> files) {
 		auto existing_files =
-		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(own_files), "the data files of " + merge.Target());
+		    read(DuckLakeMetadataManager::GetExistingDataFilesSql(files), "the data files of " + merge.Target());
 		for (auto &row : *existing_files) {
-			compacted_files.erase(DataFileIndex(row.GetValue<idx_t>(0)));
+			files.erase(DataFileIndex(row.GetValue<idx_t>(0)));
 		}
+		return files;
+	};
+	set<DataFileIndex> compacted_files;
+	bool compacted_files_read = compacted_by_others && !own_files.empty();
+	if (compacted_files_read) {
+		// a compaction removes the files it merged from the metadata
+		compacted_files = files_without_row(own_files);
 	}
 	map<SchemaIndex, string> schema_keys;
 	if (schemas_dropped) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
 	}
-	auto describe = [&](idx_t other_snapshot, const ErrorData &error) {
+	// the text of a rule a commit raised, without the words every conflict of a commit begins with
+	auto rule_text = [&](const ErrorData &error) {
 		auto message = error.RawMessage();
 		string prefix = "Transaction conflict - ";
 		if (StringUtil::StartsWith(message, prefix)) {
 			message = message.substr(prefix.size());
 		}
-		return StringUtil::Format("snapshot %d of %s - %s", other_snapshot, merge.Target(), message);
+		return message;
+	};
+	auto describe = [&](idx_t other_snapshot, const string &rule) {
+		return StringUtil::Format("snapshot %d of %s - %s", other_snapshot, merge.Target(), rule);
+	};
+	auto keep_conflict = [&](DuckLakeMergeConflict kept, idx_t source_snapshot, idx_t other_snapshot) {
+		kept.first_source_snapshot = source_snapshot;
+		kept.main_snapshot = other_snapshot;
+		kept.source_snapshots.push_back(source_snapshot);
+		kept.snapshots = 1;
+		merge.conflicts.push_back(std::move(kept));
 	};
 	// a commit of the target with the key of an older one meets a snapshot as the older one does
 	vector<const_reference<MergeSideSnapshot>> distinct_others;
@@ -1814,11 +2296,34 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	bool conflicts = false;
+	// what is kept of a snapshot: each rule for a table once, and the first conflict of its other changes
+	set<pair<TableIndex, idx_t>> kept_table_rules;
+	TransactionChangeInformation rest;
+	MergedTableChanges table_changes;
+	// a snapshot without the rows of the tables with an answer, whose rules on rows are none of its conflicts
+	TransactionChangeInformation replayed;
+	vector<TableConflict> table_conflicts;
+	set<TableIndex> conflict_tables;
+	set<TableIndex> answered_tables = left_out;
+	answered_tables.insert(passed.begin(), passed.end());
+	// the commit of main that dropped a table with the answer both, or the first that altered it
+	map<TableIndex, pair<idx_t, reference<const TableRule>>> unpassed_rules;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
+		auto &conflict_table = merge.snapshots[i].conflict_table;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		auto changes = MergedSnapshotChanges(snapshot);
+		bool rest_kept = false;
+		if (collect) {
+			kept_table_rules.clear();
+			rest = WithoutTableRules(changes);
+			table_changes.AddSnapshot(snapshot, changes, rest);
+		}
+		if (answered) {
+			replayed = WithoutRowChanges(changes, answered_tables);
+		}
+		auto &checked = answered ? replayed : changes;
 		for (const MergeSideSnapshot &other : distinct_others) {
 			DuckLakeConflictChecks checks;
 			checks.schemas = [&]() {
@@ -1839,22 +2344,70 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.flush_meets_inlined_writers = merge.rebase;
 			// a branch merges files it added itself, which lie above every branch the target created since the fork
 			checks.branches_read_merged_files = false;
+			if (collect) {
+				// commits of main come oldest first, so a rule is kept with the first commit that shows it
+				table_conflicts = CollectTableConflicts(changes, other.changes);
+				for (const auto &found : table_conflicts) {
+					if (answered) {
+						conflict_tables.insert(found.table_id);
+					}
+					if (!found.rule.get().other_rows && passed.find(found.table_id) != passed.end()) {
+						auto unpassed = unpassed_rules.find(found.table_id);
+						if (unpassed == unpassed_rules.end()) {
+							unpassed_rules.emplace(found.table_id, make_pair(other.snapshot_id, found.rule));
+						} else if (IsDropRule(found.rule) && !IsDropRule(unpassed->second.second)) {
+							unpassed->second = make_pair(other.snapshot_id, found.rule);
+						}
+					}
+					if (merge.collect_conflicts && kept_table_rules.emplace(found.table_id, found.rule_order).second) {
+						keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
+					}
+				}
+			}
+			if (merge.collect_conflicts && !rest_kept) {
+				try {
+					CheckChangeConflicts(rest, other.changes, checks);
+				} catch (TransactionException &ex) {
+					DuckLakeMergeConflict kept;
+					kept.rule = rule_text(ErrorData(ex));
+					keep_conflict(std::move(kept), snapshot.snapshot_id, other.snapshot_id);
+					rest_kept = true;
+				}
+			}
+			if (!conflict.empty()) {
+				// the walk goes on only to keep the conflicts with the later commits
+				continue;
+			}
 			try {
-				CheckChangeConflicts(changes, other.changes, checks);
+				CheckChangeConflicts(checked, other.changes, checks);
 			} catch (TransactionException &ex) {
-				conflict = describe(other.snapshot_id, ErrorData(ex));
+				auto rule = rule_text(ErrorData(ex));
+				conflict = describe(other.snapshot_id, rule);
 				conflict_snapshot = other.snapshot_id;
-				break;
+				if (!collect) {
+					break;
+				}
+				if (answered) {
+					conflict_table = ConflictTable(table_conflicts, rule);
+				}
 			}
 		}
 		// the files meet everything the target committed since the fork, as the files of a commit do
-		for (auto &file : snapshot.files) {
+		for (auto &entry : snapshot.files) {
+			auto &file = entry.first;
+			auto &table_id = entry.second;
 			auto other_file = other_files.find(file.index);
 			auto other_inlined_file = other_inlined_files.find(file.index);
+			// a change of the file counts where the target lists a deletion or a compaction of its table
+			bool deleted = false;
+			bool compacted = false;
+			GetOtherFileChanges(table_id, all_others, deleted, compacted);
+			// a flush writes the deletions of inlined rows to a delete file without listing a delete
+			deleted |= all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
-			if (other_file != other_files.end() && (snapshot.deleted_by_others || snapshot.compacted_by_others)) {
-				conflict_action = snapshot.deleted_by_others ? "deleted from it" : "compacted it";
+			if (other_file != other_files.end() && (deleted || compacted)) {
+				conflict_action = deleted ? "deleted from it" : "compacted it";
 				other_snapshot = other_file->second;
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";
@@ -1871,19 +2424,45 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				conflict_action = "deleted from it";
 				other_snapshot = other_inlined_file->second;
 			}
+			if (merge.collect_conflicts) {
+				DuckLakeMergeConflict kept;
+				kept.unit = DuckLakeMergeConflictUnit::DATA_FILE;
+				kept.table_id = table_id;
+				kept.data_file_id = file;
+				kept.rule = ConflictText(file, "delete from file", conflict_action.c_str());
+				keep_conflict(std::move(kept), snapshot.snapshot_id, other_snapshot);
+			}
+			if (answered) {
+				conflict_tables.insert(table_id);
+				if (answered_tables.find(table_id) != answered_tables.end()) {
+					// main takes the conflict of a data file with its table, both is refused by its test below
+					continue;
+				}
+			}
 			if (other_snapshot >= conflict_snapshot) {
 				// an older commit of the target is the one the snapshot meets first
 				continue;
 			}
 			conflict_snapshot = other_snapshot;
-			conflict = StringUtil::Format("snapshot %d of %s - attempting to delete from file with index \"%d\" - "
-			                              "but another transaction has %s",
-			                              other_snapshot, merge.Target(), file.index, conflict_action);
+			conflict = describe(other_snapshot, ConflictText(file, "delete from file", conflict_action.c_str()));
+			if (answered) {
+				conflict_table = table_id;
+			}
 		}
 		conflicts = conflicts || !conflict.empty();
 	}
-	if (conflicts) {
+	if (merge.collect_conflicts) {
+		GroupMergeConflicts(merge.conflicts);
+	} else if (conflicts && !answered) {
 		return;
+	}
+	if (collect) {
+		// the list names a dropped table by its last name, a merge with answers writes no stats row for one
+		for (auto &other : others) {
+			for (auto &table_id : other.changes.dropped_tables) {
+				merge.dropped_tables.emplace(table_id, other.snapshot_id);
+			}
+		}
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
@@ -1901,6 +2480,134 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			    refusal + StringUtil::Format("snapshot %d of the branch %s", snapshot.snapshot_id, obstacle));
 		}
 	}
+	// the data files of main the branch ended that hold a row main added behind the fork, with the snapshot of the end
+	map<DataFileIndex, idx_t> later_row_ends;
+	bool later_row_ends_read = false;
+	// the test of the answer both for a table, on the rows of both sides whatever their lists say
+	auto both_obstacle = [&](TableIndex table_id) {
+		MergeBothObstacle obstacle;
+		read_own_inlined_files(table_id);
+		// the data files of the table that the branch deleted from or ended, each with its first snapshot
+		map<DataFileIndex, idx_t> files;
+		set<DataFileIndex> file_ids;
+		for (const auto &snapshot : own) {
+			for (const auto &file : snapshot.files) {
+				if (file.second == table_id && file_ids.insert(file.first).second) {
+					files.emplace(file.first, snapshot.snapshot_id);
+				}
+			}
+		}
+		if (files.empty()) {
+			return obstacle;
+		}
+		read_other_inlined_files(table_id);
+		// the read of the compacted files holds the files the lists of the branch name
+		bool rows_read =
+		    compacted_files_read && std::includes(own_files.begin(), own_files.end(), file_ids.begin(), file_ids.end());
+		auto missing_files = rows_read ? compacted_files : files_without_row(file_ids);
+		for (const auto &file : files) {
+			if (other_files.find(file.first.index) != other_files.end()) {
+				obstacle.kind = MergeBothObstacle::Kind::FILE_CHANGE;
+			} else if (other_inlined_files.find(file.first.index) != other_inlined_files.end()) {
+				obstacle.kind = MergeBothObstacle::Kind::INLINED_DELETION;
+			} else if (missing_files.find(file.first) != missing_files.end()) {
+				obstacle.kind = MergeBothObstacle::Kind::NO_ROW;
+			} else {
+				continue;
+			}
+			obstacle.data_file_id = file.first;
+			obstacle.source_snapshot = file.second;
+			return obstacle;
+		}
+		if (!later_row_ends_read) {
+			later_row_ends_read = true;
+			auto ends =
+			    read(DuckLakeMetadataManager::EndedLaterRowFilesQuery(source, fork), "the data files the branch ended");
+			for (auto &row : *ends) {
+				later_row_ends.emplace(DataFileIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+			}
+		}
+		for (const auto &file : files) {
+			auto end = later_row_ends.find(file.first);
+			if (end != later_row_ends.end()) {
+				// an end takes the whole file, the branch never read the rows main added to it behind the fork
+				obstacle.kind = MergeBothObstacle::Kind::LATER_ROWS;
+				obstacle.data_file_id = file.first;
+				obstacle.source_snapshot = end->second;
+				break;
+			}
+		}
+		return obstacle;
+	};
+	if (answered) {
+		if (check_answers) {
+			CheckMergeAnswers(merge, table_changes, conflict_tables);
+		}
+		// a table takes both in the call and in every attempt of its commit, main may have committed between them
+		for (auto &table_id : passed) {
+			auto unpassed = unpassed_rules.find(table_id);
+			if (unpassed != unpassed_rules.end()) {
+				auto &rule = unpassed->second.second.get();
+				// a drop is final, a later merge may replay the rows of the branch into an altered table
+				ThrowCannotTakeBoth(
+				    merge, table_id,
+				    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
+				    !IsDropRule(rule));
+			}
+			auto obstacle = both_obstacle(table_id);
+			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
+				continue;
+			}
+			bool ended = false;
+			if (obstacle.kind == MergeBothObstacle::Kind::FILE_CHANGE) {
+				// the end events of main tell the end of the file from a delete file on it
+				auto ends =
+				    read(DuckLakeMetadataManager::EndedDataFilesQuery(target_rows, fork), "the data files main ended");
+				for (auto &row : *ends) {
+					ended = ended || row.GetValue<idx_t>(0) == obstacle.data_file_id.index;
+				}
+			}
+			ThrowCannotTakeBoth(merge, table_id, BothObstacleText(obstacle, fork, ended), true);
+		}
+		for (auto &snapshot : merge.snapshots) {
+			// the list of a snapshot as it is replayed, and the tables of it that have an answer
+			snapshot.changes_made = SnapshotChangeInformation::WithoutRowChanges(snapshot.changes_made, left_out);
+			const auto &changed = table_changes.tables.at(snapshot.source_snapshot);
+			std::set_intersection(changed.begin(), changed.end(), left_out.begin(), left_out.end(),
+			                      std::inserter(snapshot.resolved_main, snapshot.resolved_main.end()));
+			std::set_intersection(changed.begin(), changed.end(), passed.begin(), passed.end(),
+			                      std::inserter(snapshot.resolved_both, snapshot.resolved_both.end()));
+		}
+		return;
+	}
+	// only a conflict with a table has answers, a plan that lists nothing keeps none
+	bool table_conflict =
+	    std::any_of(merge.conflicts.begin(), merge.conflicts.end(),
+	                [](const DuckLakeMergeConflict &kept) { return kept.unit != DuckLakeMergeConflictUnit::OTHER; });
+	if (!table_conflict) {
+		return;
+	}
+	// the files the branch added are counted by their add events, no file is read
+	auto file_events =
+	    read(DuckLakeMetadataManager::MergedDataFilesQuery(source), "the data file events of the branch");
+	for (auto &row : *file_events) {
+		if (!row.GetValue<bool>(2)) {
+			table_changes.data_files[TableIndex(row.GetValue<idx_t>(0))]++;
+		}
+	}
+	for (auto &file : merge.delete_files) {
+		table_changes.delete_files[file.table_id]++;
+	}
+	// the test is made once for each table with a rule on rows
+	set<TableIndex> tested_tables;
+	set<TableIndex> both_tables;
+	for (auto &kept : merge.conflicts) {
+		if (kept.row_rule && tested_tables.insert(kept.table_id).second &&
+		    both_obstacle(kept.table_id).kind == MergeBothObstacle::Kind::NONE) {
+			both_tables.insert(kept.table_id);
+		}
+	}
+	AnswerMergeConflicts(merge.conflicts, table_changes, both_tables);
 }
 
 //! Whether one of the inlined data tables holds a row of the segment
@@ -2032,9 +2739,17 @@ void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &mer
 		if (snapshot.conflict.empty()) {
 			continue;
 		}
+		string tail;
+		if (merge.commit_attempt) {
+			// the call left no conflict without an answer, so this one came behind it
+			if (snapshot.conflict_table.IsValid()) {
+				tail = StringUtil::Format(". Table %d had no conflict at the call", snapshot.conflict_table.index);
+			}
+			tail += ". Run the dry run again, in a new transaction";
+		}
 		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but its snapshot %d "
-		                           "meets %s",
-		                           merge.Verb(), merge.branch.name, snapshot.source_snapshot, snapshot.conflict);
+		                           "meets %s%s",
+		                           merge.Verb(), merge.branch.name, snapshot.source_snapshot, snapshot.conflict, tail);
 	}
 }
 
@@ -2198,7 +2913,11 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 		return string();
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	auto files = context.list_branch_files(branch_ids, merged_kept_commits);
+	return DropBranchFilesSql(context.list_branch_files(branch_ids, merged_kept_commits), context);
+}
+
+string DuckLakeTransactionState::DropBranchFilesSql(const DuckLakeBranchFiles &files,
+                                                    const DuckLakeCommitContext &context) const {
 	set<TableIndex> tables;
 	for (auto &file : files.data_files) {
 		tables.insert(file.table_id);
@@ -2221,6 +2940,41 @@ string DuckLakeTransactionState::WriteDroppedBranchFiles(const DuckLakeCommitCon
 	};
 	return DuckLakeMetadataManager::DropBranchFiles(files, resolved_paths(files.data_files),
 	                                                resolved_paths(files.delete_files));
+}
+
+string DuckLakeTransactionState::LeftOutTablesSql(const DuckLakeBranchMerge &merge,
+                                                  const DuckLakeCommitContext &context) const {
+	auto left_out = merge.LeftOutTables();
+	if (left_out.empty()) {
+		return string();
+	}
+	vector<idx_t> branch_rows;
+	for (const auto &rows : merge.source.Segments()) {
+		if (rows.last_snapshot.IsValid()) {
+			branch_rows.push_back(rows.branch_id);
+		}
+	}
+	// the files of the commits a reset undid go with the row that holds them
+	set<DataFileIndex> undone_files;
+	if (!branch_rows.empty()) {
+		auto undone = context.list_branch_files(branch_rows, merged_kept_commits);
+		for (auto listed : {&undone.data_files, &undone.delete_files}) {
+			for (const auto &file : *listed) {
+				undone_files.insert(file.id);
+			}
+		}
+	}
+	// the files the branch added to these tables go as the files of a dropped branch go
+	branch_rows.push_back(merge.branch.branch_id);
+	auto files = context.list_branch_files(branch_rows, {});
+	auto passed_over = [&](const DuckLakeBranchFile &file) {
+		return left_out.find(file.table_id) == left_out.end() || undone_files.find(file.id) != undone_files.end();
+	};
+	for (auto listed : {&files.data_files, &files.delete_files}) {
+		listed->erase(std::remove_if(listed->begin(), listed->end(), passed_over), listed->end());
+	}
+	return DuckLakeMetadataManager::LeaveOutBranchTablesSql(merge.branch.branch_id, left_out) +
+	       DropBranchFilesSql(files, context);
 }
 
 namespace {
@@ -2311,6 +3065,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	for (auto &name : changes.merged_branches) {
 		changes_made.push_back("merged_branch:" + SQLQuotedIdentifier::ToString(name));
 	}
+	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_main, "resolved_main");
+	AddChangeInfo(commit_state, changes_made, changes.tables_resolved_both, "resolved_both");
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
@@ -3457,6 +4213,18 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	                               dropped_row_count - dropped_delete_count, result);
 }
 
+//! Whether main holds an inlined data table or a live data file of the table
+static bool MainHoldsRows(TableIndex table_id, const set<TableIndex> &inlined_table_ids,
+                          const DuckLakeCommitContext &context) {
+	bool holds_rows = inlined_table_ids.find(table_id) != inlined_table_ids.end();
+	auto live_files = context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
+	live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
+	for (auto &row : *live_files) {
+		holds_rows = holds_rows || row.GetValue<idx_t>(0) > 0;
+	}
+	return holds_rows;
+}
+
 string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge,
                                                 optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                 const DuckLakeCommitContext &context,
@@ -3479,8 +4247,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			table_ids.insert(inlined_table.table_id);
 		}
 	}
+	auto left_out = merge.LeftOutTables();
 	for (auto &row : *events) {
 		TableIndex table_id(row.GetValue<idx_t>(0));
+		if (left_out.find(table_id) != left_out.end()) {
+			// main keeps the stats of a table whose changes of the branch the merge leaves out
+			continue;
+		}
 		DataFileIndex file_id(row.GetValue<idx_t>(1));
 		table_ids.insert(table_id);
 		if (row.GetValue<bool>(2)) {
@@ -3553,15 +4326,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		    !ended_files[table_id].empty() || altered_tables.find(table_id) != altered_tables.end();
 		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
 		bool updates_stats = current_stats && !current_stats->column_stats.empty();
-		if (!updates_stats) {
-			updates_stats = inlined_table_ids.find(table_id) != inlined_table_ids.end();
-			auto live_files =
-			    context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
-			live_files->ThrowIfError("Failed to count the data files of a table from DuckLake: ");
-			for (auto &row : *live_files) {
-				updates_stats = updates_stats || row.GetValue<idx_t>(0) > 0;
-			}
-		}
+		updates_stats = updates_stats || MainHoldsRows(table_id, inlined_table_ids, context);
 		if (updates_stats && !current_stats) {
 			// the counts of a table with rows and without a stats row are not known here, it stays without stats
 			continue;
@@ -3663,6 +4428,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// the live files decide the size once the batch moved the events of the branch
 		refreshed_table_sizes.insert(table_id);
 	}
+	for (auto &table_id : left_out) {
+		if (merge.dropped_tables.find(table_id) != merge.dropped_tables.end()) {
+			// a table main dropped since the fork takes no insert that would look for the rows
+			continue;
+		}
+		result += LeftOutStatsSql(table_id, dl_stats.get(), inlined_table_ids, context);
+	}
 	merged_stats_tables = std::move(changed_tables);
 	return result;
 }
@@ -3702,12 +4474,44 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 	return result;
 }
 
+string DuckLakeTransactionState::LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+                                                 const set<TableIndex> &inlined_table_ids,
+                                                 const DuckLakeCommitContext &context) {
+	shared_ptr<DuckLakeTableStats> current_stats_pin;
+	auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
+	if (!current_stats || current_stats->record_count_unknown || current_stats->record_count > 0) {
+		// the first insert writes the rows of a table without a stats row, a table with rows keeps what it has
+		return string();
+	}
+	// an insert of main updates the column stats rows it finds, the stats row of the branch came without any
+	DuckLakeNewGlobalStats new_globals;
+	auto &column_stats = new_globals.stats.column_stats;
+	for (auto &column : context.get_table_column_schema(table_id)) {
+		auto &type = column.column_type;
+		bool has_children = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST ||
+		                    type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::ARRAY;
+		if (has_children || current_stats->column_stats.find(column.field_index) != current_stats->column_stats.end()) {
+			continue;
+		}
+		column_stats.emplace(column.field_index, DuckLakeColumnStats::FromConstant(type, Value(type), 0));
+	}
+	if (column_stats.empty() || MainHoldsRows(table_id, inlined_table_ids, context)) {
+		// a count of zero beside rows of main is too low, the bounds of a later insert would leave those rows out
+		return string();
+	}
+	left_out_stats_tables.insert(table_id);
+	return DuckLakeMetadataManager::InsertTableColumnStatsSql(
+	    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals), context.SupportsV1_1Metadata());
+}
+
 string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &merge,
                                                   optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                   const DuckLakeCommitContext &context,
                                                   const DuckLakeInlinedTables &inlined_tables,
                                                   DuckLakeCommitState &commit_state) {
 	auto result = DuckLakeMetadataManager::FoldKeptInlinedDeletionsSql(merge, inlined_tables);
+	// what the branch wrote for the tables that take main goes before anything of the branch moves
+	result += LeftOutTablesSql(merge, context);
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
@@ -4661,6 +5465,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	refreshed_table_sizes.clear();
 	merged_stats_tables.clear();
 	merged_inlined_targets.clear();
+	left_out_stats_tables.clear();
 	refreshed_record_counts.clear();
 	auto &commit_snapshot = commit_state.commit_snapshot;
 
@@ -5826,6 +6631,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, entry.first);
 	}
 	for (auto &table_id : merged_stats_tables) {
+		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
+	}
+	for (auto &table_id : left_out_stats_tables) {
 		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
 	}
 	// a compaction without new files keeps the next file id of the cached stats
