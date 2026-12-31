@@ -476,6 +476,9 @@ public:
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0);
 	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
+	//! The same for readers of whole rows, the ends are those of the versions born from the start to the read snapshot
+	static string InlinedPayloadSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
+	                                   bool row_visibility, idx_t start_snapshot = 0, idx_t branch_id = 0);
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -1663,8 +1666,7 @@ private:
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                               const Identifier &inlined_table_name,
-	                                               const vector<string> &columns_to_read,
+	                                               const string &source, const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
