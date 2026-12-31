@@ -645,7 +645,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
-	// a flush and a planned cherry pick share no statement, also where the flush finds no inlined table
+	// a flush shares no statement with a planned cherry pick or revert, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");
 	bool on_branch = ducklake_catalog.OnBranch();
 	return_names.push_back("schema_name");
@@ -678,7 +678,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		}
 		tables.push_back(table_entry);
 	}
-	// a listing binds a view over the flush for its columns while a planned cherry pick writes its delete files
+	// a listing binds a view over the flush for its columns while a planned pick or revert writes its delete files
 	if (!transaction.QueryPlannedPick()) {
 		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, tables);
 	}

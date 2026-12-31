@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_revert_filter_query.test
+# description: a revert is refused beside a filter query that scans or flushes its lake and in a shared transaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+# snapshots 2 and 3 insert rows, snapshot 4 merges their files into one, a revert of 3 writes a delete file for it
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4), (5)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+# snapshot 5 deletes a row of the merged file, an attach that inlines keeps the deletion inline
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM inlining.t WHERE id = 2
+
+statement ok
+DETACH inlining
+
+# the head and the rows of main, the files of its table and the delete files among them
+statement ok
+CREATE MACRO main_rows() AS TABLE SELECT (SELECT id FROM lake.current_snapshot()) AS snapshot,
+    list(id ORDER BY id) AS ids FROM lake.t
+
+statement ok
+CREATE MACRO main_files() AS TABLE SELECT count(*) AS files, count(delete_file) AS delete_files
+    FROM ducklake_list_files('lake', 't')
+
+# a file of 200 rows outside the lake, the engine reads its filter query on a second connection of the transaction
+statement ok
+COPY (SELECT range AS x FROM range(200)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+# a filter query that scans a table of the lake while the revert runs is refused and ends the statement
+statement error
+SELECT r.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}]))
+FROM ducklake_revert('lake', 3) r
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own\n
+
+# so is a filter query that flushes the lake
+statement error
+SELECT r.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''lake'')'}]))
+FROM ducklake_revert('lake', 3) r
+----
+<REGEX>:Invalid Input Error: Failed to read the filter query of file .*_probe\.parquet: ducklake_revert: not beside ducklake_flush_inlined_data, call it in a statement of its own\n\nLINE 1: SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data\('lake'\)\n +\^+\n
+
+# a transaction that connections share holds no revert
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Binder Error: ducklake_revert: not in a transaction that other connections share, call it in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# the refused statements wrote no row and no delete file
+query II
+FROM main_rows()
+----
+5	[1, 3, 4, 5]
+
+query II
+FROM main_files()
+----
+1	0
+
+# in a statement of its own a filter query scans the lake ahead of a revert of its transaction and behind it
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+4
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+2
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+# main holds the rows that neither it nor the revert deleted, one delete file holds the other three
+query II
+FROM main_rows()
+----
+6	[1, 3]
+
+query II
+FROM main_files()
+----
+1	1
+
+# that delete file holds the row main deleted and the two rows of the revert
+query I
+SELECT list(delete_count ORDER BY delete_count) FROM meta.ducklake_delete_file
+----
+[3]
+
+# a view that a filter query lists beside a revert keeps its column, snapshot 8 inserts a row
+statement ok
+CREATE VIEW lake.v AS FROM lake.t
+
+statement ok
+INSERT INTO lake.t VALUES (6)
+
+query II
+SELECT r.rows_deleted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*) - count(column_name), NULL::BIT FROM duckdb_columns()
+        WHERE table_name = ''v'''}]))
+FROM ducklake_revert('lake', 8) r
+----
+1	1
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'v'
+----
+id
+
+statement ok
+DETACH lake

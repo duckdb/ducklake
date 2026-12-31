@@ -1,0 +1,1139 @@
+# name: test/sql/quack/branch_revert_held_read.test
+# description: on Quack a revert lands whole or writes nothing when another attach commits while a read of it waits
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# lake writes every row to a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 15 create a table of four rows each, a table has the id of its snapshot
+loop k 1 16
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) r(i, v)
+
+endloop
+
+# snapshot 15 + k is the commit of table k that a round reverts, on t1 to t7 it deletes two rows of the file
+loop k 1 8
+
+statement ok
+DELETE FROM lake.t{k} WHERE i > 2
+
+endloop
+
+# on t8 to t14 it inserts two rows
+loop k 8 15
+
+statement ok
+INSERT INTO lake.t{k} VALUES (5, 'e'), (6, 'f')
+
+endloop
+
+# on t15 it inserts a row, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t15 VALUES (5, 'e')
+
+statement ok
+UPDATE lake.t15 SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM lake.t15 WHERE i = 4
+
+statement ok
+COMMIT
+
+# other is a second attach of main that inlines up to ten rows, the gate holds an armed read of a table in the server
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# plain is a third attach of main, it writes every row to a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain (METADATA_CATALOG 'plain_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t5 and t15 hold an inlined row of another commit, t5 also the inlined deletion of a row of its file
+statement ok
+INSERT INTO other.t5 VALUES (7, 'g')
+
+statement ok
+DELETE FROM other.t5 WHERE i = 1
+
+statement ok
+INSERT INTO other.t15 VALUES (7, 'g')
+
+# t14 holds the inlined deletion of a row its commit inserted
+statement ok
+DELETE FROM other.t14 WHERE i = 5
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (16, 23, 30, 31, 32, 33, 34)
+ORDER BY snapshot_id
+----
+16	deleted_from_table:1
+23	inserted_into_table:8
+30	inserted_into_table:15,deleted_from_table:15
+31	inlined_insert:5
+32	inlined_delete:5
+33	inlined_insert:15
+34	inlined_delete:14
+
+# what a request of the lake reads
+statement ok
+CREATE MACRO request_name(query) AS CASE
+    WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' THEN 'batch'
+    WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'conflict read'
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
+    WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
+    WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
+    WHEN contains(query, ',rewrite_delete:') THEN 'rewrite markers'
+    WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
+    WHEN query LIKE '%WITH main_results AS%' OR query LIKE '%WITH inlined_dels AS%' THEN 'deletions'
+    WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
+    WHEN query LIKE '%SELECT data.data_file_id, del.delete_file_id, data.record_count,%' THEN 'delete map'
+    WHEN query LIKE '%SELECT data.data_file_id, data.path AS data_path, data.path_is_relative%' THEN 'table files'
+    WHEN query LIKE '%ducklake_id_counter;%' THEN 'id counter'
+    WHEN query LIKE '%SELECT table_id, next_row_id%' THEN 'row counter'
+    ELSE 'other' END
+
+# the request of the lake that waited while the first request of another attach ran, with its place among its kind
+statement ok
+CREATE MACRO waited() AS (
+    WITH requests AS (SELECT catalog, query, timestamp AS ended,
+            lag(timestamp) OVER (PARTITION BY catalog ORDER BY timestamp) AS began
+        FROM duckdb_logs_parsed('DuckLakeMetadata')),
+    named AS (SELECT *, request_name(query) AS name,
+            row_number() OVER (PARTITION BY request_name(query) ORDER BY ended) AS place
+        FROM requests WHERE catalog = 'lake'),
+    beside AS (SELECT min(ended) AS ended FROM requests WHERE catalog <> 'lake')
+    SELECT string_agg(named.name || ' ' || named.place, ', ' ORDER BY named.ended) FROM named, beside
+    WHERE named.ended > beside.ended AND (named.began IS NULL OR named.began < beside.ended))
+
+# the requests of the lake in the log that the macro names, in their order and six to a row
+statement ok
+CREATE MACRO requests() AS TABLE
+    SELECT string_agg(name, ', ' ORDER BY place) AS names
+    FROM (SELECT request_name(query) AS name, row_number() OVER (ORDER BY timestamp) AS place
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'lake' AND request_name(query) <> 'other')
+    GROUP BY (place - 1) // 6 ORDER BY min(place)
+
+# not_inverse counts the rows by which the feed of a revert is not the feed of its commit turned around
+include test/template/branch_revert_checks.test_template
+
+# the lake loads its catalog with this read
+query I
+SELECT count(*) FROM lake.t1
+----
+2
+
+# the last listing of the feed of the commit of t15 waits, a flush moves the inlined row into a file
+set variable held ducklake_data_file
+
+set variable read 10
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 30)
+----
+main	t15	1	1	1
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 't15')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the flush lands behind the seven listings of the feed and ahead of every scan
+query T
+SELECT waited()
+----
+insertions 4
+
+# the requests of a call for a commit that inserted, updated and deleted and of its commit
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, deletions, insertions, deletions, insertions, deletions
+insertions, delete map, table files, table files, conflict read, snapshot rows
+id counter, row counter, batch
+
+# the deletion listing of the commit of t5 waits, a flush folds the inlined deletion into a delete file
+set variable held ducklake_data_file
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 20)
+----
+main	t5	2	0	0
+
+# the listing named the delete file the flush replaced, the commit ends as an insert does
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "5" - but another transaction has deleted from it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 't5')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the flush lands behind the listing of the rows that stand again
+query T
+SELECT waited()
+----
+deletions 1
+
+# a later commit deleted a row the commit of t14 inserted, a call alone is refused by its check
+statement error
+CALL ducklake_revert('lake', 29)
+----
+Cannot revert snapshot 29 of branch "main": it inserted row 4 of table "t14", which the attached branch does not hold
+
+# the listing of the scan of the check of t14 waits, a flush folds that deletion into a delete file
+set variable held ducklake_data_file
+
+set variable read 4
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the check read the row without its deletion, the delete read one row less
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 29)
+----
+ducklake_revert: the rows it removes from table "t14" changed while the call ran
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 't14')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the flush lands between the listing of the check and its read of the inlined deletions
+query T
+SELECT waited()
+----
+table files 1
+
+# the first listing of the feed of the commit of t10 waits, a merge takes the file of the commit
+set variable held ducklake_data_file
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 25)
+----
+main	t10	0	0	2
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('other', 't10')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the merge lands between the listing of the check and the listing of the delete
+query T
+SELECT waited()
+----
+insertions 1
+
+# the check reads the file of the commit, the delete the merged file and writes a delete file
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, statistics, delete map, table files, table files
+conflict read, snapshot rows, id counter, batch
+
+# the listing of the scan of the delete of t12 waits, a merge takes the file of the commit
+set variable held ducklake_data_file
+
+set variable read 5
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 27)
+----
+main	t12	0	0	2
+
+# the delete ends the file the listing named, the commit meets the merge on that file
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "26" - but another transaction has compacted it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('other', 't12')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the merge lands behind the last request of the call
+query T
+SELECT waited()
+----
+table files 2
+
+# the second insertion listing of the commit of t9 waits, a merge and a cleanup remove its file
+set variable held ducklake_data_file
+
+set variable read 2
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 24)
+----
+<REGEX>:.*IO Error: Cannot open file ".*/main/t9/ducklake-[0-9a-f-]+\.parquet": No such file or directory.*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('other', 't9')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_cleanup_old_files('other', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# both land behind the listings that name the file, its scan ends the call
+query T
+SELECT waited()
+----
+insertions 2
+
+# the rewrite markers of the revert of the delete of t4 wait, a rewrite ends the file it deleted from
+set variable held ducklake_snapshot_changes
+
+set variable read 3
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	t4	2	0	0
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot_changes'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_rewrite_data_files('other', 't4', delete_threshold => 0)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the rewrite lands ahead of the deletion listing
+query T
+SELECT waited()
+----
+rewrite markers 1
+
+# the requests of a call for a commit that deleted and of its commit
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, rewrite markers
+deletions, statistics, conflict read, snapshot rows, id counter, row counter
+batch
+
+# the read of the commit of t1 waits, the row of the snapshot before it goes by hand
+set variable held ducklake_snapshot
+
+set variable read 3
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 16)
+----
+Invalid Input Error: Cannot revert snapshot 16 of branch "main": snapshot 15, the snapshot before it, was expired
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 15')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes ahead of the read of the two snapshot rows
+query T
+SELECT waited()
+----
+commit 1
+
+# the read of the columns of t2 waits, the row of the snapshot before its commit goes by hand
+set variable held ducklake_column
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	t2	2	0	0
+
+# the call had read the two rows, its commit reads them again and ends
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*revert snapshot 17 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_column'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 16')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes behind the read of the two snapshot rows
+query T
+SELECT waited()
+----
+columns 1
+
+# the read of the two snapshot rows of the commit of t3 waits, the row of the commit goes by hand
+set variable held ducklake_snapshot
+
+set variable read 4
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 18)
+----
+main	t3	2	0	0
+
+# the read that waited returned both rows, the read of the commit misses one
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*revert snapshot 18 of branch main - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 18')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes while its read waits
+query T
+SELECT waited()
+----
+snapshot rows 1
+
+# snapshot 2 created t2, a call for it alone is refused by that change
+statement error
+CALL ducklake_revert('lake', 2)
+----
+<REGEX>:.*revert snapshot 2 of branch "main": it holds the change created_table:"main"\."t2", only inserts.*reverted.*
+
+# the read of the two snapshot rows of a call for snapshot 2 waits, the row of snapshot 1 goes by hand
+set variable held ducklake_snapshot
+
+set variable read 4
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the bind refuses the change and reads the two rows again, the loss is told first
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 2)
+----
+<REGEX>:.*revert snapshot 2 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 1')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes while the first read of the two rows waits
+query T
+SELECT waited()
+----
+snapshot rows 1
+
+# the call reads the two snapshot rows ahead of its refusal and behind it
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, snapshot rows
+
+# the list of snapshot 4 is set by hand to an insert into t3, of which it wrote no row
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:3' WHERE snapshot_id = 4
+
+# a call for it alone runs and finds no row
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": it changed no rows
+
+# the read of the columns of t3 by a call for snapshot 4 waits, the row of snapshot 3 goes by hand
+set variable held ducklake_column
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the call finds no row and reads the two rows again, the loss is told first
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*revert snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_column'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3')
+
+# the head of main read through the other attach marks the place of the removal in the log
+onlyif threadid=1
+statement ok
+SELECT id FROM other.current_snapshot()
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the row goes behind the first read of the two snapshot rows
+query T
+SELECT waited()
+----
+columns 1
+
+# the last request of the call reads the two snapshot rows again
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, delete map, table files, table files, snapshot rows
+
+# the listing of the scan of the check of t11 waits, main updates a row the commit inserted
+set variable held ducklake_data_file
+
+set variable read 4
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 26)
+----
+main	t11	0	0	2
+
+# the check read the row as the commit wrote it, the commit ends as a delete beside an insert
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index "11" - but another transaction has inserted into it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+UPDATE plain.t11 SET v = 'E' WHERE i = 5
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the update lands ahead of both scans of the table
+query T
+SELECT waited()
+----
+table files 1
+
+# the statistics of the revert of the delete of t6 wait, main inserts a row
+set variable held ducklake_table_stats
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 21)
+----
+main	t6	2	0	0
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_table_stats'))
+
+onlyif threadid=1
+statement ok
+INSERT INTO plain.t6 VALUES (9, 'i')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the insert lands behind the listing of the rows that stand again
+query T
+SELECT waited()
+----
+statistics 1
+
+# the head of main of the revert of the insert of t8 waits, main deletes a row the commit inserted
+set variable held ducklake_snapshot
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 23)
+----
+main	t8	0	0	2
+
+# the call read main as its head, the commit meets the delete on the file of the commit
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "22" - but another transaction has deleted from it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+DELETE FROM plain.t8 WHERE i = 5
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the delete lands ahead of every other read of the call
+query T
+SELECT waited()
+----
+head of main 1
+
+# the conflict read of the commit of the revert of t13 waits, main deletes a row the commit inserted
+set variable held ducklake_snapshot
+
+set variable read 6
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 28)
+----
+main	t13	0	0	2
+
+# the batch of the first attempt loses its snapshot, the second attempt reads the delete
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*attempting to delete from file with index "27" - but another transaction has deleted from it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot'))
+
+onlyif threadid=1
+statement ok
+DELETE FROM plain.t13 WHERE i = 5
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the delete lands inside the first attempt of the commit
+query T
+SELECT waited()
+----
+conflict read 1
+
+# the second attempt reads the changes of main again, no batch follows it
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, insertions
+rewrite markers, insertions, statistics, delete map, table files, table files
+conflict read, snapshot rows, id counter, batch, conflict read
+
+# the id counter of the commit of the revert of t7 waits, main inserts a row
+set variable held ducklake_id_counter
+
+set variable read 1
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 22)
+----
+main	t7	2	0	0
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_id_counter'))
+
+onlyif threadid=1
+statement ok
+INSERT INTO plain.t7 VALUES (9, 'i')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the insert lands behind the read of the two snapshot rows of the commit
+query T
+SELECT waited()
+----
+id counter 1
+
+# the batch of the first attempt loses its snapshot, the second attempt lands
+query T
+FROM requests()
+----
+head of main, commit, snapshot rows, reverts, columns, rewrite markers
+deletions, statistics, conflict read, snapshot rows, id counter, row counter
+batch, conflict read, snapshot rows, id counter, row counter, batch
+
+# main holds the commits of the other attaches and behind five of them the commit of a revert
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 34 ORDER BY snapshot_id
+----
+35	inline_flush:15
+36	inserted_into_table:15,deleted_from_table:15,reverted_snapshot:30
+37	deleted_from_table:5,inline_flush:5
+38	deleted_from_table:14
+39	merge_adjacent:10
+40	deleted_from_table:10,reverted_snapshot:25
+41	merge_adjacent:12
+42	merge_adjacent:9
+43	rewrite_delete:4
+44	inserted_into_table:4,reverted_snapshot:19
+45	inserted_into_table:11,deleted_from_table:11
+46	inserted_into_table:6
+47	inserted_into_table:6,reverted_snapshot:21
+48	deleted_from_table:8
+49	deleted_from_table:13
+50	inserted_into_table:7
+51	inserted_into_table:7,reverted_snapshot:22
+
+# the feed of each revert that landed is the inverse of the feed of its commit, row for row
+query IIIII
+SELECT not_inverse('t15', 30, 36), not_inverse('t10', 25, 40), not_inverse('t4', 19, 44), not_inverse('t6', 21, 47),
+    not_inverse('t7', 22, 51)
+----
+0	0	0	0	0
+
+# t15 reads its old version under row id 1 and its deleted row under a new one, t6 and t7 hold the row of main too
+query TT
+SELECT 't15' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t15
+UNION ALL SELECT 't10', list((rowid, i, v) ORDER BY rowid) FROM lake.t10
+UNION ALL SELECT 't4', list((rowid, i, v) ORDER BY rowid) FROM lake.t4
+UNION ALL SELECT 't6', list((rowid, i, v) ORDER BY rowid) FROM lake.t6
+UNION ALL SELECT 't7', list((rowid, i, v) ORDER BY rowid) FROM lake.t7
+ORDER BY length(tbl), tbl
+----
+t4	[(0, 1, a), (1, 2, b), (4, 3, c), (5, 4, d)]
+t6	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
+t7	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
+t10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
+t15	[(0, 1, a), (1, 2, b), (2, 3, c), (6, 7, g), (8, 4, d)]
+
+# no other call wrote a row, t5 and t14 read what a flush moved, t9 and t12 a merged file, t8, t11, t13 a commit of main
+query TT
+SELECT 't1' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t1
+UNION ALL SELECT 't2', list((rowid, i, v) ORDER BY rowid) FROM lake.t2
+UNION ALL SELECT 't3', list((rowid, i, v) ORDER BY rowid) FROM lake.t3
+UNION ALL SELECT 't5', list((rowid, i, v) ORDER BY rowid) FROM lake.t5
+UNION ALL SELECT 't8', list((rowid, i, v) ORDER BY rowid) FROM lake.t8
+UNION ALL SELECT 't9', list((rowid, i, v) ORDER BY rowid) FROM lake.t9
+UNION ALL SELECT 't11', list((rowid, i, v) ORDER BY rowid) FROM lake.t11
+UNION ALL SELECT 't12', list((rowid, i, v) ORDER BY rowid) FROM lake.t12
+UNION ALL SELECT 't13', list((rowid, i, v) ORDER BY rowid) FROM lake.t13
+UNION ALL SELECT 't14', list((rowid, i, v) ORDER BY rowid) FROM lake.t14
+ORDER BY length(tbl), tbl
+----
+t1	[(0, 1, a), (1, 2, b)]
+t2	[(0, 1, a), (1, 2, b)]
+t3	[(0, 1, a), (1, 2, b)]
+t5	[(1, 2, b), (4, 7, g)]
+t8	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
+t9	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
+t11	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, E), (5, 6, f)]
+t12	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
+t13	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
+t14	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
+
+# every armed read was released and every held table stands under its name again
+query II
+SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schema_name = ''main'' AND NOT internal),
+    (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+----
+0	17
+
+# no call left a file behind, the data path holds the files the catalog names and no other
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet'))
+
+query I
+SELECT getvariable('files') - named FROM on_server('SELECT (SELECT count(*) FROM main.ducklake_data_file)
+    + (SELECT count(*) FROM main.ducklake_delete_file)
+    + (SELECT count(*) FROM main.ducklake_files_scheduled_for_deletion) AS named')
+----
+0
+
+# no id was given out twice, the counters stand above every id and every file was added once
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH plain
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake

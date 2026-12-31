@@ -41,6 +41,7 @@ class DuckLakeTransaction;
 struct DuckLakeRetryConfig;
 struct DuckLakeMetadataProfile;
 struct TransactionChangeInformation;
+struct SnapshotChangeInformation;
 class BoundAtClause;
 class SQLStatement;
 class FileSystem;
@@ -948,11 +949,16 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
-	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
+	//! Reads the commit a pick or a revert names by its branch and snapshot id, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
+	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
+	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
+	                                                                idx_t last_snapshot_id);
+	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
+	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);

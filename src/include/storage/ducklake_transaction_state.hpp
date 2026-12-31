@@ -335,7 +335,7 @@ public:
 	                               vector<string> &stretches);
 	//! Fails with a conflict unless the rows hold the snapshot of each commit of a picked call and the one before it
 	static void CheckPickedSnapshotRows(const DuckLakePickedCommit &commit, const set<pair<idx_t, idx_t>> &existing);
-	//! Fails when a commit picked by this transaction or the snapshot before it lost its snapshot row meanwhile
+	//! Fails when a commit this transaction picked or reverted or the snapshot before it lost its snapshot row since
 	void CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
 	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
@@ -636,13 +636,15 @@ public:
 	bool merge_refused = false;
 	//! Whether the name of the merged branch goes to a new branch at the snapshot of the merge
 	bool keeps_merged_branch = false;
-	//! The commits of branches this transaction picked
+	//! The commits this transaction picked from branches or reverted
 	vector<DuckLakePickedCommit> picked_commits;
-	//! The cherry picks whose steps began to run and that this transaction has not recorded
-	idx_t picks_in_flight = 0;
-	//! The query that planned a cherry pick
+	//! The cherry picks and reverts whose steps began to run and that this transaction has not recorded, by function
+	map<string, idx_t> picks_in_flight;
+	//! The query that planned a cherry pick or a revert
 	DuckLakeClientQuery pick_query;
-	//! The queries that bound a function or a scan a cherry pick shares no statement with, one a client, by its name
+	//! The function that query planned, as the refusals of its statement name it
+	string pick_function;
+	//! The queries that bound a function or scan a pick or a revert shares no statement with, one a client, by its name
 	map<string, vector<DuckLakeClientQuery>> queries_without_pick;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;

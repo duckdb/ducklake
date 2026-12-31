@@ -316,6 +316,22 @@ ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
+# reverting snapshots, also a commit of main that the branch inherited, the text ends without a way out
+statement error
+CALL ducklake_revert('dev', 2)
+----
+<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support reverting snapshots yet\s*
+
+include test/template/branch_lake_state.test_template
+
+# the refusal answers ahead of the check of the snapshot
+statement error
+CALL ducklake_revert('dev', NULL)
+----
+A DuckLake attached at a branch does not support reverting snapshots yet
+
+include test/template/branch_lake_state.test_template
+
 # the listing stays allowed and shows no branch a refused call named
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
@@ -662,7 +678,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-57	1
+59	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

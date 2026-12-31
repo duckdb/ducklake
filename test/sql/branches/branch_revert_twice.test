@@ -1,0 +1,354 @@
+# name: test/sql/branches/branch_revert_twice.test
+# description: a second revert of a commit is refused while the first one stands, behind a revert of that one it lands
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# snapshot 1 creates the tables with the row ids 0 to 3
+statement ok
+BEGIN
+
+foreach t ti tu td tt tc th
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT * FROM (VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c'), (4, 40, 'd')) r(i, a, v)
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 2 inserts two rows, snapshot 3 updates a row, snapshot 4 deletes two rows
+statement ok
+INSERT INTO lake.ti VALUES (11, 110, 'x'), (12, 120, 'x')
+
+statement ok
+UPDATE lake.tu SET a = 200 WHERE i = 2
+
+statement ok
+DELETE FROM lake.td WHERE i IN (2, 3)
+
+# snapshot 5 inserts a row into tt, snapshot 6 deletes another row of it
+statement ok
+INSERT INTO lake.tt VALUES (11, 110, 'x')
+
+statement ok
+DELETE FROM lake.tt WHERE i = 2
+
+# snapshot 7 inserts two rows into tc, snapshot 8 deletes the first of them
+statement ok
+INSERT INTO lake.tc VALUES (11, 110, 'x'), (12, 120, 'x')
+
+statement ok
+DELETE FROM lake.tc WHERE i = 11
+
+# snapshot 9 updates a row of th, snapshot 10 updates it again
+statement ok
+UPDATE lake.th SET a = 200 WHERE i = 2
+
+statement ok
+UPDATE lake.th SET a = 300 WHERE i = 2
+
+# the revert of an insert, of an update or of a delete lands once
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	ti	0	0	2
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Invalid Input Error: Cannot revert snapshot 2 of branch "main": snapshot 11 has reverted snapshot 2 already
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	tu	0	1	0
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": snapshot 12 has reverted snapshot 3 already
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	td	2	0	0
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 13 has reverted snapshot 4 already
+
+# the revert of the revert takes the rows away again, behind it snapshot 4 is reverted once more
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	td	0	0	2
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	td	2	0	0
+
+# a revert of snapshot 14 would let snapshot 13 stand beside snapshot 15, it lands once that one is reverted too
+statement error
+CALL ducklake_revert('lake', 14)
+----
+Cannot revert snapshot 14 of branch "main": snapshot 15 and snapshot 13 would both revert snapshot 4
+
+query TTIII
+CALL ducklake_revert('lake', 15)
+----
+main	td	0	0	2
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	td	2	0	0
+
+# with it snapshot 13 stands again, and snapshot 15 does not come back beside it
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 13 has reverted snapshot 4 already
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+Cannot revert snapshot 16 of branch "main": snapshot 15 and snapshot 13 would both revert snapshot 4
+
+# the rows stand once, each time under row ids of their own
+query IIIT
+SELECT rowid, i, a, v FROM lake.td ORDER BY rowid
+----
+0	1	10	a
+3	4	40	d
+8	2	20	b
+9	3	30	c
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('td', 13, 17) ORDER BY ALL
+----
+13	4	insert	2	20	b
+13	5	insert	3	30	c
+14	4	delete	2	20	b
+14	5	delete	3	30	c
+15	6	insert	2	20	b
+15	7	insert	3	30	c
+16	6	delete	2	20	b
+16	7	delete	3	30	c
+17	8	insert	2	20	b
+17	9	insert	3	30	c
+
+# the feed of a revert is the inverse of the feed of its commit, also where the commit is a revert
+query IIII
+SELECT not_inverse('ti', 2, 11), not_inverse('tu', 3, 12), not_inverse('td', 13, 14), not_inverse('td', 14, 17)
+----
+0	0	0	0
+
+# each revert lists the snapshot it undoes
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	deleted_from,reverted_snapshot:2
+12	inserted_into,deleted_from,reverted_snapshot:3
+13	inserted_into,reverted_snapshot:4
+14	deleted_from,reverted_snapshot:13
+15	inserted_into,reverted_snapshot:4
+16	deleted_from,reverted_snapshot:15
+17	inserted_into,reverted_snapshot:14
+
+# a transaction meets its own reverts first
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	tc	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 8)
+----
+Cannot revert snapshot 8 of branch "main": this transaction has reverted snapshot 8 already
+
+statement ok
+ROLLBACK
+
+# two reverts of commits on other rows of a table commit as one snapshot
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	tt	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	tt	1	0	0
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	inserted_into,deleted_from,reverted_snapshot:5,reverted_snapshot:6
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('tt', 18, 18) ORDER BY ALL
+----
+18	4	delete	11	110	x
+18	5	insert	2	20	b
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.tt ORDER BY rowid
+----
+0	1	10	a
+2	3	30	c
+3	4	40	d
+5	2	20	b
+
+# a second call of a transaction reads what the first wrote, two reverts chain over a row that both commits updated
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	th	0	1	0
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.th WHERE i = 2
+----
+1	2	200	b
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	th	0	1	0
+
+statement ok
+COMMIT
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.th ORDER BY rowid
+----
+0	1	10	a
+1	2	20	b
+2	3	30	c
+3	4	40	d
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('th', 19, 19) ORDER BY ALL
+----
+19	1	update_postimage	2	20	b
+19	1	update_preimage	2	300	b
+
+# they do not chain over a row that stands again, inside the transaction it has a row id of that transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	tc	1	0	0
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.tc WHERE i = 11
+----
+1000000000000000000	11	110	x
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+Cannot revert snapshot 7 of branch "main": it inserted row 4 of table "tc", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+# nor in the other order, the row that the first commit inserted is gone
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+Cannot revert snapshot 7 of branch "main": it inserted row 4 of table "tc", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.tc)
+----
+19	5
+
+# a PIVOT without an IN list runs the call twice, the second run is refused and nothing is written
+statement error
+PIVOT (SELECT * FROM ducklake_revert('lake', 8)) ON table_name USING sum(rows_inserted)
+----
+Cannot revert snapshot 8 of branch "main": this transaction has reverted snapshot 8 already
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.tc)
+----
+19	5
+
+# an expiry of a revert keeps its record, snapshot 20 expires snapshot 12
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [12])
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": snapshot 12 has reverted snapshot 3 already
+
+# the name of a table that reads as the record of a revert is none
+statement ok
+CREATE TABLE lake."a,reverted_snapshot:19" (i INTEGER)
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	th	0	1	0
+
+# a branch from ahead of a revert picks it as a commit that changed rows and not as a revert
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 18)
+----
+main	tt	1	0	1
+
+query IT
+SELECT snapshot_id, map_keys(changes) FROM ducklake_snapshots('dev') WHERE snapshot_id > 10
+----
+11	[tables_inserted_into, tables_deleted_from]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

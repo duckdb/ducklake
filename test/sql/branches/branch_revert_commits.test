@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_revert_commits.test
+# description: a revert takes a commit of two tables, the net rows of a transaction, the head, a revert and a pick
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# the snapshots 1 and 2 create two tables with the row ids 0 to 5
+foreach t w1 w2
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT i::INTEGER AS id, (i * 10)::INTEGER AS a, 'r' || i AS s FROM range(1, 7) r(i)
+
+endloop
+
+# snapshot 3 inserts into one table, deletes from the second and updates it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.w1 VALUES (14, 140, 'x')
+
+statement ok
+DELETE FROM lake.w2 WHERE id = 1
+
+statement ok
+UPDATE lake.w2 SET s = 'x' WHERE id = 2
+
+statement ok
+COMMIT
+
+# snapshot 4 changes other rows of both
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.w1 SET s = 'later' WHERE id = 3
+
+statement ok
+INSERT INTO lake.w2 VALUES (21, 210, 'later')
+
+statement ok
+COMMIT
+
+# a revert of a commit of two tables returns a row for each, in the order of their ids
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	w1	0	0	1
+main	w2	1	1	0
+
+# it ends the file of the insert and of the new version, and writes the old version and the row that stands again
+query TII
+SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
+WHERE snapshot_id = 5 ORDER BY data_file_id
+----
+end	2	1
+end	3	2
+add	8	2
+add	9	2
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
+----
+inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,reverted_snapshot:3
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.w1 ORDER BY rowid
+----
+0	1	10	r1
+1	2	20	r2
+2	3	30	later
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.w2 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+7	21	210	later
+9	1	10	r1
+
+query II
+SELECT not_inverse('w1', 3, 5), not_inverse('w2', 3, 5)
+----
+0	0
+
+# snapshot 6 inserts two rows and deletes one of them, its list names the insert alone
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.w1 VALUES (10, 100, 'x'), (11, 110, 'y')
+
+statement ok
+DELETE FROM lake.w1 WHERE id = 10
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 6
+----
+6	inserted_into_table:1
+
+# the revert of the head removes the one row the commit left
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	w1	0	0	1
+
+query I
+SELECT list(id ORDER BY id) FROM lake.w1
+----
+[1, 2, 3, 4, 5, 6]
+
+# the revert of that revert writes the row again under a new row id
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	w1	1	0	0
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.w1 WHERE id > 6 ORDER BY rowid
+----
+10	11	110	y
+
+query I
+SELECT rowid FROM lake.w1 AT (VERSION => 6) WHERE id = 11
+----
+9
+
+query II
+SELECT not_inverse('w1', 6, 7), not_inverse('w1', 7, 8)
+----
+0	0
+
+# snapshot 9 of main creates a branch, whose snapshot 9 inserts a row that a pick writes as snapshot 10 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.w1 VALUES (30, 300, 'picked')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	w1	1	0	0
+
+# the revert of the snapshot of the pick removes the row from main, the branch keeps its own
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	w1	0	0	1
+
+query I
+SELECT count(*) FROM lake.w1 WHERE id = 30
+----
+0
+
+query I
+SELECT count(*) FROM dev.w1 WHERE id = 30
+----
+1
+
+query I
+SELECT not_inverse('w1', 10, 11)
+----
+0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 7
+ORDER BY snapshot_id
+----
+7	deleted_from_table:1,reverted_snapshot:6
+8	inserted_into_table:1,reverted_snapshot:7
+9	created_branch:"dev"
+10	inserted_into_table:1
+11	deleted_from_table:1,reverted_snapshot:10
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

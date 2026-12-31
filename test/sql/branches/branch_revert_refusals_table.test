@@ -1,0 +1,180 @@
+# name: test/sql/branches/branch_revert_refusals_table.test
+# description: a revert is refused when its table is gone, its columns moved or a file numbers rows for a transaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table with two rows, snapshot 2 inserts a row
+statement ok
+CREATE TABLE lake.c AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) r(i, v)
+
+statement ok
+INSERT INTO lake.c VALUES (10, 'x')
+
+# behind a column that snapshot 3 adds the revert of snapshot 2 is refused for the whole table
+statement ok
+ALTER TABLE lake.c ADD COLUMN b INTEGER
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+snapshot 2 of branch "main": the columns of table "c" on the attached branch are not the columns it had at that snapshot
+
+# snapshot 4 drops the column again, the table has the columns of snapshot 2 and the call binds
+statement ok
+ALTER TABLE lake.c DROP COLUMN b
+
+statement ok
+DESCRIBE SELECT * FROM ducklake_revert('lake', 2)
+
+# behind a renamed column it is refused, behind the old name it binds
+statement ok
+ALTER TABLE lake.c RENAME COLUMN v TO w
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+snapshot 2 of branch "main": the columns of table "c" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+ALTER TABLE lake.c RENAME COLUMN w TO v
+
+statement ok
+DESCRIBE SELECT * FROM ducklake_revert('lake', 2)
+
+# a new name of the table and a new default of a column pass, the table is found by its id
+statement ok
+ALTER TABLE lake.c RENAME TO c2
+
+statement ok
+ALTER TABLE lake.c2 ALTER COLUMN v SET DEFAULT 'z'
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	c2	0	0	1
+
+query IT
+SELECT i, v FROM lake.c2 ORDER BY i
+----
+1	a
+2	b
+
+# snapshot 10 inserts a row, behind the new type of a column that snapshot 11 sets its revert is refused
+statement ok
+INSERT INTO lake.c2 VALUES (11, 'y')
+
+statement ok
+ALTER TABLE lake.c2 ALTER COLUMN i TYPE BIGINT
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+Cannot revert snapshot 10 of branch "main": the columns of table "c2" on the attached branch are not the columns it had
+
+# snapshot 13 inserts into a second table, snapshot 14 drops a column and snapshot 15 adds one of its name
+statement ok
+CREATE TABLE lake.g AS SELECT * FROM (VALUES (1, 'a')) r(i, v)
+
+statement ok
+INSERT INTO lake.g VALUES (10, 'x')
+
+statement ok
+ALTER TABLE lake.g DROP COLUMN v
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+Cannot revert snapshot 13 of branch "main": the columns of table "g" on the attached branch are not the columns it had
+
+# the column of the old name is another column
+statement ok
+ALTER TABLE lake.g ADD COLUMN v VARCHAR
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+Cannot revert snapshot 13 of branch "main": the columns of table "g" on the attached branch are not the columns it had
+
+# snapshot 17 inserts into a third table, which snapshot 18 drops
+statement ok
+CREATE TABLE lake.gone AS SELECT * FROM (VALUES (1, 'a')) r(i, v)
+
+statement ok
+INSERT INTO lake.gone VALUES (10, 'x')
+
+statement ok
+DROP TABLE lake.gone
+
+statement error
+CALL ducklake_revert('lake', 17)
+----
+Invalid Input Error: Cannot revert snapshot 17 of branch "main": table 3 does not exist on the attached branch
+
+# the table that snapshot 19 creates under the name is another table
+statement ok
+CREATE TABLE lake.gone AS SELECT * FROM (VALUES (1, 'a'), (10, 'x')) r(i, v)
+
+statement error
+CALL ducklake_revert('lake', 17)
+----
+Invalid Input Error: Cannot revert snapshot 17 of branch "main": table 3 does not exist on the attached branch
+
+# snapshot 21 inserts into a fourth table
+statement ok
+CREATE TABLE lake.q AS SELECT * FROM (VALUES (1, 'a')) r(i, v)
+
+statement ok
+INSERT INTO lake.q VALUES (10, 'x')
+
+# its file numbers its row from 10^18 by hand, as a file that kept the row ids of its transaction does
+statement ok
+SET VARIABLE local_file = (SELECT data_file_id FROM meta.ducklake_file_visibility
+    WHERE snapshot_id = 21 AND NOT is_delete)
+
+statement ok
+SET VARIABLE local_start = (SELECT row_id_start FROM meta.ducklake_data_file
+    WHERE data_file_id = getvariable('local_file'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id = getvariable('local_file')
+
+statement error
+CALL ducklake_revert('lake', 21)
+----
+Cannot revert snapshot 21 of branch "main": row 1000000000000000001 of table "q" has a transaction local row id
+
+# with the row id the commit gave the row the revert lands
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = getvariable('local_start')
+WHERE data_file_id = getvariable('local_file')
+
+query TTIII
+CALL ducklake_revert('lake', 21)
+----
+main	q	0	0	1
+
+query IIT
+SELECT rowid, i, v FROM lake.q ORDER BY rowid
+----
+0	1	a
+
+# the refused calls committed nothing, the head is the revert of snapshot 21
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 21 ORDER BY snapshot_id
+----
+21	inserted_into_table:5
+22	deleted_from_table:5,reverted_snapshot:21
+
+statement ok
+DETACH lake

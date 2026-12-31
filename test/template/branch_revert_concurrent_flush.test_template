@@ -1,0 +1,271 @@
+# A revert behind a flush its transaction misses, needs lake and other, two attaches of one catalog, with inlining 3
+
+# 1 to 5 fill o, the ALTER splits its rows over two inlined data tables, the delete takes one of each
+statement ok
+CREATE TABLE other.o (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO other.o VALUES (1, 10), (2, 20)
+
+statement ok
+ALTER TABLE other.o ALTER id SET NOT NULL
+
+statement ok
+INSERT INTO other.o VALUES (3, 30), (4, 40)
+
+statement ok
+DELETE FROM other.o WHERE id IN (1, 3)
+
+# 7 leaves an empty inlined data table of x behind, 9 inserts a row into each of x and y, 10 alters y
+statement ok
+CREATE TABLE other.x (id INTEGER, a INTEGER)
+
+statement ok
+ALTER TABLE other.x ALTER id SET NOT NULL
+
+statement ok
+CREATE TABLE other.y (id INTEGER, a INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.x VALUES (1, 10)
+
+statement ok
+INSERT INTO other.y VALUES (1, 10)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE other.y ALTER id SET NOT NULL
+
+# 12 inserts a row into y and two into u, 13 adds a column to u, 15 updates its rows, whose new versions go to a file
+statement ok
+CREATE TABLE other.u (id INTEGER, a INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.y VALUES (2, 20)
+
+statement ok
+INSERT INTO other.u VALUES (1, 10), (2, 20)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE other.u ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO other.u VALUES (3, 30, NULL), (4, 40, NULL)
+
+statement ok
+UPDATE other.u SET a = a + 1
+
+# 16 writes six rows of f to a file, 17 inlines a row, 18 deletes it and four rows of the file, an ALTER stands behind
+statement ok
+CREATE TABLE other.f AS SELECT i AS id, i * 10 AS a FROM range(6) r(i)
+
+statement ok
+INSERT INTO other.f VALUES (6, 60)
+
+statement ok
+DELETE FROM other.f WHERE id NOT IN (4, 5)
+
+statement ok
+ALTER TABLE other.f ALTER id SET NOT NULL
+
+statement ok
+INSERT INTO other.f VALUES (7, 70)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (5, 9, 12, 15, 18)
+ORDER BY snapshot_id
+----
+5	inlined_delete:1
+9	inlined_insert:2,inlined_insert:3
+12	inlined_insert:3,inlined_insert:4
+15	inserted_into_table:4,inlined_delete:4
+18	deleted_from_table:5,inlined_delete:5
+
+# lake reads no table ahead of a flush through other, so it loads o without the inlined data table that the flush drops
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM ducklake_current_snapshot('lake')
+----
+20
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT id FROM ducklake_current_snapshot('lake')
+----
+20
+
+statement ok con2
+CALL ducklake_flush_inlined_data('other', table_name => 'o')
+
+query I con2
+SELECT count(*) FROM lake.o
+----
+2
+
+statement error con1
+CALL ducklake_revert('lake', 5)
+----
+Cannot revert snapshot 5 of branch "main": another transaction has dropped an inlined data table of table "o"
+
+# the flush of o has dropped the empty inlined data table of x as well
+statement error con3
+CALL ducklake_revert('lake', 9)
+----
+another transaction has dropped an inlined data table of table "x", call it again in a new transaction
+
+statement ok con1
+COMMIT
+
+statement ok con3
+COMMIT
+
+# lake loads y again behind a flush of its own, the revert would remove the row of x alone
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM lake.current_snapshot()
+----
+21
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT id FROM lake.current_snapshot()
+----
+21
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 'y')
+
+query I con2
+SELECT count(*) FROM lake.y
+----
+2
+
+statement error con1
+CALL ducklake_revert('lake', 9)
+----
+another transaction has dropped an inlined data table of table "y", call it again in a new transaction
+
+# the new column of u refuses 12 in a new transaction too, it is named ahead of the inlined data table of y
+statement error con3
+CALL ducklake_revert('lake', 12)
+----
+the columns of table "u" on the attached branch are not the columns it had at that snapshot
+
+statement ok con1
+COMMIT
+
+statement ok con3
+COMMIT
+
+# a checkpoint alone flushes u and f and loads them again
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM lake.current_snapshot()
+----
+22
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT id FROM lake.current_snapshot()
+----
+22
+
+statement ok con2
+CHECKPOINT lake
+
+statement error con1
+CALL ducklake_revert('lake', 15)
+----
+another transaction has dropped an inlined data table of table "u", call it again in a new transaction
+
+statement error con3
+CALL ducklake_revert('lake', 18)
+----
+another transaction has dropped an inlined data table of table "f", call it again in a new transaction
+
+statement ok con1
+COMMIT
+
+statement ok con3
+COMMIT
+
+# no revert landed and main holds the rows that the four commits left
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	inline_flush:1
+22	inline_flush:3
+23	inline_flush:2,inline_flush:4,inline_flush:5
+24	merge_adjacent:3
+25	rewrite_delete:4,rewrite_delete:5
+
+query TT
+SELECT 'f', list((rowid, id, a) ORDER BY rowid) FROM lake.f UNION ALL
+SELECT 'o', list((rowid, id, a) ORDER BY rowid) FROM lake.o UNION ALL
+SELECT 'u', list((rowid, id, a) ORDER BY rowid) FROM lake.u UNION ALL
+SELECT 'x', list((rowid, id, a) ORDER BY rowid) FROM lake.x UNION ALL
+SELECT 'y', list((rowid, id, a) ORDER BY rowid) FROM lake.y ORDER BY 1
+----
+f	[(4, 4, 40), (5, 5, 50), (7, 7, 70)]
+o	[(1, 2, 20), (3, 4, 40)]
+u	[(0, 1, 11), (1, 2, 21), (2, 3, 31), (3, 4, 41)]
+x	[(0, 1, 10)]
+y	[(0, 1, 10), (1, 2, 20)]
+
+# in a new transaction each of the four lands whole
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	o	2	0	0
+
+query TTIII con1
+CALL ducklake_revert('lake', 9)
+----
+main	x	0	0	1
+main	y	0	0	1
+
+query TTIII con1
+CALL ducklake_revert('lake', 15)
+----
+main	u	0	4	0
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	f	5	0	0
+
+query TT
+SELECT 'f', list((id, a) ORDER BY id) FROM lake.f UNION ALL
+SELECT 'o', list((id, a) ORDER BY id) FROM lake.o UNION ALL
+SELECT 'u', list((id, a) ORDER BY id) FROM lake.u UNION ALL
+SELECT 'x', list((id, a) ORDER BY id) FROM lake.x UNION ALL
+SELECT 'y', list((id, a) ORDER BY id) FROM lake.y ORDER BY 1
+----
+f	[(0, 0), (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60), (7, 70)]
+o	[(1, 10), (2, 20), (3, 30), (4, 40)]
+u	[(1, 10), (2, 20), (3, 30), (4, 40)]
+x	NULL
+y	[(2, 20)]

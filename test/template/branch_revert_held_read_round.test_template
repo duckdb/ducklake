@@ -1,0 +1,14 @@
+# Arms read {read} of the table {held} on the Quack server and empties the log, needs the read gate of held picks
+
+# a view stands in the place of the table from here on
+statement ok
+FROM on_server(hold_reads('{held}'))
+
+statement ok
+FROM on_server(arm_read({read}))
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')

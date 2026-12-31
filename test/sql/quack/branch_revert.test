@@ -1,0 +1,327 @@
+# name: test/sql/quack/branch_revert.test
+# description: on Quack a revert refuses a commit that inlined rows and commits the inverse of files on its client
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# lake writes every row to a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of the lake inlines up to ten rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 1 creates t with four rows in a file, snapshot 2 creates u with twenty rows in a file
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) r(i, v)
+
+statement ok
+CREATE TABLE lake.u AS SELECT i::INTEGER AS i, 'r' || i AS v FROM range(1, 21) r(i)
+
+# snapshot 3 inlines two rows, 4 deletes one of them, 5 updates the other, 6 inlines the deletion of a row of the file
+statement ok
+INSERT INTO inlining.t VALUES (5, 'e'), (6, 'f')
+
+statement ok
+DELETE FROM inlining.t WHERE i = 5
+
+statement ok
+UPDATE inlining.t SET v = 'F' WHERE i = 6
+
+statement ok
+DELETE FROM inlining.t WHERE i = 1
+
+# snapshot 7 writes a file and a delete file of u and inlines an insert and a deletion of t
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO inlining.u SELECT i::INTEGER, 'r' || i FROM range(101, 113) r(i)
+
+statement ok
+DELETE FROM inlining.u WHERE i <= 11
+
+statement ok
+INSERT INTO inlining.t VALUES (7, 'g')
+
+statement ok
+DELETE FROM inlining.t WHERE i = 2
+
+statement ok
+COMMIT
+
+# snapshot 8 creates f with three rows in a file, snapshot 9 inserts a row, snapshot 10 updates a row, all in files
+statement ok
+CREATE TABLE lake.f AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) r(i, v)
+
+statement ok
+INSERT INTO lake.f VALUES (4, 'd')
+
+statement ok
+UPDATE lake.f SET v = 'B' WHERE i = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id BETWEEN 3 AND 10
+ORDER BY snapshot_id
+----
+3	inlined_insert:1
+4	inlined_delete:1
+5	inlined_insert:1,inlined_delete:1
+6	inlined_delete:1
+7	inserted_into_table:2,deleted_from_table:2,inlined_insert:1,inlined_delete:1
+8	created_table:"main"."f",inserted_into_table:3
+9	inserted_into_table:3
+10	inserted_into_table:3,deleted_from_table:3
+
+statement ok
+PREPARE undo AS SELECT * FROM ducklake_revert(?, ?)
+
+include test/template/branch_lake_state.test_template
+
+# a commit that inlined an insert is refused by its kind, the text says that the metadata catalog is the reason
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Invalid Input Error: Cannot revert snapshot 3 of branch "main": it holds the change inlined_insert:1, a commit with
+
+# so is the call of a prepared statement in a transaction, the text ends with the reason
+statement ok
+BEGIN
+
+statement error
+EXECUTE undo('lake', 3)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not reverted on this metadata catalog yet\n
+
+statement ok
+ROLLBACK
+
+# a commit that deleted an inlined row
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": it holds the change inlined_delete:1, a commit with
+
+statement ok
+BEGIN
+
+statement error
+EXECUTE undo('lake', 4)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not reverted on this metadata catalog yet\n
+
+statement ok
+ROLLBACK
+
+# a commit that updated an inlined row is refused by the first of its two kinds
+statement error
+CALL ducklake_revert('lake', 5)
+----
+Invalid Input Error: Cannot revert snapshot 5 of branch "main": it holds the change inlined_insert:1, a commit with
+
+statement ok
+BEGIN
+
+statement error
+EXECUTE undo('lake', 5)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not reverted on this metadata catalog yet\n
+
+statement ok
+ROLLBACK
+
+# a commit that inlined the deletion of a row of a file
+statement error
+CALL ducklake_revert('lake', 6)
+----
+Invalid Input Error: Cannot revert snapshot 6 of branch "main": it holds the change inlined_delete:1, a commit with
+
+statement ok
+BEGIN
+
+statement error
+EXECUTE undo('lake', 6)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not reverted on this metadata catalog yet\n
+
+statement ok
+ROLLBACK
+
+# a commit of files and inlined rows is refused by the first inlined kind of its list, through either attach
+statement error
+CALL ducklake_revert('lake', 7)
+----
+Invalid Input Error: Cannot revert snapshot 7 of branch "main": it holds the change inlined_insert:1, a commit with
+
+statement error
+CALL ducklake_revert('inlining', 7)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not reverted on this metadata catalog yet\n
+
+include test/template/branch_lake_state.test_template
+
+# the calls of the commit function of the server and the commit batches of the client among the logged statements
+statement ok
+CREATE MACRO logged_commits() AS TABLE SELECT count(*) FILTER (WHERE contains(query, 'ducklake_commit(')) AS server,
+    count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%') AS client
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commits in files are reverted beside them, each revert is committed by its client
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	f	0	1	0
+
+query II
+FROM logged_commits()
+----
+0	1
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	f	0	0	1
+
+query II
+FROM logged_commits()
+----
+0	2
+
+query IIT
+SELECT rowid, i, v FROM lake.f ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+
+# snapshot 13 deletes a row in files, the attach that inlines reverts it and inlines the row that stands again
+statement ok
+DELETE FROM lake.f WHERE i = 3
+
+query TTIII
+CALL ducklake_revert('inlining', 13)
+----
+main	f	1	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# snapshot 15 updates a row in files, the attach that inlines reverts it, ends the file and inlines the old version
+statement ok
+UPDATE lake.f SET v = 'B' WHERE i = 2
+
+# the update is committed by the server, its revert by the client
+query II
+FROM logged_commits()
+----
+1	0
+
+query TTIII
+CALL ducklake_revert('inlining', 15)
+----
+main	f	0	1	0
+
+query II
+FROM logged_commits()
+----
+1	1
+
+statement ok
+CALL disable_logging()
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	inserted_into_table:3,deleted_from_table:3,reverted_snapshot:10
+12	deleted_from_table:3,reverted_snapshot:9
+13	deleted_from_table:3
+14	inlined_insert:3,reverted_snapshot:13
+15	inserted_into_table:3,deleted_from_table:3
+16	deleted_from_table:3,inlined_insert:3,reverted_snapshot:15
+
+query IIT
+SELECT rowid, i, v FROM lake.f ORDER BY rowid
+----
+0	1	a
+1	2	b
+6	3	c
+
+include test/template/branch_lake_state.test_template
+
+# a revert that inlined is refused by its kind, also where its list holds a kind of files ahead of it
+statement error
+CALL ducklake_revert('lake', 14)
+----
+Invalid Input Error: Cannot revert snapshot 14 of branch "main": it holds the change inlined_insert:3, a commit with
+
+statement error
+CALL ducklake_revert('inlining', 16)
+----
+<REGEX>:.*revert snapshot 16 of branch "main": it holds the change inlined_insert:3, a commit with inlined rows.*yet\n
+
+include test/template/branch_lake_state.test_template
+
+# no refused call wrote a row or a file, the four states hold the two the commits between them left
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	2
+
+statement ok
+DETACH inlining
+
+# 17 creates a table of four rows, 18 deletes them, a transaction reads its snapshot behind them
+statement ok
+CREATE TABLE lake.e AS FROM range(4) r(i)
+
+statement ok
+DELETE FROM lake.e
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.e
+----
+0
+
+# another connection expires the snapshot that wrote the file, a cleanup removes it and a replaced delete file of f
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [17])
+----
+17
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+# the call reads the expiry of that moment and is refused ahead of its first read of a file
+statement error con1
+CALL ducklake_revert('lake', 18)
+----
+Cannot revert snapshot 18 of branch "main": snapshot 17, the snapshot before it, was expired
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.e
+----
+0
+
+statement ok
+DETACH lake
