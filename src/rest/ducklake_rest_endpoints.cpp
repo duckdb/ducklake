@@ -275,7 +275,7 @@ static string MissingFieldExpression(const DuckLakeFieldId &field) {
 }
 
 //! The expression that turns a value of a field as it was written into a value of the field as it is, matching the
-//! (nested) fields by their field ids
+//! (nested) fields by their field ids, as DuckLakeInlinedData::EvolveTo does for the rows of a transaction
 static string EvolveFieldExpression(const string &expression, const DuckLakeFieldId &written,
                                     const DuckLakeFieldId &field, idx_t depth) {
 	if (written.HasSameFields(field)) {

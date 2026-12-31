@@ -159,8 +159,8 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		}
 		if (old_field->Type().id() == LogicalTypeId::FLOAT && field->Type().id() == LogicalTypeId::DOUBLE) {
 			// the rows are FLOAT values, so a bound is read as one even when it was written for INTEGER rows
-			entry->second.type = LogicalType::DOUBLE;
-			entry->second.CastBoundsFrom(LogicalType::FLOAT);
+			entry->second.type = LogicalType::FLOAT;
+			entry->second.WidenFloatBounds();
 		}
 		entry++;
 	}

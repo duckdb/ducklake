@@ -217,7 +217,7 @@ private:
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
-	//! The fields of the tables that the transaction altered, a statement can end after the entry of its table is gone
+	//! The fields of the tables that the transaction altered, inlined rows from before the ALTER are converted to them
 	map<TableIndex, shared_ptr<const DuckLakeFieldData>> altered_fields;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
