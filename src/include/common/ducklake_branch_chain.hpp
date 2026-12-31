@@ -63,6 +63,8 @@ public:
 	DuckLakeBranchChain OwnSegment() const;
 	//! The chain above one of its branches, the rows a merge into that branch replays
 	DuckLakeBranchChain Above(idx_t branch_id) const;
+	//! The chain without the segments whose cap is below the snapshot
+	DuckLakeBranchChain FromSnapshot(idx_t first_snapshot_id) const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch

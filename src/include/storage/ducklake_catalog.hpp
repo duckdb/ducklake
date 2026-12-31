@@ -240,6 +240,10 @@ public:
 		metadata_target = ResolveMetadataTarget(transaction);
 	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
+	//! Whether an extension registered a profile for the metadata database, DuckDB itself has none
+	bool HasMetadataProfile() const {
+		return metadata_profile != nullptr;
+	}
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
 	//! Whether the catalog attaches a metadata database, rather than reading its metadata from a REST server
@@ -497,6 +501,14 @@ public:
 		return Value();
 	}
 
+	//! The head that this attach read last, a hint where the next read of the head starts to look
+	idx_t LastReadHead() const {
+		return last_read_head;
+	}
+	void SetLastReadHead(idx_t snapshot_id) {
+		last_read_head = snapshot_id;
+	}
+
 	std::recursive_mutex &GetMetadataQueryLock() {
 		return *metadata_query_lock;
 	}
@@ -717,6 +729,8 @@ private:
 	optional_idx last_committed_snapshot;
 	mutex catalog_token_lock;
 	string catalog_token;
+	//! The head that GetSnapshot read last, 0 before its first read
+	atomic<idx_t> last_read_head {0};
 	//! Serializes metadata statements on the shared metadata connection
 	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone

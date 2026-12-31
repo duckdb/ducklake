@@ -117,12 +117,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes]]	false	true
 
 # a statement with the name, the head of main, the snapshot to continue from, the branch id and the time taken out
+# on SQLite the head read starts from the head before it and the attempt from the head of the transaction
 statement ok
 CREATE MACRO moving_values_out(query, name, head, fork, branch) AS
-regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     replace(query, name, 'NAME'),
     '''[0-9]{4}-[0-9]{2}-[0-9]{2} [^'']*''', 'TIME'),
     'c\.snapshot_id > ' || head || '\b', 'c.snapshot_id > HEAD'),
+    'AND snapshot_id >= ' || head || '\)', 'AND snapshot_id >= HEAD)'),
+    'AND snapshot_id >= ' || (head - 1) || '\)', 'AND snapshot_id >= HEAD BEFORE)'),
     'snapshot_id = ' || fork || '\)', 'snapshot_id = FORK)'),
     'VALUES \(' || (head + 1) || ', ', 'VALUES (NEXT, ', 'g'),
     'VALUES \(' || branch || ', ''?''NAME''?'', 0, ' || fork || '\)', 'VALUES (BRANCH, NAME, 0, FORK)'),

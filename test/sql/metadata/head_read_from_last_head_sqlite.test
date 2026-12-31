@@ -1,0 +1,270 @@
+# name: test/sql/metadata/head_read_from_last_head_sqlite.test
+# description: A transaction on a SQLite catalog looks for the newest snapshot from the one its attach read last on
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, no statement of this test may meet one
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+include test/template/head_read_from_last_head.test_template
+
+# main on every catalog version, the rows are inlined under every config as a 1.x catalog takes lost file ids again
+foreach version,branches 1.0,[] 1.1,[] 2.0-dev1,[0]
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (METADATA_CATALOG 'lake_meta',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}', META_JOURNAL_MODE 'wal',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the second commit is retried
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (1)
+
+statement ok con2
+INSERT INTO lake.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# a catalog of 1.x has no branch to name
+query II
+SELECT kind, bool_and(first_snapshot = 1 AND branches = {branches}) FROM reads GROUP BY ALL ORDER BY ALL
+----
+conflict	true
+head	true
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+[1, 2]	3
+
+# the catalog loses the last head of the attach
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot WHERE snapshot_id > 2
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+[1]	2
+
+# the catalog loses the snapshot of a transaction that has to retry its commit
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot WHERE snapshot_id > 1
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot_changes WHERE snapshot_id > 1
+
+statement ok con1
+COMMIT
+
+query II
+SELECT list(i ORDER BY i), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+[1, 3]	2
+
+# the catalog loses every snapshot before the retry
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot
+
+statement error con1
+COMMIT
+----
+No snapshot found in DuckLake
+
+# a read finds no snapshot from the last known one on, and none among all of them
+statement error
+FROM lake.t
+----
+No snapshot found in DuckLake
+
+statement ok
+DETACH lake
+
+endloop
+
+# SQLite itself leaves out the snapshots below the last known one, a read of all of them fails on the id of 0.5
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_{version}.db' AS lake (METADATA_CATALOG 'lake_meta',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_filtered_{version}_files', DUCKLAKE_VERSION '{version}',
+    META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# snapshots 2 to 99 copy snapshot 1, in a very small lake DuckDB may read all of them for the row of the head
+statement ok
+INSERT INTO lake_meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+SELECT i, snapshot_time, schema_version, next_catalog_id, next_file_id
+FROM lake_meta.ducklake_snapshot, range(2, 100) r(i) WHERE snapshot_id = 1
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+0	99
+
+statement ok
+SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
+
+statement error
+SELECT max(snapshot_id) FROM lake_meta.ducklake_snapshot
+----
+Invalid type in column "snapshot_id"
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+0	99
+
+# the second commit is retried
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (1)
+
+statement ok con2
+INSERT INTO lake.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+2	101
+
+statement ok
+DETACH lake
+
+endloop
+
+# the same on a branch, at its fork and behind its first commits
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS lake (METADATA_CATALOG 'lake_meta',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch_files', DUCKLAKE_VERSION '2.0-dev1',
+    META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# snapshots 2 to 99 copy snapshot 1 here too
+statement ok
+INSERT INTO lake_meta.ducklake_snapshot
+    (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
+SELECT i, snapshot_time, schema_version, next_catalog_id, next_file_id
+FROM lake_meta.ducklake_snapshot, range(2, 100) r(i) WHERE snapshot_id = 1
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_filtered_branch.db' AS dev_lake (METADATA_CATALOG 'lake_meta',
+    BRANCH 'dev')
+
+query I
+SELECT id FROM dev_lake.current_snapshot()
+----
+99
+
+statement ok
+SELECT * FROM sqlite_query('lake_meta', 'UPDATE ducklake_snapshot SET snapshot_id = 0.5 WHERE snapshot_id = 0')
+
+statement error
+SELECT max(snapshot_id) FROM lake_meta.ducklake_snapshot
+----
+Invalid type in column "snapshot_id"
+
+foreach first_snapshot,head 99,101 101,103
+
+query I
+SELECT id = {first_snapshot} FROM dev_lake.current_snapshot()
+----
+true
+
+# the second commit is retried
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO dev_lake.t VALUES (1)
+
+statement ok con2
+INSERT INTO dev_lake.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*) = {head} - 99, (SELECT id = {head} FROM dev_lake.current_snapshot()) FROM dev_lake.t
+----
+true	true
+
+endloop

@@ -15,11 +15,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# a logged statement masked in its catalog prefix, times, file names and file sizes
+# a logged statement masked in its catalog prefix, times, file names, file sizes and where SQLite starts a head read
 statement ok
 CREATE MACRO masked(statement) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
-    trim(regexp_replace(statement, '\s+', ' ', 'g')),
+    regexp_replace(trim(regexp_replace(statement, '\s+', ' ', 'g')),
     '\S+\.("?ducklake)', '\1', 'g'),
+    'WHERE \((branch_id = 0)\) AND snapshot_id >= \d+\)', 'WHERE \1)'),
     '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>', 'g'),
     'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
     '(''parquet'', \d+), \d+, \d+,', '\1, <size>, <footer>,', 'g'),

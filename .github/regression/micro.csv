@@ -100,6 +100,9 @@ benchmark/micro/read/snapshots_listing_limit.benchmark
 benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
 benchmark/micro/read/list_files_paths.benchmark
+benchmark/micro/read/current_snapshot_many_snapshots.benchmark
+benchmark/micro/read/current_snapshot_of_branch.benchmark
+benchmark/micro/write/create_tags_many_snapshots.benchmark
 benchmark/micro/read/count_star_cached.benchmark
 benchmark/micro/read/count_star_filtered_commits.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
