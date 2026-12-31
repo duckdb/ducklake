@@ -19,7 +19,7 @@ statement ok
 CREATE MACRO listings() AS TABLE SELECT
     count(*) FILTER (contains(query, 'WITH main_results AS (')
         OR contains(query, 'WITH inlined_dels AS (')) AS deletions,
-    count(*) FILTER (contains(query, 'SELECT data.path AS data_path,')) AS insertions
+    count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertions
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 statement ok
