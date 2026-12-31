@@ -48,6 +48,24 @@ SELECT count(*) FILTER (x < 10), count(*) FILTER (x > 10) FROM dl.t
 ----
 2	1
 
+# a list of NaN alone needs no bounds to skip a file without NaN
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_file_column_stats SET max_value = NULL
+
+query II
+EXPLAIN ANALYZE SELECT x FROM dl.t WHERE x IN ('nan', 'nan')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# other values can lie below the unknown maximum
+query I
+SELECT x FROM dl.t WHERE x IN (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23)
+----
+3.0
+
 statement ok
 DROP TABLE dl.t
 

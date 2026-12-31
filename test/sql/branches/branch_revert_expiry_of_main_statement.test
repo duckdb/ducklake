@@ -49,6 +49,13 @@ SELECT r.table_name, e.snapshot_id FROM ducklake_expire_snapshots('lake', versio
 ----
 Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
 
+# a range is refused for any of its snapshots
+statement error
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4, end_snapshot => 6) r,
+    ducklake_expire_snapshots('lake', versions => [5]) e
+----
+Invalid Input Error: Cannot revert snapshot 5 of branch "main": the snapshot is expired by this transaction
+
 # so is the call behind the expiry in a union
 statement error
 SELECT snapshot_id::VARCHAR FROM ducklake_expire_snapshots('lake', versions => [3])
@@ -115,7 +122,7 @@ WHERE contains(query, 'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 
 ----
 4
 
-# none of the nine wrote a row, a snapshot or a file that stays
+# none of the ten wrote a row, a snapshot or a file that stays
 query TTI
 FROM lake_state()
 ----

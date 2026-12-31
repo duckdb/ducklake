@@ -1,0 +1,126 @@
+# name: test/sql/data_inlining/data_inlining_variant_decimal_width.test
+# description: decimals in inlined VARIANT values keep the width they were declared with
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_variant_decimal_width', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE ducklake.t (v VARIANT)
+
+statement ok
+INSERT INTO ducklake.t VALUES (0::DECIMAL(18,9)::VARIANT), (1.5::DECIMAL(18,9)::VARIANT)
+
+query II
+SELECT v, variant_typeof(v) FROM ducklake.t ORDER BY v
+----
+0.000000000	DECIMAL(18, 9)
+1.500000000	DECIMAL(18, 9)
+
+statement ok
+UPDATE ducklake.t SET v = 2::DECIMAL(12,3)::VARIANT WHERE v = 0
+
+query III
+SELECT change_type, v, variant_typeof(v) FROM ducklake.table_changes('t', 3, 3) ORDER BY ALL
+----
+update_postimage	2.000	DECIMAL(12, 3)
+update_preimage	0.000000000	DECIMAL(18, 9)
+
+# every width, with the largest and smallest values and with zero
+statement ok
+CREATE TABLE memory.widths (v VARIANT)
+
+loop width 1 39
+
+statement ok
+INSERT INTO memory.widths
+SELECT digits::DECIMAL({width},0)::VARIANT FROM (VALUES ('0'), ('1'), (repeat('9', {width})), ('-' || repeat('9', {width}))) t(digits)
+UNION ALL
+SELECT digits::DECIMAL({width},{width})::VARIANT FROM (VALUES ('0'), ('0.' || repeat('9', {width})), ('-0.' || repeat('0', {width} - 1) || '1')) t(digits)
+
+endloop
+
+statement ok
+CREATE TABLE ducklake.widths AS FROM memory.widths
+
+query II rowsort widths
+SELECT v, variant_typeof(v) FROM memory.widths
+----
+
+query II rowsort widths
+SELECT v, variant_typeof(v) FROM ducklake.widths
+----
+
+# every decimal in an object has a width of its own
+statement ok
+CREATE TABLE memory.nested AS
+SELECT variant_group_object(key, value) AS v FROM (VALUES
+	('b', 1::DECIMAL(5,0)::VARIANT), ('Z', 2::DECIMAL(6,1)::VARIANT), ('é', 3::DECIMAL(7,2)::VARIANT), ('c', NULL),
+	('a', [4::DECIMAL(9,3)::VARIANT, 'x', {'z': 5::DECIMAL(10,4), 'y': [6::DECIMAL(11,5)]}, [], 7::DECIMAL(34,6)]::VARIANT),
+	('', {'q': {'p': 8::DECIMAL(32,7)}, 'o': 9::DECIMAL(1,0)}::VARIANT)
+) t(key, value)
+
+statement ok
+CREATE TABLE ducklake.nested AS FROM memory.nested
+
+query III nosort nested
+SELECT v, variant_structure(v), list_transform(v.a::VARIANT[], lambda x: variant_structure(x)) FROM memory.nested
+----
+
+query III nosort nested
+SELECT v, variant_structure(v), list_transform(v.a::VARIANT[], lambda x: variant_structure(x)) FROM ducklake.nested
+----
+
+# nested columns are stored as text, where these widths are spaces, quotes and line breaks
+statement ok
+CREATE TABLE ducklake.columns (s STRUCT(v VARIANT), l VARIANT[], m MAP(VARIANT, VARIANT))
+
+statement ok
+INSERT INTO ducklake.columns VALUES (NULL, NULL, NULL), (
+	{'v': 1::DECIMAL(32,1)}, [2::DECIMAL(34,1)::VARIANT, NULL, 3::DECIMAL(9,1)::VARIANT], MAP {4::DECIMAL(10,1)::VARIANT: 5::DECIMAL(13,1)::VARIANT}
+)
+
+query III rowsort
+SELECT s, l, m FROM ducklake.columns
+----
+NULL	NULL	NULL
+{'v': 1.0}	[2.0, NULL, 3.0]	{4.0=5.0}
+
+query IIIII
+SELECT variant_typeof(s.v), variant_typeof(l[1]), variant_typeof(l[3]), variant_typeof(map_keys(m)[1]), variant_typeof(map_values(m)[1]) FROM ducklake.columns WHERE s IS NOT NULL
+----
+DECIMAL(32, 1)	DECIMAL(34, 1)	DECIMAL(9, 1)	DECIMAL(10, 1)	DECIMAL(13, 1)
+
+query I
+SELECT count(*) FROM ducklake_table_info('ducklake') WHERE file_count > 0
+----
+0
+
+# the data file has the width as well
+statement ok
+CREATE TABLE ducklake.flushed (v VARIANT)
+
+statement ok
+INSERT INTO ducklake.flushed VALUES (0::DECIMAL(18,9)::VARIANT), (1.5::DECIMAL(18,9)::VARIANT)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'flushed')
+----
+1
+
+query II
+SELECT v, variant_typeof(v) FROM ducklake.flushed ORDER BY v
+----
+0.000000000	DECIMAL(18, 9)
+1.500000000	DECIMAL(18, 9)

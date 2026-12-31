@@ -142,7 +142,7 @@ SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev
 ----
 10	snapshot 12 of main - attempting to delete from file with index "2" - but another transaction has deleted from it	{}
 11	NULL	{both=[2]}
-12	snapshot 14 of main - attempting to delete from table with index "1" - but another transaction has inserted into it	{}
+12	snapshot 11 of main - attempting to delete from file with index "0" - but another transaction has deleted from it	{}
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})

@@ -328,7 +328,7 @@ public:
 	                                 const set<TableIndex> &renamed_by_others);
 	//! Fails when a snapshot tagged by this transaction is gone, by an expiry, a drop, a reset or a merge of its branch
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
-	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
+	//! The snapshot of a picked commit, the one before it if it has one and those of its range, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
 	//! Adds the snapshot rows a picked call rests on, the pairs of one commit or the stretch of a range over its chain
 	static void AddPickedSnapshots(const DuckLakePickedCommit &commit, vector<pair<idx_t, idx_t>> &targets,

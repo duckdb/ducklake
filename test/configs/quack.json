@@ -112,13 +112,15 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
-        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
         "test/sql/branches/branch_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
@@ -709,7 +711,8 @@
         "test/sql/branches/branch_revert_inlined_flush.test",
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
-        "test/sql/branches/branch_revert_undated_cumulative.test"
+        "test/sql/branches/branch_revert_undated_cumulative.test",
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test"
       ]
     },
     {

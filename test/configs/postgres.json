@@ -165,7 +165,8 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
-        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {

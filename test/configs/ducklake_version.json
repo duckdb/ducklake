@@ -668,6 +668,12 @@
         "test/sql/branches/branch_merge_conflicts_unknown_table.test",
         "test/sql/branches/branch_merge_conflicts_schemas.test",
         "test/sql/branches/branch_merge_conflicts_list.test",
+        "test/sql/branches/branch_rebase_dated_back_delete_file.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_inlined_later.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_rewritten.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_other_table.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file_expired.test",
+        "test/sql/branches/branch_merge_dated_back_delete_file.test",
         "test/sql/branches/branch_merge_delete_attempted.test",
         "test/sql/branches/branch_merge_delete_file.test",
         "test/sql/branches/branch_merge_dry_run_reads.test",
@@ -800,6 +806,10 @@
         "test/sql/branches/branch_rebase_inlined_file_delete_flush.test",
         "test/sql/branches/branch_merge_inlined_snapshot_tags.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
+        "test/sql/branches/branch_merge_resolve_altered.test",
+        "test/sql/branches/branch_merge_resolve_altered_bounds.test",
+        "test/sql/branches/branch_merge_resolve_altered_not_null.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/branches/branch_merge_resolve_arguments.test",
         "test/sql/branches/branch_merge_resolve_both.test",
         "test/sql/branches/branch_merge_resolve_picked.test",
@@ -1399,7 +1409,14 @@
         "test/sql/branches/branch_revert_twice.test",
         "test/sql/branches/branch_revert_types.test",
         "test/sql/branches/branch_revert_undated_cumulative.test",
-        "test/sql/branches/branch_revert_unknown_publication.test"
+        "test/sql/branches/branch_revert_unknown_publication.test",
+        "test/sql/branches/branch_revert_end_snapshot.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent.test",
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test",
+        "test/sql/branches/branch_revert_end_snapshot_merge.test",
+        "test/sql/branches/branch_revert_end_snapshot_older_files.test",
+        "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_twice.test"
       ]
     }
   ]

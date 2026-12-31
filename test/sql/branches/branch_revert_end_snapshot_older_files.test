@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_revert_end_snapshot_older_files.test
+# description: a revert of a range takes each row once over the delete files and the row ids that older releases left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 to 3 create the tables t, u and w with six rows each, in the data files 0 to 2
+foreach table_name t u w
+
+statement ok
+CREATE TABLE lake.{table_name} AS SELECT k, 'a' AS v FROM range(1, 7) r(k)
+
+endloop
+
+# 4 and 6 delete a row of t and 5 updates one, 7 to 9 delete a row of u each
+statement ok
+DELETE FROM lake.t WHERE k = 1
+
+statement ok
+UPDATE lake.t SET v = 'b' WHERE k = 2
+
+statement ok
+DELETE FROM lake.t WHERE k = 3
+
+loop k 1 4
+
+statement ok
+DELETE FROM lake.u WHERE k = {k}
+
+endloop
+
+# 10 inserts a row into w and 11 deletes it, 12 deletes a row of 3
+statement ok
+INSERT INTO lake.w VALUES (10, 'x')
+
+statement ok
+DELETE FROM lake.w WHERE k = 10
+
+statement ok
+DELETE FROM lake.w WHERE k = 1
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE table_id < 3
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE table_id < 3
+
+# DuckLake 0.3 wrote a new delete file of t for each of them, with every row removed so far and no snapshot id in it
+loop n 1 4
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos FROM range({n}) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + {n}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet', false,
+    'parquet', {n}, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet')
+
+endloop
+
+# a newer release dates the rows its delete file of u takes over from such a file at the begin of its own
+foreach n,rows 4,0:7 5,0:8|1:8|2:9
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, split_part(deleted, ':', 1)::BIGINT AS pos,
+    split_part(deleted, ':', 2)::BIGINT AS _ducklake_internal_snapshot_id
+    FROM unnest(string_split('{rows}', '|')) r(deleted))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max) SELECT 1000 + {n}, 2, 1, '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet',
+    false, 'parquet', num_rows, file_size_bytes, split_part('{rows}', ':', -1)::BIGINT
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet')
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1001, 4, false), (0, 1, 1001, 5, true), (0, 1, 1002, 5, false), (0, 1, 1002, 6, true),
+    (0, 1, 1003, 6, false), (0, 2, 1004, 7, false), (0, 2, 1004, 8, true), (0, 2, 1005, 8, false)
+
+# the file of 10 numbers its row as a file that kept the row ids of its transaction does
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000001 WHERE data_file_id =
+    (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE snapshot_id = 10 AND NOT is_delete)
+
+query TT
+SELECT (SELECT list(k || v ORDER BY k) FROM lake.t), (SELECT list(k || v ORDER BY k) FROM lake.u)
+----
+[2b, 4a, 5a, 6a]	[4a, 5a, 6a]
+
+# a range brings each row back once, from its start as from a later commit on
+statement ok
+BEGIN
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 5, end_snapshot => 8)
+----
+main	t	1	1	0
+main	u	2	0	0
+
+query TT
+SELECT (SELECT list(k || v ORDER BY k) FROM lake.t), (SELECT list(k || v ORDER BY k) FROM lake.u)
+----
+[2a, 3a, 4a, 5a, 6a]	[1a, 2a, 4a, 5a, 6a]
+
+statement ok
+ROLLBACK
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 4, end_snapshot => 9)
+----
+main	t	2	1	0
+main	u	3	0	0
+
+query TT
+SELECT (SELECT list(k || v ORDER BY k) FROM lake.t), (SELECT list(k || v ORDER BY k) FROM lake.u)
+----
+[1a, 2a, 3a, 4a, 5a, 6a]	[1a, 2a, 3a, 4a, 5a, 6a]
+
+# rows of two commits can share such a row id, so a range that wrote one is refused as the revert of its commit is
+statement error
+CALL ducklake_revert('lake', 10)
+----
+Cannot revert snapshot 10 of branch "main": row 1000000000000000001 of table "w" has a transaction local row id
+
+statement error
+CALL ducklake_revert('lake', 10, end_snapshot => 12)
+----
+Cannot revert snapshot 10 of branch "main": row 1000000000000000001 of table "w" has a transaction local row id
+
+# one that only deleted it brings it back
+query TTIII
+CALL ducklake_revert('lake', 11, end_snapshot => 12)
+----
+main	w	2	0	0
+
+query T
+SELECT list(k || v ORDER BY k) FROM lake.w
+----
+[1a, 2a, 3a, 4a, 5a, 6a, 10x]
+
+# 15 to 18 create x and insert a row each, an older release dated the merged file of the three behind the first of them
+statement ok
+CREATE TABLE lake.x (k INTEGER, v VARCHAR)
+
+loop k 1 4
+
+statement ok
+INSERT INTO lake.x VALUES ({k}, 'a')
+
+endloop
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('lake', 'x')
+----
+1
+
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 17 WHERE snapshot_id = 16
+
+statement ok
+UPDATE lake.x SET v = 'b' WHERE k = 1
+
+# a range from 17 on finds the row of 16 as well and is refused for it, under the number of its first commit
+statement error
+CALL ducklake_revert('lake', 17, end_snapshot => 18)
+----
+Cannot revert snapshot 17 of branch "main": it inserted row 0 of table "x", which the attached branch holds with other
