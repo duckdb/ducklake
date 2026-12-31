@@ -1,0 +1,81 @@
+# name: benchmark/micro/compaction/rewrite_v10_altered_inlined.benchmark
+# description: Read 20 tables of a v1.0 lake that were altered after their first inlined rows, then rewrite their files
+# group: [compaction]
+
+name Rewrite v1.0 Altered Inlined
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument lake rewrite_v10_altered
+
+argument work rewrite_v10_altered_work
+
+cache_file ${lake}_ready.marker
+
+init
+SET VARIABLE v10_altered_tables = (SELECT list('lake.r' || i ORDER BY i) FROM range(20) t(i));
+
+# The inlined tables are created after their tables and before the ALTER, so they have no version row of their own
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+BEGIN;
+@for k in range(20)
+CREATE TABLE lake.r@{k} AS SELECT r AS id, r * 3 + @{k} AS v FROM range(2048) t(r);
+@end
+COMMIT;
+CALL lake.set_option('data_inlining_row_limit', 10);
+BEGIN;
+@for k in range(20)
+INSERT INTO lake.r@{k} SELECT 100060 + r, r FROM range(5) t(r);
+@end
+COMMIT; BEGIN;
+@for k in range(20)
+ALTER TABLE lake.r@{k} RENAME COLUMN v TO w;
+@end
+COMMIT; BEGIN;
+@for k in range(20)
+DELETE FROM lake.r@{k} WHERE id % 100 < 60;
+@end
+COMMIT;
+SELECT CASE WHEN (SELECT count(*) <> 20 FROM __ducklake_metadata_lake.ducklake_inlined_data_tables idt
+WHERE idt.schema_version NOT IN (SELECT sv.schema_version FROM __ducklake_metadata_lake.ducklake_schema_versions sv
+WHERE sv.table_id = idt.table_id) AND idt.schema_version < (SELECT max(sv.schema_version)
+FROM __ducklake_metadata_lake.ducklake_schema_versions sv WHERE sv.table_id = idt.table_id))
+OR (SELECT coalesce(sum(delete_file_count), 0) <> 20 FROM ducklake_table_info('lake'))
+THEN error('unexpected altered inlined fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SET VARIABLE inlined_sum = (SELECT sum(w) FROM query_table(getvariable('v10_altered_tables')) WHERE id >= 100000);
+SELECT count(*) AS tables, sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_rewrite_data_files('lake', delete_threshold => 0.5);
+
+# The recompute drops the deleted minimum and keeps the inlined maximum
+result_query IIIIII
+SELECT getvariable('inlined_sum'), tables, processed, created, stats.min_value, stats.max_value
+FROM __answer, __ducklake_metadata_lake.ducklake_table_column_stats stats
+JOIN __ducklake_metadata_lake.ducklake_table tbl USING (table_id)
+WHERE tbl.table_name = 'r0' AND stats.column_id = 1
+----
+200	20	20	20	60	100064
