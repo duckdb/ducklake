@@ -3739,7 +3739,7 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
-	map<Identifier, idx_t> next_changes;
+	vector<string> first_rows;
 	// a commit runs on a complete layout, which has the lineage columns
 	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
 	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
@@ -3748,24 +3748,25 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (context.SupportsRowVisibility()) {
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
-		} else if (!row.IsNull(4)) {
-			next_changes.emplace(inlined_table_name, AsIdx(row, 4));
+		} else if (!row.IsNull(4) && result.find(inlined_table_name) == result.end()) {
+			first_rows.push_back(StringUtil::Format(
+			    "SELECT %s, MIN(%s) < %d FROM {METADATA_CATALOG}.%s", SQLString(inlined_table_name.GetIdentifierName()),
+			    context.InlinedColNames().begin_snapshot, AsIdx(row, 4), inlined_table_name));
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
 	}
-	for (auto &next_change : next_changes) {
+	if (first_rows.empty()) {
+		return result;
+	}
+	auto older_rows = context.query_metadata(StringUtil::Join(first_rows, "\nUNION ALL\n"));
+	older_rows->ThrowIfError("Failed to read the first rows of the inlined data tables from DuckLake: ");
+	for (auto &row : *older_rows) {
 		// a row from before the next change shows that the inlined table is older
-		auto older_row = context.query_metadata(StringUtil::Format("SELECT MIN(%s) < %d FROM {METADATA_CATALOG}.%s",
-		                                                           context.InlinedColNames().begin_snapshot,
-		                                                           next_change.second, next_change.first));
-		older_row->ThrowIfError("Failed to read the first row of an inlined data table from DuckLake: ");
-		for (auto &row : *older_row) {
-			if (!OptBoolFalse(row, 0)) {
-				result[next_change.first].clear();
-			}
+		if (!OptBoolFalse(row, 1)) {
+			result[row.GetValue<Identifier>(0)].clear();
 		}
 	}
 	return result;

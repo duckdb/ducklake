@@ -271,6 +271,11 @@ x
 statement ok
 INSERT INTO ducklake.replaced VALUES (3, 30)
 
+query I
+SELECT t FROM ducklake.replaced WHERE i = 20
+----
+2
+
 statement ok
 DELETE FROM ducklake.replaced WHERE t = 3
 

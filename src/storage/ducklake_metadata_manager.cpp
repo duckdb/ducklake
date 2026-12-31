@@ -4283,18 +4283,18 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(
-		MAX(sv.begin_snapshot) FILTER (WHERE sv.schema_version <= idt.schema_version), (
+	SELECT idt.table_id, idt.table_name, COALESCE(MAX(sv.begin_snapshot), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
-	)) AS snapshot_id, NULLIF(
-		MIN(sv.begin_snapshot) FILTER (WHERE sv.schema_version >= idt.schema_version),
-		MAX(sv.begin_snapshot) FILTER (WHERE sv.schema_version <= idt.schema_version)
-	) AS next_change
+	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
-	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv ON sv.table_id = idt.table_id%s%s
+	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
+		ON sv.table_id = idt.table_id AND sv.schema_version <= idt.schema_version%s%s
 	GROUP BY idt.table_id, idt.table_name, idt.schema_version
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, inlined.next_change
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, (
+	SELECT MIN(sv.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions sv
+	WHERE sv.table_id = inlined.table_id AND sv.begin_snapshot > inlined.snapshot_id
+) AS next_change
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
