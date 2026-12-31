@@ -1714,6 +1714,7 @@
         "test/sql/branches/branch_merge_into_parent_inherited_deletions.test",
         "test/sql/branches/branch_merge_into_parent_keep_branch.test",
         "test/sql/branches/branch_merge_into_parent_inlined_deletions.test",
+        "test/sql/branches/branch_merge_into_parent_macro_calls.test",
         "test/sql/branches/branch_merge_into_parent_maintained.test",
         "test/sql/branches/branch_merge_into_parent_open_attach.test",
         "test/sql/branches/branch_merge_into_parent_reads.test",
