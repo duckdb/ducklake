@@ -38,7 +38,7 @@ statement ok
 CREATE TABLE ducklake.nested (s STRUCT(a INTEGER))
 
 statement ok
-CREATE TABLE ducklake.shrunk (a INTEGER, b INTEGER, c INTEGER)
+CREATE TABLE ducklake.shrunk (a INTEGER, b INTEGER, c INTEGER NOT NULL)
 
 statement ok
 INSERT INTO ducklake.readded VALUES (1, 'old', 'old')
@@ -154,6 +154,11 @@ ALTER TABLE ducklake.shrunk DROP COLUMN a
 statement ok
 COMMIT
 
+# DuckDB 1.5 writes rows by position into an older inlined table after an ALTER without inlining, and Postgres fills the
+# last column of a row that has fewer columns than the inlined table
+statement ok
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
+
 loop i 0 2
 
 statement ok
@@ -173,6 +178,18 @@ endloop
 statement ok
 ALTER TABLE ducklake.replaced RENAME COLUMN s TO t
 
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.shrunk ADD COLUMN d INTEGER
+
+statement ok
+ALTER TABLE ducklake.shrunk ALTER c DROP NOT NULL
+
+statement ok
+COMMIT
+
 # DuckDB 1.5 counts each new inlined table as a schema version, the version rows of a commit have the last one
 foreach metadata_table ducklake_snapshot ducklake_schema_versions
 
@@ -184,7 +201,6 @@ endloop
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 6
 
-# it writes rows by position into an older inlined table after an ALTER without inlining
 foreach inlined_table 3_10 5_5 6_6 7_7
 
 statement ok
@@ -197,9 +213,8 @@ statement ok
 INSERT INTO meta.ducklake_inlined_data_4_4
 SELECT 1, max(snapshot_id), NULL, 3, 'it''s late', '11111111-2222-3333-4444-555555555555'::UUID FROM meta.ducklake_snapshot
 
-# Postgres fills the last column of a row that has fewer columns than the inlined table
 statement ok
-INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 2, max(snapshot_id), NULL, 40, NULL, 60 FROM meta.ducklake_snapshot
 
 statement ok
 SET VARIABLE late_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
@@ -218,7 +233,7 @@ WHERE i.schema_version > 8 OR table_id BETWEEN 4 AND 7 GROUP BY ALL ORDER BY ALL
 6	ducklake_inlined_data_6_6	8	6 13
 7	ducklake_inlined_data_7_7	7	7 14 15 16
 8	ducklake_inlined_data_8_10	10	8 11
-9	ducklake_inlined_data_9_9	9	9 13
+9	ducklake_inlined_data_9_9	9	9 13 17
 
 foreach rows inlined flushed
 
@@ -248,18 +263,19 @@ SELECT s FROM ducklake.nested
 ----
 {'b': 1}
 
-# the inlined tables of readded and shrunk hold rows from before and after the change
+# the inlined tables of readded and shrunk hold rows from before and after the changes
 query III
 SELECT i, s, u FROM ducklake.readded ORDER BY i
 ----
 1	NULL	NULL
 3	it's late	11111111-2222-3333-4444-555555555555
 
-query II
-SELECT b, c FROM ducklake.shrunk ORDER BY b
+query III
+SELECT b, c, d FROM ducklake.shrunk ORDER BY b
 ----
-2	3
-20	30
+2	3	NULL
+20	30	NULL
+40	NULL	60
 
 query III
 SELECT change_type, i, s FROM ducklake.table_changes('readded', 0, getvariable('late_at')) ORDER BY i
@@ -344,15 +360,16 @@ SELECT i FROM ducklake.replaced WHERE t = 2
 20
 
 statement ok
-INSERT INTO ducklake.shrunk VALUES (5, 5)
+INSERT INTO ducklake.shrunk VALUES (5, 5, 5)
 
 statement ok
 DELETE FROM ducklake.shrunk WHERE b = 5
 
 query I
-SELECT b FROM ducklake.shrunk WHERE c = 30
+SELECT b FROM ducklake.shrunk WHERE c = 30 OR c IS NULL ORDER BY b
 ----
 20
+40
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
