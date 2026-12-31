@@ -120,3 +120,4 @@ benchmark/micro/write/delete_deletion_vector_history.benchmark
 benchmark/micro/read/inlined_schema_versions.benchmark
 benchmark/micro/write/insert_inlined_variant_decimals.benchmark
 benchmark/micro/read/inlined_long_rows.benchmark
+benchmark/micro/maintenance/flush_inlined_long_rows.benchmark
