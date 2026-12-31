@@ -5945,8 +5945,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	const bool has_lookups =
 	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
 	                [](const pair<const idx_t, CTERequirement> &entry) { return !entry.second.lookups.lists.empty(); });
-	// a scan of another database reads the statistics of all files anyway and would wait for the live files
-	if (has_lookups && IsDuckDBMetadataType(catalog.MetadataType())) {
+	if (has_lookups) {
 		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
 		data_files = "live_files";
 	}
