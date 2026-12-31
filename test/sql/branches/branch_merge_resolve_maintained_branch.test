@@ -1,0 +1,241 @@
+# name: test/sql/branches/branch_merge_resolve_maintained_branch.test
+# description: the answers of a merge for a branch that compacted, rewrote or expired through its own attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+# the creation is snapshot 3, the branch continues from 2 and merges the files of its snapshots 3 and 4 at 5
+statement ok
+CALL ducklake_create_branch('dl', 'compacted')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compacted (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'compacted', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compacted.t VALUES (100)
+
+statement ok
+INSERT INTO compacted.t VALUES (101)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('compacted')
+----
+2	1
+
+# its snapshot 6 deletes from the merged file
+statement ok
+DELETE FROM compacted.t WHERE i = 100
+
+statement ok
+DETACH compacted
+
+statement ok
+INSERT INTO dl.t VALUES (900)
+
+# a compaction of the branch takes the answer main from its table, both stays
+query ITTIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'compacted')
+----
+1	deleted_from_table	inserted_into_table	6	4	[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'compacted', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "compacted" yet, table 1 cannot take main: snapshot 5 of the branch compacted it
+
+# with both the merge writes the merged file and its delete file again
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_merge_branch('dl', 'compacted', resolve_tables => MAP {1: 'both'})
+----
+3	5	1	NULL	{both=[1]}
+4	6	0	NULL	{both=[1]}
+5	7	0	NULL	{both=[1]}
+6	8	1	NULL	{both=[1]}
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 4, 9) ORDER BY ALL
+----
+4	12	insert	900
+5	10	insert	100
+6	11	insert	101
+8	10	delete	100
+
+query TI
+SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 900]	12
+
+# a rewrite of the branch takes the answer main from its table as a compaction does, both stays
+statement ok
+CALL ducklake_create_branch('dl', 'rewritten')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rewritten (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rewritten', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO rewritten.t SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM rewritten.t WHERE i BETWEEN 20 AND 25
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('rewritten', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DETACH rewritten
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'rewritten')
+----
+1	inserted_into_table	deleted_from_table	10	11	1	[both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'main'})
+----
+table 1 cannot take main: snapshot 12 of the branch changed more than the rows of it
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'rewritten', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+10	{tables_inserted_into=[1]}	{both=[1]}
+11	{tables_deleted_from=[1]}	{both=[1]}
+12	{rewrite_delete=[1]}	{both=[1]}
+
+# a key without a conflict is refused by its own rule
+statement error
+CALL ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {7: 'both'})
+----
+resolve_tables names table 7, which has no conflict in this merge
+
+# without answers the conflict of its insert comes first
+statement error
+CALL ducklake_merge_branch('dl', 'rewritten')
+----
+its snapshot 10 meets snapshot 11 of main - attempting to insert into table with index "1"
+
+# a branch expires its snapshots 12 and 13, the first inserted a row that its third deleted
+statement ok
+CALL ducklake_create_branch('dl', 'expired')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS expired (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'expired', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO expired.t VALUES (40)
+
+statement ok
+INSERT INTO expired.t VALUES (41)
+
+statement ok
+DELETE FROM expired.t WHERE i = 40
+
+statement ok
+INSERT INTO expired.t VALUES (42)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('expired', versions => [12, 13]) ORDER BY snapshot_id
+----
+12
+13
+
+statement ok
+DETACH expired
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+# an expired snapshot keeps its conflict and both answers
+query ITTIIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'expired')
+----
+1	inserted_into_table	deleted_from_table	12	13	3	[main, both]
+
+query ITT
+SELECT source_snapshot, changes, resolved
+FROM ducklake_merge_branch('dl', 'expired', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+12	{}	{main=[1]}
+13	{}	{main=[1]}
+14	{}	{main=[1]}
+15	{}	{main=[1]}
+16	{snapshots_expired=[12, 13]}	{}
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'expired', resolve_tables => MAP {1: 'both'})
+----
+12	14	NULL	{both=[1]}
+13	15	NULL	{both=[1]}
+14	16	NULL	{both=[1]}
+15	17	NULL	{both=[1]}
+16	18	NULL	{}
+
+# main gets no snapshot for an expired one, and its copy of the record of the expiry names none
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 13
+----
+[16, 17, 18, 19]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
+ORDER BY snapshot_id
+----
+18	NULL
+19	merged_branch:"expired",resolved_both:1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 16) WHERE i > 9),
+    (SELECT list(i ORDER BY i) FROM dl.t WHERE i > 9)
+----
+[41, 101, 900]	[41, 42, 101, 900]
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.t
+----
+true
+
+# both lands the rewritten branch behind the other blocks, the file its rewrite wrote beside what main did since
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'rewritten', resolve_tables => MAP {1: 'both'})
+----
+10	20	NULL	{both=[1]}
+11	21	NULL	{both=[1]}
+12	22	NULL	{both=[1]}
+
+query TII
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dl.t
+----
+[0, 1, 2, 4, 6, 7, 8, 9, 26, 27, 28, 29, 41, 42, 101, 900]	16	16
+
+statement ok
+DETACH dl

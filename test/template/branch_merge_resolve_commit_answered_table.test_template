@@ -1,0 +1,379 @@
+# Main commits to a table with the answer main behind the call of a merge, which still leaves the table out
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t, g, u, a, b, c and d have the ids 1 to 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+CREATE TABLE dl.b (i INTEGER)
+
+statement ok
+CREATE TABLE dl.c (i INTEGER)
+
+statement ok
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.g VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.b VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.c VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.d VALUES (1), (2)
+
+# the creation is snapshot 14 of main, dev continues from 13
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshot 14 inserts into t and g, its snapshot 15 into u
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.g VALUES (20)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.u VALUES (1)
+
+# main deletes from t as its snapshot 15: t conflicts, g is in its snapshot of the branch and has no conflict of its own
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query IITT
+SELECT table_id, first_source_snapshot, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	14	[main, both]	[2]
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+14	16	{}	NULL	0	{main=[1, 2]}
+15	17	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main deletes from g behind the call, which the insert of the branch would conflict with: g keeps its answer
+statement ok con2
+DELETE FROM dl.g WHERE i = 1
+
+statement ok con1
+COMMIT
+
+# the merge did what its call returned, one snapshot higher
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+14	17
+15	18
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 15
+ORDER BY snapshot_id
+----
+16	deleted_from_table:2
+17	NULL
+18	inserted_into_table:3
+19	merged_branch:"dev",resolved_main:1,resolved_main:2
+
+query TTTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.g),
+    (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[2, 3]	[2]	[1]	1
+
+statement ok
+DETACH dev
+
+# dev2 continues from snapshot 19: its snapshot 20 inserts into a, its snapshot 21 into u, main deletes from a
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev2.a VALUES (10)
+
+statement ok
+INSERT INTO dev2.u VALUES (2)
+
+statement ok
+DELETE FROM dl.a WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {4: 'main'})
+----
+20	22	{}	NULL	0	{main=[4]}
+21	23	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main renames the answered table behind the call
+statement ok con2
+ALTER TABLE dl.a RENAME TO a2
+
+statement ok con1
+COMMIT
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 19 ORDER BY ALL
+----
+20	23
+21	24
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 21
+ORDER BY snapshot_id
+----
+22	created_table:"main"."a2"
+23	NULL
+24	inserted_into_table:3
+25	merged_branch:"dev2",resolved_main:4
+
+query TTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.a2), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[2]	[1, 2]	1
+
+statement ok
+DETACH dev2
+
+# dev3 continues from snapshot 25: its snapshot 26 inserts into b, its snapshot 27 into u, main deletes from b
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev3.b VALUES (10)
+
+statement ok
+INSERT INTO dev3.u VALUES (3)
+
+statement ok
+DELETE FROM dl.b WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {5: 'main'})
+----
+26	28	{}	NULL	0	{main=[5]}
+27	29	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main adds a column to the answered table behind the call
+statement ok con2
+ALTER TABLE dl.b ADD COLUMN j INTEGER
+
+statement ok con1
+COMMIT
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 25 ORDER BY ALL
+----
+26	29
+27	30
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 27
+ORDER BY snapshot_id
+----
+28	altered_table:5
+29	NULL
+30	inserted_into_table:3
+31	merged_branch:"dev3",resolved_main:5
+
+query II
+SELECT * FROM dl.b
+----
+2	NULL
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[1, 2, 3]	1
+
+statement ok
+DETACH dev3
+
+# dev4 continues from snapshot 31: its snapshot 32 inserts into c, its snapshot 33 into u
+statement ok
+CALL ducklake_create_branch('dl', 'dev4')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev4', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev4.c VALUES (10)
+
+statement ok
+INSERT INTO dev4.u VALUES (4)
+
+# main writes two files of c above the fork and deletes from c
+statement ok
+INSERT INTO dl.c VALUES (5)
+
+statement ok
+INSERT INTO dl.c VALUES (6)
+
+statement ok
+DELETE FROM dl.c WHERE i = 1
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'c')
+----
+3
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev4', resolve_tables => MAP {6: 'main'})
+----
+32	36	{}	NULL	0	{main=[6]}
+33	37	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main merges the two files of the answered table behind the call
+statement ok con2
+CALL ducklake_merge_adjacent_files('dl', 'c')
+
+statement ok con1
+COMMIT
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 31 ORDER BY ALL
+----
+32	37
+33	38
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 35
+ORDER BY snapshot_id
+----
+36	merge_adjacent:6
+37	NULL
+38	inserted_into_table:3
+39	merged_branch:"dev4",resolved_main:6
+
+query ITTI
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'c')), (SELECT list(i ORDER BY i) FROM dl.c),
+    (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+2	[2, 5, 6]	[1, 2, 3, 4]	1
+
+statement ok
+DETACH dev4
+
+# dev5 continues from snapshot 39: its snapshot 40 inserts into d, its snapshot 41 into u, main deletes from d
+statement ok
+CALL ducklake_create_branch('dl', 'dev5')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev5', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev5.d VALUES (10)
+
+statement ok
+INSERT INTO dev5.u VALUES (5)
+
+statement ok
+DELETE FROM dl.d WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev5', resolve_tables => MAP {7: 'main'})
+----
+40	42	{}	NULL	0	{main=[7]}
+41	43	{tables_inserted_into=[3]}	NULL	0	{}
+
+# main drops the answered table behind the call and creates a table of its name, which has the id 8
+statement ok con2
+DROP TABLE dl.d
+
+statement ok con2
+CREATE TABLE dl.d (i INTEGER)
+
+statement ok con2
+INSERT INTO dl.d VALUES (7)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 39 ORDER BY ALL
+----
+40	45
+41	46
+
+# the record names the table the answer was given for
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 41
+ORDER BY snapshot_id
+----
+42	dropped_table:7
+43	created_table:"main"."d"
+44	inserted_into_table:8
+45	NULL
+46	inserted_into_table:3
+47	merged_branch:"dev5",resolved_main:7
+
+query TTI
+SELECT (SELECT list(i ORDER BY i) FROM dl.d), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[7]	[1, 2, 3, 4, 5]	1
+
+statement ok
+DETACH dev5
+
+statement ok
+DETACH dl

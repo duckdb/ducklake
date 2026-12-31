@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_merge_resolve_both_files.test
+# description: a merge with the answer both writes a delete file of the branch again and ends a data file it emptied
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# k and g have the ids 1 and 2 and the data files 0 and 1
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+INSERT INTO dl.k SELECT * FROM range(10)
+
+statement ok
+INSERT INTO dl.g VALUES (1), (2), (3)
+
+# main deletes from k as its snapshot 5, the delete file 2
+statement ok
+DELETE FROM dl.k WHERE i = 0
+
+# the creation is snapshot 6 of main, the branch continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its snapshots 6 and 7 delete from k, its snapshot 8 deletes every row of g
+statement ok
+DELETE FROM dev.k WHERE i = 1
+
+statement ok
+DELETE FROM dev.k WHERE i = 2
+
+statement ok
+DELETE FROM dev.g
+
+statement ok
+DETACH dev
+
+# main inserts into both tables, its snapshots 7 and 8
+statement ok
+INSERT INTO dl.k VALUES (100)
+
+statement ok
+INSERT INTO dl.g VALUES (50)
+
+# the delete file of the branch on k holds the deletion of main and its own two with their snapshots
+query IIII
+SELECT delete_file_id, data_file_id, delete_count, partial_max FROM meta.ducklake_delete_file ORDER BY delete_file_id
+----
+2	0	1	NULL
+4	0	3	7
+
+# the branch ended the data file of g
+query III
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+1	8	true
+
+# main changed neither data file since the fork, so both tables can take both
+query ITTIT
+SELECT table_id, branch_change, main_change, snapshots, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	deleted_from_table	inserted_into_table	2	[main, both]
+2	deleted_from_table	inserted_into_table	1	[main, both]
+
+# the merge writes the delete file of k again, with the snapshots its deletions land at
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+6	9	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+7	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+8	11	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+
+# main holds one delete file on the data file of k, under the add event of the delete file it held at the fork
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT file.delete_file_id, file.data_file_id, file.delete_count, file.partial_max, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
+WHERE event.branch_id = 0
+----
+7	0	3	10	5
+
+# the data file of g ends at the snapshot the delete of the branch landed at
+query III
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND table_id = 2 ORDER BY ALL
+----
+1	4	false
+1	11	true
+6	8	false
+
+# the three delete files that were replaced go with the cleanup, and every version still reads its deletions
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+3
+
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM dl.k AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9]	[1, 2, 3, 4, 5, 6, 7, 8, 9, 100]	[2, 3, 4, 5, 6, 7, 8, 9, 100]	[3, 4, 5, 6, 7, 8, 9, 100]	[3, 4, 5, 6, 7, 8, 9, 100]
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.g AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM dl.g AT (VERSION => 11)), (SELECT list(i ORDER BY i) FROM dl.g)
+----
+[1, 2, 3, 50]	[50]	[50]
+
+# the feed reports the changes of main at its snapshots and those of the branch at the replayed ones
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('k', 6, 12) ORDER BY ALL
+----
+7	10	insert	100
+9	1	delete	1
+10	2	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('g', 6, 12) ORDER BY ALL
+----
+8	3	insert	50
+11	0	delete	1
+11	1	delete	2
+11	2	delete	3
+
+# no row id stands twice, and the stats count the records of the data files that have not ended
+foreach name k g
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
+----
+true
+
+endloop
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	11	11
+2	1	4
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

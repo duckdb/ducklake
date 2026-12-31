@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_merge_resolve_both_later_rows_owner.test
+# description: both stands where a sibling ended the file, the file is the branch's own or its newest row is at the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, b and k are the tables 1 to 3, each with six inlined rows at 4 to 6
+foreach name t b k
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t b k
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(6)
+
+endloop
+
+# dev continues from 6, the snapshot of the rows of k, and sib from 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+# main inlines six more rows of t at 9 and flushes t at 10: its file holds rows from before and behind the forks
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# main flushes k at 11: the newest row of its file is of the snapshot dev continues from; it inlines a row at 12
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+
+statement ok
+INSERT INTO dl.k VALUES (100)
+
+# main inlines a row of b at 13
+statement ok
+INSERT INTO dl.b VALUES (100)
+
+query III
+SELECT table_id, record_count, partial_max FROM meta.ducklake_data_file ORDER BY ALL
+----
+1	12	9
+3	6	6
+
+statement ok
+SET VARIABLE file_of_t = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+statement ok
+SET VARIABLE file_of_k = (SELECT data_file FROM ducklake_list_files('dl', 'k'))
+
+# sib ends the file of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'sib', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_remove_data_files('sib', 't', [getvariable('file_of_t')])
+
+statement ok
+DETACH sib
+
+# dev deletes one row of the file of t, ends the file of k, and adds a file to b that it ends again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'k', [getvariable('file_of_k')])
+
+statement ok
+INSERT INTO dev.b SELECT range FROM range(20, 40)
+
+statement ok
+SET VARIABLE file_of_b = (SELECT data_file FROM ducklake_list_files('dev', 'b'))
+
+statement ok
+CALL ducklake_remove_data_files('dev', 'b', [getvariable('file_of_b')])
+
+statement ok
+DETACH dev
+
+# by hand the file of the branch names a newest row behind the fork, as a file that holds rows of two snapshots does
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = 9 WHERE table_id = 2
+
+# the end by a sibling is no end of dev, the file of b is no file of main, the rows of the file of k are not later
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+3	[main, both]
+
+# the row by hand is taken back: a file of the branch that names a newest row would be written again
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL WHERE table_id = 2
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.b),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]	[0, 1, 2, 3, 4, 5, 100]	[100]
+
+statement ok
+DETACH dl

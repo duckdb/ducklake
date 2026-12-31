@@ -1,0 +1,166 @@
+# name: test/sql/branches/branch_merge_resolve_record.test
+# description: the snapshot of a merge with answers records the tables it left out, a merge without answers records none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# orders, lines and stock have the ids 1 to 3
+statement ok
+CREATE TABLE dl.orders (id INTEGER)
+
+statement ok
+CREATE TABLE dl.lines (order_id INTEGER)
+
+statement ok
+CREATE TABLE dl.stock (item INTEGER)
+
+statement ok
+INSERT INTO dl.lines VALUES (1)
+
+# dev, late and calm continue from the snapshots 4, 5 and 6 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+CALL ducklake_create_branch('dl', 'calm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one transaction of dev writes an order and its line, the next writes stock
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.orders VALUES (2)
+
+statement ok
+INSERT INTO dev.lines VALUES (2)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.stock VALUES (7)
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.stock VALUES (8)
+
+statement ok
+DETACH late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO calm.stock VALUES (9)
+
+statement ok
+DETACH calm
+
+# main deletes from lines as its snapshot 8
+statement ok
+DELETE FROM dl.lines WHERE order_id = 1
+
+# lines conflicts and orders shares its snapshot of the branch, so both take main
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+5	9	{}	NULL	0	{main=[1, 2]}
+6	10	{tables_inserted_into=[3]}	NULL	0	{}
+
+# the row of the merge snapshot names both tables behind the branch, the one with the conflict and the one of its group
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 9
+ORDER BY snapshot_id
+----
+9	NULL
+10	inserted_into_table:3
+11	merged_branch:"dev",resolved_main:1,resolved_main:2
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
+----
+11	{branches_merged=[dev], tables_resolved_main=[1, 2]}
+
+# a branch that continues from below that merge plans across its row, and a merge without answers records no table
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'late')
+----
+6	12	{tables_inserted_into=[3]}	NULL	0	{}
+
+# nor does a merge with an empty map
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'calm', resolve_tables => MAP {})
+----
+7	14	{tables_inserted_into=[3]}	NULL	0	{}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (13, 15)
+ORDER BY snapshot_id
+----
+13	merged_branch:"late"
+15	merged_branch:"calm"
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id IN (13, 15) ORDER BY snapshot_id
+----
+13	{branches_merged=[late]}
+15	{branches_merged=[calm]}
+
+# the order and its line are left out, main deleted its own line, the stock of the three branches landed
+query IIT
+SELECT (SELECT count(*) FROM dl.orders), (SELECT count(*) FROM dl.lines),
+    (SELECT list(item ORDER BY item) FROM dl.stock)
+----
+0	0	[7, 8, 9]
+
+# an expiry returns the snapshot of the merge with its record, the list keeps it and the snapshots function loses it
+query IT
+SELECT snapshot_id, changes FROM ducklake_expire_snapshots('dl', versions => [11])
+----
+11	{branches_merged=[dev], tables_resolved_main=[1, 2]}
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 11
+----
+0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
+----
+merged_branch:"dev",resolved_main:1,resolved_main:2
+
+# main commits behind the expired merge
+statement ok
+INSERT INTO dl.orders VALUES (3)
+
+query I
+SELECT list(id ORDER BY id) FROM dl.orders
+----
+[3]
+
+statement ok
+DETACH dl

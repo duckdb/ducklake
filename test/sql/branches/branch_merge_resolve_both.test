@@ -1,0 +1,319 @@
+# name: test/sql/branches/branch_merge_resolve_both.test
+# description: a merge with the answer both passes the rules of a table that set rows against rows and replays it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines small inserts, a branch attach writes files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables p, q, r, s, u and k have the ids 1 to 6
+foreach name p q r s u k
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# p and k hold inlined rows, the others one data file each
+statement ok
+INSERT INTO dl.p VALUES (1), (2), (3)
+
+foreach name q r s u
+
+statement ok
+INSERT INTO dl.{name} SELECT * FROM range(20)
+
+endloop
+
+statement ok
+INSERT INTO dl.k VALUES (1), (2)
+
+# the creation is snapshot 13 of main, the branch continues from 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.p VALUES (400)
+
+statement ok
+DELETE FROM dev.q WHERE i = 1
+
+statement ok
+INSERT INTO dev.r VALUES (400)
+
+statement ok
+DELETE FROM dev.s WHERE i = 1
+
+# a delete that matches no row of the branch, beside an insert
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.u WHERE i >= 900
+
+statement ok
+INSERT INTO dev.u VALUES (400)
+
+statement ok
+COMMIT
+
+# an upsert of a key the branch does not hold inserts it
+statement ok
+MERGE INTO dev.k USING (SELECT 7 AS i) src ON k.i = src.i
+WHEN MATCHED THEN UPDATE SET i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+
+statement ok
+DETACH dev
+
+# main changes rows of every table: an inlined delete, an inlined insert, a delete file, a data file, both kinds of
+# insert, and the key of the upsert
+statement ok
+DELETE FROM dl.p WHERE i = 2
+
+statement ok
+INSERT INTO dl.q VALUES (900)
+
+statement ok
+DELETE FROM dl.r WHERE i >= 5
+
+statement ok
+INSERT INTO dl.s SELECT * FROM range(100, 120)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (900)
+
+statement ok
+INSERT INTO dl.u SELECT * FROM range(100, 120)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.k VALUES (7)
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 12
+ORDER BY branch_id, snapshot_id
+----
+0	13	created_branch:"dev"
+0	14	inlined_delete:1
+0	15	inlined_insert:2
+0	16	deleted_from_table:3
+0	17	inserted_into_table:4
+0	18	inserted_into_table:5,inlined_insert:5
+0	19	inlined_insert:6
+1	13	inserted_into_table:1
+1	14	deleted_from_table:2
+1	15	inserted_into_table:3
+1	16	deleted_from_table:4
+1	17	inserted_into_table:5,delete_attempted_on_table:5
+1	18	inserted_into_table:6,delete_attempted_on_table:6
+
+# every rule sets rows against rows and main changed no data file the branch deleted from: each takes both
+query ITTIIT
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	inserted_into_table	inlined_delete	13	14	[main, both]
+2	deleted_from_table	inlined_insert	14	15	[main, both]
+3	inserted_into_table	deleted_from_table	15	16	[main, both]
+4	deleted_from_table	inserted_into_table	16	17	[main, both]
+5	delete_attempted_on_table	inserted_into_table	17	18	[main, both]
+5	delete_attempted_on_table	inlined_insert	17	18	[main, both]
+6	delete_attempted_on_table	inlined_insert	18	19	[main, both]
+
+# an answer is given per table: the snapshots of the other tables keep their conflicts
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+15	22	{tables_inserted_into=[3]}	snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it	0	{}
+16	23	{tables_deleted_from=[4]}	snapshot 17 of main - attempting to delete from table with index "4" - but another transaction has inserted into it	0	{}
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	snapshot 18 of main - attempting to delete from table with index "5" - but another transaction has inserted into it	0	{}
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	snapshot 19 of main - attempting to delete from table with index "6" - but another transaction has inserted into it	0	{}
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+attempting to merge branch "dev" - but its snapshot 15 meets snapshot 16 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
+
+# with both for every table each snapshot is replayed whole, and the merge returns the rows of its dry run
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
+----
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both'})
+----
+13	20	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
+14	21	{tables_deleted_from=[2]}	NULL	0	{both=[2]}
+15	22	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+16	23	{tables_deleted_from=[4]}	NULL	0	{both=[4]}
+17	24	{tables_inserted_into=[5], tables_delete_attempted=[5]}	NULL	0	{both=[5]}
+18	25	{tables_inserted_into=[6], tables_delete_attempted=[6]}	NULL	0	{both=[6]}
+
+# the copied lists are those of the branch, the snapshot of the merge records the tables that took both
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 19
+ORDER BY branch_id, snapshot_id
+----
+0	20	inserted_into_table:1
+0	21	deleted_from_table:2
+0	22	inserted_into_table:3
+0	23	deleted_from_table:4
+0	24	inserted_into_table:5,delete_attempted_on_table:5
+0	25	inserted_into_table:6,delete_attempted_on_table:6
+0	26	merged_branch:"dev",resolved_both:1,resolved_both:2,resolved_both:3,resolved_both:4,resolved_both:5,resolved_both:6
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 26
+----
+26	{branches_merged=[dev], tables_resolved_both=[1, 2, 3, 4, 5, 6]}
+
+# main holds the rows of both sides: its own changes at its snapshots, those of the branch at the replayed ones
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.p AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dl.p AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.p AT (VERSION => 20)),
+    (SELECT list(i ORDER BY i) FROM dl.p)
+----
+[1, 2, 3]	[1, 3]	[1, 3, 400]	[1, 3, 400]
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.q AT (VERSION => 14)), (SELECT count(*) FROM dl.q AT (VERSION => 15)),
+    (SELECT count(*) FROM dl.q AT (VERSION => 20)), (SELECT count(*) FROM dl.q AT (VERSION => 21)),
+    (SELECT count(*) FROM dl.q)
+----
+20	21	21	20	20
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('p', 13, 26) ORDER BY ALL
+----
+14	1	delete	2
+20	3	insert	400
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('q', 13, 26) ORDER BY ALL
+----
+15	20	insert	900
+21	1	delete	1
+
+# r lost the rows main deleted and gained the row of the branch, s the other way round
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.r), (SELECT list(i ORDER BY i) FROM dl.s WHERE i < 4 OR i BETWEEN 19 AND 101)
+----
+[0, 1, 2, 3, 4, 400]	[0, 2, 3, 19, 100, 101]
+
+# both compares nothing: the delete of the branch has not seen the row 900 of main, and the upsert leaves its key twice
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.u WHERE i > 118), (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[119, 400, 900]	[1, 2, 7, 7]
+
+# no two rows of a table have one row id, and the counts of the stats are those of the rows written
+foreach name p q r s u k
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
+----
+true
+
+endloop
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	4	4
+2	21	21
+3	21	21
+4	40	40
+5	42	42
+6	4	4
+
+# main goes on: a flush, a rewrite, a merge of files, an expiry of two replayed snapshots and a cleanup
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'q', delete_threshold => 0.01)
+----
+1	1
+
+query I
+SELECT count(*) > 0 FROM ducklake_merge_adjacent_files('dl')
+----
+true
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [21, 22]) ORDER BY snapshot_id
+----
+21
+22
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query TITIT
+SELECT (SELECT list(i ORDER BY i) FROM dl.p), (SELECT count(*) FROM dl.q),
+    (SELECT list(i ORDER BY i) FROM dl.q WHERE i < 4 OR i > 18), (SELECT count(*) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.k)
+----
+[1, 3, 400]	20	[0, 2, 3, 19, 900]	42	[1, 2, 7, 7]
+
+query II
+SELECT count(*), sum(i) FROM dl.r
+----
+6	410
+
+query II
+SELECT count(*), sum(i) FROM dl.s
+----
+39	2379
+
+foreach name p q r s u k
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
+----
+true
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dl

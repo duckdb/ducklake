@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_merge_conflicts_failed_listing.test
+# description: a conflict list without a conflict fails with the error of its second listing of the branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# lone has the id 1 and inserts as its snapshot 3, bare has the id 2 and no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'lone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lone.t VALUES (20)
+
+statement ok
+DETACH lone
+
+statement ok
+CALL ducklake_create_branch('dl', 'bare')
+
+# a view in the place of the branch table counts its reads and fails from its second read on
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT rows.* FROM meta.ducklake_branch_rows rows,
+    (SELECT nextval('meta.listings') AS n) counter
+WHERE CASE WHEN counter.n >= 2 THEN error('second_listing_failure') ELSE true END
+
+foreach name lone bare
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+# the list finds no conflict and lists the branches again, without those rows it has no answer
+statement error
+SELECT count(*) FROM ducklake_merge_conflicts('dl', '{name}')
+----
+Failed to get branches from DuckLake: second_listing_failure
+
+# the view was read by the two listings
+query I
+SELECT nextval('meta.listings')
+----
+3
+
+endloop
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch
+
+# with the table back neither list holds a conflict
+foreach name lone bare
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', '{name}')
+----
+0
+
+endloop
+
+# a list that holds a conflict lists the branches once: main deletes a row and the view stands again
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT rows.* FROM meta.ducklake_branch_rows rows,
+    (SELECT nextval('meta.listings') AS n) counter
+WHERE CASE WHEN counter.n >= 2 THEN error('second_listing_failure') ELSE true END
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'lone')
+----
+1	deleted_from_table	[main, both]
+
+query I
+SELECT nextval('meta.listings')
+----
+2
+
+statement ok
+DROP VIEW meta.ducklake_branch
+
+statement ok
+ALTER TABLE meta.ducklake_branch_rows RENAME TO ducklake_branch

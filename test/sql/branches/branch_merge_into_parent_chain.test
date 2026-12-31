@@ -396,6 +396,66 @@ FROM ducklake_table_info('dl') c JOIN ducklake_table_info('flat') f USING (table
 ----
 5	1	true
 
+# dev has the id 6, continues from snapshot 24 of main and inserts at its 25, kid inserts and deletes at its 26 and 27
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (50)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (51)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 10
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+26	27
+27	28
+
+# main deletes from t beside them, t takes main and the merge leaves out what kid gave dev with the insert of dev
+statement ok
+DELETE FROM dl.t WHERE i = 44
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+25	29	{}	NULL	{main=[1]}
+26	30	{branches_created=[kid]}	NULL	{}
+27	31	{}	NULL	{main=[1]}
+28	32	{}	NULL	{main=[1]}
+
+# main reads the row kid deleted and none that dev or kid inserted, of the two no file event is left
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 20, 30, 43]
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE snapshot_id > 24
+----
+0
+
 include test/template/branch_merge_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

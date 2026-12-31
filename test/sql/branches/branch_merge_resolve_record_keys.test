@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_merge_resolve_record_keys.test
+# description: the record of a merge holds the keys of the call that committed, each answer ascending by table id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t1 to t12 have the ids 1 to 12
+foreach name t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t2 t9 t10 t11 t12
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2)
+
+endloop
+
+# dev, late and calm continue from the snapshots 17, 18 and 19 of main
+foreach name dev late calm
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+endloop
+
+# the snapshots 18 to 22 of dev insert into one table each
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name t2 t9 t10 t11 t12
+
+statement ok
+INSERT INTO dev.{name} VALUES (7)
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t1 VALUES (8)
+
+statement ok
+DETACH late
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO calm.t3 VALUES (9)
+
+statement ok
+DETACH calm
+
+# main deletes from the five tables of dev, its snapshots 21 to 25
+foreach name t2 t9 t10 t11 t12
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+endloop
+
+# a call with answers whose transaction is rolled back
+statement ok
+BEGIN
+
+query IT
+SELECT source_snapshot, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {2: 'main', 9: 'main', 10: 'main', 11: 'main', 12: 'main'})
+----
+18	{main=[2]}
+19	{main=[9]}
+20	{main=[10]}
+21	{main=[11]}
+22	{main=[12]}
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+25	4
+
+# the merge of another branch behind it records no table
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'calm')
+----
+20	26	{tables_inserted_into=[3]}	NULL	0	{}
+
+# the same branch with other keys, given out of order
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {11: 'main', 2: 'both', 10: 'main', 12: 'both', 9: 'main'})
+----
+18	28	{tables_inserted_into=[2]}	NULL	0	{both=[2]}
+19	29	{}	NULL	0	{main=[9]}
+20	30	{}	NULL	0	{main=[10]}
+21	31	{}	NULL	0	{main=[11]}
+22	32	{tables_inserted_into=[12]}	NULL	0	{both=[12]}
+
+# the record holds the keys of that call alone, the tables of each answer ascending by number
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (27, 33)
+ORDER BY snapshot_id
+----
+27	merged_branch:"calm"
+33	merged_branch:"dev",resolved_main:9,resolved_main:10,resolved_main:11,resolved_both:2,resolved_both:12
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id IN (27, 33) ORDER BY snapshot_id
+----
+27	{branches_merged=[calm]}
+33	{branches_merged=[dev], tables_resolved_main=[9, 10, 11], tables_resolved_both=[2, 12]}
+
+# late continues from below that merge, its plan reads the row with both kinds
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'late')
+----
+19	34	{tables_inserted_into=[1]}	NULL	0	{}
+
+# the tables that took main read as main had them, those that took both hold the row of the branch too
+query TTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t1), (SELECT list(i ORDER BY i) FROM dl.t2),
+    (SELECT list(i ORDER BY i) FROM dl.t3), (SELECT list(i ORDER BY i) FROM dl.t9),
+    (SELECT list(i ORDER BY i) FROM dl.t10), (SELECT list(i ORDER BY i) FROM dl.t11),
+    (SELECT list(i ORDER BY i) FROM dl.t12)
+----
+[8]	[2, 7]	[9]	[2]	[2]	[2]	[2, 7]
+
+# an expiry returns the snapshot of the merge with its record: the list keeps the row, the snapshots function loses it
+query IT
+SELECT snapshot_id, changes FROM ducklake_expire_snapshots('dl', versions => [33])
+----
+33	{branches_merged=[dev], tables_resolved_main=[9, 10, 11], tables_resolved_both=[2, 12]}
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_id = 33
+----
+0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 33
+----
+merged_branch:"dev",resolved_main:9,resolved_main:10,resolved_main:11,resolved_both:2,resolved_both:12
+
+statement ok
+DETACH dl

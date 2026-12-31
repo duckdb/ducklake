@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_resolve_missing_changes_row.test
+# description: the list of conflicts and a merge with answers refuse a side that holds a snapshot without its changes row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t holds ten rows in one data file at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+# own is branch 1 and continues from 2: it deletes from the file of t at 3 and at 4
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM own.t WHERE i = 5
+
+statement ok
+DELETE FROM own.t WHERE i = 7
+
+statement ok
+DETACH own
+
+# main deletes from the same file at its snapshot 4, behind the creation of the branch at 3
+statement ok
+DELETE FROM dl.t WHERE i = 6
+
+# with a changes row for each snapshot the list names the conflict and the answer main is taken
+query TITIIIT
+SELECT unit, table_id, table_name, first_source_snapshot, main_snapshot, snapshots, answers
+FROM ducklake_merge_conflicts('dl', 'own')
+----
+data file	1	t	3	4	2	[main]
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+3	5	{}	NULL	0	{main=[1]}
+4	6	{}	NULL	0	{main=[1]}
+
+# the changes row of the second commit of the branch goes, as a delete by hand takes it
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'own')
+----
+Cannot merge branch "own", it holds no changes row for 1 of its 2 snapshots since snapshot 2, which it continues from
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+it holds no changes row for 1 of its 2 snapshots since snapshot 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'main'})
+----
+it holds no changes row for 1 of its 2 snapshots since snapshot 2
+
+# with that row back the row of main's delete goes
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes SELECT 4, changes_made, author, commit_message, commit_extra_info, 1
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 3
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'own')
+----
+Cannot merge branch "own", main holds no changes row for 1 of its 2 snapshots since snapshot 2
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'own', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+main holds no changes row for 1 of its 2 snapshots since snapshot 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'main'})
+----
+main holds no changes row for 1 of its 2 snapshots since snapshot 2
+
+# main holds its delete alone and the branch stands
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 1, 2, 3, 4, 5, 7, 8, 9]
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+4
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	own
+
+statement ok
+DETACH dl
