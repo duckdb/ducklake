@@ -1600,7 +1600,7 @@ protected:
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
 	                                   bool splice_into_parent = false);
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
-	//! The lookups of long lists only read the files of the query live_files, unless it is empty
+	//! The lookups of long lists only read the files of the query live_files, which is empty without lookups
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix,
 	                                          const PartitionFiles &partition_files, const string &live_files);

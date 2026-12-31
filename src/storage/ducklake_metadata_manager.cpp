@@ -5347,7 +5347,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
 		auto file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
-		if (!live_files.empty() && !req.lookups.lists.empty()) {
+		if (!req.lookups.lists.empty()) {
 			// the maximums of files that only older snapshots hold would be sorted as well
 			file_ids = "SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids);
 		}
