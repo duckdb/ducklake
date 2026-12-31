@@ -52,7 +52,7 @@ static constexpr idx_t MAX_PAGE_SIZE = 10000;
 
 static idx_t GetPageSize(DuckLakeRESTRequest &request, optional_idx page_size) {
 	if (!page_size.IsValid()) {
-		return request.server->DefaultPageSize();
+		return MinValue<idx_t>(request.server->DefaultPageSize(), MAX_PAGE_SIZE);
 	}
 	if (page_size.GetIndex() == 0) {
 		throw InvalidInputException("The page_size has to be larger than 0");
