@@ -100,6 +100,12 @@ FROM query(getvariable('list_query'))
 ----
 21	-690	590
 
+# the list is looked up, a REST server logs its queries itself
+query I
+SELECT count(*) > 0 OR '{DUCKLAKE_CONNECTION}' LIKE 'rest:%' FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'list_0') OR contains(query, 'WIDTH_BUCKET')
+----
+true
+
 # no query compares a bound with each value
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, 'max_value')) > 100
@@ -116,6 +122,12 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'list_1')
 ----
 0
+
+# the 21 keys of a join are a list as well
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t JOIN (SELECT unnest(range(-600, 30, 30)) AS i) USING (i)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
 
 # 50 values below every file
 foreach below '-701','-702','-703','-704','-705','-706','-707','-708','-709','-710','-711','-712','-713','-714','-715','-716','-717','-718','-719','-720','-721','-722','-723','-724','-725','-726','-727','-728','-729','-730','-731','-732','-733','-734','-735','-736','-737','-738','-739','-740','-741','-742','-743','-744','-745','-746','-747','-748','-749','-750'
