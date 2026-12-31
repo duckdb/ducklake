@@ -1,0 +1,76 @@
+# name: test/sql/types/nested_field_pushdown_inlined_wide.test
+# description: Test that every field of a wide STRUCT can be read from inlined data
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE wide AS PIVOT (SELECT 'f' || i AS name, 'x' AS v FROM range(128) r(i)) ON name USING first(v)
+
+statement ok
+CREATE TABLE dl.t AS SELECT wide AS s FROM wide
+
+query I
+SELECT len(concat(*COLUMNS(*))) FROM (SELECT s.* FROM dl.t)
+----
+128
+
+# the rows lack both fields, each of them is taken from the whole column
+statement ok
+CREATE TABLE dl.u (s STRUCT(a INTEGER), i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES ({'a': 1}, 4)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN s.b INTEGER DEFAULT 2
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN s.c INTEGER DEFAULT 3
+
+query III
+SELECT s.c, s.b, i FROM dl.u
+----
+3	2	4
+
+# rows that the transaction deleted, and rows that it inserted
+statement ok
+CREATE TABLE dl.v (i INTEGER, s STRUCT(a INTEGER, b VARCHAR, c INTEGER))
+
+statement ok
+INSERT INTO dl.v VALUES (1, {'a': 1, 'b': 'k', 'c': 10}), (2, {'a': 2, 'b': 'l', 'c': 20}), (3, {'a': 3, 'b': 'm', 'c': 30})
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.v WHERE i = 2
+
+statement ok
+INSERT INTO dl.v VALUES (4, {'a': 4, 'b': 'n', 'c': 40}), (5, {'a': 5, 'b': 'o', 'c': 50})
+
+query IIII
+SELECT s.c, i, s.b, s.a FROM dl.v ORDER BY i
+----
+10	1	k	1
+30	3	m	3
+40	4	n	4
+50	5	o	5
+
+query III
+SELECT s.c, s.b, i FROM dl.v WHERE s.a > 1 AND s.c < 50 ORDER BY i
+----
+30	m	3
+40	n	4
+
+statement ok
+ROLLBACK

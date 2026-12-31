@@ -27,6 +27,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -293,6 +294,36 @@ unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &cont
 	}
 	auto &field_id = field_data->GetByRootIndex(PhysicalIndex(column_id));
 	return GetColumnStats(field_id, *table_stats);
+}
+
+unique_ptr<BaseStatistics> DuckLakeTableEntry::GetExtractStatistics(ClientContext &context,
+                                                                    const ColumnIndex &column_index) {
+	auto table_stats = GetTableStats(context);
+	if (!table_stats) {
+		return nullptr;
+	}
+	reference<const DuckLakeFieldId> field_id =
+	    field_data->GetByRootIndex(PhysicalIndex(column_index.GetPrimaryIndex()));
+	reference<const ColumnIndex> current(column_index);
+	// go down to the field first, the other fields of a STRUCT need no statistics
+	while (current.get().IsPushdownExtract() && field_id.get().Type().id() == LogicalTypeId::STRUCT) {
+		current = current.get().GetChildIndex(0);
+		field_id = *field_id.get().Children()[current.get().GetPrimaryIndex()];
+	}
+	auto stats = GetColumnStats(field_id.get(), *table_stats);
+	if (!stats) {
+		stats = BaseStatistics::CreateUnknown(field_id.get().Type()).ToUnique();
+	}
+	if (current.get().IsPushdownExtract()) {
+		if (stats->GetStatsType() != StatisticsType::VARIANT_STATS) {
+			return nullptr;
+		}
+		return stats->PushdownExtract(StorageIndex::FromColumnIndex(current.get()).GetChildIndexes()[0]);
+	}
+	if (current.get().HasType() && current.get().GetType() != field_id.get().Type()) {
+		return CastStatistics::TryPropagate(*stats, field_id.get().Type(), current.get().GetType());
+	}
+	return stats;
 }
 
 // LCOV_EXCL_START

@@ -1,0 +1,74 @@
+# name: test/sql/types/nested_field_pushdown_local_type_change.test
+# description: a field read of rows inserted in the transaction that changed the type of their column
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/nested_field_pushdown_local_type_change')
+
+statement ok
+CREATE TABLE ducklake.t (s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES ({'a': 1, 'b': 10}), ({'a': 2, 'b': 20})
+
+statement ok
+ALTER TABLE ducklake.t ALTER s SET DATA TYPE STRUCT(b INTEGER)
+
+query I
+SELECT s.b FROM ducklake.t ORDER BY ALL
+----
+10
+20
+
+query I
+SELECT s.b FROM ducklake.t WHERE s.b >= 20
+----
+20
+
+statement ok
+CREATE TABLE ducklake.copied AS SELECT s.b FROM ducklake.t
+
+query I
+SELECT b FROM ducklake.copied ORDER BY ALL
+----
+10
+20
+
+statement ok
+ROLLBACK
+
+# a field that the type change added
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES ({'a': 1, 'b': 10}), ({'a': 2, 'b': 20})
+
+statement ok
+ALTER TABLE ducklake.t ALTER s SET DATA TYPE STRUCT(a INTEGER, b INTEGER, c INTEGER)
+
+query II
+SELECT s.b, s.c FROM ducklake.t ORDER BY ALL
+----
+10	NULL
+20	NULL
+
+query I
+SELECT s.b FROM ducklake.t WHERE s.c IS NULL ORDER BY ALL
+----
+10
+20
+
+statement ok
+ROLLBACK
