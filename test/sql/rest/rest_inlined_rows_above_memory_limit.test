@@ -8,7 +8,8 @@ statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS lake (DATA_INLINING_ROW_LIMIT 40000)
 
 statement ok
-CREATE TABLE lake.t AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(40000) t(i)
+CREATE TABLE lake.t AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested,
+nested::VARIANT AS variant FROM range(40000) t(i)
 
 statement ok
 UPDATE lake.t SET body = 'u' || body WHERE i < 39000
@@ -70,11 +71,12 @@ SET memory_limit = '32MB'
 statement ok
 CREATE VIEW wrong_rows AS SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.t)
 WHERE i <> position - 1 OR body IS DISTINCT FROM CASE WHEN i < 39000 THEN 'u' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
+OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]} OR variant.id::BIGINT IS DISTINCT FROM i
 
-query II
-SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.t
+query III
+SELECT count(*), sum(nested.id), (SELECT count(*) FROM wrong_rows) FROM lake.t
 ----
-40000	0
+40000	799980000	0
 
 query IIII
 SELECT snapshot_id, count(*), sum(length(body)),
@@ -101,9 +103,9 @@ SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY table_na
 long_rows	0
 t	1
 
-query II
-SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.t
+query III
+SELECT count(*), sum(nested.id), (SELECT count(*) FROM wrong_rows) FROM lake.t
 ----
-40000	0
+40000	799980000	0
 
 include test/template/rest_teardown.test_template

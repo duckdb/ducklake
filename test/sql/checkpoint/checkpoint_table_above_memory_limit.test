@@ -70,8 +70,9 @@ CREATE TABLE lake.{table} AS SELECT i, rpad(i::VARCHAR, 5000, 'x') AS body FROM 
 
 endloop
 
+# the CHECKPOINT keeps one of the threads to itself
 statement ok
-SET threads = 2
+SET threads = 4
 
 statement ok
 SET memory_limit = '40MB'

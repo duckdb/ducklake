@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_branch_flush_above_memory_limit.test
-# description: a branch flushes rows that are larger than the memory limit, a merge writes their file again
+# description: a branch reads and flushes rows that are larger than the memory limit, a merge writes their file again
 # group: [branches]
 
 require ducklake
@@ -41,6 +41,11 @@ SET threads = 2
 
 statement ok
 SET memory_limit = '32MB'
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE s <> lpad(i::VARCHAR, 1024, '0')) FROM dev.t
+----
+40000	799980000	0
 
 statement ok
 CALL ducklake_flush_inlined_data('dev')
