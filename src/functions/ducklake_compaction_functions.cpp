@@ -607,7 +607,9 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 	copy_input.get_table_index = table_idx.index;
 	auto copy_options = DuckLakeInsert::GetCopyOptions(context, copy_input);
 	copy = std::move(copy_options.copy);
-	if (!copy->batch_size_bytes.IsValid()) {
+	string row_group_size;
+	if (!copy->batch_size_bytes.IsValid() &&
+	    !copy_input.catalog.TryGetConfigOption("parquet_row_group_size", row_group_size, table)) {
 		copy->batch_size_bytes = GetMaxRowGroupBytes(context);
 	}
 
