@@ -1,0 +1,186 @@
+# name: test/sql/branches/branch_revert_changed_twice.test
+# description: a revert undoes what a commit left of the rows its transaction changed more than once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 and 2 create both tables, the rows of f stand in files and those of i are inlined
+foreach t f i
+
+statement ok
+CREATE TABLE dl.{t} (id INTEGER, a INTEGER)
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+# every snapshot from here on changes both tables alike, 3 inserts rows under the row ids 0 to 4
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+INSERT INTO dl.{t} VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 4 updates a row twice
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+UPDATE dl.{t} SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE dl.{t} SET a = 11 WHERE id = 1
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 5 inserts a row and updates it
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+INSERT INTO dl.{t} VALUES (7, 7)
+
+statement ok
+UPDATE dl.{t} SET a = 70 WHERE id = 7
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 6 inserts two rows, updates one of them and deletes it
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+INSERT INTO dl.{t} VALUES (8, 8), (9, 9)
+
+statement ok
+UPDATE dl.{t} SET a = 80 WHERE id = 8
+
+statement ok
+DELETE FROM dl.{t} WHERE id = 8
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 7 updates a row and deletes it
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+UPDATE dl.{t} SET a = 20 WHERE id = 2
+
+statement ok
+DELETE FROM dl.{t} WHERE id = 2
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 8 deletes a row and inserts its values again
+statement ok
+BEGIN
+
+foreach t f i
+
+statement ok
+DELETE FROM dl.{t} WHERE id = 3
+
+statement ok
+INSERT INTO dl.{t} VALUES (3, 3)
+
+endloop
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2
+5	inserted_into_table:1,inlined_insert:2
+6	inserted_into_table:1,inlined_insert:2
+7	deleted_from_table:1,inlined_delete:2
+8	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2
+
+# the row inserted again goes and the deleted one comes back
+query TTIII
+CALL ducklake_revert('dl', 8)
+----
+main	f	1	0	1
+main	i	1	0	1
+
+# a row updated and deleted comes back with the values from before the commit
+query TTIII
+CALL ducklake_revert('dl', 7)
+----
+main	f	1	0	0
+main	i	1	0	0
+
+# a row inserted, updated and deleted stays away
+query TTIII
+CALL ducklake_revert('dl', 6)
+----
+main	f	0	0	1
+main	i	0	0	1
+
+# a row inserted and updated is deleted once
+query TTIII
+CALL ducklake_revert('dl', 5)
+----
+main	f	0	0	1
+main	i	0	0	1
+
+# a row updated twice takes the values from before the commit
+query TTIII
+CALL ducklake_revert('dl', 4)
+----
+main	f	0	1	0
+main	i	0	1	0
+
+# the updated row stands under its row id, the two that came back have new ones
+foreach t f i
+
+query III
+SELECT id, a, CASE WHEN rowid < 5 THEN rowid END FROM dl.{t} ORDER BY id
+----
+1	1	0
+2	2	NULL
+3	3	NULL
+4	4	3
+5	5	4
+
+endloop

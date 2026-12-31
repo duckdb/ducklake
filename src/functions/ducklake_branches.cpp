@@ -43,8 +43,9 @@ void DuckLakeTableFunctionUtil::RefuseBranchAttach(const DuckLakeCatalog &catalo
 }
 
 DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-                                                             DatabaseModificationType modification) {
-	auto &catalog = GetBranchCatalog(context, input);
+                                                             DatabaseModificationType modification,
+                                                             const string &feature) {
+	auto &catalog = GetBranchCatalog(context, input, feature);
 	RegisterCatalogWrite(context, input, catalog, modification);
 	return catalog;
 }

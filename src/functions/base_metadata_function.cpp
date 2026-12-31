@@ -193,17 +193,19 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
 }
 
-void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog,
+                                                    const string &feature) {
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
-		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+		throw NotImplementedException("DuckLake REST catalogs do not support %s", feature);
 	}
 }
 
-DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             const string &feature) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
+	RefuseRemoteCatalog(context, catalog, feature);
 	if (!catalog.SupportsBranching()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), feature);
 	}
 	return catalog;
 }

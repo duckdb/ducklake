@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_revert_files.test
+# description: a revert undoes one commit of main by a commit that holds its inverse, the rows of the example in files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids of the row snapshot 4 inserts, of the row that stands again and of the rows the second revert writes
+set variable later_row_id 7
+
+set variable restored_row_id 9
+
+set variable redone_row_id_1 11
+
+set variable redone_row_id_2 12
+
+# the kinds of a commit in files as its changes row and the listing name them
+set variable insert_kind inserted_into_table
+
+set variable delete_kind deleted_from_table
+
+set variable listed_insert tables_inserted_into
+
+set variable listed_delete tables_deleted_from
+
+# behind the revert the table counts seven rows, the counters stand at row id 10 and file id 7, no column statistics
+set variable reverted_record_count 7
+
+set variable reverted_next_row_id 10
+
+set variable reverted_next_file_id 7
+
+set variable reverted_column_stats 0
+
+include test/template/branch_revert_checks.test_template
+
+include test/template/branch_revert.test_template
+
+# the revert ended the two files snapshot 3 wrote and began two files of its own
+query IIT
+SELECT data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility WHERE snapshot_id = 5
+ORDER BY data_file_id
+----
+1	5	true
+2	5	true
+5	5	false
+6	5	false
+
+# the first holds the old version of the updated row, the second the row that stands again under row id 9
+query IIII
+SELECT data_file_id, record_count, row_id_start, (SELECT count(*) FROM meta.ducklake_file_column_stats s
+                                                  WHERE s.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f WHERE data_file_id IN (5, 6) ORDER BY data_file_id
+----
+5	1	8	2
+6	1	9	2
+
+# it wrote no delete file, the one of the lake is the one snapshot 3 wrote
+query II
+SELECT delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility ORDER BY ALL
+----
+3	3
+
+# its snapshot row records the file counter behind its two files
+query III
+SELECT snapshot_id, schema_version, next_file_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 4 ORDER BY snapshot_id
+----
+4	1	5
+5	1	7
+6	1	9
+
+statement ok
+DETACH lake

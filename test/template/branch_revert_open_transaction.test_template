@@ -1,0 +1,62 @@
+# A revert in a transaction that read its snapshot ahead of the commit, needs lake with inlining 0
+
+# snapshot 1 creates a table, snapshot 2 inserts a row
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) r(i, v)
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+# a transaction reads the table at snapshot 2
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+4
+
+# a second connection commits snapshot 3, which deletes a row
+statement ok con2
+DELETE FROM lake.t WHERE i = 1
+
+# the transaction reads no commit above its snapshot, the number names none for it
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+CALL ducklake_revert('lake', 3)
+----
+Invalid Input Error: No snapshot found at version 3 of branch "main"
+
+statement ok
+CALL disable_logging()
+
+# the snapshot of the transaction answers, the call reads no row of the metadata catalog
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+# the refused call ends the transaction, which wrote nothing
+statement ok con1
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i ORDER BY i) FROM lake.t)
+----
+3	[2, 3, 10]
+
+# a transaction that starts behind the commit reverts it
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	1	0	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+1	2	b
+2	3	c
+3	10	x
+4	1	a

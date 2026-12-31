@@ -1,0 +1,26 @@
+# name: test/sql/branches/branch_revert_concurrent_flush.test
+# description: a revert behind a flush that its transaction misses is refused and lands whole in a new transaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+include test/template/branch_revert_concurrent_flush.test_template
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake

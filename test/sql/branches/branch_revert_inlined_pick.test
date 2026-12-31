@@ -1,0 +1,171 @@
+# name: test/sql/branches/branch_revert_inlined_pick.test
+# description: a revert undoes a picked commit with inlined rows, a branch takes a revert with inlined rows by a pick
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_revert_checks.test_template
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+# snapshot 2 of main writes a file of twenty rows, the branches continue from it
+statement ok
+INSERT INTO lake.t SELECT k, 'm' FROM range(20) r(k)
+
+foreach name dev tgt
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# snapshot 3 of dev inserts two rows, updates a row and deletes a row, all of it inlined
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (31, 'x'), (30, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'x' WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+COMMIT
+
+# snapshot 5 of main is the pick of it
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	2	1	1
+
+statement ok
+CALL disable_logging()
+
+# each of its seven scans lists the inlined data tables in the chain of dev, no statement lists those of main
+query II
+SELECT count(*) FILTER (contains(query, 'last_schema_change')),
+       count(*) FILTER (contains(query, 'SELECT DISTINCT table_name')) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+7	0
+
+# a revert promises no order, its plan holds no sort
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 5)
+----
+logical_opt	<!REGEX>:.*"ORDER_BY".*
+
+statement ok
+RESET explain_output
+
+# 6 undoes the pick
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	1	1	2
+
+# 7 updates a row and deletes a row, 8 undoes it
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'x' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	1	1	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inlined_insert:1,inlined_delete:1
+6	inlined_insert:1,inlined_delete:1,reverted_snapshot:5
+7	inlined_insert:1,inlined_delete:1
+8	inlined_insert:1,inlined_delete:1,reverted_snapshot:7
+
+query IIII
+SELECT count(*) FILTER (v = 'm'), sum(i), not_inverse('t', 5, 6), not_inverse('t', 7, 8) FROM lake.t
+----
+20	190	0	0
+
+# a range of the four leaves two updated rows with the values they had and the deleted rows under new row ids
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 8)
+----
+main	t	2	2	2
+
+query II
+SELECT count(*) FILTER (v = 'm'), sum(i) FROM tgt.t
+----
+20	190
+
+statement ok
+ROLLBACK
+
+# tgt takes 7 and then its revert
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 7)
+----
+main	t	0	1	1
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 8)
+----
+main	t	1	1	0
+
+query II
+SELECT count(*) FILTER (v = 'm'), sum(i) FROM tgt.t
+----
+20	190
+
+# the rows of 5 stand under row ids of tgt, which its revert does not name
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 5)
+----
+main	t	2	1	1
+
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 6)
+----
+snapshot 6 of branch "main": it deletes row 22 of table "t", which the attached branch does not hold
+
+query T
+SELECT list(i ORDER BY rowid) FILTER (v = 'x') FROM tgt.t
+----
+[1, 31, 30]
+
+include test/template/branch_write_invariants.test_template

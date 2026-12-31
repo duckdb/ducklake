@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_revert_range_undated_cumulative.test
+# description: a range and a revert of it change the rows of their commits alone over undated cumulative delete files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table with one data file, 2 to 4 delete a row each
+statement ok
+CREATE TABLE lake.t AS SELECT k FROM range(1, 7) r(k)
+
+loop k 1 4
+
+statement ok
+DELETE FROM lake.t WHERE k = {k}
+
+endloop
+
+# DuckLake 0.3 wrote a new delete file for each of them, with every row removed so far and no snapshot id in it
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+loop n 1 4
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos FROM range({n}) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + {n}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet', false,
+    'parquet', {n}, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet')
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1001, 2, false), (0, 1, 1001, 3, true), (0, 1, 1002, 3, false),
+    (0, 1, 1002, 4, true), (0, 1, 1003, 4, false)
+
+# the file of 3 names the row of 2 as well, the revert of 3 leaves it deleted
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	1	0	0
+
+query I
+SELECT list(k ORDER BY k) FROM lake.t
+----
+[2, 4, 5, 6]
+
+# one and dev continue from snapshot 1 of main, two continues from 2
+foreach branch_name,snapshot one,1 two,2 dev,1
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch_name}', version => {snapshot})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch_name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch_name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# a range over the undated files and the revert leaves the rows of main, from 3 on without the delete of 2
+query TTIII
+CALL ducklake_cherry_pick('one', 'main', 2, end_snapshot => 5)
+----
+main	t	1	0	3
+
+query TTIII
+CALL ducklake_cherry_pick('two', 'main', 3, end_snapshot => 5)
+----
+main	t	1	0	2
+
+query II
+SELECT (SELECT list(k ORDER BY k) FROM one.t), (SELECT list(k ORDER BY k) FROM two.t)
+----
+[2, 4, 5, 6]	[2, 4, 5, 6]
+
+# a range of two deletes of dev lands on main over the undated file, its revert brings back those two rows alone
+statement ok
+DELETE FROM dev.t WHERE k = 5
+
+statement ok
+DELETE FROM dev.t WHERE k = 6
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 3)
+----
+main	t	0	0	2
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(k ORDER BY k) FROM lake.t)
+----
+9	[2, 4]
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	2	0	0
+
+query I
+SELECT list(k ORDER BY k) FROM lake.t
+----
+[2, 4, 5, 6]
+
+# the undated file of 4 still dates its own row
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	0	0
+
+query I
+SELECT list(k ORDER BY k) FROM lake.t
+----
+[2, 3, 4, 5, 6]

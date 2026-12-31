@@ -1,0 +1,252 @@
+# A revert beside a flush, an expiry, a merge of files or a checkpoint behind its call, needs lake with inlining 0
+
+# f is table 1, 1 writes twenty rows into a file, 2 inserts twelve more and 3 deletes the twelve first ones
+statement ok
+CREATE TABLE lake.f AS FROM range(20) r(id)
+
+# a commit of at most ten rows of f is inlined
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+statement ok
+INSERT INTO lake.f FROM range(100, 112)
+
+statement ok
+DELETE FROM lake.f WHERE id < 12
+
+# 4 inserts a row, which the catalog holds inlined
+statement ok
+INSERT INTO lake.f VALUES (200)
+
+# beside a flush of inlined rows alone the revert of an insert lands, which ends the rows of a file
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 2)
+----
+main	f	0	0	12
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok con1
+COMMIT
+
+# so does the revert of a delete, which inserts rows
+statement ok
+INSERT INTO lake.f VALUES (201)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	f	12	0	0
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok con1
+COMMIT
+
+# 10 deletes twelve rows in files, 11 one row inlined, whose flush writes a delete file and is a commit that deletes
+statement ok
+DELETE FROM lake.f WHERE id < 12
+
+statement ok
+DELETE FROM lake.f WHERE id = 12
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 10)
+----
+main	f	12	0	0
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+# it ends the revert of a delete
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 1 ORDER BY snapshot_id
+----
+2	inserted_into_table:1
+3	deleted_from_table:1
+4	inlined_insert:1
+5	inline_flush:1
+6	deleted_from_table:1,reverted_snapshot:2
+7	inlined_insert:1
+8	inline_flush:1
+9	inserted_into_table:1,reverted_snapshot:3
+10	deleted_from_table:1
+11	inlined_delete:1
+12	deleted_from_table:1
+
+query I
+SELECT list(id ORDER BY id) FROM lake.f
+----
+[13, 14, 15, 16, 17, 18, 19, 200, 201]
+
+# t is table 2, 13 creates it, 14 to 17 insert a row each
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+foreach id 1 2 3 4
+
+statement ok
+INSERT INTO lake.t VALUES ({id})
+
+endloop
+
+# another connection expires the snapshot before the reverted one and inserts into the table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 17)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [16])
+----
+16
+
+statement ok con2
+INSERT INTO lake.t VALUES (5)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the conflict of the table is checked first and leads over the snapshot that is gone
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "2" - but another transaction has inserted into it
+
+statement ok
+CALL disable_logging()
+
+# the check that reads the insert ends the commit, each check before it read the rows of the two snapshots
+query II
+SELECT checks - batches, reads - batches FROM (
+    SELECT count(*) FILTER (WHERE contains(query, 'STRING_AGG(changes_made')) AS checks,
+        count(*) FILTER (WHERE contains(query,
+            'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 17) OR (branch_id = 0 AND snapshot_id = 16)'))
+            AS reads,
+        count(*) FILTER (WHERE contains(query, 'ducklake_snapshot (snapshot_id, snapshot_time')) AS batches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+----
+1	0
+
+# another connection expires a snapshot behind the call, an expiry of it by the transaction of the revert returns no row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 15)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+14
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+# the commit names the other connection
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 15 of branch main - but another transaction has removed the snapshot before it\n
+
+# 21 deletes a row of t, its revert deletes from no file and lands beside a merge of the files and their cleanup
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 21)
+----
+main	t	1	0	0
+
+query II con2
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't')
+----
+4	1
+
+# the four files that the merge replaced and a delete file that the last flush replaced are removed
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+5
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	expired_snapshot:16
+19	inserted_into_table:2
+20	expired_snapshot:14
+21	deleted_from_table:2
+22	merge_adjacent:2
+23	inserted_into_table:2,reverted_snapshot:21
+
+# 24 creates a table of four rows, 25 deletes one of them, a checkpoint expires every snapshot but the newest
+statement ok
+CREATE TABLE lake.c AS FROM range(4) r(id)
+
+statement ok
+DELETE FROM lake.c WHERE id = 1
+
+statement ok
+CREATE TABLE lake.o (id INTEGER)
+
+statement ok
+CALL ducklake_set_option('lake', 'expire_older_than', '0 seconds')
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 25)
+----
+main	c	1	0	0
+
+# it runs its expiry in a transaction of its own, also when the transaction of the revert calls it
+statement ok con1
+CHECKPOINT lake
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 25 of branch main - but another transaction has removed the snapshot\n
+
+# the newest snapshot and the two of the checkpoint stand, no call left a row
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[26, 27, 28]
+
+query TT
+SELECT (SELECT list((rowid, id) ORDER BY rowid) FROM lake.t), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.c)
+----
+[(1, 2), (2, 3), (3, 4), (4, 5), (5, 1)]	[(0, 0), (2, 2), (3, 3)]
