@@ -1,0 +1,137 @@
+# A merge with answers whose branch commits behind the read of its head in the commit, needs the read gate, {schema}
+
+# t has the id 1 and twenty rows in one data file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+# dev has the id 1 and continues from snapshot 2 of main, its creation is snapshot 3 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# dev inserts as its snapshot 3, main deletes from t as its snapshot 4
+statement ok
+INSERT INTO at_dev.t VALUES (100)
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+# the commit of a merge with both for t reads the head of dev, then dev inserts as its snapshot 4
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the batch of the first attempt fails on a key the commit of dev took, the next attempt is told that dev committed
+onlyif threadid=0
+statement error
+COMMIT
+----
+with answers - but the branch has committed since the call, its newest snapshot was 3 and is 4
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{schema}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_{schema}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_dev.t VALUES (101)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit read the head of dev twice and sent one batch, the second attempt refused in front of its own
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1
+
+# nothing of the merge landed, dev holds both of its inserts
+query TT
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 3 OR i > 17) FROM dl.t),
+    (SELECT list(i ORDER BY i) FILTER (WHERE i < 3 OR i > 17) FROM at_dev.t)
+----
+[1, 2, 18, 19]	[0, 1, 2, 18, 19, 100, 101]
+
+statement ok
+DETACH at_dev
+
+query I
+SELECT count(*) FROM postgres_query('pg', 'SELECT 1 FROM {schema}.ducklake_snapshot_remap')
+----
+0
+
+# a call in a new transaction answers again and replays both snapshots
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved::VARCHAR FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both'})
+----
+3	5	NULL	{both=[1]}
+4	6	NULL	{both=[1]}
+
+query TII
+SELECT list(i ORDER BY i) FILTER (WHERE i < 3 OR i > 17), count(*), count(DISTINCT rowid) FROM dl.t
+----
+[1, 2, 18, 19, 100, 101]	21	21
+
+statement ok
+DETACH dl

@@ -1,0 +1,205 @@
+# name: test/sql/branches/branch_merge_resolve_reset_concurrent.test
+# description: what a merge with answers meets when a reset of its branch lands between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev inserts as its snapshots 3 and 4, main deletes from t as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TEMP TABLE files_before_dev AS SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TEMP TABLE dev_files AS SELECT data_file_id, path FROM meta.ducklake_data_file f
+WHERE NOT EXISTS (SELECT 1 FROM files_before_dev b WHERE b.data_file_id = f.data_file_id)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CREATE TEMP TABLE first_delete_file AS SELECT path FROM meta.ducklake_delete_file
+
+# a reset to a snapshot of the branch retires its row while the merge with answers is open
+statement ok con1
+BEGIN
+
+query TT con1
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+ORDER BY source_snapshot
+----
+{}	{main=[1]}
+{}	{main=[1]}
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has reset it already
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	dev	1	3
+
+# a reset to the fork removes the row of the branch while the merge is open, which reads as a drop of it
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TEMP TABLE files_before_far AS SELECT data_file_id FROM meta.ducklake_data_file
+
+statement ok
+INSERT INTO far.t VALUES (20)
+
+statement ok
+DETACH far
+
+statement ok
+CREATE TEMP TABLE far_file AS SELECT path FROM meta.ducklake_data_file f
+WHERE NOT EXISTS (SELECT 1 FROM files_before_far b WHERE b.data_file_id = f.data_file_id)
+
+# the second delete of main writes its delete file again, which schedules the first one
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok con1
+BEGIN
+
+query TT con1
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'far', resolve_tables => MAP {1: 'both'})
+----
+{tables_inserted_into=[1]}	{both=[1]}
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'far', version => 5)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name far - but another transaction has dropped, merged, rebased or reset it already
+
+# nothing of either merge landed
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+8	[3]
+
+# two files are scheduled: the first delete file of main and the file of far, which left with its reset to the fork
+statement ok
+CREATE TEMP TABLE scheduled AS SELECT path FROM meta.ducklake_files_scheduled_for_deletion
+
+query III
+SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM first_delete_file f WHERE ends_with(s.path, f.path))),
+    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM far_file f WHERE ends_with(s.path, f.path)))
+FROM scheduled s
+----
+2	1	1
+
+# the row a reset to a snapshot of dev retired keeps both files of dev, no file of a table left out is scheduled
+query II
+SELECT (SELECT count(*) FROM dev_files), count(*) FROM meta.ducklake_data_file
+WHERE data_file_id IN (SELECT data_file_id FROM dev_files)
+----
+2	2
+
+query I
+SELECT count(*) FROM scheduled s WHERE EXISTS (SELECT 1 FROM dev_files f WHERE ends_with(s.path, f.path))
+----
+0
+
+# a merge with answers lands while a reset of the branch is open, which reads as a drop of it
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS near (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO near.t VALUES (25)
+
+statement ok
+INSERT INTO near.t VALUES (26)
+
+statement ok
+DETACH near
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_reset_branch('dl', 'near', version => 9)
+
+query TT con2
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'near', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+{tables_inserted_into=[1]}	{both=[1]}
+{tables_inserted_into=[1]}	{both=[1]}
+
+statement error con1
+COMMIT
+----
+attempting to reset branch with name near - but another transaction has dropped it already
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+13	[25, 26]
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	{tables_inserted_into=[1]}
+12	{tables_inserted_into=[1]}
+13	{branches_merged=[near], tables_resolved_both=[1]}
+
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	(empty)
+2	dev
+4	far

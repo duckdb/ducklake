@@ -1,0 +1,339 @@
+# name: test/sql/branches/branch_merge_conflicts_list.test
+# description: the list of the conflicts of a merge has one row per table or data file and rule, the dry run one text
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables a, b, c, n, k and f have the ids 1 to 6
+foreach name a b c n k f
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# the data files 0 to 4, one per table, at the snapshots 7 to 11
+foreach name b c n k f
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# a second data file of f, with the id 5, at snapshot 12
+statement ok
+INSERT INTO dl.f VALUES (4), (5), (6)
+
+# main inlines the small inserts into k
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'k')
+
+# the creation is snapshot 13 of main, the branch continues from 12
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'k')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one snapshot inserts into a and deletes from b and c
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.a VALUES (4)
+
+statement ok
+DELETE FROM dev.b WHERE i = 1
+
+statement ok
+DELETE FROM dev.c WHERE i = 1
+
+statement ok
+COMMIT
+
+# three snapshots insert into n, the second beside a delete on k that matches no row
+statement ok
+INSERT INTO dev.n VALUES (4)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.k WHERE i = 9
+
+statement ok
+INSERT INTO dev.n VALUES (5)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.n VALUES (6)
+
+statement ok
+DELETE FROM dev.k WHERE i = 1
+
+# one snapshot deletes from both data files of f
+statement ok
+DELETE FROM dev.f WHERE i IN (1, 4)
+
+# the list is read on an attach of main, as a merge is called there
+statement error
+SELECT * FROM ducklake_merge_conflicts('dev', 'dev')
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement ok
+DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'k')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+13	inserted_into_table:1,deleted_from_table:2,deleted_from_table:3
+14	inserted_into_table:4
+15	inserted_into_table:4,delete_attempted_on_table:5
+16	inserted_into_table:4
+17	deleted_from_table:5
+18	deleted_from_table:6
+
+# main has committed the creation of the branch alone: no snapshot meets a conflict and the list is empty
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# a list without a row for a table does not read the data file events of the branch
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT event.table_id, event.data_file_id, event.is_delete%'
+----
+0
+
+# one commit of main alters a and deletes from the data file of c, the next inserts into b
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+statement ok
+DELETE FROM dl.c WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.b VALUES (9)
+
+statement ok
+DELETE FROM dl.n WHERE i = 2
+
+# one commit of main inserts an inlined row and a data file into k
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.k VALUES (7)
+
+statement ok
+INSERT INTO dl.k SELECT * FROM range(100, 120)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM dl.f WHERE i IN (2, 5)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	deleted_from_table:3,altered_table:1
+15	inserted_into_table:2
+16	deleted_from_table:4
+17	inserted_into_table:5,inlined_insert:5
+18	deleted_from_table:6
+
+# the dry run names one conflict per snapshot: the oldest commit of main, a table before a data file
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+13	snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has altered it
+14	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+15	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+16	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+17	snapshot 17 of main - attempting to delete from table with index "5" - but another transaction has inserted into it
+18	snapshot 18 of main - attempting to delete from file with index "4" - but another transaction has deleted from it
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_merge_conflicts('dl', 'dev'))
+----
+unit	VARCHAR
+table_id	BIGINT
+schema_name	VARCHAR
+table_name	VARCHAR
+data_file_id	BIGINT
+rule	VARCHAR
+branch_change	VARCHAR
+main_change	VARCHAR
+first_source_snapshot	BIGINT
+main_snapshot	BIGINT
+snapshots	BIGINT
+answers	VARCHAR[]
+tables_in_same_snapshots	BIGINT[]
+left_out_snapshots	BIGINT
+left_out_data_files	BIGINT
+left_out_delete_files	BIGINT
+
+# one row per table or data file and rule, the last five columns are those of the table; a rule that sets rows
+# against rows takes both, main holds nothing on the data files of b and k that the branch deleted from
+query TITTITTTIIITTIII
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	main	a	NULL	attempting to insert into table with index "1" - but another transaction has altered it	inserted_into_table	altered_table	13	14	1	[main]	[2, 3]	1	1	2
+data file	3	main	c	1	attempting to delete from file with index "1" - but another transaction has deleted from it	NULL	NULL	13	14	1	[main]	[1, 2]	1	1	2
+table	2	main	b	NULL	attempting to delete from table with index "2" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	13	15	1	[main, both]	[1, 3]	1	1	2
+table	4	main	n	NULL	attempting to insert into table with index "4" - but another transaction has deleted from it	inserted_into_table	deleted_from_table	14	16	3	[main, both]	[5]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inserted_into_table	15	17	1	[main, both]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	delete_attempted_on_table	inlined_insert	15	17	1	[main, both]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	17	17	1	[main, both]	[4]	4	3	1
+table	5	main	k	NULL	attempting to delete from table with index "5" - but another transaction has inserted into it	deleted_from_table	inlined_insert	17	17	1	[main, both]	[4]	4	3	1
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[]	1	0	2
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[main]	[]	1	0	2
+
+# a read only attach of main reads the list
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query II
+SELECT count(*), sum(snapshots) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+10	12
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main renames b and n, drops the first and deletes from the second again: a table is named as main names it now,
+# a dropped one as it was named last, and a row keeps the oldest commit of main that shows it and counts a snapshot once
+statement ok
+ALTER TABLE dl.b RENAME TO gone
+
+statement ok
+ALTER TABLE dl.n RENAME TO kept
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+DELETE FROM dl.kept WHERE i = 3
+
+query ITTTII
+SELECT table_id, schema_name, table_name, main_change, main_snapshot, snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id IN (2, 4)
+----
+2	main	gone	inserted_into_table	15	1
+2	main	gone	dropped_table	21	1
+4	main	kept	deleted_from_table	16	3
+
+# main expires the snapshot before the drop: the dropped table has no name left, and its two rows ask for that
+# snapshot once
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [20])
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query ITTT
+SELECT table_id, schema_name, table_name, main_change FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id IN (2, 4)
+----
+2	NULL	NULL	inserted_into_table
+2	NULL	NULL	dropped_table
+4	main	kept	deleted_from_table
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_snapshot\s+WHERE snapshot_id = 20 AND')
+----
+1
+
+# a rule for another change than an insert, a delete or a tried delete has a row per snapshot without a table:
+# a list of the branch written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:6,altered_table:1'
+WHERE branch_id = 1 AND snapshot_id = 18
+
+# a later commit of main that alters the same table, by hand: the row stays one and names the oldest commit
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',altered_table:1'
+WHERE branch_id = 0 AND snapshot_id = 22
+
+query TITTITTTIIITTIII
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev') WHERE first_source_snapshot = 18
+----
+other	NULL	NULL	NULL	NULL	attempting to alter table with index "1" - but another transaction has altered it	NULL	NULL	18	14	1	[]	NULL	NULL	NULL	NULL
+data file	6	main	f	4	attempting to delete from file with index "4" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
+data file	6	main	f	5	attempting to delete from file with index "5" - but another transaction has deleted from it	NULL	NULL	18	18	1	[]	[1, 2, 3]	2	1	4
+
+# a snapshot of the branch that flushed inlined data, by hand: the dry run and the merge name the conflicts as before
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:4' WHERE branch_id = 1 AND snapshot_id = 16
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+13	snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has altered it
+14	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+15	snapshot 16 of main - attempting to insert into table with index "4" - but another transaction has deleted from it
+16	NULL
+17	snapshot 17 of main - attempting to delete from table with index "5" - but another transaction has inserted into it
+18	snapshot 14 of main - attempting to alter table with index "1" - but another transaction has altered it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 13 meets snapshot 14 of main - attempting to insert into table with index "1" - but another transaction has altered it.*
+
+# the list shows the conflicts of such a branch too
+query II
+SELECT count(*), sum(snapshots) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+12	13
+
+statement ok
+DETACH dl

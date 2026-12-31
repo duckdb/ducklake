@@ -1,0 +1,58 @@
+# name: test/sql/branches/postgres_branch_merge_resolve_held_read.test
+# description: a merge with answers whose branch commits behind the read of its head inside the commit is refused
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_resolve_held_read_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_resolve_held_read_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_resolve_held_read_rr
+
+# the data files of the branch are the first read of that table in an attempt, behind the read of the head
+set variable gated ducklake_file_visibility
+
+include test/template/branch_read_gate.test_template
+
+include test/template/branch_merge_resolve_held_read.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_resolve_held_read_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_resolve_held_read_rc CASCADE')
+
+# every statement reads the rows of the moment, the reads behind the held one see the commit of the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_resolve_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_resolve_held_read_rc
+
+include test/template/branch_read_gate.test_template
+
+include test/template/branch_merge_resolve_held_read.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_resolve_held_read_rc CASCADE')
