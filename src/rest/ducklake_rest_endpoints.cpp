@@ -1168,12 +1168,14 @@ static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &
 		return false;
 	}
 	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
+		identifier_map_t<LogicalType> target_children;
+		for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+			target_children.emplace(target_child.first, target_child.second);
+		}
 		for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
-			for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
-				if (source_child.first == target_child.first &&
-				    CastDependsOnTimeZone(source_child.second, target_child.second)) {
-					return true;
-				}
+			auto entry = target_children.find(source_child.first);
+			if (entry != target_children.end() && CastDependsOnTimeZone(source_child.second, entry->second)) {
+				return true;
 			}
 		}
 		return false;
