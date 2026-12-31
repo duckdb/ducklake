@@ -1,0 +1,51 @@
+# name: test/sql/checkpoint/checkpoint_commit_above_memory_limit.test
+# description: A table that runs out of memory in the commit of its flush does not hold back the other tables of a CHECKPOINT
+# group: [checkpoint]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+CREATE TABLE lake.inlined AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE lake.updated AS FROM range(40000) t(i)
+
+statement ok
+UPDATE lake.updated SET i = i + 1
+
+# every thread needs memory to delete the ends of the flushed rows from a DuckDB catalog
+statement ok
+SET threads = 8
+
+statement ok
+SET memory_limit = '28MB'
+
+statement maybe
+CHECKPOINT lake
+----
+Failed to flush table main.updated
+
+query I
+SELECT file_count FROM ducklake_table_info('lake') WHERE table_name = 'inlined'
+----
+1
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+CHECKPOINT lake
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'updated')) FROM lake.updated
+----
+40000	800020000	1
