@@ -251,6 +251,11 @@ SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage = 's1'
 ----
 5	1453
 
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (7, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000) AND stage = 's1'
+----
+5	1453
+
 # an older version of the table has the partition spec of its time
 query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
@@ -261,6 +266,28 @@ query II
 SELECT count(*), sum(x) FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'
 ----
 3	2133
+
+# a catalog with many files looks up a long list among the files of the snapshot, also at a snapshot before a file ended
+statement ok
+DELETE FROM ducklake.t WHERE shot = 3
+
+statement ok
+UPDATE ducklake_metadata.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE x IN (312, 412, 3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008)
+----
+1	412
+
+query II
+SELECT count(*), sum(x) FROM ducklake.t AT (VERSION => 3) WHERE x IN (312, 412, 3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008)
+----
+2	724
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ducklake.t AT (VERSION => 3) WHERE x IN (312, 412, 3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
 
 # a filter that accepts NULL is not a list, also when the type has few values
 statement ok

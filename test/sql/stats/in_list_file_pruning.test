@@ -142,11 +142,11 @@ EXPLAIN ANALYZE SELECT i FROM dl.t WHERE (i IN (25, {below}) AND s IN ('a1590', 
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
 
-# a condition that is left out adds no list
+# a condition that is left out adds no list and keeps the lists before it
 query I
-SELECT count(*) FROM dl.t WHERE i > 600 AND (i IN (12345, {below}) OR i % 2 = 0) AND (i IN (12345, {below}) OR ends_with(s, '0'))
+SELECT i FROM dl.t WHERE i IN (590, {below}) AND (i IN (12345, {below}) OR i % 2 = 0) AND (i IN (12345, {below}) OR ends_with(s, '0'))
 ----
-18
+590
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '12345')
