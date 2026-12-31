@@ -1,0 +1,438 @@
+# name: test/sql/quack/branch_revert_failed_call_flush.test
+# description: on Quack a revert that a flush of main ends between two tables or inside its commit lands nothing
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# lake writes every row to a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a, b, c and d are the tables 1 to 4, each holds a data file of thirty rows
+foreach tbl a b c d
+
+statement ok
+CREATE TABLE lake.{tbl} (i INTEGER, v VARCHAR)
+
+endloop
+
+foreach tbl a b c d
+
+statement ok
+INSERT INTO lake.{tbl} SELECT k, '{tbl}' || k FROM range(30) r(k)
+
+endloop
+
+# other is a second attach of main that inlines up to ten rows, the gate holds an armed read of a table in the server
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# other inlines a row of b, c and d and adds a column to each, the inlined data tables of the three rows are superseded
+foreach tbl b c d
+
+statement ok
+INSERT INTO other.{tbl} VALUES (100, 'small')
+
+endloop
+
+foreach tbl b c d
+
+statement ok
+ALTER TABLE other.{tbl} ADD COLUMN x INTEGER
+
+endloop
+
+query IT
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY table_id, schema_version
+----
+2	ducklake_inlined_data_2_5
+2	ducklake_inlined_data_2_8
+3	ducklake_inlined_data_3_6
+3	ducklake_inlined_data_3_9
+4	ducklake_inlined_data_4_7
+4	ducklake_inlined_data_4_10
+
+# 15 updates row 7 of a and of b, 16 updates the rows 8 to 27 of a and row 8 of c, in files
+foreach tbl,first,last b,7,7 c,8,27
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.a SET v = 'upd' WHERE i BETWEEN {first} AND {last}
+
+statement ok
+UPDATE lake.{tbl} SET v = 'upd' WHERE i = {first}
+
+statement ok
+COMMIT
+
+endloop
+
+# 17 inserts two rows into a and into d, in files
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.a VALUES (50, 'ins'), (51, 'ins')
+
+statement ok
+INSERT INTO lake.d VALUES (50, 'ins', NULL), (51, 'ins', NULL)
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 14 ORDER BY snapshot_id
+----
+15	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2
+16	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3
+17	inserted_into_table:1,inserted_into_table:4
+
+# the rows of main in front of the calls, this read loads what the lake keeps of its catalog
+statement ok
+CREATE MACRO rows_now() AS TABLE SELECT 'a' AS tbl, rowid AS row_id, i, v FROM lake.a
+    UNION ALL SELECT 'b', rowid, i, v FROM lake.b UNION ALL SELECT 'c', rowid, i, v FROM lake.c
+    UNION ALL SELECT 'd', rowid, i, v FROM lake.d
+
+statement ok
+CREATE TABLE rows_before AS FROM rows_now()
+
+statement ok
+CREATE MACRO rows_changed() AS ((SELECT count(*) FROM (FROM rows_now() EXCEPT FROM rows_before))
+    + (SELECT count(*) FROM (FROM rows_before EXCEPT FROM rows_now())))
+
+# the files of a, one of the thirty rows, a data file and a delete file of each update and a data file of the insert
+statement ok
+CREATE MACRO files_of_a() AS (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/a/**'))
+
+query I
+SELECT files_of_a()
+----
+6
+
+# a call that nothing disturbs lists the inlined data tables of its second table ten times, seven of them in its bind
+foreach snapshot 15 16
+
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_revert('lake', {snapshot})
+----
+2
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+10
+
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+endloop
+
+# the flush of b lands inside the eighth listing, the first one of the steps, which run the steps of a ahead
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+FROM on_server(arm_read(8))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 15)
+----
+Catalog Error: Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_2_5 does not exist
+
+# under the policy of the engine the error of the call ends the transaction, the commit behind it is a rollback
+onlyif threadid=0
+statement error
+SELECT rowid, i, v FROM lake.a WHERE i = 7
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# the flush drops the superseded table of b and its row of the registrations, which stand under their name again
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('other', table_name => 'b')
+----
+main	b	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# main holds the flush alone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	inline_flush:2
+
+query I
+SELECT rows_changed()
+----
+0
+
+# an error of the catalog leaves a transaction open under this policy
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# the flush of c lands inside the eighth listing of the call for 16
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+FROM on_server(arm_read(8))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_revert('lake', 16)
+----
+Catalog Error: Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_3_6 does not exist
+
+# the transaction stays open and holds what the steps of a wrote, the first values of twenty rows in a data file
+onlyif threadid=0
+query II
+SELECT count(*), files_of_a() FROM lake.a WHERE v = 'upd'
+----
+1	7
+
+# the commit is refused with this message and takes back what the call wrote
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('other', table_name => 'c')
+----
+main	c	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the refused commit removed the file the call wrote for a, main holds the two flushes alone
+query II
+SELECT rows_changed(), files_of_a()
+----
+0	6
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	inline_flush:2
+19	inline_flush:3
+
+# a call for 17 that nothing disturbs lists the inlined data tables of d five times
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_revert('lake', 17)
+----
+2
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+5
+
+# its commit ends two whole files and counts the rows of d again, the flush of d lands inside the listing of that count
+statement ok
+FROM on_server(arm_read(6))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	a	0	0	2
+main	d	0	0	2
+
+# the commit reads the superseded table of d that the flush dropped, it ends and writes nothing
+onlyif threadid=0
+statement error
+COMMIT
+----
+Failed to read the inlined row counts from DuckLake: Table with name ducklake_inlined_data_4_7 does not exist
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('other', table_name => 'd')
+----
+main	d	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# main holds the three flushes alone, it reads the rows it read in front of the calls under their row ids
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17 ORDER BY snapshot_id
+----
+18	inline_flush:2
+19	inline_flush:3
+20	inline_flush:4
+
+query II
+SELECT rows_changed(), files_of_a()
+----
+0	6
+
+# every armed read was released and every held table stands under its name again
+query II
+SELECT * FROM on_server('SELECT (SELECT count(*) FROM duckdb_views() WHERE schema_name = ''main'' AND NOT internal),
+    (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = ''read_released'')')
+----
+0	3
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE file_rows = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE file_rows = getvariable('file_rows') + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the same calls again read no superseded table and land whole
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	a	0	0	2
+main	d	0	0	2
+
+query TTIII
+CALL ducklake_revert('lake', 16)
+----
+main	a	0	20	0
+main	c	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 15)
+----
+main	a	0	1	0
+main	b	0	1	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 20 ORDER BY snapshot_id
+----
+21	deleted_from_table:1,deleted_from_table:4,reverted_snapshot:17
+22	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3,reverted_snapshot:16
+23	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,reverted_snapshot:15
+
+# main reads no row as the three commits wrote it, neither a new version of 15 or 16 nor a row of 17
+query TIII
+SELECT tbl, count(*), min(i), max(i) FROM (FROM rows_before EXCEPT FROM rows_now()) GROUP BY tbl ORDER BY tbl
+----
+a	23	7	51
+b	1	7	7
+c	1	8	8
+d	2	50	51
+
+# it reads the first value of every row that 15 and 16 updated under its row id
+query TII
+SELECT tbl, count(*), count(*) FILTER (WHERE row_id = i AND v = tbl || i)
+FROM (FROM rows_now() EXCEPT FROM rows_before) GROUP BY tbl ORDER BY tbl
+----
+a	21	21
+b	1	1
+c	1	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake

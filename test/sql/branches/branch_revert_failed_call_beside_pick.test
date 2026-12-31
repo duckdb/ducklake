@@ -1,0 +1,285 @@
+# name: test/sql/branches/branch_revert_failed_call_beside_pick.test
+# description: the commit behind a cherry pick and a revert of one transaction names the call that an error ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# snapshot 6 of main updates a row of t and inserts a row into s, 7 inserts a row into t alone
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'upd' WHERE i = 7
+
+statement ok
+INSERT INTO lake.far.s VALUES (100, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t VALUES (101, 'alone')
+
+# dev is branch 1 and continues from snapshot 7 of main, its creation is snapshot 8
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 8 of dev updates a row of t and inserts a row into s, 9 inserts a row into t alone
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = 9
+
+statement ok
+INSERT INTO dev.far.s VALUES (200, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.t VALUES (201, 'alone')
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY ALL
+----
+0	6	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+0	7	inserted_into_table:1
+0	8	created_branch:"dev"
+1	8	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+1	9	inserted_into_table:1
+
+include test/template/branch_failed_call_state.test_template
+
+query IIII
+FROM main_state()
+----
+8	0	0	0
+
+# from here the session opens the files of the schema main alone, a read of a file of s ends with a permission error
+statement ok
+SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
+
+statement ok
+SET enable_external_access = false
+
+# the engine counts a permission error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a pick ends behind its steps of t, the revert behind it lands and is recorded, the commit names the pick
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+query IT
+SELECT i, v FROM lake.t WHERE i IN (9, 101) ORDER BY i
+----
+9	upd
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+8	0	0	0
+
+# a revert ends behind its steps of t, the pick behind it lands and is recorded, the commit names the revert
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	1	0	0
+
+query IT
+SELECT i, v FROM lake.t WHERE i IN (7, 201) ORDER BY i
+----
+7	a7
+201	alone
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+8	0	0	0
+
+# the commit names the call that ended also where the call that landed stands ahead of it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+8	0	0	0
+
+# where both ended the commit names one of the two, in either order of the two calls
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+<REGEX>:.*Cannot commit: ducklake_(cherry_pick|revert) ended with an error in this transaction, which was rolled back\n
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+<REGEX>:.*Cannot commit: ducklake_(cherry_pick|revert) ended with an error in this transaction, which was rolled back\n
+
+query IIII
+FROM main_state()
+----
+8	0	0	0
+
+# a pick and a revert that both land are recorded, their transaction commits as one snapshot
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+----
+9	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:7
+
+query IT
+SELECT i, v FROM lake.t WHERE i > 29 ORDER BY i
+----
+201	alone
+
+# main holds that one commit behind the calls that failed, a row of the catalog names each file it wrote
+query III
+SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()
+----
+9	2	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

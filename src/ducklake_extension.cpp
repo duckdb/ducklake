@@ -19,6 +19,8 @@ namespace duckdb {
 ScalarFunction DuckLakeUncallableMacroFunction();
 ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
+ScalarFunction DuckLakeEncodeInlinedVariantFunction();
+ScalarFunction DuckLakeDecodeInlinedVariantFunction();
 
 //! Refuses NULL for a setting that has a default value
 struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
@@ -136,6 +138,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeMergeBranchFunction merge_branch;
 	loader.RegisterFunction(merge_branch);
 
+	DuckLakeMergeConflictsFunction merge_conflicts;
+	loader.RegisterFunction(merge_conflicts);
 	DuckLakeRebaseBranchFunction rebase_branch;
 	loader.RegisterFunction(rebase_branch);
 
@@ -147,6 +151,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	DuckLakeCherryPickFunction cherry_pick;
 	loader.RegisterFunction(cherry_pick);
+
+	DuckLakeRevertFunction revert;
+	loader.RegisterFunction(revert);
 
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);
@@ -183,6 +190,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
 	loader.RegisterFunction(DuckLakeMurmur3Function());
 	loader.RegisterFunction(DuckLakeUnreadableMacroDefaultFunction());
+
+	// the metadata queries call these for the VARIANT values of inlined rows
+	loader.RegisterFunction(DuckLakeEncodeInlinedVariantFunction());
+	loader.RegisterFunction(DuckLakeDecodeInlinedVariantFunction());
 }
 
 // LCOV_EXCL_START

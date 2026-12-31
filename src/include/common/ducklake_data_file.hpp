@@ -38,8 +38,12 @@ struct DuckLakeOverwrittenDeleteFile {
 	string path;
 	//! The branch that wrote the file, main where a listing names no branch
 	idx_t branch_id = 0;
-	//! The snapshot of the add event of the file, only set by the scan and the flush of a branch
+	//! The snapshot of the add event of the file, only set from the file list of a branch
 	optional_idx begin_snapshot;
+	//! Whether the data file is no file of the table, only set at a branch
+	bool foreign_data_file = false;
+	//! Whether the chain ended the data file at or before the snapshot, only set at a branch
+	bool ended_data_file = false;
 };
 
 struct DuckLakeDeleteFile {

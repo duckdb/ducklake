@@ -59,10 +59,10 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 DETACH dev
 
-query IITTI
+query IITTIT
 SELECT * FROM ducklake_merge_branch('dl', 'dev')
 ----
-3	3	{inlined_delete=[1]}	NULL	0
+3	3	{inlined_delete=[1]}	NULL	0	{}
 
 # the end is an end of main
 query IIII

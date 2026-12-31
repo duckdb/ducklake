@@ -1,0 +1,306 @@
+# What a merge with the answer both does at its commit when main committed between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t, u, w and x have the ids 1 to 4 and the data files 0 to 3
+foreach name t u w x
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name t u w x
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# the creation is snapshot 9 of main, dev continues from 8: its snapshot 9 deletes from t, the next three insert
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+foreach name u w x
+
+statement ok
+INSERT INTO dev.{name} VALUES (10)
+
+endloop
+
+# main inserts into t and deletes from the other tables, its snapshots 10 to 13
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+foreach name u w x
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 2
+
+endloop
+
+# the call passes the four conflicts it finds
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both'})
+----
+9	14	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+10	15	{tables_inserted_into=[2]}	NULL	0	{both=[2]}
+11	16	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+12	17	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+
+# main alters u behind the call: no answer both passes that
+statement ok con2
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but table 2 cannot take both any more: snapshot 14 of main altered it. Run the dry run again, in a new transaction
+
+statement ok
+CALL disable_logging()
+
+# one attempt planned below the commit of main and failed with its batch, the next refused, none followed
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 1;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the refusal left no file of the first attempt
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# main and the branch stay as they were
+query IIT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+14	2	[1, 2, 3, 9]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# u takes main from here on; main deletes from the data file of t behind the next call, which the branch deleted from
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both'})
+----
+9	15	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+10	16	{}	NULL	0	{main=[2]}
+11	17	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+12	18	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 2
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but table 1 cannot take both any more: main holds a delete file added since snapshot 8 on data file 0, which snapshot 9 of the branch deleted from. Run the dry run again, in a new transaction
+
+# t takes main from here on; main drops w behind the next call
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'both'})
+----
+9	16	{}	NULL	0	{main=[1]}
+10	17	{}	NULL	0	{main=[2]}
+11	18	{tables_inserted_into=[3]}	NULL	0	{both=[3]}
+12	19	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+
+statement ok con2
+DROP TABLE dl.w
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but table 3 cannot take both any more: snapshot 16 of main dropped it. Run the dry run again, in a new transaction
+
+query II
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+16	2
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# the branch commits behind the next call: a merge with both is refused as one with main is, the call saw none of it
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+----
+9	17	{}	NULL	0	{main=[1]}
+10	18	{}	NULL	0	{main=[2]}
+11	19	{}	NULL	0	{main=[3]}
+12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+
+statement ok con2
+INSERT INTO dev.x VALUES (11)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 12 and is 13. Run the dry run again, in a new transaction
+
+# main deletes from x once more behind the last call: a rule on rows again, and the branch deleted from no file of x
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both'})
+----
+9	17	{}	NULL	0	{main=[1]}
+10	18	{}	NULL	0	{main=[2]}
+11	19	{}	NULL	0	{main=[3]}
+12	20	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+13	21	{tables_inserted_into=[4]}	NULL	0	{both=[4]}
+
+statement ok con2
+DELETE FROM dl.x WHERE i = 3
+
+statement ok con1
+COMMIT
+
+# the merge landed above the commit of main with the answers of its call
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 16
+ORDER BY snapshot_id
+----
+17	deleted_from_table:4
+18	NULL
+19	NULL
+20	NULL
+21	inserted_into_table:4
+22	inserted_into_table:4
+23	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3,resolved_both:4
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT list(i ORDER BY i) FROM dl.x)
+----
+[1, 3, 9]	[1, 3]	[1, 10, 11]
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+statement ok
+DETACH dev
+
+# main writes another data file of t as its snapshot 24, dev2 continues from it and deletes from the first data file
+statement ok
+INSERT INTO dl.t VALUES (20), (21)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev2.t WHERE i = 3
+
+statement ok
+DETACH dev2
+
+# main inserts into t as its snapshot 26, the conflict the call passes
+statement ok
+INSERT INTO dl.t VALUES (30)
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both'})
+----
+25	27	{tables_deleted_from=[1]}	NULL	1	{both=[1]}
+
+# behind the call main inserts into t again and deletes from that data file, which the branch left alone
+statement ok con2
+INSERT INTO dl.t VALUES (31)
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 20
+
+statement ok con1
+COMMIT
+
+# the merge landed above the two commits with the row of its call but for the snapshot
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_branch_id = 2
+----
+25	29
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 26
+ORDER BY snapshot_id
+----
+27	inserted_into_table:1
+28	deleted_from_table:1
+29	deleted_from_table:1
+30	merged_branch:"dev2",resolved_both:1
+
+# the delete file of the branch was written for the snapshot it landed at, that of main on the other data file stands
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+query III
+SELECT file.data_file_id > 0, file.delete_count, file.partial_max
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
+WHERE event.branch_id = 0 AND file.table_id = 1 ORDER BY file.data_file_id
+----
+false	2	29
+true	1	NULL
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 9, 21, 30, 31]
+
+statement ok
+DETACH dl

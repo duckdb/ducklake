@@ -1,0 +1,374 @@
+# name: test/sql/branches/branch_merge_file_rule_per_table.test
+# description: a data file a snapshot of a branch deleted from meets what main did to the table of that file alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t, u and w have the ids 1, 2 and 3, main inlines what it writes to u
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+# two data files of t, at the snapshots 4 and 5
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5), (6)
+
+# a data file of w at 6 and a delete file on it at 7
+statement ok
+INSERT INTO dl.w VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+# the rows of u are inlined at 8, main deletes one of them at 9
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3), (4), (5)
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+# the creations are the snapshots 10 and 11, the branches continue from 9 and 10
+statement ok
+CALL ducklake_create_branch('dl', 'apart')
+
+statement ok
+CALL ducklake_create_branch('dl', 'shared')
+
+# behind the forks main flushes u at 12, rewrites the data file of w at 13 and deletes from the first file of t at 14
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	inline_flush:2
+13	rewrite_delete:3
+14	deleted_from_table:1
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
+# one commit of the first branch deletes from the flushed file of u and from the second file of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS apart (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'apart', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM apart.u WHERE i = 2
+
+statement ok
+DELETE FROM apart.t WHERE i = 4
+
+statement ok
+COMMIT
+
+statement ok
+DETACH apart
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'shared', DATA_INLINING_ROW_LIMIT 0)
+
+# the first commit of the second branch deletes from the first file of t and from the file of w that main rewrote
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM shared.t WHERE i = 3
+
+statement ok
+DELETE FROM shared.w WHERE i = 2
+
+statement ok
+COMMIT
+
+# its second commit deletes from the flushed file of u and again from the first file of t
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM shared.u WHERE i = 3
+
+statement ok
+DELETE FROM shared.t WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH shared
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
+ORDER BY branch_id, snapshot_id
+----
+1	10	deleted_from_table:1,deleted_from_table:2
+2	11	deleted_from_table:1,deleted_from_table:3
+2	12	deleted_from_table:1,deleted_from_table:2
+
+# main only flushed u and deleted from another file of t: its delete in t does not count for the file of u
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'apart', dry_run => true)
+----
+10	15	NULL
+
+# each file is named by what main did to its own table: the file of w was rewritten, the file of t deleted from
+statement ok
+CREATE TEMP TABLE shared_plan AS
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'shared', dry_run => true)
+
+query IIIT
+SELECT source_snapshot, snapshot,
+    (SELECT table_id FROM meta.ducklake_data_file
+     WHERE data_file_id = TRY_CAST(regexp_extract(conflict, 'file with index "(\d+)"', 1) AS BIGINT)),
+    regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM shared_plan ORDER BY source_snapshot
+----
+11	15	3	snapshot 13 of main - attempting to delete from file with index "N" - but another transaction has compacted it
+12	16	1	snapshot 14 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'shared')
+----
+<REGEX>:.*attempting to merge branch "shared" - but its snapshot 11 meets snapshot 13 of main - attempting to delete from file with index "\d+" - but another transaction has compacted it.*
+
+# the first branch merges whole, its snapshot lands at 15 and the deletions of both sides stand
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'apart')
+----
+10	15	NULL
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 8)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 9)),
+    (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 2, 3, 4, 5]	[2, 3, 4, 5]	[2, 3, 4, 5]	[3, 4, 5]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 13)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 14)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 15)),
+    (SELECT id FROM dl.current_snapshot())
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 3, 5, 6]	16
+
+# three more rows of u are inlined at 17, main deletes one of them at 18
+statement ok
+INSERT INTO dl.u VALUES (6), (7), (8)
+
+statement ok
+DELETE FROM dl.u WHERE i = 7
+
+# the creation is snapshot 19, behind it main flushes u at 20 and deletes again from the first file of t at 21
+statement ok
+CALL ducklake_create_branch('dl', 'ended')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'u')
+
+# one commit of the third branch deletes every row the new file of u still holds and a row of the second file of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ended (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ended', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ended.u WHERE i > 5
+
+statement ok
+DELETE FROM ended.t WHERE i = 5
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ended
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+# the branch ended the file of u and wrote a delete file on the file of t
+query T
+SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_file_visibility
+WHERE branch_id = 3 AND is_delete::BOOLEAN
+----
+[2]
+
+query T
+SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 3
+----
+[1]
+
+# the file of u that main only flushed meets nothing: the branch merges and its snapshot lands at 22
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'ended')
+----
+19	22	NULL
+
+# main reads its own rows at the versions before the merge
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 17)),
+    (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 18)), (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 21)),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[3, 4, 5, 6, 7, 8]	[3, 4, 5, 6, 8]	[3, 4, 5, 6, 8]	[3, 4, 5]
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 20)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 21)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 22)),
+    (SELECT id FROM dl.current_snapshot())
+----
+[2, 3, 5, 6]	[3, 5, 6]	[3, 6]	23
+
+# a fourth table v inlines as u does: its rows are inlined at 25, main deletes one of them at 26
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'v')
+
+statement ok
+INSERT INTO dl.v VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.v WHERE i = 1
+
+# a second data file of w at 27 and a delete file on it at 28, two more rows of u are inlined at 29
+statement ok
+INSERT INTO dl.w VALUES (7), (8), (9)
+
+statement ok
+DELETE FROM dl.w WHERE i = 7
+
+statement ok
+INSERT INTO dl.u VALUES (9), (10)
+
+# the creation is snapshot 30, behind it main deletes an inlined row of u, rewrites the second file of w and flushes v
+statement ok
+CALL ducklake_create_branch('dl', 'beside')
+
+statement ok
+DELETE FROM dl.u WHERE i = 9
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'v')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 30
+ORDER BY snapshot_id
+----
+31	inlined_delete:2
+32	rewrite_delete:3
+33	inline_flush:4
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name u v
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
+# one commit of the fourth branch deletes from the flushed file of v, from a file of u and from the first file of w
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM beside.v WHERE i = 2
+
+statement ok
+DELETE FROM beside.u WHERE i = 3
+
+statement ok
+DELETE FROM beside.w WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH beside
+
+foreach name u v
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+# an inlined deletion of main in u and a rewrite of another file of w do not count for the file of v
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'beside')
+----
+30	34	NULL
+
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => 25)),
+    (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => 33)), (SELECT list(i ORDER BY i) FROM dl.v),
+    (SELECT id FROM dl.current_snapshot())
+----
+[1, 2, 3]	[2, 3]	[3]	35
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[4, 5, 10]	[3, 8, 9]
+
+statement ok
+DETACH dl

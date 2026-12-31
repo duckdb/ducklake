@@ -1,0 +1,486 @@
+# A merge of a branch into the branch it continues from beside maintenance of either of the two by another connection
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1 and continues from snapshot 2 of main, its snapshot 3 adds data file 1 and its 4 deletes from it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12), (13)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+# k1 continues from snapshot 4 of dev and commits its snapshot 5, dev holds its creation as 5 and adds data file 3 at 6
+statement ok
+CALL ducklake_create_branch('dl', 'k1', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (14), (15)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k1')
+
+statement ok
+INSERT INTO at_k1.t VALUES (20)
+
+statement ok
+DETACH at_k1
+
+# an expiry of dev lands while the merge of k1 is open, it keeps the snapshot k1 continues from and takes the one above
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k1', into_branch => 'dev')
+----
+5	7
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [4, 5])
+----
+5
+
+statement ok con1
+COMMIT
+
+# the merge lands one snapshot higher than its call planned, its plan counts the changes row of the expired snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_branch:"k1"
+6	inserted_into_table:1
+7	expired_snapshot:5
+8	inserted_into_table:1
+
+# k2 continues from snapshot 8 of dev and commits its snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'k2', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k2')
+
+statement ok
+INSERT INTO at_k2.t VALUES (21)
+
+statement ok
+DETACH at_k2
+
+foreach catalog <variable:catalog_type>
+
+# an expiry of dev is open across the merge of k2, its call keeps snapshot 8, which k2 continues from
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('at_dev', versions => [7, 8])
+----
+7
+
+skipif catalog=sqlite
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
+----
+9	10
+
+# a SQLite catalog takes one writer and the open expiry holds it, there the merge ends and k2 stands
+onlyif catalog=sqlite
+statement error
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
+----
+Failed to flush changes into DuckLake: database is locked
+
+statement ok con1
+COMMIT
+
+# the commit of the expiry selects again behind the merge and takes snapshot 8 as well
+skipif catalog=sqlite
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	inserted_into_table:1
+11	expired_snapshot:7,expired_snapshot:8
+
+# on SQLite the expiry lands with what its call took, then the merge lands above it
+onlyif catalog=sqlite
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k2', into_branch => 'dev')
+----
+9	11
+
+onlyif catalog=sqlite
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	expired_snapshot:7
+11	inserted_into_table:1
+
+endloop
+
+# k3 continues from snapshot 11 of dev and commits its snapshot 12, dev adds a file at each of its snapshots 13 and 14
+statement ok
+CALL ducklake_create_branch('dl', 'k3', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (16)
+
+statement ok
+INSERT INTO at_dev.t VALUES (17)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k3')
+
+statement ok
+INSERT INTO at_k3.t VALUES (22)
+
+statement ok
+DETACH at_k3
+
+# a merge of the two files dev added above snapshot 11 lands while the merge of k3 is open
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k3', into_branch => 'dev')
+----
+12	15
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+statement ok con1
+COMMIT
+
+# k3 read neither file, its merge lands one snapshot higher than its call planned
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 14
+ORDER BY snapshot_id
+----
+15	merge_adjacent:1
+16	inserted_into_table:1
+
+# k4 continues from snapshot 16 of dev, commits its snapshot 17 and holds the creation of g as its snapshot 18
+statement ok
+CALL ducklake_create_branch('dl', 'k4', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k4')
+
+statement ok
+INSERT INTO at_k4.t VALUES (23)
+
+statement ok
+DETACH at_k4
+
+statement ok
+CALL ducklake_create_branch('dl', 'g', from_branch => 'k4')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'g')
+
+# dev adds a file at each of its snapshots 18 and 19, a merge of the two is open across the merge of k4
+statement ok
+INSERT INTO at_dev.t VALUES (18)
+
+statement ok
+INSERT INTO at_dev.t VALUES (19)
+
+statement ok con1
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
+----
+t	2	1
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'k4', into_branch => 'dev')
+----
+17	20	{tables_inserted_into=[1]}
+18	21	{branches_created=[g]}
+
+statement ok con1
+COMMIT
+
+# the copy of snapshot 18 of k4 lists no created branch, the merge of the files lands above the commits of k4
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 19
+ORDER BY snapshot_id
+----
+20	inserted_into_table:1
+21	NULL
+22	merge_adjacent:1
+
+# k5 continues from snapshot 22 of dev and deletes a row of data file 1 at its snapshot 23
+statement ok
+CALL ducklake_create_branch('dl', 'k5', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k5')
+
+statement ok
+DELETE FROM at_k5.t WHERE i = 11
+
+statement ok
+DETACH at_k5
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a rewrite of data file 1 is open across the merge of k5, which writes the delete file of k5 again for dev
+statement ok con1
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+t	1	1
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k5', into_branch => 'dev')
+----
+23	24	1
+
+# the rewrite meets the delete the merge landed on its file and ends
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to compact file with index "1" - but another transaction has deleted from it
+
+# dev lists the delete and no rewrite, the one new file under the data path is the delete file the merge wrote
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 22
+ORDER BY snapshot_id
+----
+23	created_branch:"k5"
+24	deleted_from_table:1
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# k6 continues from snapshot 24 of dev, deletes a row of data file 1 at its snapshot 25 and one of data file 3 at its 26
+statement ok
+CALL ducklake_create_branch('dl', 'k6', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k6 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k6')
+
+statement ok
+DELETE FROM at_k6.t WHERE i = 12
+
+statement ok
+DELETE FROM at_k6.t WHERE i = 14
+
+statement ok
+DETACH at_k6
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a rewrite of data file 1 lands while the merge of k6 is open, the merge ends
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k6', into_branch => 'dev')
+----
+25	26	1
+26	27	0
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+t	1	1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to merge branch "k6" - but its snapshot 25 meets snapshot 26 of branch "dev" - attempting to delete from file with index "1" - but another transaction has compacted it
+
+# k6 stands, its plan names the rewrite for the delete from data file 1 and none for the delete from data file 3
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'k6', into_branch => 'dev', dry_run => true)
+----
+25	27	snapshot 26 of branch "dev" - attempting to delete from file with index "1" - but another transaction has compacted it
+26	28	NULL
+
+# the refused merge left no file, the one new file under the data path is the file of the rewrite
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# k7 continues from snapshot 26 of dev, adds a data file at its snapshot 27 and deletes from it at its 28 and 29
+statement ok
+CALL ducklake_create_branch('dl', 'k7', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k7 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k7')
+
+statement ok
+INSERT INTO at_k7.t VALUES (30), (31), (32)
+
+statement ok
+DELETE FROM at_k7.t WHERE i = 30
+
+statement ok
+DELETE FROM at_k7.t WHERE i = 31
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a rewrite of that data file and a tag of dev land while the merge of k7 is open
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'k7', into_branch => 'dev')
+----
+27	28	0
+28	29	1
+29	30	0
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_k7', 't', delete_threshold => 0)
+----
+t	1	1
+
+statement ok
+DETACH at_k7
+
+statement ok
+CALL ducklake_create_tag('at_dev', 'mark')
+
+statement ok con1
+COMMIT
+
+# the merge takes the rewrite in and lands one snapshot higher than its call planned
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 26
+ORDER BY snapshot_id
+----
+27	created_branch:"k7"
+28	created_tag:"mark"
+29	inserted_into_table:1
+30	deleted_from_table:1
+31	deleted_from_table:1
+32	rewrite_delete:1
+
+# the delete file it wrote again for dev ends at the snapshot of the rewrite
+query II
+SELECT snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
+WHERE branch_id = 1 AND snapshot_id > 26 ORDER BY snapshot_id
+----
+30	false
+32	true
+
+# the new files under the data path are that delete file and the file of the rewrite
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+2	0
+
+# dev deletes from data file 3 at its snapshot 33, k8 continues from there and rewrites a data file of its own at its 36
+statement ok
+DELETE FROM at_dev.t WHERE i = 15
+
+statement ok
+CALL ducklake_create_branch('dl', 'k8', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_k8 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'k8')
+
+statement ok
+INSERT INTO at_k8.t VALUES (40), (41)
+
+statement ok
+DELETE FROM at_k8.t WHERE i = 40
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_k8', 't', delete_threshold => 0)
+----
+t	1	1
+
+statement ok
+DETACH at_k8
+
+# a rewrite of data file 3 is open across the merge of k8 and lands above it
+statement ok con1
+BEGIN
+
+query TII con1
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+t	1	1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k8', into_branch => 'dev')
+----
+34	35
+35	36
+36	37
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 33
+ORDER BY snapshot_id
+----
+34	created_branch:"k8"
+35	inserted_into_table:1
+36	deleted_from_table:1
+37	rewrite_delete:1
+38	rewrite_delete:1
+
+# dev reads the rows of the seven merged branches and the rows k6 deleted
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32, 41]

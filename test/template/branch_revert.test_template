@@ -1,0 +1,241 @@
+# The example of a revert on lake and meta, needs not_inverse and the row ids, kinds and counters of the inlining limit
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# snapshot 3 by ann inserts two rows, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'ann', 'load batch 7')
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# snapshot 4 inserts a row that the revert leaves alone
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+4	10	x
+5	11	y
+{later_row_id}	5	e
+
+# the revert of snapshot 3 returns what it wrote, one row that stands again, one set back and two deleted
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	1	1	2
+
+# the inserted rows are gone, the updated row reads its old value under its row id, the deleted row has a new row id
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+{later_row_id}	5	e
+{restored_row_id}	4	d
+
+# the snapshots below the revert read what they read
+query IIT
+SELECT rowid, i, v FROM lake.t AT (VERSION => 2) ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+
+query IIT
+SELECT rowid, i, v FROM lake.t AT (VERSION => 3) ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+4	10	x
+5	11	y
+
+query IIT
+SELECT rowid, i, v FROM lake.t AT (VERSION => 4) ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+4	10	x
+5	11	y
+{later_row_id}	5	e
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 3, 3) ORDER BY rowid, change_type
+----
+3	2	update_postimage	3	C
+3	2	update_preimage	3	c
+3	3	delete	4	d
+3	4	insert	10	x
+3	5	insert	11	y
+
+# the revert is snapshot 5 of main, listed with the kinds of its rows and nothing of the commit of ann
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM lake.snapshots() WHERE snapshot_id >= 3
+ORDER BY snapshot_id
+----
+3	{{listed_insert}=[1], {listed_delete}=[1]}	ann	load batch 7	NULL
+4	{{listed_insert}=[1]}	NULL	NULL	NULL
+5	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[3]}	NULL	NULL	NULL
+
+query ITTTTI
+SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info, branch_id
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
+----
+5	{insert_kind}:1,{delete_kind}:1,reverted_snapshot:3	NULL	NULL	NULL	0
+
+# its feed is the feed of snapshot 3 with the images exchanged, the row that stands again under its new row id
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 5, 5) ORDER BY rowid, change_type
+----
+5	2	update_postimage	3	c
+5	2	update_preimage	3	C
+5	4	delete	10	x
+5	5	delete	11	y
+5	{restored_row_id}	insert	4	d
+
+query I
+SELECT not_inverse('t', 3, 5)
+----
+0
+
+# the counters and the column statistics of the table behind the revert
+query IIII
+SELECT record_count, next_row_id, (SELECT next_file_id FROM meta.ducklake_id_counter),
+       (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 1)
+FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+{reverted_record_count}	{reverted_next_row_id}	{reverted_next_file_id}	{reverted_column_stats}
+
+statement ok
+SET VARIABLE files_behind_revert = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# a second revert of snapshot 3 is refused while the first one stands and writes nothing
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": snapshot 5 has reverted snapshot 3 already
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_behind_revert')
+----
+5	0
+
+# the dry run, the revert of the revert in a transaction that reads the rows of snapshot 4 and is rolled back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	2	1	1
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	C
+5	e
+10	x
+11	y
+
+statement ok
+ROLLBACK
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+{later_row_id}	5	e
+{restored_row_id}	4	d
+
+query I
+SELECT id FROM lake.current_snapshot()
+----
+5
+
+# the revert of the revert commits with the author, the message and the extra info of its transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'pdet', 'Revert snapshot 5', extra_info => '{"reverts": 5}')
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	2	1	1
+
+statement ok
+COMMIT
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM lake.snapshots() WHERE snapshot_id >= 5
+ORDER BY snapshot_id
+----
+5	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[3]}	NULL	NULL	NULL
+6	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[5]}	pdet	Revert snapshot 5	{"reverts": 5}
+
+# main reads the values of snapshot 4 again, the rows snapshot 3 had inserted under new row ids
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	C
+{later_row_id}	5	e
+{redone_row_id_1}	10	x
+{redone_row_id_2}	11	y
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM lake.t EXCEPT ALL SELECT * FROM lake.t AT (VERSION => 4))),
+       (SELECT count(*) FROM (SELECT * FROM lake.t AT (VERSION => 4) EXCEPT ALL SELECT * FROM lake.t))
+----
+0	0
+
+# the feed over the two reverts lists ten changes for a table whose content is that of snapshot 4
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 5, 6) ORDER BY snapshot_id, rowid, change_type
+----
+5	2	update_postimage	3	c
+5	2	update_preimage	3	C
+5	4	delete	10	x
+5	5	delete	11	y
+5	{restored_row_id}	insert	4	d
+6	2	update_postimage	3	C
+6	2	update_preimage	3	c
+6	{restored_row_id}	delete	4	d
+6	{redone_row_id_1}	insert	10	x
+6	{redone_row_id_2}	insert	11	y
+
+query I
+SELECT not_inverse('t', 5, 6)
+----
+0

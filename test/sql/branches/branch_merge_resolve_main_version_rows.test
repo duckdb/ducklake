@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_resolve_main_version_rows.test
+# description: a table cannot take main where a snapshot of the branch wrote a view row or a table row beside its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u are the tables 1 and 2, v is a view
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT i FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+# the creation is snapshot 6 of main, dev continues from 5 and deletes from t at 6 and from u at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+DETACH dev
+
+# main inserts into both tables
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement ok
+INSERT INTO dl.u VALUES (9)
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, both]
+2	[main, both]
+
+# by hand snapshot 6 of the branch wrote a row of the view and snapshot 7 a row of u, with no word in their changes
+statement ok
+INSERT INTO meta.ducklake_view SELECT * REPLACE (1 AS branch_id, 6 AS begin_snapshot) FROM meta.ducklake_view
+
+statement ok
+INSERT INTO meta.ducklake_table SELECT * REPLACE (1 AS branch_id, 7 AS begin_snapshot) FROM meta.ducklake_table
+WHERE table_id = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+6	deleted_from_table:1
+7	deleted_from_table:2
+
+# neither table can be left to main: the view row and the table row would land without the rows of their snapshots
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[both]
+2	[both]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of the branch changed a view, a schema or a macro beside it
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch created or renamed it
+
+statement ok
+DETACH dl

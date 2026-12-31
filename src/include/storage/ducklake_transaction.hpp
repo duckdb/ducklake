@@ -469,37 +469,40 @@ public:
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, const string &into_branch, bool dry_run,
+	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
+	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
+	DuckLakeBranchMerge MergeConflicts(const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
-	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	//! Gives the name of the branch this transaction merges to a new branch where the merge lands
 	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
-	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
-	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
-	//! Reads the bound commit, with an end its range as well, over the chain of its branch, fails unless it is picked
+	//! Binds a cherry pick or a revert, resolves the chain its commit is read over and returns the commit unread
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
+	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
-	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
+	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
-	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
-	void PlanPickAlone(ClientContext &context);
-	//! Whether a query that planned a cherry pick still runs in this transaction
+	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
+	void PlanPickAlone(ClientContext &context, const string &function_name);
+	//! Whether a query that planned a cherry pick or a revert still runs in this transaction
 	bool QueryPlannedPick();
-	//! Notes that the client bound a function or a scan, a query that binds one fails while another client runs a pick
+	//! Notes that the client bound a function or a scan, its query fails while another client runs a pick or a revert
 	void BindWithoutPick(ClientContext &context, const string &function_name);
-	//! Whether the error refuses a function or a scan because a cherry pick runs beside it
+	//! Whether the error refuses a function or a scan because a cherry pick or a revert runs beside it
 	static bool IsRefusedBesidePick(const std::exception &ex);
-	//! Notes that the steps of a cherry pick begin to run, the transaction commits only once the pick is recorded
-	void BeginPick();
-	//! Records a pick, whose commit takes the author, message and extra info of the picked commit if it has none
+	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
+	void BeginPick(const string &function_name);
+	//! Records a pick or a revert, refuses a revert whose snapshots this transaction expired, keeps the info of a pick
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
-	//! Whether this transaction picked a commit, whose snapshots every attempt of its commit reads
+	//! Whether this transaction picked or reverted a commit, whose snapshots every attempt of its commit reads
 	bool HasPickedCommits() const;
-	//! Fails with the reason a commit is not picked
+	//! Fails with the reason a commit is not picked or reverted
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
@@ -611,14 +614,25 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The plan a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
+	DuckLakeBranchMerge ReplayBranch(const string &name, bool collect_conflicts, bool queue, bool changes_made,
+	                                 const DuckLakeSnapshot &target_head,
+	                                 const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+	                                 const string &into_branch);
 	//! The branch rows, refuses a new branch name that is main or taken
 	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
 	void ForgetSnapshotName(const string &name);
+	//! Whether the expiry of this transaction removes the snapshot
+	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
+	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
+	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
+	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
+	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches);
@@ -637,11 +651,12 @@ private:
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
 	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
 	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
-	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
-	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
-	                                                    const DuckLakeBranchInfo &committed,
-	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
-	                                                    bool dry_run, bool changes_made, bool rebase);
+	//! Plans the replay of a listed branch at the head of its target and queues it for a call, or refuses it
+	DuckLakeBranchMerge ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                          const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+	                                          bool changes_made, const DuckLakeSnapshot &target_head,
+	                                          const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+	                                          const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -664,8 +679,6 @@ private:
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
-	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
-	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 

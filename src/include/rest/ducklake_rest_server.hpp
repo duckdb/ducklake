@@ -113,6 +113,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! Throws unless the client of the request connected to the DuckLake and branch of the catalog, main has no token
+	void VerifyCatalogToken(const string &catalog_token);
 	//! Checks the branch of the catalog once, unless the transaction read its head
 	void VerifyAttachedBranch();
 
@@ -132,6 +134,7 @@ private:
 struct DuckLakeRESTPlan {
 	//! The catalog and the table of the scan
 	string prefix;
+	string catalog_token;
 	idx_t table_id = 0;
 	//! The number of entries of a page
 	idx_t page_size = 1;

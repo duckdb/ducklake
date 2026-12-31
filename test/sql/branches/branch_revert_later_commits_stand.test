@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_revert_later_commits_stand.test
+# description: a revert lands where the rows its commit wrote stand as written, whatever later commits did to other rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table for the rows that are inserted, updated and deleted, with the row ids 0 to 3
+statement ok
+BEGIN
+
+foreach t inserted updated deleted mixed
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT * FROM (VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c'), (4, 40, 'd')) r(i, a, v)
+
+endloop
+
+statement ok
+CREATE TABLE lake.equal AS SELECT * FROM (VALUES (1, 1.5::DOUBLE, INTERVAL 1 DAY)) r(i, f, d)
+
+statement ok
+COMMIT
+
+# snapshot 2 is the commit that is reverted, it inserts a row and a row of NULLs
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.inserted VALUES (5, 50, 'e'), (6, NULL, NULL)
+
+# it updates two rows and a third to the values it has
+statement ok
+UPDATE lake.updated SET a = a * 10 WHERE i IN (2, 3)
+
+statement ok
+UPDATE lake.updated SET a = a WHERE i = 4
+
+# it deletes two rows
+statement ok
+DELETE FROM lake.deleted WHERE i IN (3, 4)
+
+# it inserts, updates and deletes in one table
+statement ok
+INSERT INTO lake.mixed VALUES (5, 50, 'e')
+
+statement ok
+UPDATE lake.mixed SET a = 300 WHERE i = 3
+
+statement ok
+DELETE FROM lake.mixed WHERE i = 4
+
+# and it inserts a zero and an interval of a month
+statement ok
+INSERT INTO lake.equal VALUES (5, 0.0, INTERVAL 1 MONTH)
+
+statement ok
+COMMIT
+
+# snapshot 3 is a later commit, it changes other rows of the tables
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.inserted SET a = 11 WHERE i = 1
+
+statement ok
+DELETE FROM lake.inserted WHERE i = 2
+
+statement ok
+INSERT INTO lake.inserted VALUES (7, 70, 'g')
+
+statement ok
+DELETE FROM lake.updated WHERE i = 1
+
+statement ok
+UPDATE lake.deleted SET a = 11 WHERE i = 1
+
+statement ok
+INSERT INTO lake.mixed VALUES (7, 70, 'g')
+
+statement ok
+UPDATE lake.mixed SET a = 11 WHERE i = 1
+
+statement ok
+DELETE FROM lake.mixed WHERE i = 2
+
+# it changes one of the updated rows, inserts the values of a deleted row and writes values that compare as equal
+statement ok
+UPDATE lake.updated SET a = 301 WHERE i = 3
+
+statement ok
+INSERT INTO lake.deleted VALUES (4, 40, 'd')
+
+statement ok
+UPDATE lake.equal SET f = '-0.0'::DOUBLE, d = INTERVAL 30 DAY WHERE i = 5
+
+statement ok
+COMMIT
+
+# snapshot 4 writes the value of snapshot 2 back into the updated row
+statement ok
+UPDATE lake.updated SET a = 300 WHERE i = 3
+
+# the row of equal holds the values the later commit set, which the engine compares as equal to those of snapshot 2
+query IRT
+SELECT i, f, d FROM lake.equal WHERE i = 5
+----
+5	-0.0	30 days
+
+# the revert lands for every table, in equal it deletes a row whose values a later commit changed
+query TTIII rowsort
+CALL ducklake_revert('lake', 2)
+----
+main	deleted	2	0	0
+main	equal	0	0	1
+main	inserted	0	0	2
+main	mixed	1	1	1
+main	updated	0	3	0
+
+# the inserted rows are gone, the rows a later commit wrote stay
+query IIIT
+SELECT rowid, i, a, v FROM lake.inserted ORDER BY rowid
+----
+0	1	11	a
+2	3	30	c
+3	4	40	d
+7	7	70	g
+
+# the updated rows read their old values under their row ids, also the row that was changed and set back
+query IIIT
+SELECT rowid, i, a, v FROM lake.updated ORDER BY rowid
+----
+1	2	20	b
+2	3	30	c
+3	4	40	d
+
+# the deleted rows stand again under new row ids, one of them beside the row of its values a later commit inserted
+query IIIT
+SELECT rowid, i, a, v FROM lake.deleted ORDER BY rowid
+----
+0	1	11	a
+1	2	20	b
+5	4	40	d
+6	3	30	c
+7	4	40	d
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.mixed ORDER BY rowid
+----
+0	1	11	a
+2	3	30	c
+6	7	70	g
+9	4	40	d
+
+query IIRT
+SELECT rowid, i, f, d FROM lake.equal ORDER BY rowid
+----
+0	1	1.5	1 day
+
+# the feed of the revert, the row updated to its own values is a pair of equal images
+query TIITIIT
+SELECT 'inserted', snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('inserted', 5, 5)
+UNION ALL SELECT 'updated', snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('updated', 5, 5)
+UNION ALL SELECT 'deleted', snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('deleted', 5, 5)
+UNION ALL SELECT 'mixed', snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('mixed', 5, 5)
+ORDER BY ALL
+----
+deleted	5	6	insert	3	30	c
+deleted	5	7	insert	4	40	d
+inserted	5	4	delete	5	50	e
+inserted	5	5	delete	6	NULL	NULL
+mixed	5	2	update_postimage	3	30	c
+mixed	5	2	update_preimage	3	300	c
+mixed	5	4	delete	5	50	e
+mixed	5	9	insert	4	40	d
+updated	5	1	update_postimage	2	20	b
+updated	5	1	update_preimage	2	200	b
+updated	5	2	update_postimage	3	30	c
+updated	5	2	update_preimage	3	300	c
+updated	5	3	update_postimage	4	40	d
+updated	5	3	update_preimage	4	40	d
+
+query IITIRT
+SELECT snapshot_id, rowid, change_type, i, f, d FROM lake.table_changes('equal', 5, 5)
+----
+5	1	delete	5	-0.0	30 days
+
+statement ok
+DETACH lake

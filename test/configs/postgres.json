@@ -33,9 +33,12 @@
     {
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
+        "test/sql/branches/branch_revert_failed_read.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
-        "test/sql/branches/branch_merge_failed_read.test"
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
     {
@@ -73,6 +76,8 @@
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
+        "test/sql/branches/branch_revert_oracle.test",
+        "test/sql/branches/branch_revert_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
@@ -152,7 +157,15 @@
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
-        "test/sql/concurrent/id_counter_concurrent_sqlite.test"
+        "test/sql/concurrent/id_counter_concurrent_sqlite.test",
+        "test/sql/branches/branch_revert_open_transaction_sqlite.test",
+        "test/sql/branches/branch_revert_expiry_of_main_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_flush_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
+        "test/sql/branches/branch_revert_beside_merge_sqlite.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
       ]
     },
     {
@@ -180,6 +193,12 @@
       ]
     },
     {
+      "reason": "A Postgres catalog sends its head read, its conflict read and its listing of the deletion tables through postgres_query, so the log holds them as literals and their pinned hashes do not fit",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",
@@ -194,11 +213,12 @@
       ]
     },
     {
-      "reason": "An open merge call or read holds the inlined data table of the branch, so a drop, reset or merge of the branch fails and a DROP or ALTER by hand waits",
+      "reason": "An open merge call or read holds the inlined data table of the branch, so a drop, reset, merge or rebase of the branch fails and a DROP or ALTER by hand waits",
       "paths": [
         "test/sql/branches/branch_merge_inlined_branch_ends.test",
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_open_read.test",
+        "test/sql/branches/branch_rebase_inlined_open_read.test",
         "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_table_gone.test"
       ]

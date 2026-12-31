@@ -862,6 +862,10 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
+	if (ducklake_catalog.OnBranch()) {
+		// the request carries no catalog_token, a prefix that serves main by now would compact main
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {
@@ -923,7 +927,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
-	// a compaction and a planned cherry pick share no statement, also where the compaction finds no file
+	// a compaction shares no statement with a planned cherry pick or revert, also where the compaction finds no file
 	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
 	                                                                                   : "ducklake_rewrite_data_files");
 	if (ducklake_catalog.IsREST()) {

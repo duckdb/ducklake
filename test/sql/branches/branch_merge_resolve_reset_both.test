@@ -1,0 +1,153 @@
+# name: test/sql/branches/branch_merge_resolve_reset_both.test
+# description: the answer both replays the commits a reset kept, also where the branch ended a file they merged
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the branch continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of main at 3 and merges the files of its snapshots 4 and 5 at 6, the reset undoes 7 alone
+statement ok
+DELETE FROM dev.t WHERE i = 3
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+query I
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+INSERT INTO dev.t VALUES (70)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# behind the reset it ends the merged file, which holds a row of snapshot 5 and is no file of main
+statement ok
+DELETE FROM dev.t WHERE i >= 10
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+# main inserts into the table, a merge of files among the commits the reset kept leaves the answer both alone
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query IITIIIT
+SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1), left_out_snapshots,
+    left_out_data_files, left_out_delete_files, answers
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+3	5	inserted into it	6	2	1	[both]
+
+query IIT
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	6	{both=[1]}
+4	7	{both=[1]}
+5	8	{both=[1]}
+6	9	{both=[1]}
+7	10	{both=[1]}
+8	11	{both=[1]}
+
+query II
+SELECT i, snapshot_id FROM dl.t ORDER BY i
+----
+1	2
+2	2
+4	5
+12	11
+
+# the rows of the merged file stand at the snapshots their commits got on main
+query II
+SELECT i, snapshot_id FROM dl.t AT (VERSION => 9) ORDER BY i
+----
+1	2
+2	2
+4	5
+10	7
+11	8
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
+----
+[1, 2, 4, 10]
+
+# the end the branch made behind the reset stands on the merged file, at the snapshot of its commit
+query I
+SELECT snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN)
+----
+10
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id BETWEEN 6 AND 11 ORDER BY snapshot_id
+----
+6	deleted_from_table:1
+7	inserted_into_table:1
+8	inserted_into_table:1
+9	merge_adjacent:1
+10	deleted_from_table:1
+11	inserted_into_table:1
+
+query IIT
+SELECT merge_snapshot_id, old_branch_id, list(new_snapshot_id ORDER BY old_snapshot_id)
+FROM meta.ducklake_snapshot_remap GROUP BY merge_snapshot_id, old_branch_id
+----
+12	2	[6, 7, 8, 9, 10, 11]
+
+# the live data files hold five rows, one of which the delete file of the kept commit takes
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+5	8
+
+# the two files the branch merged, the file the reset undid and the merged file before its new snapshot ids
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4	4
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_branch)
+----
+4	1

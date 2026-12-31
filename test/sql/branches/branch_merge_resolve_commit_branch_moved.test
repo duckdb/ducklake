@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_merge_resolve_commit_branch_moved.test
+# description: a merge with answers is refused at its commit when the branch committed behind its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t and u have the ids 1 and 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the creation is snapshot 4 of main, dev continues from 3 and inserts into t as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# main deletes from t as its snapshot 5
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+
+# the branch commits to the answered table behind the call, a change the call did not show
+statement ok con2
+INSERT INTO dev.t VALUES (11)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 4 and is 5. Run the dry run again, in a new transaction
+
+# main and the branch stay as they were
+query IT
+SELECT branch_id, branch_name FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main
+1	dev
+
+query IT
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+5	[2, 3]
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 11]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# a commit of the branch to a table without an answer refuses the commit as well
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{}	NULL	0	{main=[1]}
+
+statement ok con2
+INSERT INTO dev.u VALUES (7)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but the branch has committed since the call, its newest snapshot was 5 and is 6. Run the dry run again, in a new transaction
+
+# a call in a new transaction sees the three snapshots and merges them
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{}	NULL	0	{main=[1]}
+6	8	{tables_inserted_into=[2]}	NULL	0	{}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	NULL
+7	NULL
+8	inserted_into_table:2
+9	merged_branch:"dev",resolved_main:1
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[2, 3]	[7]
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

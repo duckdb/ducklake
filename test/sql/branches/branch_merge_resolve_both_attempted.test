@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_merge_resolve_both_attempted.test
+# description: a table the branch only tried to delete from takes both, also where main altered or dropped it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a, d and o have the ids 1 to 3
+foreach name a d o
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.a VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.d VALUES (1), (2)
+
+# the creation is snapshot 6 of main, dev continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a delete that matches no row is recorded with the other change of its transaction, the snapshots 6 and 7 of dev
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.a WHERE i > 100
+
+statement ok
+INSERT INTO dev.o VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.d WHERE i > 100
+
+statement ok
+INSERT INTO dev.o VALUES (8)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# main inserts into both tables, then alters a and drops d, its snapshots 7 to 10
+statement ok
+INSERT INTO dl.a VALUES (3)
+
+statement ok
+INSERT INTO dl.d VALUES (3)
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.d
+
+# no rule sets an attempted delete against an alter or a drop: the insert of main is the one conflict of each table,
+# and main would take the three tables together, which share snapshots through o
+query IITTITT
+SELECT table_id, first_source_snapshot, branch_change, main_change, main_snapshot, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	6	delete_attempted_on_table	inserted_into_table	7	[main, both]	[2, 3]
+2	7	delete_attempted_on_table	inserted_into_table	8	[main, both]	[1, 3]
+
+# both passes that rule, and the inserts of the same transactions land
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+6	11	{tables_inserted_into=[3], tables_delete_attempted=[1]}	NULL	0	{both=[1]}
+7	12	{tables_inserted_into=[3], tables_delete_attempted=[2]}	NULL	0	{both=[2]}
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	inserted_into_table:3,delete_attempted_on_table:1
+12	inserted_into_table:3,delete_attempted_on_table:2
+13	merged_branch:"dev",resolved_both:1,resolved_both:2
+
+# main keeps the altered table with its rows and the drop
+query IIT
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(j) FROM dl.a), (SELECT list(i ORDER BY i) FROM dl.o)
+----
+3	0	[7, 8]
+
+statement error
+SELECT * FROM dl.d
+----
+Table with name d does not exist
+
+statement ok
+DETACH dl

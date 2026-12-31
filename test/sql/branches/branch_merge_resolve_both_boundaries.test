@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_merge_resolve_both_boundaries.test
+# description: the test of the answer both at the boundaries of a delete file of main, and the order of its refusals
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# n, m and e have the ids 1 to 3 and the data files 0 to 2
+foreach name n m e
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name n m e
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3), (4)
+
+endloop
+
+# an earlier branch continues from snapshot 6 and deletes from e: the delete file 3
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM early.e WHERE i = 4
+
+statement ok
+DETACH early
+
+# main inlines its deletes from n: an inlined deletion as snapshot 8, a delete file on m as snapshot 9
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
+
+statement ok
+DELETE FROM dl.n WHERE i = 4
+
+statement ok
+DELETE FROM dl.m WHERE i = 4
+
+# the creation is snapshot 10 of main, dev continues from 9, where the next file id is 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query I
+SELECT next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 9
+----
+5
+
+# behind the fork main flushes the deletion of n and merges early, its snapshots 11 to 13
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'n')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'early')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'n')
+
+# dev deletes from the data files of e, m and n, its snapshots 10 to 12
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name e m n
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
+
+# main inserts into each table, which a rule sets against the deletes of the branch
+foreach name n m e
+
+statement ok
+INSERT INTO dl.{name} VALUES (9)
+
+endloop
+
+# the delete file of e has an add event above the fork, that of m the last id below its next file id, that of n that id
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_events AS SELECT * FROM meta.ducklake_delete_file_visibility
+
+query IIII
+SELECT file.delete_file_id, file.data_file_id, event.snapshot_id, file.partial_max
+FROM meta.ducklake_delete_file file JOIN delete_events event USING (delete_file_id)
+WHERE event.branch_id = 0 ORDER BY file.delete_file_id
+----
+3	2	12	NULL
+4	1	9	NULL
+5	0	8	8
+
+# so m alone can take both
+query TIITT
+SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit DESC, main_change
+----
+table	1	NULL	inlined_insert	[main]
+data file	1	0	NULL	[main]
+table	2	NULL	inserted_into_table	[main, both]
+table	3	NULL	inserted_into_table	[main]
+data file	3	2	NULL	[main]
+
+# a delete file with the next file id of the fork
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 9 on data file 0, which snapshot 12 of the branch deleted from
+
+# a delete file with an add event above the fork
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 9 on data file 2, which snapshot 10 of the branch deleted from
+
+# with both for m alone the dry run shows the conflicts of the plan, the first in the first snapshot of the branch
+query ITT
+SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {2: 'both'})
+----
+10	snapshot 12 of main - attempting to delete from file with index "2" - but another transaction has deleted from it	{}
+11	NULL	{both=[2]}
+12	snapshot 14 of main - attempting to delete from table with index "1" - but another transaction has inserted into it	{}
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
+----
+attempting to merge branch "dev" - but its snapshot 10 meets snapshot 12 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+
+# a both that cannot be taken is thrown ahead of the conflicts of the plan, by the merge as by its dry run
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 9 on data file 0, which snapshot 12 of the branch deleted from
+
+# of two tables that cannot take both the lower id is named, not the table of the earlier snapshot
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both', 1: 'both'})
+----
+Cannot merge branch "dev" yet, table 1 cannot take both: main holds a delete file added since snapshot 9 on data file 0, which snapshot 12 of the branch deleted from
+
+# the add event of the delete file of m one snapshot above the fork, by hand
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 10 WHERE delete_file_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 9 on data file 1, which snapshot 11 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_delete_file_visibility SET snapshot_id = 9 WHERE delete_file_id = 4
+
+# its newest deletion at the fork passes, one snapshot above it does not, by hand
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 9 WHERE delete_file_id = 4
+
+query ITT
+SELECT source_snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {2: 'both'}) WHERE source_snapshot = 11
+----
+11	NULL	{both=[2]}
+
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = 10 WHERE delete_file_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: main holds a delete file added since snapshot 9 on data file 1, which snapshot 11 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = 4
+
+# the merge takes main for n and e and both for m
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main'})
+----
+10	17	{}	NULL	0	{main=[3]}
+11	18	{tables_deleted_from=[2]}	NULL	1	{both=[2]}
+12	19	{}	NULL	0	{main=[1]}
+
+# m lost the row main deleted before the fork and the row of the branch, the other tables read as main had them
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.n), (SELECT list(i ORDER BY i) FROM dl.m),
+    (SELECT list(i ORDER BY i) FROM dl.e)
+----
+[1, 2, 3, 9]	[2, 3, 9]	[1, 2, 3, 9]
+
+statement ok
+DETACH dl
