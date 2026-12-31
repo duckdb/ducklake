@@ -258,7 +258,7 @@ statement ok
 COMMIT
 
 query I
-FROM dl.q
+SELECT v::VARCHAR FROM dl.q
 ----
 16777219.0
 

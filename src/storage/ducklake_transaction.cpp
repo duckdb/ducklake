@@ -273,7 +273,7 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
 		auto altered = altered_fields.find(table_id);
-		if (altered != altered_fields.end()) {
+		if (altered != altered_fields.end() && !existing_data.fields->HasSameFields(*new_data->fields)) {
 			existing_data.EvolveTo(context, altered->second);
 			// another connection of the transaction can have altered the table while the statement ran
 			new_data->EvolveTo(context, altered->second);

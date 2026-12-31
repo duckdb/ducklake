@@ -37,7 +37,7 @@ struct DuckLakeInlinedData {
 	//! Merge preserved row_ids from update inlining
 	void MergeRowIds(const DuckLakeInlinedData &new_data, idx_t new_data_count);
 	//! Turn the rows into rows of another version of the table, which has the given fields. The (nested) fields are
-	//! matched by their field ids, as when a data file is read
+	//! matched by their field ids, as when a data file is read. Unlike a file, the rows do not keep the old values
 	void EvolveTo(ClientContext &context, shared_ptr<const DuckLakeFieldData> new_fields);
 };
 

@@ -1,0 +1,115 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_retype.test
+# description: rows of a statement that ends between two type changes of another connection of its transaction
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_retype')
+
+# the log carries the signals between the connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# logs the wait, then returns true once the event is in the log
+statement ok
+CREATE MACRO wait_for(event, times := 1) AS (
+	WITH RECURSIVE wait(happened, tick, z) AS (
+		SELECT false, 0, write_log('waits for ' || event)::VARCHAR
+		UNION ALL
+		SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = event) >= times, tick + 1, sleep_ms(10)::VARCHAR
+		FROM wait
+		WHERE NOT happened AND tick < 6000
+	)
+	SELECT CASE WHEN bool_or(happened) THEN true ELSE error('not in the log: ' || event) END FROM wait)
+
+statement ok
+CREATE TABLE ducklake.integers(v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.floats(v INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.integers VALUES (16777219)
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 3
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+INSERT INTO ducklake.integers SELECT 16777221 WHERE wait_for('altered')
+
+onlyif threadid=1
+statement ok
+INSERT INTO ducklake.floats SELECT 16777219 WHERE wait_for('altered')
+
+onlyif threadid=2
+statement ok
+SELECT wait_for('waits for altered', times := 2)
+
+onlyif threadid=2
+statement ok
+ALTER TABLE ducklake.integers ALTER v TYPE FLOAT
+
+onlyif threadid=2
+statement ok
+ALTER TABLE ducklake.floats ALTER v TYPE FLOAT
+
+# the row of the other connection is added to a FLOAT row
+onlyif threadid=2
+statement ok
+INSERT INTO ducklake.floats VALUES (NULL)
+
+onlyif threadid=2
+statement ok
+SELECT write_log('altered')
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.integers ALTER v TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.floats ALTER v TYPE DOUBLE
+
+statement ok
+COMMIT
+
+# INTEGER rows that no FLOAT row was added to are never rounded
+query I
+SELECT v::VARCHAR FROM ducklake.integers ORDER BY v
+----
+16777219.0
+16777221.0
+
+# no row is outside of the stored bounds
+query I
+SELECT count(*)
+FROM (SELECT 'integers' AS table_name, v FROM ducklake.integers UNION ALL SELECT 'floats', v FROM ducklake.floats)
+JOIN __ducklake_metadata_ducklake.ducklake_table USING (table_name)
+JOIN __ducklake_metadata_ducklake.ducklake_table_column_stats USING (table_id)
+WHERE v NOT BETWEEN min_value::DOUBLE AND max_value::DOUBLE
+----
+0
+
+statement ok
+CALL disable_logging()

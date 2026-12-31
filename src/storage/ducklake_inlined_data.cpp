@@ -150,14 +150,16 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		new_data->Append(append_state, new_chunk);
 	}
 	for (auto entry = column_stats.begin(); entry != column_stats.end();) {
+		auto old_field = fields->GetByFieldIndex(entry->first);
 		auto field = new_fields->GetByFieldIndex(entry->first);
-		if (!field) {
+		if (!old_field || !field) {
 			entry = column_stats.erase(entry);
 			continue;
 		}
-		if (field->Type().id() == LogicalTypeId::DOUBLE) {
-			// the text of a FLOAT bound reads as another DOUBLE, other bounds stay as the insert computed them
-			entry->second.WidenFloatBounds();
+		if (old_field->Type().id() == LogicalTypeId::FLOAT && field->Type().id() == LogicalTypeId::DOUBLE) {
+			// the text of a bound reads as another DOUBLE than the FLOAT value of its row
+			entry->second.type = LogicalType::DOUBLE;
+			entry->second.CastBoundsFrom(LogicalType::FLOAT);
 		}
 		entry++;
 	}

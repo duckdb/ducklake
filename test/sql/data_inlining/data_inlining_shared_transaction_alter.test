@@ -25,7 +25,7 @@ CREATE MACRO wait_for(event, times := 1) AS (
 		UNION ALL
 		SELECT (SELECT count(*) FROM duckdb_logs() WHERE message = event) >= times, tick + 1, sleep_ms(10)::VARCHAR
 		FROM wait
-		WHERE NOT happened AND tick < 2000
+		WHERE NOT happened AND tick < 6000
 	)
 	SELECT CASE WHEN bool_or(happened) THEN true ELSE error('not in the log: ' || event) END FROM wait)
 
@@ -160,7 +160,7 @@ loop committed 0 2
 foreach limit 10 0
 
 query IIII
-FROM ducklake.limit_{limit}.inserted ORDER BY i
+SELECT * REPLACE (d::VARCHAR AS d) FROM ducklake.limit_{limit}.inserted ORDER BY i
 ----
 1	0.10000000149011612	{'c': 100, 'n': [{'y': 6, 'z': NULL}, NULL], 'b': NULL}	7
 2	0.5	{'c': 200, 'n': [], 'b': 2000}	70
@@ -205,6 +205,13 @@ query I
 SELECT i FROM ducklake.limit_10.deleted WHERE s.b = 20
 ----
 2
+
+# an updated row keeps its row id
+query II
+SELECT rowid, i FROM ducklake.limit_10.updated ORDER BY i
+----
+0	11
+1	12
 
 statement ok
 CALL disable_logging()

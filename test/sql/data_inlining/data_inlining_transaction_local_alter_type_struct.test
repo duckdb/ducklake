@@ -16,17 +16,17 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_type_struct', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), e STRUCT(c VARCHAR), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
 
 statement ok
 BEGIN
 
 statement ok
 INSERT INTO ducklake.t VALUES
-	(1, {'a': 1, 'b': 10}, [{'o': {'a': 1, 'b': 10}}], MAP {1: {'c': 'x'}}, 0.1),
-	(2, {'a': 2, 'b': 20}, [], MAP {}, 0.2),
-	(3, {'a': 3, 'b': 30}, [], MAP {}, 0.3),
-	(4, NULL, NULL, NULL, NULL)
+	(1, {'a': 1, 'b': 10}, {'c': 'x'}, [{'o': {'a': 1, 'b': 10}}], MAP {1: {'c': 'x'}}, 0.1),
+	(2, {'a': 2, 'b': 20}, {'c': NULL}, [], MAP {}, 0.2),
+	(3, {'a': 3, 'b': 30}, {'c': 'z'}, [], MAP {}, 0.3),
+	(4, NULL, NULL, NULL, NULL, NULL)
 
 # the first field is dropped
 statement ok
@@ -36,6 +36,9 @@ statement ok
 ALTER TABLE ducklake.t ALTER l TYPE STRUCT(o STRUCT(b INTEGER))[]
 
 # no field is kept
+statement ok
+ALTER TABLE ducklake.t ALTER e TYPE STRUCT(a BIGINT)
+
 statement ok
 ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, STRUCT(a BIGINT))
 
@@ -48,13 +51,13 @@ ALTER TABLE ducklake.t ADD COLUMN g FLOAT DEFAULT 3.14
 statement ok
 ALTER TABLE ducklake.t ALTER g TYPE DOUBLE
 
-query IIIIII
-FROM ducklake.t ORDER BY i
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 ----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
-2	{'b': 20}	[]	{}	0.20000000298023224	3.14
-3	{'b': 30}	[]	{}	0.30000001192092896	3.14
-4	NULL	NULL	NULL	NULL	3.14
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.20000000298023224	3.14
+3	{'b': 30}	{'a': NULL}	[]	{}	0.30000001192092896	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
 
 statement ok
 UPDATE ducklake.t SET f = 0.5 WHERE s.b = 20
@@ -63,26 +66,26 @@ statement ok
 DELETE FROM ducklake.t WHERE s.b = 30
 
 statement ok
-INSERT INTO ducklake.t VALUES (5, {'b': 50}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300, NULL)
+INSERT INTO ducklake.t VALUES (5, {'b': 50}, {'a': 5}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300, NULL)
 
-query IIIIII
-FROM ducklake.t ORDER BY i
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 ----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
-2	{'b': 20}	[]	{}	0.5	3.14
-4	NULL	NULL	NULL	NULL	3.14
-5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	{'a': 5}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
 
 statement ok
 COMMIT
 
-query IIIIII
-FROM ducklake.t ORDER BY i
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
 ----
-1	{'b': 10}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
-2	{'b': 20}	[]	{}	0.5	3.14
-4	NULL	NULL	NULL	NULL	3.14
-5	{'b': 50}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	{'a': 5}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
 
 query II
 SELECT min(f), max(f) FROM ducklake.t
