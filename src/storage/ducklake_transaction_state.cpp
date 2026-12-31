@@ -1454,22 +1454,36 @@ struct MovedSnapshots {
 	date_t after_date;
 	date_t before_date;
 
+	//! Whether the move changes times of a day, which is counted from the epoch
+	bool ChangesDay(int64_t day) const {
+		return day > after_date.days && day < before_date.days;
+	}
 	//! Whether a time that the move changes begins at a position of a string
 	bool HoldsTime(const string &content, idx_t offset = 0) const {
 		auto date = DateOfTime(content, offset);
-		return date && *date > after_date && *date < before_date;
+		return date && ChangesDay(date->days);
 	}
-	//! Whether a constant names another snapshot behind the move, as an id or as a time
-	bool Changes(const string &content) const {
-		if (HoldsTime(content)) {
+	//! Whether a number is such a time, counted from the epoch in seconds, milli-, micro- or nanoseconds
+	bool IsTime(int64_t number) const {
+		static constexpr int64_t PER_DAY[] = {Interval::SECS_PER_DAY, Interval::SECS_PER_DAY * Interval::MSECS_PER_SEC,
+		                                      Interval::MICROS_PER_DAY, Interval::NANOS_PER_DAY};
+		return std::any_of(std::begin(PER_DAY), std::end(PER_DAY),
+		                   [&](int64_t per_day) { return ChangesDay(number / per_day); });
+	}
+	//! Whether a constant names another snapshot behind the move, as an id or as a time, a length is no id
+	bool Changes(const string &content, bool is_length = false) const {
+		// a date can also be written like 20240131, 2024.01.31 or 2024_01_31
+		auto digits = StringUtil::Replace(StringUtil::Replace(content.substr(0, 10), ".", ""), "_", "").substr(0, 8);
+		if (HoldsTime(content) || (digits.size() == 8 && HoldsTime(digits.insert(6, "-").insert(4, "-")))) {
 			return true;
 		}
 		auto version = DuckLakeUtil::TryParseSnapshotId(Value(content));
 		if (!version || version->IsNull()) {
 			return false;
 		}
-		auto snapshot_id = version->GetValue<int64_t>();
-		return snapshot_id > NumericCast<int64_t>(last_kept) && snapshot_id <= NumericCast<int64_t>(last_given);
+		auto number = version->GetValue<int64_t>();
+		return IsTime(number) ||
+		       (!is_length && number > NumericCast<int64_t>(last_kept) && number <= NumericCast<int64_t>(last_given));
 	}
 };
 
@@ -1632,6 +1646,9 @@ void SplitCatalogText(const string &catalog_text, vector<string> &words, vector<
 
 //! Reads what a text says about snapshots, also inside its strings, which can hold a query that a function runs
 void ReadCatalogText(const string &content, const MovedSnapshots &moved, CatalogText &text, idx_t depth = 0) {
+	// a piece of a query that begins with a time closes the quotes of that time
+	bool is_time = depth > 0 && content.find_first_of("'$") == string::npos &&
+	               (DateOfTime(content) || Value(content).DefaultTryCastAs(LogicalType::INTERVAL));
 	if (depth > 0) {
 		text.names.insert(content);
 		text.holds_moved |= moved.Changes(content);
@@ -1641,12 +1658,6 @@ void ReadCatalogText(const string &content, const MovedSnapshots &moved, Catalog
 			    StringUtil::CharacterIsDigit(content[offset]) && !StringUtil::CharacterIsDigit(content[offset - 1]);
 			text.holds_moved |= begins_number && moved.HoldsTime(content, offset);
 		}
-		// a piece of a query that begins with a time closes the quotes of that time
-		bool is_piece = content.find_first_of("'$") != string::npos;
-		if (!is_piece && (DateOfTime(content) || Value(content).DefaultTryCastAs(LogicalType::INTERVAL))) {
-			// the numbers in a time are no ids
-			return;
-		}
 	}
 	vector<string> words;
 	vector<SimplifiedTokenType> types;
@@ -1655,13 +1666,13 @@ void ReadCatalogText(const string &content, const MovedSnapshots &moved, Catalog
 		const auto &word = words[word_idx];
 		bool is_string = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
 		bool is_number = types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_NUMERIC_CONSTANT;
-		// a date is no length
-		bool can_be_length = is_number || (is_string && !DateOfTime(StringConstantContent(word)));
-		if (can_be_length && depth == 0 && IsLength(words, word_idx)) {
+		if ((is_number || is_string) && depth == 0 && IsLength(words, word_idx)) {
+			text.holds_moved |= moved.Changes(is_string ? StringConstantContent(word) : word, true);
 			continue;
 		}
 		if (is_number) {
-			text.holds_moved |= moved.Changes(word);
+			// the numbers in a time are no ids, but an interval can be as long as the time since the epoch
+			text.holds_moved |= moved.Changes(word, is_time);
 			continue;
 		}
 		bool is_quoted = IsQuotedName(word);
@@ -1688,6 +1699,11 @@ void ReadCatalogText(const string &content, const MovedSnapshots &moved, Catalog
 		    StringUtil::CIEquals(name, "snapshot_id") ||
 		    (is_call && (ReadsHistory(name) || (TakesText(name) && !HasWholeArguments(words, types, word_idx + 1))));
 		text.names.insert(name);
+		if (is_call && word_idx + 6 < words.size() && StringUtil::StartsWith(StringUtil::Lower(name), "make_")) {
+			// make_date and make_timestamp take a year, a month and a day
+			auto date = words[word_idx + 2] + "-" + words[word_idx + 4] + "-" + words[word_idx + 6];
+			text.holds_moved |= moved.HoldsTime(date);
+		}
 	}
 }
 

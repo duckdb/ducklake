@@ -164,6 +164,21 @@ endloop
 statement ok
 SET VARIABLE today = now()::TIMESTAMP::DATE
 
+# a time as a number, as the length of an interval or with other signs in its date
+statement ok
+CREATE MACRO numbers(day) AS [
+    'snapshot_time >= to_timestamp(' || epoch(day)::BIGINT || '.5)',
+    'epoch_ms(snapshot_time) >= ' || epoch_ms(day),
+    'snapshot_time >= make_timestamp(CAST(''' || epoch_us(day) || ''' AS BIGINT))',
+    'epoch_ns(snapshot_time) >= ' || epoch_ns(day),
+    'snapshot_time >= (CAST(''epoch'' AS TIMESTAMP) + to_seconds(CAST(' || epoch(day)::BIGINT || ' AS DOUBLE)))',
+    'snapshot_time >= (CAST(''epoch'' AS TIMESTAMP) + to_seconds(CAST(''' || epoch(day)::BIGINT || ''' AS DOUBLE)))',
+    'snapshot_time >= (CAST(''epoch'' AS TIMESTAMP) + CAST(''' || epoch(day)::BIGINT || ' seconds'' AS INTERVAL))',
+    'CAST(strftime(snapshot_time, ''%Y%m%d'') AS INTEGER) >= ' || strftime(day, '%Y%m%d'),
+    'strftime(snapshot_time, ''%Y%m%d%H%M%S%f'') >= ''' || strftime(day, '%Y%m%d%H%M%S%f') || '''',
+    'strftime(snapshot_time, ''%Y.%m.%d'') >= ''' || strftime(day, '%Y.%m.%d') || '''',
+    'strftime(snapshot_time, ''%Y_%m_%d'') >= ''' || strftime(day, '%Y_%m_%d') || '''']
+
 # an id behind another name, in a string, handed to a macro of the fork, in a query put together or nested too deep
 statement ok
 SET VARIABLE refused = [
@@ -211,6 +226,7 @@ SET VARIABLE refused = [
     'SELECT i FROM query(''SELECT i FROM t WHERE `snapshot_id` = 4'')',
     'SELECT i FROM query(((''SELECT i FROM t AT (VERSION => '' || (2 + 2)) || '')''))',
     'SELECT i FROM query((''SELECT i FROM t WHERE i IN (DATE '''''' || ''1970-01-01'''', snapshot_id - 4)''))',
+    'SELECT i FROM query((''SELECT i FROM t WHERE i IN (DATE '''''' || ''1970-01-01'''', snapshot_id - ''''4'''')''))',
     'SELECT i FROM query((''SELECT i FROM t WHERE TIME $a$'' || ''02:00:00$a$ IS NOT NULL AND snapshot_id = 4''))',
     'SELECT i FROM query(((''SELECT "'' || ''i'') || ''", snapshot_id - 4 FROM t''))',
     'SELECT i FROM query(((''SELECT i FROM `'' || ''t'') || ''` WHERE snapshot_id = 4 AND `i` > 0''))',
@@ -219,7 +235,8 @@ SET VARIABLE refused = [
     'SELECT i FROM query(''SELECT i FROM query(''''SELECT i FROM fe'''' || ''''ed WHERE s = 4'''')'')',
     'SELECT i FROM json_execute_serialized_sql(''{"at_clause": {"unit": "VERSION", "text": "4"}}'')',
     list_reduce(['SELECT i FROM t WHERE snapshot_id = ''4'''] || range(16)::VARCHAR[],
-                lambda x, y: 'SELECT i FROM query($q' || y || '$' || x || '$q' || y || '$)')]
+                lambda x, y: 'SELECT i FROM query($q' || y || '$' || x || '$q' || y || '$)')] ||
+    list_transform(numbers(getvariable('today')), lambda x: 'SELECT 1 AS i FROM snapshots() WHERE (' || x || ')')
 
 foreach text <variable:refused>
 
@@ -267,7 +284,10 @@ SET VARIABLE judged = [
     'SELECT i FROM query_table(''t'') WHERE (i > 4)',
     'SELECT i FROM query_table(list_value(''t'', ''made''), true) WHERE (i > 4)',
     'SELECT i FROM query(''SELECT i FROM query_table([''''t'''', ''''made''''], false) WHERE i > 4'')',
-    'SELECT 4 AS i FROM ducklake_table_info(''dl''), ducklake_options(''dl''), ducklake_settings(''dl'')']
+    'SELECT 4 AS i FROM ducklake_table_info(''dl''), ducklake_options(''dl''), ducklake_settings(''dl'')',
+    'SELECT 1 AS i FROM snapshots() WHERE (snapshot_id < ' || (getvariable('today') - DATE '1970-01-01') || ')'] ||
+    list_transform(numbers(getvariable('today') - 5) || numbers(getvariable('today') + 5),
+                   lambda x: 'SELECT 1 AS i FROM snapshots() WHERE (' || x || ')')
 
 foreach text <variable:judged>
 
@@ -329,7 +349,7 @@ SELECT count(*) FROM dl.released
 ----
 0
 
-# a time inside of a pattern, no part of a date is one of the ids above 31
+# a time inside of a pattern or in three numbers, no part of a date is one of the ids above 31
 loop i 0 20
 
 statement ok
@@ -364,3 +384,25 @@ statement error
 CALL ducklake_merge_branch('dl', 'dated')
 ----
 the view "pattern" of the branch reads a table at a version above
+
+statement ok
+SET VARIABLE parts = strftime(getvariable('today'), '%Y, %-m, %-d')
+
+set variable parts <variable:parts>
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT i FROM query(''SELECT 1 AS i FROM snapshots()
+WHERE snapshot_time >= MAKE_TIMESTAMP({parts}, 0, 0, 0)'')' WHERE view_name = 'pattern'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dated')
+----
+the view "pattern" of the branch reads a table at a version above
+
+# three numbers that no such function takes are no date
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT 1 AS i, 2 AS make_day, {parts} FROM snapshots(), (VALUES ({parts}))'
+WHERE view_name = 'pattern'
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dated')
