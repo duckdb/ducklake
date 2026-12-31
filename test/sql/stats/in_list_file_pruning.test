@@ -204,6 +204,26 @@ DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})
 ----
 3
 
+# only an older snapshot still holds the file with 5 and 25
+query I
+DELETE FROM dl.t WHERE i IN (5, 25, {below})
+----
+3
+
+query I
+SELECT i FROM dl.t WHERE i IN (25, {below})
+----
+
+query I
+SELECT i FROM dl.t AT (VERSION => 9) WHERE i IN (25, {below})
+----
+25
+
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t AT (VERSION => 9) WHERE i IN (25, {below})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
 # the bounds hold infinity and no NaN
 statement ok
 CREATE TABLE dl.f AS FROM (VALUES ('nan'::DOUBLE), (100)) v(d)
