@@ -63,6 +63,7 @@ table_name
 path
 path_is_relative
 branch_id
+created_at
 
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()

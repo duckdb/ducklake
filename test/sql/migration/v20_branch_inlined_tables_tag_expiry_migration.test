@@ -255,7 +255,7 @@ CALL disable_logging()
 statement ok
 SET VARIABLE plain_statements = (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
-# its layout probe binds 39 columns, the expiry time of tags fifth and the branch of the inlined data tables twelfth
+# its layout probe binds 40 columns, the expiry time of tags fifth and the branch of the inlined data tables twelfth
 query T
 SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                regexp_extract(query, 'FROM \S+\.(ducklake_\w+) probed_3 LIMIT', 1) || '.' ||
@@ -272,7 +272,7 @@ SELECT unnest([len(regexp_extract_all(query, 'probed_[0-9]+ LIMIT 0'))::VARCHAR,
                    regexp_extract(query, 'SELECT probed_12\.(\w+) FROM', 1)])
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_inlined_data_tables probed_')
 ----
-39
+40
 ducklake_snapshot_tag.tag_name
 ducklake_snapshot_tag.expires_at
 ducklake_file_visibility.branch_id

@@ -47,7 +47,7 @@ INSERT INTO meta.ducklake_snapshot_changes VALUES
 
 statement ok
 INSERT INTO meta.ducklake_table
-SELECT 1000, uuid(), getvariable('fork') + 1, schema_id, 'ghost', path, path_is_relative, getvariable('reborn')
+SELECT 1000, uuid(), getvariable('fork') + 1, schema_id, 'ghost', path, path_is_relative, getvariable('reborn'), NOW()
 FROM meta.ducklake_table WHERE table_name = 't'
 
 statement ok

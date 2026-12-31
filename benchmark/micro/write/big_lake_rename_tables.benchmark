@@ -1,0 +1,32 @@
+# name: benchmark/micro/write/big_lake_rename_tables.benchmark
+# description: Rename 100 tables in one transaction on a freshly attached 2110-table lake, with commit
+# group: [write]
+
+name Big Lake Rename Tables
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work big_lake_rename_work
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The commit writes a new row for each table, which takes the creation time of the earlier rows of the table
+run
+BEGIN;
+@for k in range(100)
+ALTER TABLE lake.main.bg_@{k} RENAME TO renamed_@{k};
+@end
+COMMIT;
+
+# A missed reset makes the first rename fail because bg_0 does not exist any more
+result_query II
+SELECT count(*), count(*) FILTER (WHERE table_name LIKE 'renamed\_%' ESCAPE '\') FROM duckdb_tables()
+WHERE database_name = 'lake'
+----
+2110	100

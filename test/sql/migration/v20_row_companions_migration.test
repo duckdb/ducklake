@@ -110,7 +110,7 @@ t	2	0
 t2	5	0
 u	6	0
 
-# the rows keep their birth and gain the branch column last, like a fresh catalog
+# the rows keep their birth and gain the branch column last, a table its creation time after it, like a fresh catalog
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
     WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_table')
@@ -124,6 +124,7 @@ table_name
 path
 path_is_relative
 branch_id
+created_at
 
 query I
 SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
