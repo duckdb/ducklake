@@ -1,0 +1,325 @@
+# name: test/sql/branches/branch_merge_into_parent_conflicts.test
+# description: a merge into a branch other than main checks its commits against those of that branch since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev continues from snapshot 3 of main and adds data file 1 at its 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12), (13)
+
+# main inserts into t at its 5, early continues from snapshot 4 of dev and deletes a row of main at its 5
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'early', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'early')
+
+statement ok
+DELETE FROM at_early.t WHERE i = 1
+
+statement ok
+DETACH at_early
+
+# the commits of early are checked against dev alone, the merge lands beside the insert of main
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'early', into_branch => 'dev')
+----
+5	6	NULL	0
+
+# the commit early gave dev as its 6 meets the insert of main when dev is merged
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	8	NULL
+5	9	NULL
+6	10	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# kid continues from snapshot 6 of dev, inserts into t at its 7 and deletes one of those rows at its 8
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20), (21)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 20
+
+# kid deletes from data file 1 at its 9, its 10 holds a delete from t that matched no row beside an insert into u
+statement ok
+DELETE FROM at_kid.t WHERE i = 11
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 999
+
+statement ok
+INSERT INTO at_kid.u VALUES (200)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH at_kid
+
+# dev deletes from data file 1 at its 8 and inserts into t at its 9
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+INSERT INTO at_dev.t VALUES (30), (31)
+
+include test/template/branch_lake_state.test_template
+
+# the insert of kid meets the delete of dev, its deletes the insert of dev, its delete from data file 1 the delete there
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+7	10	{tables_inserted_into=[1]}	snapshot 8 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+8	11	{tables_deleted_from=[1]}	snapshot 9 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+9	12	{tables_deleted_from=[1]}	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+10	13	{tables_inserted_into=[2], tables_delete_attempted=[1]}	snapshot 9 of branch "dev" - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the call ends with the first conflict and names the snapshot of kid beside the snapshot of dev it meets
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Transaction conflict - attempting to merge branch "kid" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# by hand kid holds no changes row for its snapshot 8, what kid changed there cannot be compared with dev
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 99 WHERE branch_id = 3 AND snapshot_id = 8
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid", it holds no changes row for 1 of its 4 snapshots since snapshot 6, which it continues from, so what they changed cannot be compared with branch "dev"
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET branch_id = 3 WHERE branch_id = 99
+
+include test/template/branch_lake_state.test_template
+
+# the plan and the refused call wrote no row of the metadata catalog and no file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# late continues from snapshot 9 of dev and deletes from data file 1, then dev deletes from it again at its 11
+statement ok
+CALL ducklake_create_branch('dl', 'late', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'late')
+
+statement ok
+DELETE FROM at_late.t WHERE i = 12
+
+statement ok
+DETACH at_late
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 11
+
+# dev replaced its delete file in place, the event stays at snapshot 8 below the fork of late and the newest date is 11
+statement ok
+CREATE TEMP TABLE dev_delete_file_events AS
+SELECT delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1
+
+query II
+SELECT snapshot_id, partial_max FROM dev_delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+WHERE data_file_id = 1
+----
+8	11
+
+# old continues from snapshot 4 of dev, below both deletions, its creation is snapshot 12 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'old', from_branch => 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'old')
+
+statement ok
+DELETE FROM at_old.t WHERE i = 12
+
+statement ok
+DETACH at_old
+
+# the delete of late from data file 1 meets the deletion of dev since its fork, one snapshot below the head of dev
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
+----
+10	13	snapshot 11 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# the delete of old from that data file meets the older deletion
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'old', into_branch => 'dev', dry_run => true)
+----
+5	13	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+# dev deletes from its data file 10 at its 13, part continues from that snapshot and whole from snapshot 14 of dev
+statement ok
+DELETE FROM at_dev.t WHERE i = 30
+
+foreach branch part whole
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+# part deletes a row of data file 1, whole deletes the last row it reads of data file 10 and so ends that file
+statement ok
+DELETE FROM at_part.t WHERE i = 12
+
+statement ok
+DELETE FROM at_whole.t WHERE i = 31
+
+statement ok
+DETACH at_part
+
+statement ok
+DETACH at_whole
+
+# the rewrite of dev at its 16 takes data file 1 and leaves data file 10, which whole ended
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('at_dev', 't', delete_threshold => 0)
+----
+1	1
+
+# calm continues from snapshot 16 of dev, its creation is snapshot 17 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'calm', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'calm')
+
+# part deleted from a data file dev rewrote since the fork, one snapshot below the head of dev
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'part', into_branch => 'dev', dry_run => true)
+----
+14	18	snapshot 16 of branch "dev" - attempting to delete from file with index "1" - but another transaction has compacted it
+
+# whole meets no commit of dev and merges, dev reads the file the rewrite wrote and no row of data file 10
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'whole', into_branch => 'dev')
+----
+15	18	NULL	0
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[2, 3, 12, 13]
+
+# calm deletes from the rewritten data file 16 at its 17 and inserts into u at its 18
+statement ok
+DELETE FROM at_calm.t WHERE i = 12
+
+statement ok
+INSERT INTO at_calm.u VALUES (200)
+
+statement ok
+DETACH at_calm
+
+# dev inserts into u at its 19 beside a delete from u that matched no row
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.u WHERE i = 999
+
+statement ok
+INSERT INTO at_dev.u VALUES (100)
+
+statement ok
+COMMIT
+
+# dev deletes from data file 0 at its 20, twin continues from that snapshot and deletes from data file 16 as well
+statement ok
+DELETE FROM at_dev.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'twin', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'twin')
+
+statement ok
+DELETE FROM at_twin.t WHERE i = 13
+
+statement ok
+DETACH at_twin
+
+# two inserts, an insert beside a delete that matched no row and deletes from three data files of a table meet no rule
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'calm', into_branch => 'dev')
+----
+17	22	{tables_deleted_from=[1]}	NULL	0
+18	23	{tables_inserted_into=[2]}	NULL	0
+
+# the commits of calm are commits of dev since the fork of twin, twin meets the delete of calm from data file 16
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'twin', into_branch => 'dev', dry_run => true)
+----
+21	24	snapshot 22 of branch "dev" - attempting to delete from file with index "16" - but another transaction has deleted from it
+
+# dev reads t without the rows calm and dev deleted and u with the rows of both
+query II
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.u)
+----
+[3, 13]	[100, 200]
+
+include test/template/branch_write_invariants.test_template

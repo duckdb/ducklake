@@ -1,0 +1,47 @@
+# name: test/sql/branches/branch_feed_file_ended_by_merge.test
+# description: the deletion feed keeps the date of an inlined deletion whose data file the merge of a branch ended
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(6) r(i)
+
+# two rows go by a delete file, the third by an inlined deletion
+statement ok
+DELETE FROM lake.t WHERE i < 2
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+statement ok
+CALL ducklake_create_branch('lake', 'b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'meta', BRANCH 'b')
+
+statement ok
+DELETE FROM b.t
+
+statement ok
+CALL ducklake_merge_branch('lake', 'b')
+
+query II
+SELECT rowid, snapshot_id FROM ducklake_table_deletions('lake', 'main', 't', 2, 5) ORDER BY rowid
+----
+0	2
+1	2
+2	3
+3	5
+4	5
+5	5

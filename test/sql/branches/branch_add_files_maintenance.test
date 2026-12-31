@@ -103,6 +103,75 @@ SELECT i, j, rowid FROM dl.t ORDER BY rowid
 1	a	0
 2	b	1
 
+# kid continues from snapshot 8 of dev, adds a file, deletes from it, rewrites it and inserts
+statement ok
+COPY (SELECT * FROM (VALUES (20, 'k'), (21, 'k')) v(i, j)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('kid', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+statement ok
+DELETE FROM kid.t WHERE i = 20
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('kid', delete_threshold => 0)
+----
+main	t	1	1
+
+statement ok
+INSERT INTO kid.t VALUES (22, 'k')
+
+statement ok
+DETACH kid
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+9	10
+10	11
+11	12
+12	13
+
+# dev takes the added file and ends it where the file of the rewrite begins
+query III
+SELECT snapshot_id, is_delete::BOOLEAN, mapping_id IS NOT NULL
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE branch_id = 1 AND snapshot_id > 9 ORDER BY ALL
+----
+10	false	true
+12	false	false
+12	true	true
+13	false	false
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i >= 20
+----
+[21, 22]
+
+# the expiry and the cleanup of dev delete the added file of kid
+statement ok
+CALL ducklake_expire_snapshots('dev', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added*.parquet')
+----
+0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i >= 20
+----
+[21, 22]
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

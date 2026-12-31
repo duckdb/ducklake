@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_merge_into_parent_inlined_deletions.test
+# description: a merge into a branch other than main moves inlined deletions and drops the inlined tables of its branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/table_count_by_name.test_template
+
+# main holds twenty rows in data file 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+# dev has the id 1, inlines two rows at its snapshot 3 and a deletion on the file of main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (30), (31)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 0
+
+# kid has the id 2, continues from snapshot 4 of dev and inlines a deletion on the file of main at its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+# kid inlines a row at 6 and deletes it at 7, its expiry of 6 at snapshot 8 removes the row and leaves its table
+statement ok
+INSERT INTO at_kid.t VALUES (40)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 40
+
+statement ok
+CALL ducklake_expire_snapshots('at_kid', versions => [6])
+
+statement ok
+DETACH at_kid
+
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY branch_id
+----
+1	ducklake_inlined_data_1_2_1
+2	ducklake_inlined_data_1_3_2
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev') ORDER BY source_snapshot
+----
+5	6
+6	7
+7	8
+8	9
+
+# the deletion of kid is one of dev
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY row_id
+----
+0	0	4	1
+0	1	6	1
+
+# the table kid registered is gone with its registration, the one of dev stands
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+1	ducklake_inlined_data_1_2_1
+
+query I
+{table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
+----
+0
+
+# side continues from snapshot 9 of dev, both inline a deletion of one row and the merge of side meets the one of dev
+statement ok
+CALL ducklake_create_branch('dl', 'side', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'side')
+
+foreach branch dev side
+
+statement ok
+DELETE FROM at_{branch}.t WHERE i = 2
+
+endloop
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'side', into_branch => 'dev')
+----
+its snapshot 10 meets snapshot 11 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+# dev reads the deletion of kid from the snapshot it landed at, ahead of a flush of dev and behind it
+loop flushed 0 2
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 5) WHERE i < 4 OR i > 18),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6) WHERE i < 4 OR i > 18),
+    (SELECT list(i ORDER BY i) FROM at_dev.t WHERE i < 4 OR i > 18)
+----
+[1, 2, 3, 19, 30, 31]	[2, 3, 19, 30, 31]	[3, 19, 30, 31]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t WHERE i < 4 OR i > 18
+----
+[0, 1, 2, 3, 19]
+
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+endloop

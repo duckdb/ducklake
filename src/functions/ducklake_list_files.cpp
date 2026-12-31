@@ -8,28 +8,31 @@
 
 namespace duckdb {
 
-static void AddFileInfo(DuckLakeFileData &file_info, vector<Value> &row_values) {
-	// add the file info - if we have a file
+struct DuckLakeListFilesBindData : public TableFunctionData {
+	vector<DuckLakeFileData> data_files;
+	vector<DuckLakeFileData> delete_files;
+};
+
+struct DuckLakeListFilesState : public GlobalTableFunctionState {
+	vector<column_t> column_ids;
+	idx_t offset = 0;
+};
+
+static Value GetFileInfo(const DuckLakeFileData &file_info, idx_t column_id) {
 	if (file_info.path.empty()) {
-		// no file - push NULL values
-		// this can happen for delete files
-		row_values.emplace_back();
-		row_values.emplace_back();
-		row_values.emplace_back();
-		row_values.emplace_back();
-		return;
+		return Value();
 	}
-	row_values.emplace_back(file_info.path);
-	row_values.push_back(Value::UBIGINT(file_info.file_size_bytes));
-	if (file_info.footer_size.IsValid()) {
-		row_values.push_back(Value::UBIGINT(file_info.footer_size.GetIndex()));
-	} else {
-		row_values.emplace_back();
-	}
-	if (file_info.encryption_key.empty()) {
-		row_values.emplace_back();
-	} else {
-		row_values.emplace_back(Value::BLOB_RAW(file_info.encryption_key));
+	switch (column_id) {
+	case 0:
+		return Value(file_info.path);
+	case 1:
+		return Value::UBIGINT(file_info.file_size_bytes);
+	case 2:
+		return file_info.footer_size.IsValid() ? Value::UBIGINT(file_info.footer_size.GetIndex()) : Value();
+	case 3:
+		return file_info.encryption_key.empty() ? Value() : Value::BLOB_RAW(file_info.encryption_key);
+	default:
+		throw InternalException("Unsupported column index for ducklake_list_files");
 	}
 }
 
@@ -97,23 +100,42 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	auto files =
 	    metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
 	transaction.VerifyAttachedBranchRow();
-	// generate the result
-	auto result = make_uniq<MetadataBindData>();
+	auto result = make_uniq<DuckLakeListFilesBindData>();
 	for (auto &file : files) {
-		vector<Value> row_values;
-		// data file
-		auto &data_file = file.file;
-		AddFileInfo(data_file, row_values);
-
-		auto &delete_file = file.delete_file;
-		AddFileInfo(delete_file, row_values);
-		result->rows.push_back(std::move(row_values));
+		result->data_files.push_back(std::move(file.file));
+		result->delete_files.push_back(std::move(file.delete_file));
 	}
 	return std::move(result);
 }
 
+static unique_ptr<GlobalTableFunctionState> DuckLakeListFilesInit(ClientContext &context,
+                                                                  TableFunctionInitInput &input) {
+	auto result = make_uniq<DuckLakeListFilesState>();
+	result->column_ids = input.column_ids;
+	return std::move(result);
+}
+
+static void DuckLakeListFilesExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	static constexpr idx_t FILE_INFO_COLUMNS = 4;
+	auto &data = data_p.bind_data->Cast<DuckLakeListFilesBindData>();
+	auto &state = data_p.global_state->Cast<DuckLakeListFilesState>();
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, data.data_files.size() - state.offset);
+	for (idx_t col_idx = 0; col_idx < output.ColumnCount(); col_idx++) {
+		auto column_id = state.column_ids[col_idx];
+		auto &files = column_id < FILE_INFO_COLUMNS ? data.data_files : data.delete_files;
+		for (idx_t row = 0; row < count; row++) {
+			output.data[col_idx].Append(GetFileInfo(files[state.offset + row], column_id % FILE_INFO_COLUMNS));
+		}
+	}
+	state.offset += count;
+	output.SetChildCardinality(count);
+}
+
 DuckLakeListFilesFunction::DuckLakeListFilesFunction()
     : DuckLakeBaseMetadataFunction("ducklake_list_files", DuckLakeListFilesBind) {
+	function = DuckLakeListFilesExecute;
+	init_global = DuckLakeListFilesInit;
+	projection_pushdown = true;
 	GetSignature()
 	    .AddPositionalOnly("table_name", LogicalType::VARCHAR)
 	    .WithTypedKwargs("options", [&](TypedKwargs &options) {

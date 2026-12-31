@@ -1,0 +1,225 @@
+# A revert beside an expiry of main of another snapshot and beside another connection, needs the nine snapshots
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# an expiry of another snapshot shares the statement of a revert and its snapshot
+query TI
+SELECT r.table_name, e.snapshot_id FROM ducklake_revert('lake', 4) r,
+    ducklake_expire_snapshots('lake', versions => [2]) e
+----
+t	2
+
+# and the transaction of a revert, in either order
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [1])
+----
+1
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
+----
+10
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2,reverted_snapshot:4
+11	deleted_from_table:1,expired_snapshot:1,reverted_snapshot:8
+12	deleted_from_table:1,expired_snapshot:10,reverted_snapshot:7
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 6, 7, 8, 9, 11, 12]	bcefid	0
+
+# the checks of the attempts of a logged commit and their reads of two snapshot rows, each less the batches it sent
+statement ok
+CREATE MACRO logged_attempts(pairs) AS TABLE SELECT checks - batches AS checks, reads - batches AS reads FROM (
+    SELECT count(*) FILTER (WHERE contains(query, 'STRING_AGG(changes_made')) AS checks,
+        count(*) FILTER (WHERE contains(query, 'ducklake_snapshot WHERE ' || pairs)) AS reads,
+        count(*) FILTER (WHERE contains(query, 'ducklake_snapshot (snapshot_id, snapshot_time')) AS batches
+    FROM duckdb_logs_parsed('DuckLakeMetadata'))
+
+# another connection expires the snapshot before the reverted one between the call and its commit, which ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [8])
+----
+8
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 9 of branch main - but another transaction has removed the snapshot before it\n
+
+statement ok
+CALL disable_logging()
+
+# each batch was sent behind a check that read both rows, the last check ended the commit
+query II
+FROM logged_attempts('(branch_id = 0 AND snapshot_id = 9) OR (branch_id = 0 AND snapshot_id = 8)')
+----
+1	1
+
+# so does the commit behind an expiry of the reverted snapshot by another connection
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [6])
+----
+6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 6 of branch main - but another transaction has removed the snapshot\n
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM logged_attempts('(branch_id = 0 AND snapshot_id = 6) OR (branch_id = 0 AND snapshot_id = 5)')
+----
+1	1
+
+# main holds the two expiries alone behind them, no call left a row or a file
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 12 ORDER BY snapshot_id
+----
+13	expired_snapshot:8
+14	expired_snapshot:6
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 7, 9, 11, 12, 13, 14]	bcefid	0
+
+# snapshot 15 creates another table, snapshot 16 inserts a row of t and is the head
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (11, 'k')
+
+# an expiry of the head selects nothing, the transaction reverts the head behind it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [16])
+----
+
+query TTIII con1
+CALL ducklake_revert('lake', 16)
+----
+main	t	0	0	1
+
+# another connection commits a row of the other table, so the commit of the revert selects its expiry again
+statement ok con2
+INSERT INTO lake.u VALUES (1)
+
+statement ok con1
+COMMIT
+
+# the revert lands alone, the snapshot it reverted is no head any more and stands
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 14 ORDER BY snapshot_id
+----
+15	created_table:"main"."u"
+16	inserted_into_table:1
+17	inserted_into_table:2
+18	deleted_from_table:1,reverted_snapshot:16
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 4, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18]	bcefid	0
+
+# the snapshot before the reverted one is expired, then the snapshot of that expiry, whose changes row stays
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+statement ok con2
+INSERT INTO lake.u VALUES (2)
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [19])
+----
+19
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 5 of branch main - but another transaction has removed the snapshot before it\n
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 18 ORDER BY snapshot_id
+----
+19	expired_snapshot:4
+20	inserted_into_table:2
+21	expired_snapshot:19
+
+query TTI
+FROM lake_state()
+----
+[0, 3, 5, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21]	bcefid	0

@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_into_parent_empty.test
+# description: a branch without a commit is merged into a branch other than main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2, continues from snapshot 3 of dev and commits nothing, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+include test/template/branch_lake_state.test_template
+
+# the merge returns no row and is the snapshot of main that lists it
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_merged=[kid]}
+
+include test/template/branch_lake_state.test_template
+
+# no row of dev changed, the stats of main stand and no file was written
+query IIII
+SELECT count(*), count(DISTINCT branch_1), count(DISTINCT table_stats), count(DISTINCT files) FROM lake_state
+----
+2	1	1	1
+
+# of kid the bare row at its next key is left, the record of merged snapshots holds no row
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+----
+2	4	NULL
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap
+----
+0
+
+include test/template/branch_write_invariants.test_template

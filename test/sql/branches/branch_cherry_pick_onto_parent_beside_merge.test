@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_cherry_pick_onto_parent_beside_merge.test
+# description: a merge of a branch into its parent replays an insert the parent picked and meets a delete it picked
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# dev continues from snapshot 2 of main and adds data file 1 at its 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+# ins continues from snapshot 3 of dev, its creation is snapshot 4 of dev and the pick of its insert snapshot 5
+statement ok
+CALL ducklake_create_branch('lake', 'ins', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO ins.t VALUES (20)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'ins', 4)
+----
+main	t	1	0	0
+
+statement ok
+DETACH ins
+
+# no record names the commit as picked, the merge replays it and dev holds its row twice
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'dev')
+----
+4	6	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10, 11, 20, 20]
+
+# del continues from snapshot 6 of dev, its creation is snapshot 7 of dev and the pick of its delete snapshot 8
+statement ok
+CALL ducklake_create_branch('lake', 'del', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS del (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'del', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM del.t WHERE i = 10
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'del', 7)
+----
+main	t	0	0	1
+
+# dev and the branch deleted from one data file, the dry run lists that conflict and the merge is refused
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('lake', 'del', into_branch => 'dev', dry_run => true)
+----
+7	9	snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('lake', 'del', into_branch => 'dev')
+----
+Transaction conflict - attempting to merge branch "del" - but its snapshot 7 meets snapshot 8 of branch "dev" - attempting to delete from file with index "1" - but another transaction has deleted from it
+
+statement ok
+DETACH del
+
+# the pick wrote files of dev, which keeps the delete when the branch is dropped in place of its merge
+statement ok
+CALL ducklake_drop_branch('lake', 'del')
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 11, 20, 20]
+
+include test/template/branch_write_invariants.test_template

@@ -51,9 +51,9 @@ public:
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
-	//! The catalog a branch function writes, refuses a REST client, a catalog before 2.0 and a read only attach
+	//! The catalog a function writes, refuses a REST client and a catalog before 2.0 by the feature, a read only attach
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
-	                                         DatabaseModificationType modification);
+	                                         DatabaseModificationType modification, const string &feature = "branches");
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id
@@ -66,10 +66,12 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
-	//! Refuses a REST client for a branch function that its requests do not carry
-	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
-	//! The catalog of a branch function, no REST client and no catalog before 2.0
-	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
+	//! Refuses a REST client for a function that its requests do not carry, the feature names it in the error
+	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog,
+	                                const string &feature = "branches");
+	//! The catalog of a function, no REST client and no catalog before 2.0, the feature names it in both errors
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+	                                         const string &feature = "branches");
 	//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
 	static void RefuseBranchAttach(const DuckLakeCatalog &catalog,
 	                               const string &action = "creating or dropping branches",
@@ -284,6 +286,11 @@ public:
 class DuckLakeCherryPickFunction : public TableFunction {
 public:
 	DuckLakeCherryPickFunction();
+};
+
+class DuckLakeRevertFunction : public TableFunction {
+public:
+	DuckLakeRevertFunction();
 };
 
 class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
