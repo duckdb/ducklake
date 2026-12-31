@@ -1,0 +1,77 @@
+# name: test/sql/data_inlining/data_inlining_transaction_local_alter_flush.test
+# description: rows that a transaction inlined before it altered the table are the same in the transaction, committed and flushed
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_flush', DATA_INLINING_ROW_LIMIT 5000)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), n STRUCT(a INTEGER), l STRUCT(a INTEGER, b INTEGER)[], m MAP(INTEGER, STRUCT(a INTEGER)), f FLOAT, ts TIMESTAMP)
+
+statement ok
+BEGIN
+
+# the rows of several vectors
+statement ok
+INSERT INTO ducklake.t
+SELECT i, {'a': i, 'b': i + 1}, {'a': i}, [{'a': i, 'b': i + 2} FOR _ IN range(i % 3)], MAP {i: {'a': i}}, i / 10, TIMESTAMP '2020-01-01' + to_minutes(i)
+FROM range(5000) t(i)
+
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b BIGINT)
+
+statement ok
+ALTER TABLE ducklake.t ALTER n TYPE STRUCT(c BIGINT)
+
+statement ok
+ALTER TABLE ducklake.t ALTER l TYPE STRUCT(b BIGINT, c VARCHAR)[]
+
+statement ok
+ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, STRUCT(c BIGINT))
+
+statement ok
+ALTER TABLE ducklake.t ALTER f TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.t ALTER ts TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN d INTEGER DEFAULT 7
+
+foreach state local committed flushed
+
+query III
+SELECT count(*), sum(i), sum(d)
+FROM ducklake.t
+WHERE s = {'b': i + 1} AND n = {'c': NULL} AND l = [{'b': i + 2, 'c': NULL} FOR _ IN range(i % 3)] AND m = MAP {i: {'c': NULL}}
+	AND f = (i / 10)::FLOAT::DOUBLE AND ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' + to_minutes(i)
+----
+5000	12497500	35000
+
+onlyif state=local
+statement ok
+COMMIT
+
+onlyif state=committed
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
