@@ -491,6 +491,37 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	return make_uniq<NodeStatistics>(cardinality);
 }
 
+//! The text of a filter with the id of its field, which the "#" tells from a constant
+static string FilterToString(const ColumnFilterInfo &column_filter) {
+	return column_filter.table_filter->ToString("#" + to_string(column_filter.column_field_index));
+}
+
+static string FilterToString(const DuckLakeFilterNode &node) {
+	if (node.type == DuckLakeFilterNodeType::COLUMN_FILTER) {
+		return FilterToString(*node.column_filter);
+	}
+	auto separator = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR ? " OR " : " AND ";
+	auto child_to_string = [](const unique_ptr<DuckLakeFilterNode> &child) {
+		return FilterToString(*child);
+	};
+	return "(" + StringUtil::Join(node.children, separator, child_to_string) + ")";
+}
+
+string DuckLakeMultiFileList::GetFileIdentity() const {
+	if (!filter_info) {
+		return read_info.file_identity;
+	}
+	vector<string> filters;
+	for (auto &entry : filter_info->column_filters) {
+		filters.push_back(FilterToString(entry.second));
+	}
+	for (auto &tree : filter_info->filter_trees) {
+		filters.push_back(FilterToString(*tree.root));
+	}
+	std::sort(filters.begin(), filters.end());
+	return StringUtil::Join(filters, " AND ");
+}
+
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
 	return read_info.table;
 }

@@ -54,6 +54,8 @@ public:
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;
+	//! The same text for scans of a table that read the same files once their table filters are taken off
+	string GetFileIdentity() const;
 	optional_ptr<const FilterPushdownInfo> GetFilterInfo() const {
 		return filter_info.get();
 	}

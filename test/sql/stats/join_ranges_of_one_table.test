@@ -1,0 +1,59 @@
+# name: test/sql/stats/join_ranges_of_one_table.test
+# description: Joins over different ranges of one table read the files of every range, also when they share a scan
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/join_ranges_of_one_table',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.names AS SELECT i AS k, 'name ' || i AS name FROM range(100000) t(i)
+
+# one file of 100 rows per month
+statement ok
+CREATE TABLE lake.readings (k BIGINT, ts TIMESTAMP, v BIGINT)
+
+statement ok
+ALTER TABLE lake.readings SET PARTITIONED BY (month(ts))
+
+statement ok
+INSERT INTO lake.readings
+SELECT i, TIMESTAMP '2025-01-01' + to_months((i // 100)::INTEGER) + to_minutes(i % 100), i FROM range(1200) t(i)
+
+# each join reads the file of its month
+query IIII
+SELECT count(*), min(v), max(v), max(name) FROM lake.readings JOIN lake.names USING (k)
+WHERE ts >= '2025-06-01' AND ts < '2025-07-01'
+UNION ALL
+SELECT count(*), min(v), max(v), max(name) FROM lake.readings JOIN lake.names USING (k)
+WHERE ts >= '2025-07-01' AND ts < '2025-08-01'
+ORDER BY ALL
+----
+100	500	599	name 599
+100	600	699	name 699
+
+# also with different disjunctions of two columns
+query II
+SELECT min(v), max(v) FROM lake.readings JOIN lake.names USING (k)
+WHERE name <> '' AND (ts < '2025-02-01' OR v >= 1100)
+UNION ALL
+SELECT min(v), max(v) FROM lake.readings JOIN lake.names USING (k)
+WHERE name <> '' AND (ts < '2025-01-01 00:30:00' OR v = 650)
+ORDER BY ALL
+----
+0	650
+0	1199
+
+# DuckDB copies the scan below a window to compute the total, the copy shares the scan of the original
+query II
+EXPLAIN ANALYZE SELECT k % 10, count(v) * 100 / sum(count(v)) OVER () FROM lake.readings WHERE v >= 500 GROUP BY ALL
+----
+analyzed_plan	<REGEX>:.*CTE.*Total Files Read: 7\s.*
