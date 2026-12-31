@@ -45,10 +45,6 @@ foreach table_id 1 2
 
 concurrentloop i 0 2
 
-onlyif i=1
-statement ok
-SELECT sleep_ms(300)
-
 statement ok
 SET VARIABLE body = (SELECT body FROM commits WHERE table_id = {table_id} AND i = {i})
 

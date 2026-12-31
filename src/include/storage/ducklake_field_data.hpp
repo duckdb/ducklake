@@ -124,7 +124,7 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
-	//! Whether both have the same columns, which can differ in their names and defaults
+	//! Whether both have the same fields with the same types, only the names of the columns and the defaults can differ
 	bool HasSameFields(const DuckLakeFieldData &other) const;
 	//! The topmost fields that the previous version does not have
 	set<FieldIndex> GetNewFields(const DuckLakeFieldData &previous) const;
