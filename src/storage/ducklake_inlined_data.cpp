@@ -164,7 +164,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		}
 		entry++;
 	}
-	// a field that is added below a column without statistics reads NULL, which has no bounds to skip
+	// only an added column gets bounds here, and no option skipped its statistics when it was added
 	auto added_stats = new_fields->GetAddedFieldStats(new_fields->GetNewFields(*fields), data->Count());
 	column_stats.insert(added_stats.begin(), added_stats.end());
 	data = std::move(new_data);

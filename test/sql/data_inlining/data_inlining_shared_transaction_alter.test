@@ -116,7 +116,11 @@ ALTER TABLE inserted ALTER s TYPE STRUCT(c BIGINT, n STRUCT(y INTEGER, z INTEGER
 
 onlyif threadid=3
 statement ok
-INSERT INTO inserted VALUES (2, 0.5, {'c': 200, 'n': [], 'b': 2000}, 70)
+ALTER TABLE inserted ADD COLUMN s.e INTEGER DEFAULT 5
+
+onlyif threadid=3
+statement ok
+INSERT INTO inserted VALUES (2, 0.5, {'c': 200, 'n': [], 'b': 2000, 'e': 50}, 70)
 
 onlyif threadid=3
 statement ok
@@ -148,8 +152,8 @@ foreach limit 10 0
 query IIII
 SELECT * REPLACE (d::VARCHAR AS d) FROM ducklake.limit_{limit}.inserted ORDER BY i
 ----
-1	0.10000000149011612	{'c': 100, 'n': [{'y': 6, 'z': NULL}, NULL], 'b': NULL}	7
-2	0.5	{'c': 200, 'n': [], 'b': 2000}	70
+1	0.10000000149011612	{'c': 100, 'n': [{'y': 6, 'z': NULL}, NULL], 'b': NULL, 'e': 5}	7
+2	0.5	{'c': 200, 'n': [], 'b': 2000, 'e': 50}	70
 
 query II
 FROM ducklake.limit_{limit}.updated ORDER BY i
@@ -180,6 +184,11 @@ query I
 SELECT i FROM ducklake.limit_10.inserted WHERE s.b = 2000
 ----
 2
+
+query I
+SELECT i FROM ducklake.limit_10.inserted WHERE s.e = 5
+----
+1
 
 query I
 SELECT i FROM ducklake.limit_10.updated WHERE s.b IS NULL ORDER BY i
