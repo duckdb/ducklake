@@ -221,7 +221,8 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
 		}
 		if (!order_columns.empty()) {
-			data->data = DuckLakeInlinedData::OrderRows(context, std::move(data->data), order_columns);
+			data->data =
+			    DuckLakeInlinedData::OrderRows(transaction->GetConnection(), std::move(data->data), order_columns);
 		}
 		scan_chunk.Initialize(context, data->data->Types());
 		if (deletion_filter) {

@@ -448,12 +448,12 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 				column.type = query_result->GetTypes()[col_idx];
 				result->columns.push_back(std::move(column));
 			}
-			collection = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), query_result->GetTypes());
+			collection = DuckLakeInlinedData::CreateCollection(*connection.context, query_result->GetTypes());
 		}
 		auto rows = query_result->TakeCollection();
 		if (order_by_row_id) {
 			// the row id is the first of the metadata columns
-			rows = DuckLakeInlinedData::OrderRows(*connection.context, std::move(rows), {0});
+			rows = DuckLakeInlinedData::OrderRows(connection, std::move(rows), {0});
 		}
 		for (auto &chunk : rows->Chunks()) {
 			for (idx_t i = 0; i < fields.size(); i++) {
