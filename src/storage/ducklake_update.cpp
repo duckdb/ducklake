@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "storage/ducklake_delete.hpp"
+#include "storage/ducklake_inline_data.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -299,6 +300,9 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, Phys
 	// follow the insert path for inlining
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(context, planner, plan, table.schema, table.GetColumns(),
 	                                                   table.name, nullptr, false, GetInliningLimit(context, table));
+	if (pipeline.inline_data) {
+		pipeline.inline_data->is_update = true;
+	}
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert_op = DuckLakeInsert::PlanInsert(context, planner, table, std::move(copy_input.encryption_key));
 	return pipeline.AttachInsert(planner, insert_op, physical_copy);

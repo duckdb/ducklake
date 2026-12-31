@@ -1,0 +1,145 @@
+# name: test/sql/data_inlining/data_inlining_transaction_local_type_change.test
+# description: rows inlined earlier in a transaction are committed in the types that a type change gives them
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_local_type_change', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+# a type change that drops a struct field
+statement ok
+CREATE TABLE dropped(k INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dropped VALUES (1, {'a': 1, 'b': 10}), (2, NULL)
+
+statement ok
+ALTER TABLE dropped ALTER s TYPE STRUCT(b INTEGER)
+
+query II
+SELECT k, s FROM dropped ORDER BY k
+----
+1	{'b': 10}
+2	NULL
+
+statement ok
+COMMIT
+
+query II
+SELECT k, s FROM dropped ORDER BY k
+----
+1	{'b': 10}
+2	NULL
+
+# a type change that keeps none of the fields
+statement ok
+CREATE TABLE replaced(k INTEGER, s STRUCT(c VARCHAR))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO replaced VALUES (1, {'c': 'x'}), (2, NULL)
+
+statement ok
+ALTER TABLE replaced ALTER s TYPE STRUCT(a BIGINT)
+
+query III
+SELECT k, s, s.a FROM replaced ORDER BY k
+----
+1	{'a': NULL}	NULL
+2	NULL	NULL
+
+statement ok
+INSERT INTO replaced VALUES (3, {'a': 3})
+
+statement ok
+COMMIT
+
+query III
+SELECT k, s, s.a FROM replaced ORDER BY k
+----
+1	{'a': NULL}	NULL
+2	NULL	NULL
+3	{'a': 3}	3
+
+query I
+SELECT k FROM replaced WHERE s.a = 3
+----
+3
+
+# structs inside a struct, a list and a map
+statement ok
+CREATE TABLE nested(s STRUCT(n STRUCT(c VARCHAR), k INTEGER), l STRUCT(c VARCHAR)[], m MAP(INTEGER, STRUCT(c VARCHAR, d INTEGER)))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO nested VALUES ({'n': {'c': 'x'}, 'k': 1}, [{'c': 'x'}, NULL], MAP {1: {'c': 'x', 'd': 5}})
+
+statement ok
+ALTER TABLE nested ALTER s TYPE STRUCT(n STRUCT(a BIGINT), k BIGINT)
+
+statement ok
+ALTER TABLE nested ALTER l TYPE STRUCT(a BIGINT)[]
+
+statement ok
+ALTER TABLE nested ALTER m TYPE MAP(INTEGER, STRUCT(d BIGINT))
+
+query III
+SELECT * FROM nested
+----
+{'n': {'a': NULL}, 'k': 1}	[{'a': NULL}, NULL]	{1={'d': 5}}
+
+statement ok
+COMMIT
+
+query III
+SELECT * FROM nested
+----
+{'n': {'a': NULL}, 'k': 1}	[{'a': NULL}, NULL]	{1={'d': 5}}
+
+# the value that the transaction reads is the value that it commits
+statement ok
+CREATE TABLE widened(f FLOAT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO widened VALUES (0.1)
+
+statement ok
+ALTER TABLE widened ALTER f TYPE DOUBLE
+
+query I
+SELECT f = 0.1::FLOAT::DOUBLE FROM widened
+----
+true
+
+statement ok
+COMMIT
+
+query I
+SELECT f = 0.1::FLOAT::DOUBLE FROM widened
+----
+true
+
+query I
+SELECT count(*) FROM widened WHERE f > 0.1::DOUBLE
+----
+1

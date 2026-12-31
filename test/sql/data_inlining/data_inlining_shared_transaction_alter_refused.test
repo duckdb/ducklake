@@ -1,0 +1,193 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_alter_refused.test
+# description: a write that ends after another connection of its transaction changed the columns is refused
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.added(i INTEGER, j INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.dropped(i INTEGER, j INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.replaced(i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed(i INTEGER, j INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.nested(i INTEGER, s STRUCT(a STRUCT(x INTEGER)))
+
+statement ok
+CREATE TABLE dl.uncommitted(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+foreach table readded defaulted
+
+statement ok
+CREATE TABLE dl.{table}(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, {'a': 1, 'b': 10})
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.uncommitted VALUES (1, {'a': 1, 'b': 10})
+
+statement ok
+SET VARIABLE id = share_transaction()
+
+set variable id <variable:id>
+
+# each write is planned before the ALTER of its table and ends after it, it also fails when it is planned later
+concurrentloop connection 0 9
+
+statement ok
+JOIN TRANSACTION '{id}'
+
+onlyif connection=0
+statement error
+INSERT INTO dl.added SELECT 2, coalesce(sleep_ms(1000)::INTEGER, 20), {'a': 200}
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=1
+statement error
+INSERT INTO dl.dropped SELECT 2, coalesce(sleep_ms(1000)::INTEGER, 20), {'a': 200}
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=2
+statement error
+INSERT INTO dl.replaced(i, j) SELECT 2, coalesce(sleep_ms(1000)::INTEGER, 20)
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=3
+statement error
+INSERT INTO dl.renamed SELECT 2, coalesce(sleep_ms(1000)::INTEGER, 20), {'a': 200}
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+# the updated row would keep the value of the dropped field
+onlyif connection=4
+statement error
+UPDATE dl.readded SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+# and it would not get the default of the added field
+onlyif connection=5
+statement error
+UPDATE dl.defaulted SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=6
+statement error
+INSERT INTO dl.nested SELECT coalesce(sleep_ms(1000)::INTEGER, 2), {'a': {'x': 200}}
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+# a row that the transaction inserted has no row id yet
+onlyif connection=7
+statement error
+UPDATE dl.uncommitted SET i = 3 WHERE i = coalesce(sleep_ms(1000)::INTEGER, 1)
+----
+<REGEX>:.*(altered while another connection|Binder Error).*
+
+onlyif connection=8
+statement ok
+SELECT sleep_ms(300)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.added ADD COLUMN k INTEGER
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.dropped DROP COLUMN j
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.replaced DROP COLUMN j
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.replaced ADD COLUMN k INTEGER
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN s.a TO b
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN s.a.x TO y
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.readded ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.readded ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.readded RENAME COLUMN i TO k
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.uncommitted RENAME COLUMN i TO k
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.defaulted ADD COLUMN s.c INTEGER DEFAULT 5
+
+onlyif connection=8
+statement ok
+ALTER TABLE dl.defaulted RENAME COLUMN i TO k
+
+endloop
+
+statement ok
+ROLLBACK
+
+foreach table added dropped replaced renamed nested uncommitted
+
+query I
+SELECT count(*) FROM dl.{table}
+----
+0
+
+endloop
+
+foreach table readded defaulted
+
+query II
+FROM dl.{table}
+----
+1	{'a': 1, 'b': 10}
+
+endloop

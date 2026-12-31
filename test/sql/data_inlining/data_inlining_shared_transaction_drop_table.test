@@ -1,0 +1,69 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_drop_table.test
+# description: an INSERT that ends after another connection of its transaction altered and dropped its table
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE id = share_transaction()
+
+set variable id <variable:id>
+
+concurrentloop connection 0 2
+
+statement ok
+JOIN TRANSACTION '{id}'
+
+onlyif connection=0
+statement ok
+INSERT INTO dl.t SELECT coalesce(sleep_ms(1000)::INTEGER, 2)
+
+onlyif connection=1
+statement ok
+SELECT sleep_ms(300)
+
+onlyif connection=1
+statement ok
+ALTER TABLE dl.t ALTER i TYPE BIGINT
+
+onlyif connection=1
+statement ok
+DROP TABLE dl.t
+
+# it can take the memory of the dropped entry
+onlyif connection=1
+statement ok
+CREATE TABLE dl.other(a VARCHAR, b VARCHAR)
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+other
+
+query I
+SELECT count(*) FROM dl.other
+----
+0
