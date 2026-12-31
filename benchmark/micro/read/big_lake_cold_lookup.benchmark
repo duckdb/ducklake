@@ -1,0 +1,39 @@
+# name: benchmark/micro/read/big_lake_cold_lookup.benchmark
+# description: Attach a lake with 3110 populated tables and read one of them, three times
+# group: [read]
+
+name Big Lake Cold Lookup
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument lake big_lake_3000_v1
+
+argument tables 3000
+
+argument work big_lake_lookup_work
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+# Three cold attaches, the filter keeps the read from being answered with the table stats alone
+run
+SELECT count(*) FROM lake.main.bg_1000 WHERE c0 > 1000;
+DETACH lake;
+@attach ${work} AS lake
+SELECT count(*) FROM lake.main.bg_1000 WHERE c0 > 1000;
+DETACH lake;
+@attach ${work} AS lake
+SELECT count(*) FROM lake.main.bg_1000 WHERE c0 > 1000;
+
+# Re-attaching gives every run cold schema and stats caches
+cleanup
+DETACH lake;
+@attach ${work} AS lake
+
+result_query I
+SELECT * FROM __answer
+----
+1
