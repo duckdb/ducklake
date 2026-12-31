@@ -314,9 +314,13 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 9, 21, 30, 31]
 
-# y has no row of main when dev3 writes one, and the comment is the change of main the call passes
+# y and z have no row of main when dev3 writes one, and the comments are the changes of main the call passes
+foreach name y z
+
 statement ok
-CREATE TABLE dl.y (i INTEGER)
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev3')
@@ -325,22 +329,27 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
 
+foreach name y z
+
 statement ok
-INSERT INTO dev3.y VALUES (1)
+INSERT INTO dev3.{name} VALUES (1)
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'of main'
+
+endloop
 
 statement ok
 DETACH dev3
-
-statement ok
-COMMENT ON TABLE dl.y IS 'of main'
 
 statement ok con1
 BEGIN
 
 query TT con1
-SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {5: 'both'})
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {5: 'both', 6: 'both'})
 ----
 {tables_inserted_into=[5]}	{both=[5]}
+{tables_inserted_into=[6]}	{both=[6]}
 
 # behind the call main adds a column and writes a value other than the one the row of the branch reads in it
 statement ok con2
@@ -348,6 +357,19 @@ ALTER TABLE dl.y ADD COLUMN j INTEGER DEFAULT 7
 
 statement ok con2
 INSERT INTO dl.y VALUES (2, 9)
+
+# the rewrite gives the table bounds of its VARIANT column
+statement ok con2
+ALTER TABLE dl.z ADD COLUMN v VARIANT DEFAULT 7
+
+statement ok con2
+INSERT INTO dl.z VALUES (2, 9::VARIANT), (3, 9::VARIANT)
+
+statement ok con2
+DELETE FROM dl.z WHERE i = 3
+
+statement ok con2
+CALL ducklake_rewrite_data_files('dl', 'z', delete_threshold => 0)
 
 statement ok con1
 COMMIT
@@ -361,6 +383,11 @@ query II
 SELECT min(j), max(j) FROM dl.y
 ----
 7	9
+
+query II
+SELECT i, v::INTEGER FROM dl.z WHERE v::INTEGER = 7
+----
+1	7
 
 statement ok
 DETACH dl

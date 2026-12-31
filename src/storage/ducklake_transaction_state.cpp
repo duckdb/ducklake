@@ -4427,7 +4427,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				// the stats read for main can miss a column it added since the fork
 				for (auto &column : type_by_field) {
 					bool in_every_file = files_with_stats[column.first] == added.size();
-					clear_column_stats = clear_column_stats || (!in_every_file && !column.second.IsNested());
+					clear_column_stats =
+					    clear_column_stats || (!in_every_file && !DuckLakeTypes::IsNested(column.second));
 				}
 			}
 		}
