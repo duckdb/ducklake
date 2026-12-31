@@ -2024,6 +2024,7 @@
         "test/sql/branches/branch_revert_failed_read.test",
         "test/sql/branches/branch_revert_files.test",
         "test/sql/branches/branch_revert_filter_query.test",
+        "test/sql/branches/branch_revert_flush_of_1_5.test",
         "test/sql/branches/branch_revert_inlined.test",
         "test/sql/branches/branch_revert_inlined_attaches.test",
         "test/sql/branches/branch_revert_inlined_file_rows.test",

@@ -704,6 +704,7 @@
         "test/sql/branches/branch_revert_changed_twice.test",
         "test/sql/branches/branch_revert_concurrent_flush.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_flush_of_1_5.test",
         "test/sql/branches/branch_revert_inlined.test",
         "test/sql/branches/branch_revert_inlined_attaches.test",
         "test/sql/branches/branch_revert_inlined_file_rows.test",
