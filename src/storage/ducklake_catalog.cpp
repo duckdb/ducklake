@@ -925,6 +925,7 @@ unique_ptr<DuckLakeTableEntry> DuckLakeCatalog::CreateTableEntry(DuckLakeSchemaE
 	// parse the columns
 	auto field_data = make_shared_ptr<DuckLakeFieldData>();
 	identifier_set_t not_null_columns;
+	create_table_info->columns.Reserve(table.columns.size());
 	for (auto &col_info : table.columns) {
 		auto field_id = TransformColumnType(col_info);
 		if (!col_info.nulls_allowed) {
