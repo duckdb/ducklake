@@ -76,9 +76,9 @@ SELECT unit, table_id, data_file_id, regexp_extract(rule, 'has (.*)', 1), answer
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
 table	1	NULL	dropped it	[main]
-table	2	NULL	altered it	[main]
+table	2	NULL	altered it	[main, both]
 table	3	NULL	dropped it	[main]
-table	4	NULL	altered it	[main]
+table	4	NULL	altered it	[main, both]
 data file	5	4	compacted it	[main]
 
 statement ok

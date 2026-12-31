@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_revert_end_snapshot_merge.test
+# description: a revert of the range of snapshots a merge gave main undoes the merge, also behind maintenance of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2, snapshot 3 inserts four rows into t
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# dev continues from 3, it inserts two rows, deletes one of them and a row of main, updates a row and inserts into u
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x'), (11, 'y')
+
+statement ok
+DELETE FROM dev.t WHERE i IN (11, 4)
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+INSERT INTO dev.u VALUES (7)
+
+statement ok
+DETACH dev
+
+# main commits a row of its own meanwhile
+statement ok
+INSERT INTO lake.u VALUES (5)
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+# the snapshots the merge copied carry the time of its own snapshot, which is the head
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+WHERE snapshot_time = (SELECT snapshot_time FROM ducklake_snapshots('lake') WHERE snapshot_id = 10)
+----
+[6, 7, 8, 9, 10]
+
+# main commits behind the merge, a merge of files and a rewrite move the rows of the range to other files
+statement ok
+INSERT INTO lake.t VALUES (20, 'later')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+# the snapshot of the merge is no change of rows
+statement error
+CALL ducklake_revert('lake', 6, end_snapshot => 10)
+----
+Cannot revert snapshot 10 of branch "main": it holds the change merged_branch:"dev", only inserts, updates and
+
+# the range of the copies takes every change of dev back, the rows of main stay
+query TTIII rowsort
+CALL ducklake_revert('lake', 6, end_snapshot => 9)
+----
+main	t	1	1	1
+main	u	0	0	1
+
+query TT
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(i) FROM lake.u)
+----
+[1a, 2b, 3c, 4d, 20later]	[5]
+
+# the branch stays gone
+query T
+SELECT list(branch_name) FROM ducklake_branches('lake')
+----
+[main]
+
+# the undo is snapshot 14, its revert is the merge again
+query TTIII rowsort
+CALL ducklake_revert('lake', 14)
+----
+main	t	1	1	1
+main	u	1	0	0
+
+query TT
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u)
+----
+[1a, 2B, 3c, 10x, 20later]	[5, 7]
+
+# kid is created from side and leaves it a snapshot without a change of rows, the merge copies it with an empty list
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.u VALUES (8)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'side')
+
+statement ok
+DELETE FROM side.u WHERE i = 5
+
+statement ok
+DETACH side
+
+statement ok
+CALL ducklake_drop_branch('lake', 'kid')
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 18
+ORDER BY snapshot_id
+----
+19	inserted_into_table:2
+20	NULL
+21	deleted_from_table:2
+22	merged_branch:"side"
+
+# no range crosses that copy, the undo is a revert on each side of it, the later side first, in one transaction
+statement error
+CALL ducklake_revert('lake', 19, end_snapshot => 21)
+----
+Cannot revert snapshot 20 of branch "main": its change list is empty
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 21)
+----
+main	u	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	u	0	0	1
+
+statement ok
+COMMIT
+
+# it is one snapshot
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM lake.u), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+----
+[5, 7]	23
+
+# gap loses a snapshot to an expiry, the merge copies its change to main without a snapshot row, no range takes it in
+statement ok
+CALL ducklake_create_branch('lake', 'gap')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gap (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gap', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 1 4
+
+statement ok
+INSERT INTO gap.u VALUES (100 + {i})
+
+endloop
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('gap', versions => [25])
+----
+25
+
+statement ok
+DETACH gap
+
+statement ok
+CALL ducklake_merge_branch('lake', 'gap')
+
+# the copies of its three inserts are 25 to 27
+statement error
+CALL ducklake_revert('lake', 25, end_snapshot => 27)
+----
+Cannot revert snapshot 26 of branch "main": the snapshot was expired
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

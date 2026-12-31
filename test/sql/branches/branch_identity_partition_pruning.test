@@ -60,6 +60,13 @@ SELECT x FROM dev.t WHERE k = 7 ORDER BY x
 72
 1000
 
+# a long list is looked up among the files of the branch in the partition
+query I
+SELECT x FROM dev.t WHERE k = 7 AND x IN (70, 71, 72, 73, 80, 81, 82, 83, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 1000, 2000, 3000) ORDER BY x
+----
+72
+1000
+
 query II
 EXPLAIN ANALYZE SELECT * FROM dl.t WHERE k = 7
 ----

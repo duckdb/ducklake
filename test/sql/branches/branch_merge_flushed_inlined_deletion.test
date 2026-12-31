@@ -157,17 +157,17 @@ DELETE FROM mixed.t WHERE i = 12
 statement ok
 DETACH mixed
 
-# one delete file holds both deletions of main and is dated to the one before the fork, the plan names the head
+# one delete file holds both deletions of main and is dated to the one before the fork, the plan names the other
 query IIT
 SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
 FROM ducklake_merge_branch('dl', 'mixed', dry_run => true)
 ----
-18	22	snapshot 21 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+18	22	snapshot 19 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
 
 statement error
 CALL ducklake_merge_branch('dl', 'mixed')
 ----
-<REGEX>:.*attempting to merge branch "mixed" - but its snapshot 18 meets snapshot 21 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+<REGEX>:.*attempting to merge branch "mixed" - but its snapshot 18 meets snapshot 19 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT id FROM dl.current_snapshot())

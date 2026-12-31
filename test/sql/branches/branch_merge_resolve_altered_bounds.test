@@ -1,0 +1,186 @@
+# name: test/sql/branches/branch_merge_resolve_altered_bounds.test
+# description: a merge with the answer both keeps the bounds of a branch only where they hold at a new type of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 6
+statement ok
+CREATE TABLE dl.floats (x FLOAT)
+
+statement ok
+CREATE TABLE dl.times (x TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.decimals (x DECIMAL(5,2))
+
+statement ok
+CREATE TABLE dl.integers (x INTEGER)
+
+statement ok
+CREATE TABLE dl.nested (s STRUCT(x FLOAT))
+
+statement ok
+CREATE TABLE dl.bare (x INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.floats ALTER COLUMN x SET TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.times ALTER COLUMN x SET TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.decimals ALTER COLUMN x SET TYPE DECIMAL(7,4)
+
+statement ok
+ALTER TABLE dl.integers ALTER COLUMN x SET TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.nested ALTER COLUMN s SET TYPE STRUCT(x DOUBLE)
+
+statement ok
+INSERT INTO dl.floats VALUES (5.5)
+
+# at the type of the branch this value rounds to the one of the branch
+statement ok
+INSERT INTO dl.decimals VALUES (1.2345)
+
+statement ok
+INSERT INTO dl.integers VALUES (5000000000)
+
+# the branch writes behind main, with the types of the fork
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.floats VALUES (0.1)
+
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-01 00:00:00.4' AS x) TO '{TEST_DIR}/{BASE_TEST_NAME}_finer.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dev', 'times', '{TEST_DIR}/{BASE_TEST_NAME}_finer.parquet')
+
+statement ok
+INSERT INTO dev.decimals VALUES (1.23)
+
+statement ok
+INSERT INTO dev.integers VALUES (7)
+
+statement ok
+INSERT INTO dev.nested VALUES ({'x': 0.1})
+
+statement ok
+INSERT INTO dev.bare VALUES (1)
+
+statement ok
+DETACH dev
+
+# by hand bare has a stats row of the column main adds and none of the table, as lakes of older versions hold them
+statement ok
+ALTER TABLE dl.bare ADD COLUMN y VARCHAR
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 6
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both',
+    4: 'both', 5: 'both', 6: 'both'}) WHERE conflict IS NULL
+----
+6
+
+# FLOAT 0.1 lies above DOUBLE 0.1, and the file holds a finer time than TIMESTAMP_S shows
+query II
+SELECT x, x > 0.1::DOUBLE FROM dl.floats WHERE x > 0.1::DOUBLE AND x < 1
+----
+0.10000000149011612	true
+
+query TT
+SELECT min(x)::VARCHAR, max(x)::VARCHAR FROM dl.floats
+----
+0.10000000149011612	5.5
+
+query I
+SELECT s.x FROM dl.nested WHERE s.x > 0.1::DOUBLE
+----
+0.10000000149011612
+
+query I
+SELECT x FROM dl.times WHERE x > TIMESTAMP '2020-01-01 00:00:00'
+----
+2020-01-01 00:00:00.4
+
+query I
+SELECT max(x) FROM dl.times
+----
+2020-01-01 00:00:00.4
+
+query I
+SELECT x FROM dl.decimals WHERE x < 1.2340
+----
+1.2300
+
+query II
+SELECT min(x), max(x) FROM dl.decimals
+----
+1.2300	1.2345
+
+query I
+SELECT x FROM dl.integers WHERE x < 10
+----
+7
+
+query II
+SELECT min(x), max(x) FROM dl.integers
+----
+7	5000000000
+
+query I
+SELECT x FROM dl.bare WHERE y IS NULL
+----
+1
+
+# the text of an integer and of a decimal holds at the wider type, and a file of main keeps its bounds
+query ITT
+SELECT table_id, min_value, max_value FROM meta.ducklake_file_column_stats ORDER BY table_id, data_file_id
+----
+1	5.5	5.5
+1	NULL	NULL
+2	NULL	NULL
+3	1.2345	1.2345
+3	1.23	1.23
+4	5000000000	5000000000
+4	7	7
+5	NULL	NULL
+6	1	1
+
+# a table with a file of unknown bounds has none itself
+query ITT
+SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
+----
+3	1.23	1.2345
+4	7	5000000000
+
+statement ok
+DETACH dl

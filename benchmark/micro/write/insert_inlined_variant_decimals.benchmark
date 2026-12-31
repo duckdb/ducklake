@@ -1,0 +1,25 @@
+# name: benchmark/micro/write/insert_inlined_variant_decimals.benchmark
+# description: INSERT 10000 VARIANT rows with decimals into an inlined table, including the commit, and read them back
+# group: [write]
+
+name Insert Inlined Variant Decimals
+group micro
+subgroup write
+
+require ducklake
+
+argument work inlined_variant_decimals_work
+
+include benchmark/micro/fixtures/inlined_variant.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+INSERT INTO lake.t SELECT i, {'a': i::DECIMAL(18,9), 'b': 'value_' || i, 'c': [i::DECIMAL(9,2), i::DECIMAL(38,3)]}::VARIANT FROM range(10000) t(i);
+SELECT sum(v.a::DECIMAL(18,9)) AS total FROM lake.t;
+
+# A data file means the rows were not inlined
+result_query III
+SELECT (SELECT total FROM __answer), (SELECT count(*) FROM lake.t), (SELECT count(*) FROM ducklake_list_files('lake', 't'))
+----
+49995000.000000000	10000	0

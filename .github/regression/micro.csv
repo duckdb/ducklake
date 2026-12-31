@@ -99,6 +99,7 @@ benchmark/micro/write/create_tables_quoted_columns.benchmark
 benchmark/micro/read/snapshots_listing_limit.benchmark
 benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
+benchmark/micro/read/list_files_paths.benchmark
 benchmark/micro/read/count_star_cached.benchmark
 benchmark/micro/read/count_star_filtered_commits.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
@@ -106,6 +107,9 @@ benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
 benchmark/micro/write/add_column_many_files.benchmark
 benchmark/micro/time_travel/table_changes_unchanged_window.benchmark
 benchmark/micro/read/multi_column_pruning_many_files.benchmark
+benchmark/micro/read/in_list_pruning_many_files.benchmark
+benchmark/micro/read/in_list_pruning_many_lists.benchmark
+benchmark/micro/read/in_list_pruning_ended_files.benchmark
 benchmark/micro/write/delete_commit_retry_many_delete_files.benchmark
 benchmark/micro/compaction/merge_adjacent_beside_branch.benchmark
 benchmark/micro/time_travel/table_changes_over_rewrite.benchmark
@@ -118,3 +122,4 @@ benchmark/micro/maintenance/drop_branch_with_snapshot.benchmark
 benchmark/micro/write/delete_deletion_vector.benchmark
 benchmark/micro/write/delete_deletion_vector_history.benchmark
 benchmark/micro/read/inlined_schema_versions.benchmark
+benchmark/micro/write/insert_inlined_variant_decimals.benchmark

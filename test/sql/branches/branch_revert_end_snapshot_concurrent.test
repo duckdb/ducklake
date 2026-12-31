@@ -1,0 +1,21 @@
+# name: test/sql/branches/branch_revert_end_snapshot_concurrent.test
+# description: a revert of a range ends beside an expiry of one of its snapshots and lands whole beside other commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_end_snapshot_concurrent.test_template
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

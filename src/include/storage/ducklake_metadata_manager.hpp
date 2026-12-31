@@ -100,9 +100,17 @@ struct DuckLakeInlinedColNames {
 	Identifier branch_id = "branch_id";
 };
 
+//! The long IN lists on a column, its CTE finds the largest value of each list up to the maximum of a file
+struct StatsListLookups {
+	LogicalType type;
+	//! The values of each list as SQL
+	vector<string> lists;
+};
+
 struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
+	StatsListLookups lookups;
 
 	CTERequirement(idx_t col_idx, unordered_set<string> stats)
 	    : column_field_index(col_idx), referenced_stats(std::move(stats)) {
@@ -611,6 +619,8 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
+	static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files);
 	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
@@ -1212,6 +1222,8 @@ public:
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
+	//! The statement that reads the next file id of each snapshot of a branch above a snapshot, oldest first
+	static string SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
 	static string MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows);
 	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
@@ -1229,6 +1241,15 @@ public:
 	                                     idx_t target, idx_t fork);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The columns of a table the target set NOT NULL since the fork, with their type, the first data file the branch
+	//! added to the table and the first of these that counts a NULL or has no count
+	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
+	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head);
+	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
+	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
+	                                        idx_t head);
+	//! The statement that drops the bounds the files of the branch lose by a new type of the target
+	static string ClearMergedBoundsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in
@@ -1236,9 +1257,9 @@ public:
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
 	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
 	                                      const set<MacroIndex> &dropped_macros);
-	//! The statement that reads the data files a branch deleted from or ended, each with its table and dating snapshots
+	//! The statement that reads the data files a branch deleted from or ended, with table, dates and delete file
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
-	//! The statement that reads the data files a branch ended above a snapshot, each with its table
+	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
 	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
@@ -1620,9 +1641,10 @@ protected:
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
 	                                   bool splice_into_parent = false);
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
+	//! The lookups of long lists only read the files of the query live_files, which is empty without lookups
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix,
-	                                          const PartitionFiles &partition_files);
+	                                          const PartitionFiles &partition_files, const string &live_files);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
 	virtual bool MaterializeStatsCTEs() const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
@@ -1635,8 +1657,7 @@ protected:
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
-	                                            bool &complete);
+	                                            CTERequirement &requirement, const string &stats_alias, bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
@@ -1644,7 +1665,13 @@ private:
 	virtual string GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
-	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
+	string GenerateListFilter(const vector<Value> &values, CTERequirement &requirement, const string &stats_alias);
+	//! A condition that holds when a value lies within the bounds of a file, which it does when the largest value up to
+	//! the maximum reaches the minimum. In DuckDB SQL the stats CTE finds this value for every list added to the
+	//! lookups. Empty when the list cannot be looked up, its values are then compared one by one.
+	virtual string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+	                                   const string &stats_alias);
+	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
 	                                      const string &stats_alias, bool &complete);
 
 public:

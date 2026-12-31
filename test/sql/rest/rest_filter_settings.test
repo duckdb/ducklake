@@ -101,6 +101,12 @@ SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request
 ----
 200	1
 
+# a long list is searched in the order of the instants
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/3/scan', '{"filters":{"expressions":["tt IN (''15:00:00+00'', ''16:00:00+02'', ''17:00:00+03'', ''18:00:00+04'', ''19:00:00+05'', ''20:00:00+06'', ''21:00:00+07'', ''22:00:00+08'', ''23:00:00+09'', ''14:00:00-02'', ''13:00:00-03'', ''01:00:00+00'', ''02:00:00+00'', ''03:00:00+00'', ''04:00:00+00'', ''05:00:00+00'', ''06:00:00+00'', ''07:00:00+00'', ''08:00:00+00'', ''09:00:00+00'', ''10:00:00+00'')"]}}')
+----
+200	1
+
 # a DATE converts to a TIMESTAMPTZ in the time zone, where a day can be skipped
 statement ok rest_db:rest_server_con
 SET GLOBAL TimeZone='Pacific/Apia'

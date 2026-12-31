@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_revert_end_snapshot_inlined.test
+# description: a revert of a range reads the rows its commits inlined beside those in files, also behind a flush
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+# two tables with one history, each snapshot changes both
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+CREATE TABLE lake.{t} (i INTEGER, v VARCHAR)
+
+endloop
+
+statement ok
+COMMIT
+
+# snapshot 2 inlines four rows and 3 two more
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+INSERT INTO lake.{t} VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+INSERT INTO lake.{t} VALUES (10, 'x'), (11, 'y')
+
+endloop
+
+statement ok
+COMMIT
+
+# 4 updates a row of each of the two and 5 writes six rows to a file
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+UPDATE lake.{t} SET v = v || v WHERE i IN (2, 11)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+INSERT INTO lake.{t} SELECT i, 'f' FROM range(20, 26) r(i)
+
+endloop
+
+statement ok
+COMMIT
+
+# 6 deletes a row of each of the three and 7 inlines a row that stays
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+DELETE FROM lake.{t} WHERE i IN (4, 10, 20)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach t t u
+
+statement ok
+INSERT INTO lake.{t} VALUES (5, 'e')
+
+endloop
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id BETWEEN 3 AND 6
+ORDER BY snapshot_id
+----
+3	inlined_insert:1,inlined_insert:2
+4	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
+5	inserted_into_table:1,inserted_into_table:2
+6	inlined_delete:1,inlined_delete:2
+
+# the rows of u move to files that hold the snapshot of each row
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'u')
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 3, end_snapshot => 6)
+----
+main	t	1	1	6
+main	u	1	1	6
+
+foreach t t u
+
+query TT
+SELECT list((i, v) ORDER BY i), list(i ORDER BY i) FILTER (rowid < 4) FROM lake.{t}
+----
+[(1, a), (2, b), (3, c), (4, d), (5, e)]	[1, 2, 3]
+
+endloop

@@ -631,7 +631,7 @@ private:
 	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
-	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
+	//! Fails when the expiry of this transaction removes the snapshot, one of those a reverted commit rests on
 	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
 	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
 	void CheckNotReverted(DuckLakePickedCommit &commit);

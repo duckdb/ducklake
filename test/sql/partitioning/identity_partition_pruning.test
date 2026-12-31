@@ -251,6 +251,11 @@ SELECT count(*), sum(x) FROM ducklake.t WHERE shot = 7 AND stage = 's1'
 ----
 5	1453
 
+query II
+SELECT count(*), sum(x) FROM ducklake.t WHERE shot IN (7, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950, 1000) AND stage = 's1'
+----
+5	1453
+
 # an older version of the table has the partition spec of its time
 query II
 EXPLAIN ANALYZE SELECT * FROM ducklake.t AT (VERSION => 3) WHERE shot = 7 AND stage = 's1'

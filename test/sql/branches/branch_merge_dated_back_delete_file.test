@@ -1,0 +1,148 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file.test
+# description: a delete file a flush of main dated back meets a branch by the deletions main listed before the flush
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, three inlined rows at 3, main deletes one of them at 4, before the branch
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 5, the flush at 6 writes a file with a delete file, main deletes from the first file at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DETACH dev
+
+# main listed no deletion between the fork and the flush, so its delete file holds none behind the fork
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	8	NULL
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+5	8
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (0, 100, 102)),
+    (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+20	0	21	20
+
+# three inlined rows at 10, main deletes one at 11, before the branch, and one at 13, behind its creation at 12
+statement ok
+INSERT INTO dl.t VALUES (200), (201), (202)
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'mixed')
+
+statement ok
+DELETE FROM dl.t WHERE i = 201
+
+# the flush at 14 writes both deletions to one delete file dated to the first, main commits 15 on another table
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'mixed', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM mixed.t WHERE i = 202
+
+statement ok
+DETACH mixed
+
+# the deletion main listed at 13 is the one the delete of the branch meets
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'mixed', dry_run => true)
+----
+12	16	snapshot 13 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'mixed')
+----
+<REGEX>:.*attempting to merge branch "mixed" - but its snapshot 12 meets snapshot 13 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+# three inlined rows at 16, main deletes one at 17, before the branch, and a row of the first file at 19
+statement ok
+INSERT INTO dl.t VALUES (300), (301), (302)
+
+statement ok
+DELETE FROM dl.t WHERE i = 300
+
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM early.t WHERE i = 302
+
+statement ok
+DETACH early
+
+# a deletion main listed before the flush counts for the file of the flush, the lists do not tell its file
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'early', dry_run => true)
+----
+18	21	snapshot 19 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+22	20
+
+statement ok
+DETACH dl
