@@ -10,22 +10,37 @@ ATTACH 'ducklake:rest:{rest_server}' AS lake (DATA_INLINING_ROW_LIMIT 40000)
 statement ok
 CREATE TABLE lake.t AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(40000) t(i)
 
-statement ok
-UPDATE lake.t SET body = 'u' || body WHERE i % 4 = 0
-
 # the rows are read a vector at a time, and all of these are in one
 statement ok
 CREATE TABLE lake.long_rows AS SELECT rpad(i::VARCHAR, 40000, 'x') AS body FROM range(1000) t(i)
 
+# the rows that the server reads and the rows that it sends both count against its memory limit
+statement ok rest_db:rest_server_con
+SET max_temp_directory_size = '0B'
+
+statement ok rest_db:rest_server_con
+SET memory_limit = '64MB'
+
+statement error
+SELECT count(*), max(length(body)) FROM lake.t
+----
+<REGEX>:Out of Memory Error.*
+
+statement ok rest_db:rest_server_con
+RESET max_temp_directory_size
+
+statement ok
+UPDATE lake.t SET body = 'u' || body WHERE i % 4 = 0
+
 statement ok rest_db:rest_server_con
 SET memory_limit = '32MB'
 
-# the rows count against the memory limit of the client too
+# the rows that the client decodes and the columns that its scan reads count against its memory limit in the same way
 statement ok
 SET max_temp_directory_size = '0B'
 
 statement ok
-SET memory_limit = '32MB'
+SET memory_limit = '64MB'
 
 statement error
 SELECT count(*), max(length(body)) FROM lake.t
@@ -34,6 +49,9 @@ SELECT count(*), max(length(body)) FROM lake.t
 
 statement ok
 RESET max_temp_directory_size
+
+statement ok
+SET memory_limit = '32MB'
 
 statement ok
 CREATE VIEW wrong_rows AS SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.t)

@@ -11,7 +11,7 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/checkpoint_table_above_memory_limit', DATA_INLINING_ROW_LIMIT 2000)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/checkpoint_table_above_memory_limit', DATA_INLINING_ROW_LIMIT 4000)
 
 # the rows are read a vector at a time, and all of these are in one
 statement ok
@@ -24,10 +24,10 @@ statement ok
 CREATE TABLE lake."s.1"."it's inlined" AS SELECT 42 AS i
 
 statement ok
-CREATE TABLE lake.files AS FROM range(3000) t(i)
+CREATE TABLE lake.files AS FROM range(5000) t(i)
 
 statement ok
-INSERT INTO lake.files FROM range(3000)
+INSERT INTO lake.files FROM range(5000)
 
 statement ok
 SET memory_limit = '32MB'
@@ -63,10 +63,10 @@ SELECT count(*), sum(length(body)) FROM lake.long_rows
 1000	40000000
 
 # tables that only run out of memory when they are flushed at once do not fail it
-foreach table wide_1 wide_2
+foreach table wide_1 wide_2 wide_3 wide_4
 
 statement ok
-CREATE TABLE lake.{table} AS SELECT i, rpad(i::VARCHAR, 10000, 'x') AS body FROM range(2000) t(i)
+CREATE TABLE lake.{table} AS SELECT i, rpad(i::VARCHAR, 5000, 'x') AS body FROM range(4000) t(i)
 
 endloop
 
@@ -74,16 +74,21 @@ statement ok
 SET threads = 2
 
 statement ok
-SET memory_limit = '64MB'
+SET memory_limit = '40MB'
 
 statement ok
 CHECKPOINT lake
 
-foreach table wide_1 wide_2
+query I
+SELECT sum(file_count) FROM ducklake_table_info('lake') WHERE table_name LIKE 'wide%'
+----
+4
+
+foreach table wide_1 wide_2 wide_3 wide_4
 
 query III
-SELECT count(*), sum(i), count(*) FILTER (WHERE body IS DISTINCT FROM rpad(i::VARCHAR, 10000, 'x')) FROM lake.{table}
+SELECT count(*), sum(i), count(*) FILTER (WHERE body IS DISTINCT FROM rpad(i::VARCHAR, 5000, 'x')) FROM lake.{table}
 ----
-2000	1999000	0
+4000	7998000	0
 
 endloop
