@@ -1,0 +1,217 @@
+# name: test/sql/branches/branch_merge_into_parent_inherited_deletions.test
+# description: a merge into a branch other than main keeps the inlined deletions of main and folds those of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines a delete of one row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5)
+
+# main deletes the first row of its data file at its snapshot 3, the deletion is inlined
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev continues from snapshot 3 of main and adds a data file at each of its snapshots 4 and 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10), (11), (12)
+
+statement ok
+INSERT INTO at_dev.t VALUES (13)
+
+# sib continues from snapshot 5 of dev and kid from its snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_sib (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'sib')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid deletes a row of the data file of main at its snapshot 7, its delete file holds the deletion of main as well
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+# what main, sib and kid count and read ahead of the merge
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t)
+FROM ducklake_table_info('dl')
+----
+1	0	4	[2, 3, 4, 5]
+
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_sib.t), (SELECT list(i ORDER BY i) FROM at_sib.t)
+FROM ducklake_table_info('at_sib')
+----
+3	0	8	[2, 3, 4, 5, 10, 11, 12, 13]
+
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_kid.t), (SELECT list(i ORDER BY i) FROM at_kid.t)
+FROM ducklake_table_info('at_kid')
+----
+3	1	7	[3, 4, 5, 10, 11, 12, 13]
+
+statement ok
+DETACH at_kid
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit of kid lands as snapshot 8 of dev, its delete file holds snapshot ids and is written again
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+7	8	{tables_deleted_from=[1]}	NULL	1
+
+# the inlined deletion of main stands as it stood
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	0	3	0
+
+# the delete file dev got holds both deletions and begins at snapshot 8, not at the snapshot of the deletion of main
+statement ok
+CREATE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE NOT is_delete
+
+query IIIII
+SELECT data_file_id, branch_id, snapshot_id, partial_max, delete_count
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+----
+0	1	8	8	2
+
+# the one new file under the data path is that delete file, none is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# main and sib count and read what they did, dev counts and reads what kid did
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t)
+FROM ducklake_table_info('dl')
+----
+1	0	4	[2, 3, 4, 5]
+
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_sib.t), (SELECT list(i ORDER BY i) FROM at_sib.t)
+FROM ducklake_table_info('at_sib')
+----
+3	0	8	[2, 3, 4, 5, 10, 11, 12, 13]
+
+query IIII
+SELECT file_count, delete_file_count, (SELECT count(*) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t)
+FROM ducklake_table_info('at_dev')
+----
+3	1	7	[3, 4, 5, 10, 11, 12, 13]
+
+# by hand dev holds an inlined deletion of the first row of its first data file since its snapshot 5, sib reads it too
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (1, 0, 5, 1)
+
+query I
+SELECT list(i ORDER BY i) FROM at_sib.t
+----
+[2, 3, 4, 5, 11, 12, 13]
+
+# fold continues from snapshot 8 of dev and deletes a row of that data file at its snapshot 9
+statement ok
+CALL ducklake_create_branch('dl', 'fold', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'fold')
+
+statement ok
+DELETE FROM at_fold.t WHERE i = 11
+
+query I
+SELECT list(i ORDER BY i) FROM at_fold.t
+----
+[3, 4, 5, 12, 13]
+
+statement ok
+DETACH at_fold
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the commit of fold lands as snapshot 10 of dev
+query IITTI
+SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'fold', into_branch => 'dev')
+----
+9	10	{tables_deleted_from=[1]}	NULL	1
+
+# the inlined deletion of dev is gone, the one of main stands
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1
+----
+0	0	3	0
+
+# the delete file dev got on that data file holds both deletions and begins at snapshot 5, where its deletion began
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE NOT is_delete
+
+query IIIII
+SELECT data_file_id, branch_id, snapshot_id, partial_max, delete_count
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id) WHERE data_file_id = 1
+----
+1	1	5	10	2
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# dev reads what fold read and each deletion from its snapshot on, sib reads what it read
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t), (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 4)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9))
+----
+[3, 4, 5, 12, 13]	[2, 3, 4, 5, 10, 11, 12]	[3, 4, 5, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM at_sib.t
+----
+[2, 3, 4, 5, 11, 12, 13]
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

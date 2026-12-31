@@ -1,0 +1,36 @@
+# Readers behind the merge of kid, needs what the first part leaves open and the transaction of kid ended
+
+# the next transaction of the attach of kid ends at its head read
+statement error con_kid
+SELECT list(i ORDER BY i) FROM {reader_kid}.t
+----
+The branch "kid" that DuckLake "{reader_kid}" is attached at was dropped
+
+statement ok
+DETACH {reader_kid}
+
+statement ok con_dev
+COMMIT
+
+statement ok con_sib
+COMMIT
+
+# the next transaction of dev reads the two commits of kid, sib reads on at the snapshot it continues from
+query I
+SELECT list(i ORDER BY i) FROM {reader_dev}.t
+----
+[1, 2, 3, 12, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM {reader_sib}.t
+----
+[1, 2, 3, 11, 12]
+
+# the file that stands in is new under the data path and no file is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0

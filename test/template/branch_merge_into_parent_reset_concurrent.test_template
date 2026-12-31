@@ -1,0 +1,225 @@
+# A merge of a branch that was reset to a snapshot of its own into the branch it was created from beside another change
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2 and commits its snapshots 4 and 5, a reset keeps 4, kid then has the id 3
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 4)
+
+# a creation from the kept snapshot of kid lands while a merge of kid into dev is open, the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement error con1
+COMMIT
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gk')
+
+# a merge of kid into dev lands while a creation from the kept snapshot of kid is open, the creation ends
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement error con1
+COMMIT
+----
+attempting to create branch with name gk - but another transaction has removed the branch it continues from
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+
+# kid has the id 5 and commits its snapshots 6 and 7, a reset keeps 6, kid then has the id 6 and commits its own 7
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (30)
+
+statement ok
+INSERT INTO at_kid.t VALUES (31)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (32)
+
+statement ok
+DETACH at_kid
+
+# a commit of dev lands while a merge of kid into dev is open, the merge lands one snapshot higher than it planned
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+6	7
+7	8
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok con1
+COMMIT
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+WHERE new_snapshot_id > 5 ORDER BY ALL
+----
+1	11	6	6	8
+1	11	6	7	9
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 20, 30, 32]
+
+statement ok
+DETACH at_dev
+
+# kid has the id 7 and commits its snapshots 10 and 11, a reset keeps 10, kid then has the id 8
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (40)
+
+statement ok
+INSERT INTO at_kid.t VALUES (41)
+
+statement ok
+DETACH at_kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 10)
+
+# a reset of dev to its snapshot 3 lands while a merge of kid into dev is open, the merge ends
+statement ok con1
+BEGIN
+
+query II con1
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+10	11
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+# kid continues from two rows without a name, dev from the older of them
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+7	(empty)	1	9
+8	kid	7	10
+9	dev	1	3
+
+# without dev kid merges into main with the commits of both rows, no copy of a creation under dev lists a change
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid')
+----
+3	16	{tables_inserted_into=[1]}
+4	17	{branches_created=[kid]}
+5	18	{tables_inserted_into=[1]}
+6	19	{branches_created=[kid]}
+7	20	{tables_inserted_into=[1]}
+8	21	{tables_inserted_into=[1]}
+9	22	{tables_inserted_into=[1]}
+10	23	{tables_inserted_into=[1]}
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl') WHERE snapshot_id > 15 AND changes = MAP {}
+----
+[17, 19]
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 20, 30, 32, 40]

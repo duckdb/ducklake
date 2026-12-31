@@ -1,0 +1,188 @@
+# A merge of a branch into the branch it continues from that loses an attempt to a commit of that branch
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 3 of main and commits its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2 and continues from snapshot 4 of dev, its creation is snapshot 5 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid deletes from the data file of main at its 5 and at its 6, so its delete file holds both ids
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+# without a retry the merge ends on the snapshot dev commits between its call and its commit
+statement ok con1
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	6	1
+6	7	0
+
+statement ok
+INSERT INTO at_dev.u VALUES (30)
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Exceeded the maximum retry count of 0
+
+statement ok
+CALL disable_logging()
+
+statement ok con1
+RESET ducklake_max_retry_count
+
+# the one attempt sent its batch, the delete file it wrote is gone and no other file went
+query III
+SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \(')),
+    (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0	0
+
+# kid and dev stand as they stood, dev with its commit
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	3
+2	kid	1	4
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id IN (1, 2) ORDER BY ALL
+----
+1	4	inserted_into_table:1
+1	5	created_branch:"kid"
+1	6	inserted_into_table:2
+2	5	deleted_from_table:1
+2	6	deleted_from_table:1
+
+query I
+SELECT list(i ORDER BY i) FROM at_kid.t
+----
+[3, 10]
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10]
+
+statement ok
+DETACH at_kid
+
+# the call plans above that commit, dev commits once more and the second attempt of the merge lands
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	7	1
+6	8	0
+
+statement ok
+INSERT INTO at_dev.u VALUES (31)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# both attempts listed the branches and sent a batch
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot \('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# the commits of kid are snapshots 8 and 9 of dev, behind its two commits
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{tables_inserted_into=[2]}
+7	{tables_inserted_into=[2]}
+8	{tables_deleted_from=[1]}
+9	{tables_deleted_from=[1]}
+
+# the file of the first attempt is gone, the one new file is the delete file of dev with the ids of the second
+statement ok
+CREATE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    branch_id, snapshot_id, partial_max
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id)
+----
+1	0	1	8	9
+
+# dev reads its rows at its 7 and the deletes of kid at its 8 and at its 9
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 8)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 9)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 2, 3, 10]	[2, 3, 10]	[3, 10]	[3, 10]

@@ -67,7 +67,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
 ----
 0	0	0	0	0
 
-# Counts wrong registrations, wrong raises of the schema version, wrong ends and doubled delete files
+# Counts wrong registrations, raises that no commit or merge explains, wrong ends and doubled delete files
 query IIIIIIII
 WITH RECURSIVE chain(branch_id, member, cap) AS (
     SELECT branch_id, branch_id, CAST(NULL AS BIGINT) FROM meta.ducklake_branch WHERE branch_id <> 0
@@ -102,12 +102,14 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
                               JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
                               WHERE NOT v.is_delete AND v.branch_id <> 0
                               GROUP BY d.data_file_id, v.branch_id HAVING count(*) > 1)),
-       (SELECT count(*) FROM (SELECT l.raised, l.behind_expired, CASE WHEN EXISTS (SELECT 1 FROM schema_changes c
+       (SELECT count(*) FROM (SELECT l.raised, l.behind_expired, EXISTS (
+                                  SELECT 1 FROM meta.ducklake_snapshot_remap m WHERE m.branch_id = l.branch_id
+                                  AND m.new_snapshot_id = l.snapshot_id) AS moved, CASE WHEN EXISTS (SELECT 1 FROM schema_changes c
                                   WHERE c.branch_id = l.branch_id AND c.snapshot_id = l.snapshot_id) THEN 1 ELSE (
                                       SELECT count(*) FROM meta.ducklake_inlined_data_tables r
                                       WHERE r.branch_id = l.branch_id AND r.begin_snapshot = l.snapshot_id) END AS most
                               FROM lineage l WHERE l.member = l.branch_id)
-        WHERE raised IS NULL OR raised < least(most, 1) OR (raised > most AND NOT behind_expired)),
+        WHERE raised IS NULL OR raised < least(most, 1) OR (raised > most AND NOT behind_expired AND NOT moved)),
        (SELECT count(*)
         FROM meta.ducklake_inlined_data_tables r
         LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot

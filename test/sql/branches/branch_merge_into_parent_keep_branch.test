@@ -1,0 +1,166 @@
+# name: test/sql/branches/branch_merge_into_parent_keep_branch.test
+# description: a merge with keep_branch into a branch other than main gives the name to a new branch of that branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1 and commits its snapshot 3, kid continues from there, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# dev commits its snapshot 5, kid its snapshots 4 and 5
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+----
+4	6
+5	7
+
+# the new branch continues from snapshot 7 of dev, the newest that landed, the merge itself is snapshot 5 of main
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+3	kid	1	7
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 4
+----
+5	{branches_created=[kid], branches_merged=[kid]}
+
+# above the snapshots that landed dev takes the one a creation of kid takes
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	{tables_inserted_into=[1]}
+7	{tables_inserted_into=[1]}
+8	{branches_created=[kid]}
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# kid reads what landed, at its head, below it and at the time of the merge
+statement ok
+SET VARIABLE merged_at = (SELECT snapshot_time FROM ducklake_snapshots('dl') WHERE snapshot_id = 5)
+
+query IIII
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_kid.t AT (TIMESTAMP => getvariable('merged_at')))
+----
+7	[1, 2, 3, 10, 11, 20, 21]	[1, 2, 3, 10, 11, 20]	[1, 2, 3, 10, 11, 20, 21]
+
+# the next commit of kid lands above that snapshot of dev, a kid without a commit moves to the head of dev
+statement ok
+INSERT INTO at_kid.t VALUES (22)
+
+# main creates a table meanwhile and by hand the commit of kid holds schema version 3
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 3 WHERE branch_id = 3
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+----
+8	9
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+----
+0
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 1
+----
+5	kid	1	10
+
+# snapshots 10 and 11 of dev list the two creations and hold the schema version of the commit below them
+query II
+SELECT snapshot_id, schema_version FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	3
+10	3
+11	3
+
+# a kid that was reset to a snapshot of its own is kept as a branch of dev
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (23)
+
+statement ok
+INSERT INTO at_kid.t VALUES (24)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 11)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+----
+11	12
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id > 1
+----
+7	kid	1	12
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 11, 20, 21, 22, 23]
+
+# the schema version written by hand goes back, as no inlined data table was registered for it
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 1 WHERE branch_id <> 0
+
+include test/template/branch_write_invariants.test_template

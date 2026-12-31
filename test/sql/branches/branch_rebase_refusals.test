@@ -65,6 +65,11 @@ CALL ducklake_rebase_branch('dl', 'nowhere', version => 2)
 ----
 Invalid named parameter "version" for function ducklake_rebase_branch
 
+statement error
+CALL ducklake_rebase_branch('dl', 'nowhere', into_branch => 'main')
+----
+Invalid named parameter "into_branch" for function ducklake_rebase_branch
+
 # the catalog and the branch are positional
 statement error
 CALL ducklake_rebase_branch('dl', branch_name => 'nowhere')

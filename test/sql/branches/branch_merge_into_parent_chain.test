@@ -1,0 +1,401 @@
+# name: test/sql/branches/branch_merge_into_parent_chain.test
+# description: a chain of three branches merges from the leaf up, each into the branch it continues from, dev into main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2, continues from snapshot 3 of dev and commits its snapshot 4, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+# gk has the id 3, continues from snapshot 4 of kid and commits its snapshots 5 and 6, its creation is snapshot 5 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'gk', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'gk')
+
+statement ok
+INSERT INTO at_gk.t VALUES (30)
+
+statement ok
+INSERT INTO at_gk.t VALUES (31)
+
+statement ok
+DETACH at_gk
+
+statement ok
+DETACH at_kid
+
+# a branch another branch continues from is not merged, the chain merges from the leaf up
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+Cannot merge branch "dev", branch "kid" continues from it
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid", branch "gk" continues from it
+
+# the commits of gk land on kid behind the snapshot its creation left there, the merge is snapshot 6 of main
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'gk', into_branch => 'kid')
+----
+5	6	{tables_inserted_into=[1]}
+6	7	{tables_inserted_into=[1]}
+
+# the record names kid, the snapshot of main that merged and each snapshot of gk with the id it got
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+2	6	3	5	6
+2	6	3	6	7
+
+# kid lands on dev with the commits of gk and the snapshot the creation of gk left, the merge is snapshot 7 of main
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5	{tables_inserted_into=[1]}
+5	6	{branches_created=[gk]}
+6	7	{tables_inserted_into=[1]}
+7	8	{tables_inserted_into=[1]}
+
+# the record of the merge of gk went with kid, the record of dev holds the four snapshots of kid
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+ORDER BY ALL
+----
+1	7	2	4	5
+1	7	2	5	6
+1	7	2	6	7
+1	7	2	7	8
+
+# dev lists the commits of both branches, the snapshot the creation of gk left lists no change
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+4	{branches_created=[kid]}
+5	{tables_inserted_into=[1]}
+6	{}
+7	{tables_inserted_into=[1]}
+8	{tables_inserted_into=[1]}
+
+# dev reads the rows of gk from the snapshots their commits got on it
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 6)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 7)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 10, 20]	[1, 10, 20, 30]	[1, 10, 20, 30, 31]
+
+statement ok
+DETACH at_dev
+
+# dev merges into main with what both branches gave it, a merge into main
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
+----
+3	8	{tables_inserted_into=[1]}
+4	9	{branches_created=[kid]}
+5	10	{tables_inserted_into=[1]}
+6	11	{}
+7	12	{tables_inserted_into=[1]}
+8	13	{tables_inserted_into=[1]}
+
+# main lists each creation and each merge once, the snapshots the creations left on dev and on kid list no change
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 3 ORDER BY snapshot_id
+----
+3	{branches_created=[dev]}
+4	{branches_created=[kid]}
+5	{branches_created=[gk]}
+6	{branches_merged=[gk]}
+7	{branches_merged=[kid]}
+8	{tables_inserted_into=[1]}
+9	{}
+10	{tables_inserted_into=[1]}
+11	{}
+12	{tables_inserted_into=[1]}
+13	{tables_inserted_into=[1]}
+14	{branches_merged=[dev]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 20, 30, 31]
+
+# the record of the merge of kid went with dev, the record of main holds the six snapshots of dev
+query IIIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, min(old_snapshot_id), max(new_snapshot_id), count(*)
+FROM meta.ducklake_snapshot_remap GROUP BY ALL
+----
+0	14	1	3	13	6
+
+# a second lake in a database file of its own makes the same commits on one branch and merges it once
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS flat (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_flat_files',
+    METADATA_CATALOG 'flat_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE flat.t (i INTEGER)
+
+statement ok
+INSERT INTO flat.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('flat', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS flat_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_flat_files',
+    METADATA_CATALOG 'flat_meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO flat_dev.t VALUES (10)
+
+statement ok
+INSERT INTO flat_dev.t VALUES (20)
+
+statement ok
+INSERT INTO flat_dev.t VALUES (30)
+
+statement ok
+INSERT INTO flat_dev.t VALUES (31)
+
+statement ok
+DETACH flat_dev
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('flat', 'dev')
+----
+4
+
+# the table stats of main count the rows of main and of the three branches, the stats row of that lake holds the same
+statement ok
+CREATE TEMP TABLE chain_table_stats AS SELECT * FROM meta.ducklake_table_stats
+
+query IIT
+SELECT c.record_count, c.next_row_id, c = (SELECT f FROM flat_meta.ducklake_table_stats f) FROM chain_table_stats c
+----
+5	5	true
+
+# the column stats of main reach from the row of main to the newest row of gk, the row of that lake holds the same
+statement ok
+CREATE TEMP TABLE chain_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
+
+query ITTT
+SELECT count(*), min(c.min_value), max(c.max_value), list(c ORDER BY c.column_id) IS NOT DISTINCT FROM
+    (SELECT list(f ORDER BY f.column_id) FROM flat_meta.ducklake_table_column_stats f)
+FROM chain_column_stats c
+----
+1	1	31	true
+
+# the table of main holds as many data files of the same size as the table of that lake
+query IIT
+SELECT c.file_count, c.delete_file_count,
+    (c.file_count, c.file_size_bytes, c.delete_file_count) = (f.file_count, f.file_size_bytes, f.delete_file_count)
+FROM ducklake_table_info('dl') c JOIN ducklake_table_info('flat') f USING (table_id)
+----
+5	0	true
+
+# main holds the rows 40 to 44 in one data file and deletes one of them, its snapshots 15 and 16
+statement ok
+INSERT INTO dl.t VALUES (40), (41), (42), (43), (44)
+
+statement ok
+DELETE FROM dl.t WHERE i = 40
+
+# dev has the id 4, continues from snapshot 16 of main and deletes from that data file at its snapshot 17
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 41
+
+# kid has the id 5, continues from snapshot 17 of dev, deletes from that data file at its 18 and ends another at its 19
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 42
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 31
+
+statement ok
+DETACH at_kid
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the delete file of kid is written again and lands on dev
+query IITI
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+18	19	{tables_deleted_from=[1]}	1
+19	20	{tables_deleted_from=[1]}	0
+
+# it stands in for the delete file of dev from the snapshot that one began at, the delete file of main stays
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    branch_id, snapshot_id, partial_max
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id) ORDER BY branch_id
+----
+1	0	0	16	NULL
+1	0	4	17	19
+
+# the delete file of kid and the one of dev are scheduled for deletion
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+# dev reads its own deletion as before and those of kid from the snapshots their commits got on it
+query III
+SELECT (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 18)),
+    (SELECT list(i ORDER BY i) FROM at_dev.t AT (VERSION => 19)), (SELECT list(i ORDER BY i) FROM at_dev.t)
+----
+[1, 10, 20, 30, 31, 42, 43, 44]	[1, 10, 20, 30, 31, 43, 44]	[1, 10, 20, 30, 43, 44]
+
+statement ok
+DETACH at_dev
+
+# dev merges into main, its delete file is written again and stands in for the one of main
+query IITI
+SELECT source_snapshot, snapshot, changes, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+17	20	{tables_deleted_from=[1]}	1
+18	21	{branches_created=[kid]}	0
+19	22	{tables_deleted_from=[1]}	0
+20	23	{tables_deleted_from=[1]}	0
+
+# main holds one delete file on the data file, from the snapshot its own began at
+statement ok
+CREATE OR REPLACE TEMP TABLE delete_file_events AS
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+
+query IIIII
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))),
+    branch_id, snapshot_id, partial_max
+FROM delete_file_events JOIN meta.ducklake_delete_file USING (delete_file_id) ORDER BY branch_id
+----
+2	0	0	16	22
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+4
+
+# main reads each deletion from the snapshot its commit got, the deletions of kid moved twice
+query IIII
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 19)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 20)),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 22)), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 10, 20, 30, 31, 41, 42, 43, 44]	[1, 10, 20, 30, 31, 42, 43, 44]	[1, 10, 20, 30, 31, 43, 44]	[1, 10, 20, 30, 43, 44]
+
+# the second lake makes these commits on one branch as well and merges it once
+statement ok
+INSERT INTO flat.t VALUES (40), (41), (42), (43), (44)
+
+statement ok
+DELETE FROM flat.t WHERE i = 40
+
+statement ok
+CALL ducklake_create_branch('flat', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS flat_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_flat_files',
+    METADATA_CATALOG 'flat_meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+DELETE FROM flat_dev.t WHERE i = 41
+
+statement ok
+DELETE FROM flat_dev.t WHERE i = 42
+
+statement ok
+DELETE FROM flat_dev.t WHERE i = 31
+
+statement ok
+DETACH flat_dev
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('flat', 'dev')
+----
+3
+
+# the table stats of main lost the row of the ended data file, the stats row of that lake holds the same
+statement ok
+CREATE OR REPLACE TEMP TABLE chain_table_stats AS SELECT * FROM meta.ducklake_table_stats
+
+query IIT
+SELECT c.record_count, c.next_row_id, c = (SELECT f FROM flat_meta.ducklake_table_stats f) FROM chain_table_stats c
+----
+9	10	true
+
+# the table of main holds as many data files of the same size and as many delete files as the table of that lake
+query IIT
+SELECT c.file_count, c.delete_file_count,
+    (c.file_count, c.file_size_bytes, c.delete_file_count) = (f.file_count, f.file_size_bytes, f.delete_file_count)
+FROM ducklake_table_info('dl') c JOIN ducklake_table_info('flat') f USING (table_id)
+----
+5	1	true
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_write_invariants.test_template
