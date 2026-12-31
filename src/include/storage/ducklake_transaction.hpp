@@ -299,6 +299,7 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	DuckLakeSnapshot GetLatestSnapshot();
+	//! The id of the newest snapshot that the transaction sees
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
