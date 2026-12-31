@@ -57,7 +57,7 @@ rows_inserted	BIGINT
 rows_updated	BIGINT
 rows_deleted	BIGINT
 
-# it takes the catalog and the number of the snapshot by position and no other argument
+# it takes the catalog and the number of the snapshot by position, its one option is end_snapshot
 statement error
 CALL ducklake_revert('lake')
 ----
@@ -76,7 +76,7 @@ Binder Error: Invalid named parameter "dry_run" for function ducklake_revert
 statement error
 CALL ducklake_revert(catalog => 'lake', snapshot_id => 2)
 ----
-Binder Error: Invalid named parameter "catalog" for function ducklake_revert
+Binder Error: No function matches the given name and argument types 'ducklake_revert("catalog" := STRING_LITERAL,
 
 # the catalog names an attached DuckLake
 statement error

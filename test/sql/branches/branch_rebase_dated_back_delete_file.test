@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_rebase_dated_back_delete_file.test
+# description: a rebase passes a delete file a flush of main dated back where main listed no deletion behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, three inlined rows at 3, main deletes one of them at 4, before the branch
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 5, the flush at 6 writes a file with a delete file, main deletes from the first file at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 2
+ORDER BY branch_id, snapshot_id
+----
+0	3	inlined_insert:1
+0	4	inlined_delete:1
+0	5	created_branch:"dev"
+0	6	inline_flush:1
+0	7	inlined_delete:1
+1	5	deleted_from_table:1
+
+# main listed no deletion between the fork and the flush, so its delete file holds none behind the fork
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+5	8	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+5	8	NULL
+
+# the branch stands under a new row and continues from the head of main
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# it reads the rows of main without the row it deleted, and the rows of main at the version it continues from
+query IIII
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.t WHERE i IN (0, 100, 102)),
+    (SELECT count(*) FROM dev.t AT (VERSION => 7)), (SELECT id FROM dev.current_snapshot())
+----
+20	0	21	8
+
+statement ok
+DETACH dev
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (0, 100, 102))
+----
+21	1
+
+# the rebased branch merges and main reads the deletions of both sides
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i IN (0, 100, 102)),
+    (SELECT id FROM dl.current_snapshot())
+----
+20	0	10
+
+statement ok
+DETACH dl

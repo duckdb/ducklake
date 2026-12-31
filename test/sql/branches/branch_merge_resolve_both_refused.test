@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_refused.test
-# description: the answer both is refused beside a drop or an alter of main and by its test on the data files
+# description: the answer both is refused beside a drop of main and by its test on the data files
 # group: [branches]
 
 require ducklake
@@ -161,7 +161,7 @@ SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_co
 ORDER BY table_id, unit DESC, main_change
 ----
 table	1	NULL	dropped_table	[main]
-table	2	NULL	altered_table	[main]
+table	2	NULL	altered_table	[main, both]
 table	3	NULL	inserted_into_table	[main]
 data file	3	2	NULL	[main]
 table	4	NULL	inserted_into_table	[main]
@@ -178,12 +178,6 @@ statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
 ----
 Cannot merge branch "dev", table 1 cannot take both: snapshot 23 of main dropped it
-
-# an alter of main is not passed yet
-statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
-----
-Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
 
 # a delete file of main on the data file both sides deleted from
 statement error

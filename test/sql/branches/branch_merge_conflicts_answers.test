@@ -166,8 +166,8 @@ ORDER BY snapshot_id
 33	dropped_table:2
 
 # every rule a branch attach can meet takes main, and each table stands alone in its snapshots; both is an answer
-# of a rule that sets rows against rows where main holds nothing since the fork on a data file the branch deleted
-# from: the branch deleted from no file of ins and att, and main deleted from data file 1 of del
+# of every rule but a drop where main holds nothing since the fork on a data file the branch deleted from: the branch
+# deleted from no file of ins and att, and main deleted from data file 1 of del
 query TIITTTIITTIII
 SELECT unit, table_id, data_file_id, branch_change, main_change, regexp_extract(rule, 'has (.*)', 1), main_snapshot,
     snapshots, answers, tables_in_same_snapshots, left_out_snapshots, left_out_data_files, left_out_delete_files
@@ -175,7 +175,7 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 table	1	NULL	inserted_into_table	deleted_from_table	deleted from it	21	1	[main, both]	[]	1	1	0
 table	1	NULL	inserted_into_table	inlined_delete	deleted inlined data from it	26	1	[main, both]	[]	1	1	0
-table	1	NULL	inserted_into_table	altered_table	altered it	30	1	[main]	[]	1	1	0
+table	1	NULL	inserted_into_table	altered_table	altered it	30	1	[main, both]	[]	1	1	0
 table	1	NULL	inserted_into_table	dropped_table	dropped it	31	1	[main]	[]	1	1	0
 table	2	NULL	deleted_from_table	inserted_into_table	inserted into it	22	1	[main]	[]	1	0	1
 data file	2	1	NULL	NULL	deleted from it	23	1	[main]	[]	1	0	1
@@ -387,7 +387,7 @@ GROUP BY ALL
 query TT
 SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
 ----
-altered_table	[main]
+altered_table	[main, both]
 deleted_from_table	[main, both]
 dropped_table	[main]
 inlined_delete	[main, both]
@@ -407,7 +407,7 @@ GROUP BY ALL
 query TT
 SELECT main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE table_id = 1 ORDER BY main_change
 ----
-altered_table	[]
+altered_table	[both]
 deleted_from_table	[both]
 dropped_table	[]
 inlined_delete	[both]

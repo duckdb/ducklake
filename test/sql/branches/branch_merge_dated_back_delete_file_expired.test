@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_dated_back_delete_file_expired.test
+# description: a dated back delete file whose writing snapshot expired is bounded by the next snapshot main keeps
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a data file of 20 rows at snapshot 2, three inlined rows at 3, main deletes one of them at 4, before the branch
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+# the creation is snapshot 5, the flush at 6 writes a file with a delete file, main deletes from the first file at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 102
+
+statement ok
+DETACH dev
+
+# main listed no deletion up to the flush at 6
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	8	NULL
+
+# without the snapshot of the flush the first one main keeps above the delete file is 7, which lists a deletion
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [6])
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = 6
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, regexp_replace(conflict, 'index "\d+"', 'index "N"')
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	9	snapshot 7 of main - attempting to delete from file with index "N" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to merge branch "dev" - but its snapshot 5 meets snapshot 7 of main - attempting to delete from file with index "\d+" - but another transaction has deleted from it.*
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT id FROM dl.current_snapshot())
+----
+21	8

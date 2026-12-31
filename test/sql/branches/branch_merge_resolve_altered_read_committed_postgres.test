@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test
+# description: a merge with the answer both at READ COMMITTED takes an alter of main behind its call in its first attempt
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# main is attached at READ COMMITTED, every statement of its metadata catalog reads the rows of the moment
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 and 2
+foreach name added widened
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name added widened
+
+statement ok
+INSERT INTO dev.{name} VALUES (1)
+
+endloop
+
+statement ok
+DETACH dev
+
+# the comments are the changes of main the call passes
+foreach name added widened
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'of main'
+
+endloop
+
+statement ok con1
+BEGIN
+
+query T con1
+SELECT resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+{both=[1]}
+{both=[2]}
+
+statement ok con2
+ALTER TABLE dl.added ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok con2
+INSERT INTO dl.added VALUES (2, 9)
+
+statement ok con2
+ALTER TABLE dl.widened ALTER COLUMN i SET TYPE BIGINT
+
+statement ok con2
+INSERT INTO dl.widened VALUES (5000000000)
+
+# without a retry the one attempt has to see what main committed
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+COMMIT
+
+query II
+SELECT i, j FROM dl.added WHERE j = 7
+----
+1	7
+
+query II
+SELECT min(j), max(j) FROM dl.added
+----
+7	9
+
+query II
+SELECT min(i), max(i) FROM dl.widened
+----
+1	5000000000
+
+statement ok
+DETACH dl

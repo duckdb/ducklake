@@ -1,0 +1,147 @@
+# name: test/sql/branches/branch_revert_end_snapshot.test
+# description: a revert with end_snapshot undoes a range of commits of main as one commit that holds their net inverse
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 inserts the row ids 0 to 3
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+# 3, by ann, inserts three rows, 4 updates one of them, 5 deletes another one and a row of 2, 6 and 7 update a row of 2
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'ann', 'load')
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x'), (11, 'y'), (12, 'z')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET v = 'Y' WHERE i = 11
+
+statement ok
+DELETE FROM lake.t WHERE i IN (12, 4)
+
+statement ok
+UPDATE lake.t SET v = 'B' WHERE i = 2
+
+statement ok
+UPDATE lake.t SET v = 'BB' WHERE i = 2
+
+# 8 inserts a row that stays
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# one by one the revert of 3 is refused, a row that it inserted and 5 deleted came back under another row id
+statement ok
+BEGIN
+
+loop back 0 4
+
+statement ok
+CALL ducklake_revert('lake', 7 - {back})
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": it inserted row 6 of table "t", which the attached branch does not hold
+
+statement ok
+ROLLBACK
+
+# the range deletes the two rows it left, sets the updated row back and inserts the deleted row again
+query TTIII
+CALL ducklake_revert('lake', 3, end_snapshot => 7)
+----
+main	t	1	1	2
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	c
+12	4	d
+10	5	e
+
+# it is one snapshot without the author and the message of 3
+query TITIT
+SELECT change_type, i, v, snapshot_id, rowid FROM lake.table_changes('t', 9, 9) ORDER BY rowid, change_type DESC
+----
+update_preimage	2	BB	9	1
+update_postimage	2	b	9	1
+delete	10	x	9	4
+delete	11	Y	9	5
+insert	4	d	9	12
+
+query ITTT
+SELECT snapshot_id, changes, author, commit_message FROM lake.snapshots() WHERE snapshot_id > 8
+----
+9	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[3, 4, 5, 6, 7]}	NULL	NULL
+
+# a second call is refused while the first one stands
+statement error
+CALL ducklake_revert('lake', 3, end_snapshot => 7)
+----
+Cannot revert snapshot 3 of branch "main": snapshot 9 has reverted snapshot 3 already
+
+# the revert of 9 brings the rows of the range back, the range of 9 and its revert leaves the values as they are
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	2	1	1
+
+query T
+SELECT list(i || v ORDER BY i) FROM lake.t
+----
+[1a, 2BB, 3c, 5e, 10x, 11Y]
+
+query TTIII
+CALL ducklake_revert('lake', 9, end_snapshot => 10)
+----
+main	t	2	1	2
+
+query T
+SELECT list(i || v ORDER BY i) FROM lake.t
+----
+[1a, 2BB, 3c, 5e, 10x, 11Y]
+
+# an end at the start is the revert of that commit, which lists it alone
+query TTIII
+CALL ducklake_revert('lake', 8, end_snapshot => 8)
+----
+main	t	0	0	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
+----
+12	deleted_from_table:1,reverted_snapshot:8
+
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 8)
+----
+Cannot revert snapshot 8 of branch "main": snapshot 12 has reverted snapshot 8 already
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

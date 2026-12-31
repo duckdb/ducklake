@@ -1,0 +1,31 @@
+# name: benchmark/micro/read/in_list_pruning_many_lists.benchmark
+# description: Prune ~4096 files with 20 branches that each hold a list of 25 integers and a list of 51 strings
+# group: [read]
+
+name In List Pruning Many Lists
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+run
+SELECT count(*) AS cnt, sum(id) AS sid FROM lake.events WHERE false
+@for b in range(20)
+OR (id IN (0
+@for k in range(24)
+, @{1000000 + b * 300000 + k * 10}
+@end
+) AND s IN ('v0000000'
+@for k in range(50)
+, 'v@{1000000 + b * 300000 + k * 10}'
+@end
+))
+@end
+;
+
+result II
+481	1848055200
