@@ -156,7 +156,7 @@ JOIN ducklake_meta.ducklake_table t USING (table_id)
 JOIN ducklake_meta.ducklake_column c USING (table_id, column_id)
 WHERE t.table_name = 'l' AND c.column_name = 'b'
 ----
-true	8	8
+NULL	8	8
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')

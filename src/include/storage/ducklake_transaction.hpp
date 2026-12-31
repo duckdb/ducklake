@@ -173,7 +173,7 @@ public:
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	//! Records the fields of an altered table, its inlined rows keep the fields that they were written with
 	void SetAlteredFields(TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields);
-	//! Turns the inlined rows into rows of the tables as they are now, and computes the column stats that are missing
+	//! Turns the inlined rows into rows of the tables as they are now, and recomputes the stats that deletes outdated
 	void FinalizeInlinedData(ClientContext &context, DuckLakeTransaction &transaction);
 	//! Records what the files written before the fields were added read for them
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);

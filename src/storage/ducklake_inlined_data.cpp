@@ -110,7 +110,6 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 	for (auto &old_field : fields->GetFieldIds()) {
 		old_columns.emplace(old_field->GetFieldIndex(), old_columns.size());
 	}
-	bool adds_fields = false;
 	vector<LogicalType> new_types;
 	vector<unique_ptr<Expression>> expressions;
 	for (auto &field : new_fields->GetFieldIds()) {
@@ -118,7 +117,6 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		new_types.push_back(type);
 		auto entry = old_columns.find(field->GetFieldIndex());
 		if (entry == old_columns.end()) {
-			adds_fields = true;
 			expressions.push_back(make_uniq<BoundConstantExpression>(MissingFieldValue(*field)));
 			continue;
 		}
@@ -131,7 +129,6 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		child_list_t<Value> mapping;
 		child_list_t<Value> defaults;
 		MapChildren(*fields, *field, mapping, defaults);
-		adds_fields = adds_fields || !defaults.empty();
 		vector<unique_ptr<Expression>> arguments;
 		arguments.push_back(std::move(expr));
 		arguments.push_back(make_uniq<BoundConstantExpression>(Value(type)));
@@ -164,7 +161,8 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		}
 		entry++;
 	}
-	outdated_stats = outdated_stats || adds_fields;
+	auto added_stats = new_fields->GetAddedFieldStats(new_fields->GetNewFields(*fields), data->Count());
+	column_stats.insert(added_stats.begin(), added_stats.end());
 	data = std::move(new_data);
 	fields = std::move(new_fields);
 }

@@ -285,17 +285,9 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining
 		existing_data.MergeRowIds(*new_data, new_data->data->Count());
-		if (new_data->outdated_stats) {
-			existing_data.column_stats.clear();
-			existing_data.outdated_stats = true;
-		}
 		for (auto &entry : new_data->column_stats) {
 			auto stats_entry = existing_data.column_stats.find(entry.first);
 			if (stats_entry == existing_data.column_stats.end()) {
-				if (existing_data.outdated_stats) {
-					// the stats of all rows are computed before the commit
-					continue;
-				}
 				throw InternalException("Missing stats when merging inlined data");
 			}
 			stats_entry->second.MergeStats(entry.second);
@@ -372,7 +364,6 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	// override the existing collection and row_ids
 	inlined_data.data = std::move(new_data);
 	inlined_data.row_ids = std::move(new_row_ids);
-	inlined_data.column_stats.clear();
 	inlined_data.outdated_stats = true;
 }
 
@@ -4265,7 +4256,7 @@ void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_p
 	}
 	case LocalChangeType::ADD_COLUMN:
 	case LocalChangeType::CHANGE_COLUMN_TYPE: {
-		auto new_fields = new_table.GetNewFields(table);
+		auto new_fields = new_table.GetFieldData().GetNewFields(table.GetFieldData());
 		if (!new_fields.empty()) {
 			state->local_changes.AddFieldsToLocalFiles(table.GetTableId(), new_table, new_fields);
 		}

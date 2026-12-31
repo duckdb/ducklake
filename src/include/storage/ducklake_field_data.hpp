@@ -16,6 +16,7 @@
 
 namespace duckdb {
 struct AlterTableInfo;
+struct DuckLakeColumnStats;
 struct SetPartitionedByInfo;
 class ClientContext;
 class DuckLakeTransaction;
@@ -125,6 +126,10 @@ public:
 	}
 	//! Whether both have the same columns, which can differ in their names and defaults
 	bool HasSameFields(const DuckLakeFieldData &other) const;
+	//! The topmost fields that the previous version does not have
+	set<FieldIndex> GetNewFields(const DuckLakeFieldData &previous) const;
+	//! The statistics of count rows that were written before the given fields were added
+	map<FieldIndex, DuckLakeColumnStats> GetAddedFieldStats(const set<FieldIndex> &added_fields, idx_t count) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

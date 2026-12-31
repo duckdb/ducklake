@@ -491,6 +491,7 @@ static vector<DuckLakeBaseColumnStats> GetColumnStats(DuckLakeTableEntry &table,
 
 void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data) {
 	auto &data = *inlined_data.data;
+	inlined_data.column_stats.clear();
 	for (auto &column_stats : GetColumnStats(table, data, data.ColumnCount())) {
 		SetFinalStats(column_stats, inlined_data);
 	}

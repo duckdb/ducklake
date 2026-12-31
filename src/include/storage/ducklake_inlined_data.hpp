@@ -24,7 +24,7 @@ struct DuckLakeInlinedData {
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
 	//! Row Ids for update inlining
 	vector<int64_t> row_ids;
-	//! Set when rows were deleted or got new fields, the column_stats that are missing are computed before the commit
+	//! Set when rows were deleted, the column_stats are recomputed before the commit
 	bool outdated_stats = false;
 
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
