@@ -86,18 +86,29 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta2')
 
 statement ok
-ALTER TABLE meta.ducklake_delete_file RENAME TO delete_files
-
-# the listing of the files waits, a scan reads the inlined rows before it and looks up their columns again after it
-statement ok
-CREATE VIEW meta.ducklake_delete_file AS SELECT * FROM meta.delete_files
-UNION ALL SELECT 99, 1, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(2000) IS NOT NULL
-UNION ALL SELECT 99, 2, 1, NULL, 0, 'none', true, 'parquet', 1, 1, 1, NULL, NULL WHERE sleep_ms(2000) IS NOT NULL
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE main.ducklake_delete_file RENAME TO delete_files')
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 foreach table emptied readded
+
+# the server counts the listings of the files and the flushes
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE main.{table}_listed; CREATE SEQUENCE main.{table}_flushed')
+
+# a scan reads the inlined rows, lists the files and looks up the columns of the inlined rows again
+# the first listing waits in the server up to a minute for the flush
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE OR REPLACE VIEW main.ducklake_delete_file AS SELECT * FROM main.delete_files
+    UNION ALL SELECT 99, table_id, 1, NULL, 0, ''none'', true, ''parquet'', 1, 1, 1, NULL, NULL FROM main.ducklake_table
+    WHERE table_name = ''{table}'' AND (WITH RECURSIVE w(i, released) AS (
+        SELECT 0, nextval(''main.{table}_listed'') > 1
+        UNION ALL
+        SELECT w.i + 1, COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''{table}_flushed'' AND w.i >= 0), 0) > 0
+        FROM w WHERE NOT w.released AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(released) THEN false ELSE error(''the listing was never released'') END FROM w)')
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -123,13 +134,24 @@ onlyif i=0
 statement ok
 ROLLBACK
 
+# one statement that waits in the server until the listing waits
 onlyif i=1
 statement ok
-SELECT sleep_ms(1000)
+SELECT waited FROM quack_query('{DUCKLAKE_CONNECTION}', 'WITH RECURSIVE w(i, listed) AS (
+        SELECT 0, false
+        UNION ALL
+        SELECT w.i + 1, COALESCE((SELECT max(s.last_value) FROM duckdb_sequences() s
+            WHERE s.sequence_name = ''{table}_listed'' AND w.i >= 0), 0) > 0
+        FROM w WHERE NOT w.listed AND w.i < 2400 AND sleep_ms(25) IS NULL)
+    SELECT CASE WHEN bool_or(listed) THEN max(i) ELSE error(''no listing waited'') END AS waited FROM w')
 
 onlyif i=1
 statement ok
 CALL ducklake_flush_inlined_data('dl2', table_name => '{table}')
+
+onlyif i=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.{table}_flushed'')')
 
 endloop
 
