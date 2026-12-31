@@ -469,13 +469,14 @@ public:
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, const string &into_branch, bool dry_run,
+	                                           bool changes_made);
 	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
-	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	//! Gives the name of the branch this transaction merges to a new branch where the merge lands
 	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
@@ -647,7 +648,8 @@ private:
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,
 	                                                    const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id,
-	                                                    bool dry_run, bool changes_made, bool rebase);
+	                                                    bool dry_run, bool changes_made, bool rebase,
+	                                                    const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -671,7 +673,8 @@ private:
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
 	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
-	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
+	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase,
+	                                            const string &into_branch);
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 

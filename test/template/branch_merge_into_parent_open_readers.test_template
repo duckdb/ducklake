@@ -1,0 +1,61 @@
+# Readers left open across the merge of kid on dl and meta, needs the attaches {reader_dev}, {reader_kid}, {reader_sib}
+
+# a transaction of each attach reads t and stays open across the merge of kid
+statement ok con_dev
+BEGIN
+
+query I con_dev
+SELECT list(i ORDER BY i) FROM {reader_dev}.t
+----
+[1, 2, 3, 11, 12]
+
+statement ok con_sib
+BEGIN
+
+query I con_sib
+SELECT list(i ORDER BY i) FROM {reader_sib}.t
+----
+[1, 2, 3, 11, 12]
+
+statement ok con_kid
+BEGIN
+
+query I con_kid
+SELECT list(i ORDER BY i) FROM {reader_kid}.t
+----
+[1, 2, 3, 12, 20]
+
+# the files under the data path ahead of the merge, the second part compares them behind it
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the merge writes the delete file of kid again, the commits of kid are the snapshots 7 and 8 of dev
+query IITI
+SELECT source_snapshot, snapshot, conflict, rewritten_files
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+5	7	NULL	1
+6	8	NULL	0
+
+# the new file stands in for the delete file of dev from snapshot 4 of dev on and holds the deletion of snapshot 7
+query IITI
+SELECT branch_id, snapshot_id, is_delete, count(*) FROM meta.ducklake_delete_file_visibility GROUP BY ALL
+----
+1	4	false	1
+
+# the transaction of dev reads that file up to its snapshot 6 and the one of sib up to snapshot 5, the rows they read
+query II con_dev
+SELECT (SELECT id FROM {reader_dev}.current_snapshot()), (SELECT list(i ORDER BY i) FROM {reader_dev}.t)
+----
+6	[1, 2, 3, 11, 12]
+
+query II con_sib
+SELECT (SELECT id FROM {reader_sib}.current_snapshot()), (SELECT list(i ORDER BY i) FROM {reader_sib}.t)
+----
+5	[1, 2, 3, 11, 12]
+
+# the read of the transaction of kid is refused as its next transaction is, the row of kid is gone
+statement error con_kid
+SELECT (SELECT id FROM {reader_kid}.current_snapshot()), (SELECT list(i ORDER BY i) FROM {reader_kid}.t)
+----
+The branch "kid" that DuckLake "{reader_kid}" is attached at was dropped
