@@ -209,12 +209,12 @@ left_out_snapshots	BIGINT
 left_out_data_files	BIGINT
 left_out_delete_files	BIGINT
 
-# one row per table or data file and rule, the last five columns are those of the table; a rule that sets rows
-# against rows takes both, main holds nothing on the data files of b and k that the branch deleted from
+# one row per table or data file and rule, the last five columns are those of the table; every rule but a drop takes
+# both, main holds nothing on the data files of b and k that the branch deleted from
 query TITTITTTIIITTIII
 SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	1	main	a	NULL	attempting to insert into table with index "1" - but another transaction has altered it	inserted_into_table	altered_table	13	14	1	[main]	[2, 3]	1	1	2
+table	1	main	a	NULL	attempting to insert into table with index "1" - but another transaction has altered it	inserted_into_table	altered_table	13	14	1	[main, both]	[2, 3]	1	1	2
 data file	3	main	c	1	attempting to delete from file with index "1" - but another transaction has deleted from it	NULL	NULL	13	14	1	[main]	[1, 2]	1	1	2
 table	2	main	b	NULL	attempting to delete from table with index "2" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	13	15	1	[main, both]	[1, 3]	1	1	2
 table	4	main	n	NULL	attempting to insert into table with index "4" - but another transaction has deleted from it	inserted_into_table	deleted_from_table	14	16	3	[main, both]	[5]	4	3	1

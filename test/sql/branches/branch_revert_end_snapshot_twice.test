@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_revert_end_snapshot_twice.test
+# description: a revert of a range lists each of its commits and undoes none a second time, a revert in it is undone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table of six rows, 2 to 4 delete a row each
+statement ok
+CREATE TABLE lake.t AS FROM range(1, 7) r(i)
+
+loop i 1 4
+
+statement ok
+DELETE FROM lake.t WHERE i = {i}
+
+endloop
+
+# a transaction meets each commit of its own ranges
+loop i 2 5
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2, end_snapshot => 4)
+----
+main	t	3	0	0
+
+statement error
+CALL ducklake_revert('lake', {i})
+----
+this transaction has reverted snapshot
+
+statement ok
+ROLLBACK
+
+endloop
+
+# snapshot 5 undoes the three commits by two calls
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 2, end_snapshot => 3)
+----
+main	t	2	0	0
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": snapshot 5 has reverted snapshot 3 already
+
+# snapshot 6 undoes a commit and its revert, the two older commits of that revert stand again
+query TTIII
+CALL ducklake_revert('lake', 4, end_snapshot => 5)
+----
+main	t	1	0	3
+
+query T
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[3, 4, 5, 6]
+
+# a range is refused for each of its commits that a later revert undid, the text names that commit
+statement error
+CALL ducklake_revert('lake', 2, end_snapshot => 4)
+----
+Cannot revert snapshot 2 of branch "main": snapshot 6 has reverted snapshot 4 already
+
+# 7 inserts a row and 8 undoes snapshot 2 again, a range up to 7 would let snapshot 5 stand beside it
+statement ok
+INSERT INTO lake.t VALUES (7)
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 6, end_snapshot => 7)
+----
+Cannot revert snapshot 6 of branch "main": snapshot 8 and snapshot 5 would both revert snapshot 2
+
+# a revert in the middle of a range is undone by it as well
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 5, end_snapshot => 7)
+----
+main	t	0	0	2
+
+statement ok
+ROLLBACK
+
+# a range up to 8 undoes both, snapshot 5 stands again
+query TTIII
+CALL ducklake_revert('lake', 6, end_snapshot => 8)
+----
+main	t	3	0	3
+
+query T
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4, 5, 6]
+
+statement error
+CALL ducklake_revert('lake', 2, end_snapshot => 4)
+----
+Cannot revert snapshot 2 of branch "main": snapshot 5 has reverted snapshot 2 already
+
+# each revert lists the snapshots it undid in the order of its calls and of their ranges
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	inserted_into_table:1,reverted_snapshot:4,reverted_snapshot:2,reverted_snapshot:3
+6	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4,reverted_snapshot:5
+7	inserted_into_table:1
+8	inserted_into_table:1,reverted_snapshot:2
+9	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:6,reverted_snapshot:7,reverted_snapshot:8
+
+include test/template/branch_stored_files.test_template

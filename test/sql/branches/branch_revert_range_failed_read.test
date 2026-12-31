@@ -49,6 +49,11 @@ CALL ducklake_revert('lake', 2)
 Failed to read the commit of a revert from DuckLake: changes_probe_failure
 
 statement error
+CALL ducklake_revert('lake', 2, end_snapshot => 3)
+----
+Failed to read the commits of a revert from DuckLake: changes_probe_failure
+
+statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
 Failed to read the commit of a cherry pick from DuckLake: changes_probe_failure

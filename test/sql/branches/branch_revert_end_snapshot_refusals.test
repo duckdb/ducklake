@@ -1,0 +1,213 @@
+# name: test/sql/branches/branch_revert_end_snapshot_refusals.test
+# description: a revert with end_snapshot refuses its range whole, by a number, a kind, an expiry, a row or no change
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# 1 creates a table, 2 to 4 insert a row each, 5 updates the row of 3, 6 deletes the row of 4, 7 creates a table
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+loop i 2 5
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, 'a')
+
+endloop
+
+statement ok
+UPDATE lake.t SET v = 'b' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+# 8 inserts two rows into u and 9 deletes them, 10 deletes a row of t
+statement ok
+INSERT INTO lake.u VALUES (1), (2)
+
+statement ok
+DELETE FROM lake.u
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# the two numbers, a start that names no snapshot is told ahead of an end that names none
+statement error
+CALL ducklake_revert('lake', 3, end_snapshot => NULL)
+----
+Binder Error: The end_snapshot option must be a non-null integer.
+
+statement error
+CALL ducklake_revert('lake', 3, end_snapshot => 2)
+----
+Binder Error: The end_snapshot option must not be less than snapshot_id.
+
+statement error
+CALL ducklake_revert('lake', 11, end_snapshot => 12)
+----
+Invalid Input Error: No snapshot found at version 11 of branch "main"
+
+statement error
+CALL ducklake_revert('lake', 9, end_snapshot => 12)
+----
+Invalid Input Error: No snapshot found at version 12 of branch "main"
+
+# a commit that holds more than changes of rows, as the first, the last and one between
+statement error
+CALL ducklake_revert('lake', 0, end_snapshot => 2)
+----
+Cannot revert snapshot 0 of branch "main": it holds the change created_schema:"main", only inserts, updates and deletes
+
+statement error
+CALL ducklake_revert('lake', 6, end_snapshot => 7)
+----
+Cannot revert snapshot 7 of branch "main": it holds the change created_table:"main"."u", only inserts, updates and
+
+statement error
+CALL ducklake_revert('lake', 5, end_snapshot => 8)
+----
+Cannot revert snapshot 7 of branch "main": it holds the change created_table:"main"."u", only inserts, updates and
+
+# rows that lived inside the range are no change of it
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 9)
+----
+Cannot revert snapshot 8 of branch "main": its range to snapshot 9 changed no rows
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+main	t	1	0	0
+main	u	0	0	0
+
+# a second call is refused until the first one is undone
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+Cannot revert snapshot 8 of branch "main": snapshot 11 has reverted snapshot 8 already
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	t	0	0	1
+
+# a range that wrote rows is refused by the first of them that main does not hold as the range left it
+statement ok
+UPDATE lake.t SET v = 'c' WHERE i = 3
+
+statement error
+CALL ducklake_revert('lake', 2, end_snapshot => 6)
+----
+Cannot revert snapshot 2 of branch "main": it inserted row 0 of table "t", which the attached branch does not hold
+
+statement error
+CALL ducklake_revert('lake', 3, end_snapshot => 6)
+----
+Cannot revert snapshot 5 of branch "main": it updated row 1 of table "t", which the attached branch holds with other
+
+# an expiry of the transaction ahead of the call refuses it, for a commit of the range and for the snapshot before it
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [9])
+----
+9
+
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+<REGEX>:.*Cannot revert snapshot 9 of branch "main": the snapshot (was expired|is expired by this transaction)\n
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [7])
+----
+7
+
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+<REGEX>:.*snapshot 8 of branch "main": snapshot 7, the snapshot before it, (was expired|is expired by this transaction)\n
+
+statement ok
+ROLLBACK
+
+# behind the call it keeps the snapshots of the range and the one before it
+statement ok
+BEGIN
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+main	t	1	0	0
+main	u	0	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [6, 7, 8, 9, 10, 11]) ORDER BY snapshot_id
+----
+6
+11
+
+statement ok
+COMMIT
+
+# of the snapshots an earlier commit expired the first is told
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4, 9]) ORDER BY snapshot_id
+----
+4
+9
+
+statement error
+CALL ducklake_revert('lake', 3, end_snapshot => 10)
+----
+Cannot revert snapshot 4 of branch "main": the snapshot was expired
+
+statement error
+CALL ducklake_revert('lake', 10, end_snapshot => 12)
+----
+Cannot revert snapshot 10 of branch "main": snapshot 9, the snapshot before it, was expired
+
+# a table that is gone is told under the first commit, 16 inserts into t and 17 alone into u
+statement ok
+INSERT INTO lake.t VALUES (5, 'a')
+
+statement ok
+INSERT INTO lake.u VALUES (3)
+
+statement ok
+DROP TABLE lake.u
+
+statement error
+CALL ducklake_revert('lake', 16, end_snapshot => 17)
+----
+Cannot revert snapshot 16 of branch "main": table 2 does not exist on the attached branch
+
+# no refused call left a snapshot or a file
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 1, 2, 3, 5, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18]
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

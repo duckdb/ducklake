@@ -72,6 +72,12 @@ CALL ducklake_revert('lake', 17)
 ----
 main	r	1	0	0
 
+# of a range each commit is asked for the tables that it changed, 16 for d and 17 for r
+statement error
+CALL ducklake_revert('lake', 16, end_snapshot => 18)
+----
+snapshot 16 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "d" that it changed
+
 statement ok
 INSERT INTO lake.f VALUES (8, 80)
 
@@ -181,6 +187,12 @@ CALL ducklake_revert('lake', 8)
 ----
 a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
 
+# of a range that begins at 5 the first commit with inlined rows is named
+statement error
+CALL ducklake_revert('lake', 5, end_snapshot => 8)
+----
+snapshot 6 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
 # and only later releases count the row groups of the files that they write
 foreach kind data delete
 
@@ -202,6 +214,15 @@ statement ok
 UPDATE meta.ducklake_{kind}_file SET row_group_count = NULL WHERE {kind}_file_id < 5
 
 endloop
+
+# a compaction of f instead of its flush, the refusal of a range names the range
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:3' WHERE snapshot_id = 10
+
+statement error
+CALL ducklake_revert('lake', 6, end_snapshot => 8)
+----
+snapshot 6 of branch "main": the rows its range changed are no longer known, since snapshot 10 compacted table "f" with
 
 statement ok
 DETACH lake
@@ -400,6 +421,15 @@ statement error
 CALL ducklake_revert('lake', 4)
 ----
 a flush by DuckDB 1.4 or older can have dropped inlined rows of table "k" that it changed
+
+# the time of 7 counts microseconds, that of 8 behind it does not, and 8 changed no row of the table k of 7
+statement ok
+UPDATE unlisted.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:2' WHERE snapshot_id = 7
+
+statement error
+CALL ducklake_revert('lake', 7, end_snapshot => 8)
+----
+snapshot 8 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
 
 # the clock of a later release counts microseconds
 statement ok

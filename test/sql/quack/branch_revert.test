@@ -272,6 +272,12 @@ CALL ducklake_revert('inlining', 16)
 ----
 <REGEX>:.*revert snapshot 16 of branch "main": it holds the change inlined_insert:3, a commit with inlined rows.*yet\n
 
+# a range of a commit in files and that revert is refused by the revert
+statement error
+CALL ducklake_revert('lake', 13, end_snapshot => 14)
+----
+Invalid Input Error: Cannot revert snapshot 14 of branch "main": it holds the change inlined_insert:3, a commit with
+
 include test/template/branch_lake_state.test_template
 
 # no refused call wrote a row or a file, the four states hold the two the commits between them left

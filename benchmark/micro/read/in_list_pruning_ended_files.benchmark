@@ -1,0 +1,61 @@
+# name: benchmark/micro/read/in_list_pruning_ended_files.benchmark
+# description: Look up ten lists of 21 integers in the stats of 4 files beside 200000 files that only older snapshots hold
+# group: [read]
+
+name In List Pruning Ended Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file in_list_pruning_ended_files_ready.marker
+
+# The metadata of the deleted file 0 is repeated for 199999 more files
+load
+@create in_list_pruning_ended_files
+@attach in_list_pruning_ended_files AS lake (DATA_PATH '${BENCHMARK_DIR}/in_list_pruning_ended_files_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.t (id BIGINT);
+INSERT INTO lake.t FROM range(1000);
+DELETE FROM lake.t;
+CREATE TEMP TABLE files AS FROM __ducklake_metadata_lake.ducklake_data_file;
+CREATE TEMP TABLE visibility AS FROM __ducklake_metadata_lake.ducklake_file_visibility;
+CREATE TEMP TABLE column_stats AS FROM __ducklake_metadata_lake.ducklake_file_column_stats;
+@for k in range(4)
+INSERT INTO lake.t FROM range(@{k * 1000}, @{k * 1000 + 1000});
+@end
+INSERT INTO __ducklake_metadata_lake.ducklake_data_file
+SELECT f.* REPLACE (1000 + n AS data_file_id) FROM files f, range(199999) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
+SELECT v.* REPLACE (1000 + n AS data_file_id) FROM visibility v, range(199999) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_file_column_stats
+SELECT s.* REPLACE (1000 + n AS data_file_id) FROM column_stats s, range(199999) r(n);
+DROP TABLE files;
+DROP TABLE visibility;
+DROP TABLE column_stats;
+SELECT CASE WHEN (SELECT count(*) <> 4 FROM ducklake_list_files('lake', 't'))
+OR (SELECT count(*) <> 200004 FROM __ducklake_metadata_lake.ducklake_data_file)
+THEN error('in_list_pruning_ended_files: expected 4 live files beside 200000 ended ones') END;
+DETACH lake;
+@seal in_list_pruning_ended_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/in_list_pruning_ended_files_ready.marker' (FORMAT CSV);
+@attach in_list_pruning_ended_files AS lake (READ_ONLY)
+
+reload
+@attach in_list_pruning_ended_files AS lake (READ_ONLY)
+
+run
+SELECT count(*), sum(id) FROM (
+SELECT id FROM lake.t WHERE false
+@for b in range(10)
+UNION ALL SELECT id FROM lake.t WHERE id IN (@{b * 90}
+@for k in range(1, 21)
+, @{b * 90 + k * 7}
+@end
+)
+@end
+);
+
+result II
+210	99750

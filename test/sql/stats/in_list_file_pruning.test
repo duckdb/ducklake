@@ -1,0 +1,291 @@
+# name: test/sql/stats/in_list_file_pruning.test
+# description: Prune files with a long IN list without comparing the bounds of a file with every value
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/in_list_file_pruning', DATA_INLINING_ROW_LIMIT 0)
+
+# every column ascends with i, the strings and UUIDs in the order of their bytes
+statement ok
+CREATE TABLE source AS
+SELECT i, i::HUGEINT AS h, (i + 700)::UINTEGER AS ui, (i + 700)::UHUGEINT AS uh,
+    i / 4 AS d, (i / 4)::FLOAT AS f, (i / 4)::DECIMAL(9, 2) AS n,
+    DATE '2000-01-01' + i::INTEGER AS dt, TIME '12:00:00' + INTERVAL (i) SECOND AS tm, tm::TIME_NS AS tn,
+    make_timestamp(i * 1000000001) AS ts, make_timestamp_ns(i * 1000000000001) AS ns, to_timestamp(i * 3600) AS tz,
+    ts::TIMESTAMP_S AS sec, ts::TIMESTAMP_MS AS ms,
+    CASE WHEN i < 0 THEN 'Z''' ELSE 'a' END || (i + 1000) AS s,
+    format('{:03x}00000-0000-0000-0000-000000000000', (i + 700) * 2)::UUID AS u, s::BLOB AS b
+FROM range(-700, 700) r(i)
+
+statement ok
+CREATE TABLE dl.t AS FROM source LIMIT 0
+
+# the list holds every tenth value from -600 to 590, so this file lies below it and the next one ends at its first value
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN -690 AND -601
+
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN -690 AND -600
+
+# files between two values, around a value and around two values without holding them
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN -19 AND -11
+
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN -9 AND 9
+
+statement ok
+INSERT INTO dl.t FROM source WHERE i IN (5, 25)
+
+# a file that starts at the last value and one above the list
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN 590 AND 690
+
+statement ok
+INSERT INTO dl.t FROM source WHERE i BETWEEN 591 AND 690
+
+# a file without values
+statement ok
+INSERT INTO dl.t (i) VALUES (NULL)
+
+statement ok
+CREATE MACRO quoted(value) AS '''' || replace(value::VARCHAR, '''', '''''') || ''''
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+foreach col i h ui uh d f n dt tm tn ts ns tz sec ms s u
+
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT i FROM dl.t WHERE {col} IN (' || string_agg(quoted({col}), ', ' ORDER BY i DESC) || ')'
+    FROM source WHERE i % 10 = 0 AND i BETWEEN -600 AND 590)
+
+query I rowsort
+FROM query(getvariable('list_query'))
+----
+-600
+0
+590
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('list_query'))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4\s.*
+
+# the other files are not opened either
+query II
+EXPLAIN ANALYZE FROM query(getvariable('list_query'))
+----
+analyzed_plan	<!REGEX>:.*Total Files Skipped.*
+
+endloop
+
+# 2060 values
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT count(*), min(i), max(i) FROM dl.t WHERE i IN (' || string_agg(i::VARCHAR, ', ') || ')'
+    FROM range(-20000, 600, 10) r(i))
+
+query III
+FROM query(getvariable('list_query'))
+----
+21	-690	590
+
+# the list is looked up, a REST server logs its queries itself
+query I
+SELECT count(*) > 0 OR '{DUCKLAKE_CONNECTION}' LIKE 'rest:%' FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'list_0') OR contains(query, 'WIDTH_BUCKET')
+----
+true
+
+# no query compares a bound with each value
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, 'max_value')) > 100
+----
+0
+
+# DuckDB repeats this list with its values in another order, it is looked up once
+query I
+SELECT i FROM dl.t WHERE f IN (147.5, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020)
+----
+590
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'list_1')
+----
+0
+
+# the 21 keys of a join are a list as well
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t JOIN (SELECT unnest(range(-600, 30, 30)) AS i) USING (i)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+# 50 values below every file
+foreach below '-701','-702','-703','-704','-705','-706','-707','-708','-709','-710','-711','-712','-713','-714','-715','-716','-717','-718','-719','-720','-721','-722','-723','-724','-725','-726','-727','-728','-729','-730','-731','-732','-733','-734','-735','-736','-737','-738','-739','-740','-741','-742','-743','-744','-745','-746','-747','-748','-749','-750'
+
+# the bounds of bytes are not compared, and the query cannot hold a zero byte
+query I
+SELECT i FROM dl.t WHERE b IN ('a1000', {below})
+----
+0
+
+query I
+SELECT i FROM dl.t WHERE s IN ('a1000', chr(0), {below})
+----
+0
+
+# each list of a column selects its own files
+query I
+SELECT i FROM dl.t WHERE (i IN (25, {below}) AND s IN ('a1590', {below})) OR (i IN (590, {below}) AND s IN ('a1025', 'a1590', {below}))
+----
+590
+
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t WHERE (i IN (25, {below}) AND s IN ('a1590', {below})) OR (i IN (590, {below}) AND s IN ('a1025', 'a1590', {below}))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a condition that is left out adds no list and keeps the lists before it
+query I
+SELECT i FROM dl.t WHERE i IN (590, {below}) AND (i IN (12345, {below}) OR i % 2 = 0) AND (i IN (12345, {below}) OR ends_with(s, '0'))
+----
+590
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '12345')
+----
+0
+
+# nor does it keep the file without values
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t WHERE i > 680 AND (i IS NULL OR i % 2 = 0)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+# a list beside IS NULL keeps the file without values
+query I
+SELECT count(*) FROM dl.t WHERE i IS NULL OR i IN (590, {below})
+----
+2
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE i IS NULL OR i IN (590, {below})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+# 110 lists, the last ten are compared value by value, and the first list once more
+statement ok
+SET VARIABLE list_query = (
+    SELECT 'SELECT i FROM dl.t WHERE ' || string_agg($$i IN ({below}, $$ || k || ')', ' OR ' ORDER BY k)
+        || $$ OR (i IN ({below}, -500) AND i < 0)$$
+    FROM range(-500, 600, 10) r(k))
+
+query I rowsort
+FROM query(getvariable('list_query'))
+----
+0
+590
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('list_query'))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE len(string_split(query, ' BETWEEN ')) > 10 * 51 + 1 OR contains(query, 'list_100')
+----
+0
+
+# the same statistics also order the files
+query I
+SELECT i FROM dl.t WHERE i IN (-600, 0, 590, {below}) ORDER BY i DESC LIMIT 1
+----
+590
+
+query I
+DELETE FROM dl.t WHERE i IN (-600, 0, 590, {below})
+----
+3
+
+# only an older snapshot still holds the file with 5 and 25
+query I
+DELETE FROM dl.t WHERE i IN (5, 25, {below})
+----
+3
+
+query I
+SELECT i FROM dl.t WHERE i IN (25, {below})
+----
+
+query I
+SELECT i FROM dl.t AT (VERSION => 9) WHERE i IN (25, {below})
+----
+25
+
+query II
+EXPLAIN ANALYZE SELECT i FROM dl.t AT (VERSION => 9) WHERE i IN (25, {below})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# the bounds hold infinity and no NaN
+statement ok
+CREATE TABLE dl.f AS FROM (VALUES ('nan'::DOUBLE), (100)) v(d)
+
+statement ok
+INSERT INTO dl.f VALUES ('inf'), (1000)
+
+statement ok
+INSERT INTO dl.f VALUES (500), (600)
+
+query I rowsort
+SELECT d FROM dl.f WHERE d IN ('nan', 'inf', {below})
+----
+inf
+nan
+
+query II
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 'inf', {below})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+query I rowsort
+SELECT d FROM dl.f WHERE d IN ('nan', 1000, {below})
+----
+1000.0
+nan
+
+query II
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 1000, {below})
+----
+analyzed_plan	<!REGEX>:.*Total Files Skipped.*
+
+query I
+SELECT d FROM dl.f WHERE d IN ('nan', 'nan')
+----
+nan
+
+query II
+EXPLAIN ANALYZE SELECT d FROM dl.f WHERE d IN ('nan', 'nan')
+----
+analyzed_plan	<!REGEX>:.*Total Files Skipped.*
+
+# files without statistics on the column
+statement ok
+ALTER TABLE dl.f ADD COLUMN c INTEGER DEFAULT 5
+
+query I
+SELECT count(*) FROM dl.f WHERE c IN (5, {below})
+----
+6
+
+endloop
