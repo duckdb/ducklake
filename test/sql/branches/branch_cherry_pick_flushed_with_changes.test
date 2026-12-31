@@ -64,3 +64,12 @@ SELECT 'c', list((i, v) ORDER BY i) FROM dev.c ORDER BY 1
 a	[(1, 10), (2, 20), (3, 30), (4, 40)]
 b	[(1, 10), (2, 20), (3, 30), (4, 40)]
 c	[(2, 20), (3, 30), (4, 40), (9, 90), (10, 100), (11, 110), (12, 120), (13, 130)]
+
+# a branch holds the commits of main ahead of its fork
+statement ok
+CALL ducklake_create_branch('lake', 'qa', version => 8)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'qa', 6)
+----
+snapshot 6 of branch "qa": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
