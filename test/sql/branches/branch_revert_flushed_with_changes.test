@@ -13,7 +13,7 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH 'data/old_ducklake/flushed_with_changes',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
 
-# 7, 9 and 12 flushed their table as well, a flush is not listed where the commit changed every inlined row
+# 7, 9 and 12 flushed their table as well, a flush may not be listed where the commit changed every inlined row
 query II
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
@@ -38,6 +38,47 @@ CALL ducklake_revert('lake', {snapshot})
 <REGEX>:.*snapshot [0-9]+ of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed\n
 
 endloop
+
+# an inlined deletion of a row in a file is a trace of this version, one table that still holds it is enough
+statement ok
+BEGIN
+
+foreach table a b c
+
+statement ok
+DELETE FROM lake.{table} WHERE i = 3
+
+endloop
+
+statement ok
+COMMIT
+
+foreach table a c
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => '{table}')
+
+endloop
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 15)
+----
+main	a	1	0	0
+main	b	1	0	0
+main	c	1	0	0
+
+# a pick of 6 would delete the rows that 7 deleted, it is refused as well
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH 'data/old_ducklake/flushed_with_changes',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+Cannot cherry pick snapshot 6 of branch "main"
 
 # nothing changes where the flush has expired
 statement ok
@@ -64,7 +105,7 @@ statement ok
 UPDATE lake.a SET v = 0 WHERE i = 2
 
 query TTIII
-CALL ducklake_revert('lake', 18)
+CALL ducklake_revert('lake', 23)
 ----
 main	a	0	1	0
 
