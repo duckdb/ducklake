@@ -386,6 +386,25 @@ ALTER TABLE kid.copied RENAME TO kept
 statement ok
 DROP TABLE kid.kept
 
+# twin replaces a table under the name it gave it and drops another one under a name that a third table had before
+statement ok
+ALTER TABLE twin.inserted_next RENAME TO moved
+
+statement ok
+CREATE OR REPLACE TABLE twin.moved AS FROM twin.moved
+
+statement ok
+CREATE TABLE twin.scratch (k VARCHAR)
+
+statement ok
+DROP TABLE twin.scratch
+
+statement ok
+ALTER TABLE twin.copied RENAME TO scratch
+
+statement ok
+DROP TABLE twin.scratch
+
 foreach name inserted_next deleted_next copied
 
 statement ok
@@ -412,6 +431,17 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_br
 56	NULL
 57	NULL
 58	NULL
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'twin', into_branch => 'next', dry_run => true)
+----
+53	snapshot 55 of branch "next" - attempting to drop table with index "27" - but another transaction has inserted into it
+54	NULL
+55	snapshot 54 of branch "next" - attempting to drop table with index "25" - but another transaction has inserted into it
+56	NULL
+57	NULL
+58	NULL
+59	NULL
 
 # a table row of kid that was written by hand and lacks its schema stops no merge
 statement ok
