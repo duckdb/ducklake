@@ -392,8 +392,6 @@ public:
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
-	//! The order of the rows in a flushed file
-	string InlinedFlushOrder(const string &sort_order_sql) const;
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
 
@@ -533,7 +531,9 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
-	virtual unique_ptr<QueryResult> Query(string &query);
+	//! The format decides whether the rows of the result count against memory_limit and can spill to disk
+	virtual unique_ptr<QueryResult> Query(string &query, const shared_ptr<ResultFormat> &format);
+	unique_ptr<QueryResult> Query(string &query);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -547,6 +547,8 @@ public:
 	virtual unique_ptr<QueryResult> TryQueryAtHead(string query);
 
 protected:
+	//! Reads inlined rows, which can be larger than the memory limit
+	unique_ptr<QueryResult> QueryInlinedRows(DuckLakeSnapshot snapshot, string query);
 	void SubstituteCatalogPlaceholders(string &query) const;
 	void SubstituteCatalogPlaceholders(string &query, const string &metadata_catalog) const;
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;

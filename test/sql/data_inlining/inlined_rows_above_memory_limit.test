@@ -1,0 +1,93 @@
+# name: test/sql/data_inlining/inlined_rows_above_memory_limit.test
+# description: Inlined rows that are larger than the memory limit are read, flushed and merged in the order of their row ids
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+CREATE VIEW long_rows AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(40000) t(i)
+
+foreach table updated merged
+
+statement ok
+CREATE TABLE lake.{table} AS FROM long_rows
+
+endloop
+
+statement ok
+SET threads = 2
+
+statement ok
+SET memory_limit = '32MB'
+
+query III
+SELECT count(*), sum(i), max(length(body)) FROM lake.updated
+----
+40000	799980000	1024
+
+# an updated row keeps its row id, but the catalog stores it behind the others
+statement ok
+UPDATE lake.updated SET body = upper(body) WHERE i % 4 = 0
+
+statement ok
+CREATE VIEW out_of_order AS
+SELECT i FROM (SELECT i, row_number() OVER () AS position FROM lake.updated) WHERE i <> position - 1
+
+query I
+SELECT count(*) FROM out_of_order
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.updated WHERE i % 4 = 0
+
+query II
+SELECT count(*), sum(i) FROM lake.updated WHERE length(body) = 1024
+----
+30000	600000000
+
+statement ok
+ROLLBACK
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM out_of_order
+----
+0
+
+# the file of the next flush is merged with the file of the first one
+statement ok
+INSERT INTO lake.merged FROM long_rows
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'merged')
+----
+1
+
+query III
+SELECT count(*), sum(i), max(length(body)) FROM lake.merged
+----
+80000	1599960000	1024
+
+# a thread holds a few row groups in memory, unless the option sets their size
+query I
+SELECT max(row_group_bytes) < 4000000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
+----
+true

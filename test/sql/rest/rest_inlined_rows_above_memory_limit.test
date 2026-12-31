@@ -1,0 +1,25 @@
+# name: test/sql/rest/rest_inlined_rows_above_memory_limit.test
+# description: A REST server returns inlined rows that are larger than its memory limit in the order of their row ids
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 40000)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(40000) t(i)
+
+statement ok rest_db:rest_server_con
+UPDATE rest_lake.t SET body = upper(body) WHERE i % 4 = 0
+
+statement ok rest_db:rest_server_con
+SET memory_limit = '32MB'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i <> position - 1)
+FROM (SELECT i, row_number() OVER () AS position FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+----
+40000	0
+
+include test/template/rest_teardown.test_template

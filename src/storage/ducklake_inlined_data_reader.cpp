@@ -94,9 +94,11 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	types.push_back(LogicalType::BIGINT);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
-	auto &rows = *result->rows->data;
-	if (rows.Count() > 0) {
-		auto file_counter = rows.GetValue(types.size() - 1, 0);
+	for (auto &chunk : result->rows->data->Chunks({types.size() - 1})) {
+		if (chunk.size() == 0) {
+			continue;
+		}
+		auto file_counter = chunk.GetValue(0, 0);
 		if (file_counter.IsNull() && catalog.OnBranch()) {
 			// an id counter table without a row or without a file counter answers a branch NULL
 			DuckLakeMetadataManager::ThrowCorruptIdCounter();
@@ -105,6 +107,8 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
 			next_file_id = file_id;
 		}
+		// every row holds the same counter
+		break;
 	}
 	return result;
 }
@@ -164,29 +168,25 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			columns_to_read.push_back(std::move(column));
 			expected_types.push_back(std::move(type));
 		}
-		if (deletion_filter) {
-			// we have a deletion filter - the deletions are on row-ids, not on ordinals
-			// we need to transform from row-ids to ordinals by scanning the ACTUAL row-ids and doing the mapping
-			// set-up the scan to emit the row-id column, but to ignore it in the final result
-			for (idx_t i = 0; i < columns_to_read.size(); i++) {
-				scan_column_ids.push_back(i);
-				virtual_columns.push_back(InlinedVirtualColumn::NONE);
+		virtual_columns.resize(columns_to_read.size(), InlinedVirtualColumn::NONE);
+		// a metadata column that the scan does not emit is read for the order of the rows and the deletion filter
+		auto add_metadata_column = [&](const Identifier &name) {
+			auto column = SQLIdentifier::ToString(name);
+			auto entry = std::find(columns_to_read.begin(), columns_to_read.end(), column);
+			auto column_idx = NumericCast<column_t>(entry - columns_to_read.begin());
+			if (entry == columns_to_read.end()) {
+				columns_to_read.push_back(std::move(column));
+				expected_types.push_back(LogicalType::BIGINT);
+				virtual_columns.push_back(InlinedVirtualColumn::COLUMN_EMPTY);
 			}
-			columns_to_read.push_back(SQLIdentifier::ToString(col_names.row_id));
-			expected_types.push_back(LogicalType::BIGINT);
-			virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
-		}
-		if (columns_to_read.empty()) {
-			// COUNT(*) - read row_id but don't emit
-			columns_to_read.push_back(SQLIdentifier::ToString(col_names.row_id));
-			expected_types.push_back(LogicalType::BIGINT);
-			virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
-		}
-		if (!expression_map.empty() && virtual_columns.empty()) {
-			for (idx_t i = 0; i < columns_to_read.size(); i++) {
-				scan_column_ids.push_back(i);
-				virtual_columns.push_back(InlinedVirtualColumn::NONE);
-			}
+			return column_idx;
+		};
+		auto row_id_column = add_metadata_column(col_names.row_id);
+		vector<column_t> order_columns;
+		if (read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+			order_columns = {row_id_column};
+		} else if (read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH && read_info.flush_sort_order_sql.empty()) {
+			order_columns = {row_id_column, add_metadata_column(col_names.begin_snapshot)};
 		}
 		if (committed_rows) {
 			data = ProjectCommittedRows(context, *committed_rows, columns_to_read);
@@ -220,22 +220,20 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			}
 			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
 		}
-		if (!virtual_columns.empty()) {
-			auto scan_types = data->data->Types();
-			scan_chunk.Initialize(context, scan_types);
+		if (!order_columns.empty()) {
+			data->data = DuckLakeInlinedData::OrderRows(context, std::move(data->data), order_columns);
 		}
+		scan_chunk.Initialize(context, data->data->Types());
 		if (deletion_filter) {
 			// map the deleted row-ids to the deleted ordinals to obtain the correct deleted rows
 			auto &filter = static_cast<DuckLakeDeleteFilter &>(*deletion_filter);
 			vector<idx_t> deleted_ordinals;
 			auto &deleted_row_ids = filter.delete_data->deleted_rows;
 			idx_t ordinal_position = 0;
-			for (auto &chunk : data->data->Chunks()) {
-				auto &row_id_vector = chunk.data.back();
-				auto row_id_data = FlatVector::GetData<int64_t>(row_id_vector);
+			for (auto &chunk : data->data->Chunks({row_id_column})) {
+				auto row_ids = chunk.data[0].Values<int64_t>();
 				for (idx_t r = 0; r < chunk.size(); r++) {
-					// the rows of a REST catalog are not in row id order
-					auto row_id = NumericCast<idx_t>(row_id_data[r]);
+					auto row_id = NumericCast<idx_t>(row_ids[r].GetValue());
 					if (std::binary_search(deleted_row_ids.begin(), deleted_row_ids.end(), row_id)) {
 						deleted_ordinals.push_back(ordinal_position);
 					}
@@ -306,8 +304,9 @@ bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, id
 AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableFunctionState &global_state,
                                             LocalTableFunctionState &local_state, DataChunk &chunk) {
 	if (!virtual_columns.empty()) {
-		scan_chunk.Reset();
-		data->data->Scan(state, scan_chunk);
+		// the result of a metadata query can hold empty chunks between its rows
+		while (data->data->Scan(state, scan_chunk) && scan_chunk.size() == 0) {
+		}
 		idx_t source_idx = 0;
 		for (idx_t c = 0; c < virtual_columns.size(); c++) {
 			switch (virtual_columns[c]) {

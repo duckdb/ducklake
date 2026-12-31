@@ -376,7 +376,8 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
-                const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot) {
+                const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot,
+                bool order_by_row_id) {
 	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
@@ -449,19 +450,20 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 			}
 			collection = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), query_result->GetTypes());
 		}
-		while (true) {
-			auto chunk = query_result->Fetch();
-			if (!chunk || chunk->size() == 0) {
-				break;
-			}
+		auto rows = query_result->TakeCollection();
+		if (order_by_row_id) {
+			// the row id is the first of the metadata columns
+			rows = DuckLakeInlinedData::OrderRows(*connection.context, std::move(rows), {0});
+		}
+		for (auto &chunk : rows->Chunks()) {
 			for (idx_t i = 0; i < fields.size(); i++) {
 				if (identifiers[i]) {
-					auto &column = chunk->data[DuckLakeInlinedColNames::COLUMN_COUNT + i];
+					auto &column = chunk.data[DuckLakeInlinedColNames::COLUMN_COUNT + i];
 					column.Flatten();
-					RemoveUnreadFields(column, chunk->size(), fields[i].get(), *identifiers[i]);
+					RemoveUnreadFields(column, chunk.size(), fields[i].get(), *identifiers[i]);
 				}
 			}
-			collection->Append(*chunk);
+			collection->Append(chunk);
 		}
 	}
 	if (!collection) {
@@ -668,7 +670,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns, !request.catalog->OnBranch());
+	    parameters.columns, !request.catalog->OnBranch(), true);
 	if (result.published_inlined_data && result.inlined_data) {
 		// the rows of a branch that was dropped or reset are not published
 		request.VerifyAttachedBranch();
@@ -747,7 +749,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    }
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns, deletions || !request.catalog->OnBranch());
+	    parameters.columns, deletions || !request.catalog->OnBranch(), false);
 	return result;
 }
 
