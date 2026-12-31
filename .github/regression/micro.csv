@@ -122,3 +122,5 @@ benchmark/micro/write/insert_inlined_variant_decimals.benchmark
 benchmark/micro/read/inlined_long_rows.benchmark
 benchmark/micro/maintenance/flush_inlined_long_rows.benchmark
 benchmark/micro/read/inlined_updated_tables.benchmark
+benchmark/micro/compaction/merge_adjacent_long_rows.benchmark
+benchmark/micro/time_travel/table_changes_inlined_updates.benchmark

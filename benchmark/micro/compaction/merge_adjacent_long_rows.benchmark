@@ -1,0 +1,49 @@
+# name: benchmark/micro/compaction/merge_adjacent_long_rows.benchmark
+# description: Merge 2 files of 100000 rows of 1 KB each with a low memory limit and with commit
+# group: [compaction]
+
+name Merge Adjacent Long Rows
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument lake long_row_files
+
+argument work long_row_files_merge_work
+
+cache_file ${lake}_ready.marker
+
+init
+SET memory_limit = '512MB';
+
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.long AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(100000) t(i);
+INSERT INTO lake.long FROM lake.long;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'long');
+
+result_query IIII
+SELECT processed, created, (SELECT count(*) FROM lake.long), (SELECT sum(length(body)) FROM lake.long) FROM __answer
+----
+2	1	200000	204800000
