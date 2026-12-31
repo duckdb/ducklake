@@ -1509,16 +1509,16 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
 	string AttachedSnapshotFilter() const;
-	//! The change whose columns an inlined data table without a version row has, the given one below its version or a
-	//! later one. DuckDB 1.5 can register it below the version row of the commit that creates it, and can write rows
-	//! into it after later changes
-	DuckLakeSnapshot GetInlinedTableChange(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
-	                                       DuckLakeSnapshot change);
-	//! Whether the stored columns of an inlined data table are those of the later change
-	bool HasColumnsOfLaterChange(const QueryResult &inlined_rows, TableIndex table_id, DuckLakeSnapshot change,
-	                             DuckLakeSnapshot later_change);
-	//! Whether the inlined reader can read the columns from the stored types of an inlined data table
-	bool HasReadableColumns(const QueryResult &inlined_rows, const ColumnList &columns);
+	//! The snapshot whose columns the rows of an inlined data table have, the given one of its schema version or that
+	//! of the last change before its first row. DuckDB 1.5 can register an inlined data table below the version row of
+	//! the commit that creates it, and can write rows into it by position after later changes
+	DuckLakeSnapshot GetInlinedColumnsSnapshot(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
+	                                           DuckLakeSnapshot version_snapshot);
+	//! Finds them in the metadata catalog, an inlined data table without rows has only NULL columns
+	DuckLakeInlinedColumns ReadInlinedColumns(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
+	                                          DuckLakeSnapshot version_snapshot);
+	//! The rows of an inlined data table under the columns of the table by position
+	string InlinedRowsByPosition(const Identifier &inlined_table_name, const DuckLakeTableEntry &table, bool has_rows);
 	//! The conjunct that keeps the files that began on the attached branch, empty on main
 	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
@@ -1708,6 +1708,9 @@ private:
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
 	unordered_set<idx_t> delete_inlined_table_cache;
+	//! The columns that this transaction reads the inlined data tables with
+	mutable mutex inlined_columns_lock;
+	identifier_map_t<DuckLakeInlinedColumns> inlined_columns;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog

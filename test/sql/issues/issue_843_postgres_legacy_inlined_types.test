@@ -122,7 +122,7 @@ statement ok
 ALTER TABLE dl.renamed RENAME COLUMN a TO b
 
 statement ok
-CREATE TABLE dl.other (i INTEGER)
+CREATE TABLE dl.empty (i INTEGER)
 
 statement ok
 INSERT INTO dl.renamed VALUES ('x')
@@ -135,6 +135,9 @@ ALTER TABLE dl.extended ADD COLUMN b VARCHAR
 
 statement ok
 INSERT INTO dl.extended VALUES (1, 'y')
+
+statement ok
+ALTER TABLE dl.empty ADD COLUMN b VARCHAR
 
 statement ok
 COMMIT
@@ -150,11 +153,12 @@ CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.{metadata_ta
 
 endloop
 
-statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_1_3 ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+foreach inlined_table 1_3 2_5 3_5
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_2_5 ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_{inlined_table} ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+
+endloop
 
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_data_file ADD COLUMN partial_file_info VARCHAR')
@@ -177,6 +181,10 @@ statement error
 SELECT i, b FROM dl.extended
 ----
 No function matches the given name and argument types 'decode(VARCHAR)'
+
+query II
+SELECT i, b FROM dl.empty
+----
 
 statement ok
 DETACH dl

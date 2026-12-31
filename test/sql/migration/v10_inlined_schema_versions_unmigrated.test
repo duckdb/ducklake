@@ -185,3 +185,42 @@ query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
 ----
 5	7
+
+# the ALTER creates a newer inlined table beside the one with the row 7
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ALTER TABLE lake.r RENAME b TO c
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.n
+----
+1
+
+# a flush of DuckDB 1.5.6 keeps the emptied inlined table
+statement ok
+DELETE FROM meta.ducklake_inlined_data_3_8
+
+statement ok
+INSERT INTO lake.r VALUES (9)
+
+query I
+SELECT c FROM lake.r ORDER BY c
+----
+5
+6
+9
+
+query I con1
+SELECT c FROM lake.r ORDER BY c
+----
+5
+6
+7
+
+statement ok con1
+COMMIT

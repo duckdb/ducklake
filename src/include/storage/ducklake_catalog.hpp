@@ -558,11 +558,9 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
-	//! Look up the change whose columns an inlined data table without a version row has, if it has been resolved before
-	//! for transactions at the snapshot
-	bool TryGetInlinedTableChange(const Identifier &inlined_table_name, idx_t snapshot_id, DuckLakeSnapshot &result);
-	//! Cache that change for transactions from the snapshot valid_from on, unless the cached one holds for more
-	void CacheInlinedTableChange(const Identifier &inlined_table_name, DuckLakeSnapshot change, idx_t valid_from);
+	//! Look up the columns of a superseded inlined data table, if they were resolved before for the snapshot
+	bool TryGetInlinedColumns(const Identifier &inlined_table_name, idx_t snapshot_id, DuckLakeInlinedColumns &result);
+	void CacheInlinedColumns(const Identifier &inlined_table_name, const DuckLakeInlinedColumns &columns);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -713,14 +711,9 @@ private:
 	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
-	struct InlinedTableChange {
-		DuckLakeSnapshot change;
-		//! The first snapshot of the transactions that can use the change
-		idx_t valid_from;
-	};
-	//! The changes whose columns the inlined data tables without a version row have
-	mutex inlined_table_changes_lock;
-	identifier_map_t<InlinedTableChange> inlined_table_changes;
+	//! The columns of the superseded inlined data tables, which get no rows anymore
+	mutex inlined_columns_lock;
+	identifier_map_t<DuckLakeInlinedColumns> inlined_columns;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

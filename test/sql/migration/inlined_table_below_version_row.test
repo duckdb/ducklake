@@ -1,5 +1,5 @@
 # name: test/sql/migration/inlined_table_below_version_row.test
-# description: an inlined table without a version row is read with the columns that it was created with
+# description: the rows of an inlined table are read with the columns of the last change before the first one
 # group: [migration]
 
 require ducklake
@@ -32,10 +32,10 @@ statement ok
 CREATE TABLE ducklake.widened (i INTEGER)
 
 statement ok
-CREATE TABLE ducklake.replaced (i INTEGER, s VARCHAR)
+CREATE TABLE ducklake.replaced (i INTEGER, s INTEGER)
 
 statement ok
-CREATE TABLE ducklake.other (i INTEGER)
+CREATE TABLE ducklake.nested (s STRUCT(a INTEGER))
 
 statement ok
 INSERT INTO ducklake.readded VALUES (1, 'old')
@@ -56,7 +56,7 @@ endloop
 loop i 0 2
 
 statement ok
-INSERT INTO ducklake.replaced VALUES ({i}, 'old')
+INSERT INTO ducklake.replaced VALUES ({i}, 10)
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake', table_name => 'replaced')
@@ -73,7 +73,7 @@ statement ok
 INSERT INTO ducklake.widened VALUES (2)
 
 statement ok
-INSERT INTO ducklake.replaced VALUES (2, 'new')
+INSERT INTO ducklake.replaced VALUES (2, 20)
 
 # this commit has schema version 9
 statement ok
@@ -89,6 +89,9 @@ statement ok
 ALTER TABLE ducklake.renamed_twice RENAME a TO b
 
 statement ok
+ALTER TABLE ducklake.nested RENAME s.a TO b
+
+statement ok
 INSERT INTO ducklake.renamed VALUES ('x')
 
 statement ok
@@ -96,6 +99,9 @@ INSERT INTO ducklake.retyped VALUES (3000000000)
 
 statement ok
 INSERT INTO ducklake.renamed_twice VALUES ('z')
+
+statement ok
+INSERT INTO ducklake.nested VALUES ({'b': 1})
 
 statement ok
 COMMIT
@@ -136,15 +142,18 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE ducklake.replaced DROP COLUMN s
+ALTER TABLE ducklake.replaced DROP COLUMN i
 
 statement ok
-ALTER TABLE ducklake.replaced ADD COLUMN s VARCHAR
+ALTER TABLE ducklake.replaced ADD COLUMN i BIGINT
 
 statement ok
 COMMIT
 
 endloop
+
+statement ok
+ALTER TABLE ducklake.replaced RENAME COLUMN s TO t
 
 # DuckDB 1.5 counts each new inlined table as a schema version, the version rows of a commit have the last one
 foreach metadata_table ducklake_snapshot ducklake_schema_versions
@@ -155,7 +164,7 @@ UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schem
 endloop
 
 statement ok
-UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 7
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 6
 
 # it writes rows by position into an older inlined table after an ALTER without inlining
 foreach inlined_table 3_9 5_5 6_6 7_7
@@ -166,11 +175,14 @@ SET begin_snapshot = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
 
 endloop
 
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 1, max(snapshot_id), NULL, 3, 'late' FROM meta.ducklake_snapshot
+
 # the schema versions of the changes of each table
 query IIII
 SELECT table_id, i.table_name, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
 FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id)
-WHERE i.schema_version > 7 AND table_id < 8 GROUP BY ALL ORDER BY ALL
+WHERE i.schema_version > 8 OR table_id BETWEEN 4 AND 7 GROUP BY ALL ORDER BY ALL
 ----
 1	ducklake_inlined_data_1_9	9	1 10
 2	ducklake_inlined_data_2_9	9	2 10
@@ -178,7 +190,8 @@ WHERE i.schema_version > 7 AND table_id < 8 GROUP BY ALL ORDER BY ALL
 4	ducklake_inlined_data_4_4	8	4 12
 5	ducklake_inlined_data_5_5	8	5 12
 6	ducklake_inlined_data_6_6	8	6 12
-7	ducklake_inlined_data_7_7	8	7 13 14
+7	ducklake_inlined_data_7_7	7	7 13 14 15
+8	ducklake_inlined_data_8_9	9	8 10
 
 foreach rows inlined flushed
 
@@ -198,8 +211,14 @@ SELECT i FROM ducklake.retyped
 ----
 3000000000
 
+query I
+SELECT s FROM ducklake.nested
+----
+{'b': 1}
+
+# a row from before the change keeps its columns beside a later row
 query II
-SELECT i, s FROM ducklake.readded
+SELECT i, s FROM ducklake.readded WHERE rowid = 0
 ----
 1	NULL
 
@@ -216,11 +235,11 @@ SELECT i FROM ducklake.widened ORDER BY i
 2
 
 query II
-SELECT i, s FROM ducklake.replaced ORDER BY i
+SELECT t, i FROM ducklake.replaced ORDER BY ALL
 ----
-0	NULL
-1	NULL
-2	new
+2	20
+10	NULL
+10	NULL
 
 # the data files with the schema version of the inlined table keep the columns from before the change
 statement ok
@@ -229,8 +248,8 @@ CALL ducklake_merge_adjacent_files('ducklake', 'replaced')
 query II
 SELECT i, s FROM ducklake.replaced AT (VERSION => getvariable('flushed_at')) ORDER BY i
 ----
-0	old
-1	old
+0	10
+1	10
 
 query I
 SELECT c FROM ducklake.renamed_twice
@@ -250,17 +269,30 @@ SELECT b FROM ducklake.renamed WHERE b = 'x'
 x
 
 statement ok
-INSERT INTO ducklake.swapped VALUES (3, 30)
+INSERT INTO ducklake.replaced VALUES (3, 30)
 
 statement ok
-DELETE FROM ducklake.swapped WHERE b = 3
+DELETE FROM ducklake.replaced WHERE t = 3
 
-query II
-SELECT b, a FROM ducklake.swapped WHERE a = 20
+query I
+SELECT i FROM ducklake.replaced WHERE t = 2
 ----
-2	20
+20
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
+
+# DuckDB 1.5 can write into an emptied inlined table while it is attached here
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 2, max(snapshot_id), NULL, 2, 'new' FROM meta.ducklake_snapshot
+
+query II
+SELECT i, s FROM ducklake.readded WHERE rowid <> 1 ORDER BY i
+----
+1	NULL
+2	new
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_4_4
 
 endloop
