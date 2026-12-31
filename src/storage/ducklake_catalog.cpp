@@ -22,6 +22,7 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_table_blocks.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -269,8 +270,14 @@ idx_t EstimateSchemaMemory(DuckLakeSchemaEntry &schema) {
 	idx_t estimate = 0;
 	schema.ScanSchemaTree([&](SchemaCatalogEntry &current) {
 		estimate += EstimateCatalogEntryMemory(current);
+		auto &current_schema = current.Cast<DuckLakeSchemaEntry>();
+		for (auto &table : current_schema.GetTablePositions()) {
+			estimate += EstimateStringMemory(table.first) + sizeof(idx_t) + MAP_NODE_OVERHEAD;
+		}
 		for (auto type : {CatalogType::TABLE_ENTRY, CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY}) {
-			current.Scan(type, [&](CatalogEntry &entry) { estimate += EstimateCatalogEntryMemory(entry); });
+			for (auto &entry : current_schema.GetCatalogSet(type).GetEntries()) {
+				estimate += EstimateCatalogEntryMemory(*entry.second);
+			}
 		}
 	});
 	return estimate;
@@ -305,16 +312,34 @@ bool DuckLakeTableStatsCacheEntry::HoldAt(const DuckLakeSnapshot &snapshot, bool
 	if (schema_version != snapshot.schema_version) {
 		return false;
 	}
-	// a commit adds to the row count, which another one that only drops files lowers without a new file id
-	return !in_commit || snapshot_id == snapshot.snapshot_id;
+	if (snapshot_id == snapshot.snapshot_id) {
+		return true;
+	}
+	if (in_commit) {
+		// a commit adds to the row count, which another one that only drops files lowers without a new file id
+		return false;
+	}
+	if (!in_block) {
+		return true;
+	}
+	// rows of an older snapshot can lie outside of bounds that a commit narrowed, and stats that were loaded behind a
+	// later commit lack the column stats that the snapshot of that commit has
+	return snapshot_id < snapshot.snapshot_id && (!has_stats || !stats.column_stats.empty());
 }
 
 optional_idx DuckLakeTableRecordCountCacheEntry::GetEstimatedCacheMemory() const {
 	return sizeof(DuckLakeTableRecordCountCacheEntry) + record_counts.size() * ESTIMATED_BYTES_PER_TABLE;
 }
 
+DuckLakeSchemaCacheEntry::DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p,
+                                                   idx_t catalog_version_p)
+    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p),
+      estimated_memory(EstimateCatalogSetMemory(catalog_set)) {
+}
+
 optional_idx DuckLakeSchemaCacheEntry::GetEstimatedCacheMemory() const {
-	return EstimateCatalogSetMemory(catalog_set);
+	auto table_blocks = catalog_set.GetTableBlocks();
+	return estimated_memory + (table_blocks ? table_blocks->GetMemory() : 0);
 }
 
 void DuckLakeSchemaPinState::Clear() {
@@ -582,9 +607,29 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &tr
 	return schema.GetEntryById(schema_id);
 }
 
+optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                                         TableIndex table_id) {
+	return GetEntryById(transaction, GetSchemaForSnapshot(transaction, snapshot), table_id);
+}
+
+optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &transaction,
+                                                         DuckLakeCatalogSet &catalog_set, TableIndex table_id) {
+	auto blocks = catalog_set.GetTableBlocks();
+	auto position = blocks ? blocks->FindTable(table_id) : optional_idx();
+	if (!position.IsValid()) {
+		return catalog_set.GetEntryOutsideBlocks(table_id);
+	}
+	return LoadTable(transaction, *blocks, position.GetIndex());
+}
+
+optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                                         MacroIndex macro_id) {
+	return GetSchemaForSnapshot(transaction, snapshot).GetEntryById(macro_id);
+}
+
 string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id) {
 	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(snapshot.schema_version));
-	auto entry = cached ? cached->catalog_set.GetEntryById(table_id) : nullptr;
+	auto entry = cached ? cached->catalog_set.GetLoadedEntryById(table_id) : nullptr;
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		return string();
 	}
@@ -1001,7 +1046,7 @@ static void SetTableKeys(const DuckLakeCatalogInfo &catalog, const find_table_t 
 unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction,
                                                                       DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot);
+	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot, DuckLakeTableBlocks::MAX_TABLES_LOADED_AT_ONCE);
 	// schemas with invisible parents count as dropped
 	auto skipped_schemas = FindUnreachableSchemas(catalog.schemas);
 	set<TableIndex> skipped_tables;
@@ -1064,6 +1109,16 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		}
 		schema_set->AddEntry(*schema, table.id, CreateTableEntry(*schema, table));
 	}
+	if (!catalog.table_names.empty()) {
+		auto table_blocks = make_uniq<DuckLakeTableBlocks>(snapshot, catalog.table_row_kinds);
+		for (auto &table : catalog.table_names) {
+			auto schema = find_schema(table.schema_id, "table", table.name);
+			if (schema) {
+				schema->AddTable(*table_blocks, table.id, table.name);
+			}
+		}
+		schema_set->SetTableBlocks(std::move(table_blocks));
+	}
 
 	// load the view entries
 	for (auto &view : catalog.views) {
@@ -1113,7 +1168,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 	}
 
 	auto find_table = [&](TableIndex table_id, const char *entry_kind) -> optional_ptr<DuckLakeTableEntry> {
-		auto table = schema_set->GetEntryById(table_id);
+		auto table = schema_set->GetEntryOutsideBlocks(table_id);
 		if (table && table->type == CatalogType::TABLE_ENTRY) {
 			return table->Cast<DuckLakeTableEntry>();
 		}
@@ -1124,6 +1179,88 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 	};
 	SetTableKeys(catalog, find_table);
 	return schema_set;
+}
+
+//! The end of the key that a load of the tables of the range runs under
+static string TableRangeKey(const DuckLakeTableRange &table_range) {
+	return StringUtil::Format(":tables:%llu:%llu", table_range.first.index, table_range.last.index);
+}
+
+optional_ptr<CatalogEntry> DuckLakeCatalog::LoadTable(DuckLakeTransaction &transaction, DuckLakeTableBlocks &blocks,
+                                                      idx_t position) {
+	auto entries = LoadTables(transaction, blocks, {position}, true);
+	return entries.empty() ? nullptr : &entries[0].get();
+}
+
+vector<reference<DuckLakeTableEntry>> DuckLakeCatalog::LoadTables(DuckLakeTransaction &transaction,
+                                                                  DuckLakeTableBlocks &blocks,
+                                                                  const vector<idx_t> &positions, bool is_lookup) {
+	DuckLakeTableBlocks::BlockRange missing;
+	auto view = transaction.GetMetadataView();
+	if (blocks.FindMissingBlocks(positions, view, 0, missing)) {
+		// a transaction beside this one may have loaded them
+		view = transaction.ReadMetadataView();
+	}
+	auto further_blocks = [&]() {
+		return blocks.GetFurtherBlocks(transaction.GetBlockLoads(blocks.GetSnapshot().schema_version), is_lookup);
+	};
+	while (blocks.FindMissingBlocks(positions, view, further_blocks(), missing)) {
+		LoadTableBlocks(transaction, blocks, missing);
+	}
+	return blocks.GetEntries(positions, view);
+}
+
+void DuckLakeCatalog::LoadTableBlocks(DuckLakeTransaction &transaction, DuckLakeTableBlocks &blocks,
+                                      const DuckLakeTableBlocks::BlockRange &block_range) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto view = transaction.ReadMetadataView();
+	auto schema_version = blocks.GetSnapshot().schema_version;
+	auto table_range = blocks.GetTableRange(block_range);
+	auto cache_key = SchemaCacheKey(schema_version);
+	// a caller that misses the blocks while they load waits for that load, then looks again before it loads
+	SharedLoadGuard shared_load(*this, cache_key + TableRangeKey(table_range));
+	if (blocks.IsLoaded(block_range, view)) {
+		return;
+	}
+	transaction.CountBlockLoad(schema_version);
+	auto catalog = metadata_manager.GetTablesForSnapshot(blocks.GetSnapshot(), table_range,
+	                                                     blocks.GetSchemaPaths(block_range), blocks.GetRowKinds());
+	// a table without an entry has expired or belongs to a skipped schema
+	map<TableIndex, DuckLakeTableBlocks::LoadedTable> loaded_tables;
+	for (auto table_id : blocks.GetTableIds(block_range)) {
+		loaded_tables.emplace(table_id, DuckLakeTableBlocks::LoadedTable());
+	}
+	for (auto &table : catalog.tables) {
+		auto &entry = loaded_tables[table.id].entry;
+		auto position = blocks.FindTable(table.id);
+		if (position.IsValid()) {
+			entry = CreateTableEntry(blocks.GetSchema(position.GetIndex()), table);
+		}
+	}
+	SetTableKeys(catalog, [&](TableIndex table_id, const char *entry_kind) -> optional_ptr<DuckLakeTableEntry> {
+		auto table = loaded_tables.find(table_id);
+		if (table == loaded_tables.end()) {
+			throw InvalidInputException("Could not find matching table for %s entry", entry_kind);
+		}
+		return table->second.entry.get();
+	});
+	for (auto &table : loaded_tables) {
+		if (table.second.entry) {
+			table.second.estimated_memory = EstimateTableEntryMemory(*table.second.entry);
+		}
+	}
+	// an expiry keeps the rows that a snapshot still sees, and all snapshots of a schema version see the same ones
+	auto found_all_rows = view.newest_schema_version.GetIndex() == schema_version ||
+	                      metadata_manager.HasSnapshotAtSchemaVersion(schema_version);
+	blocks.AddLoad(block_range, view, ++ended_table_loads, found_all_rows, std::move(loaded_tables));
+
+	// the object cache reads the memory of an entry when it is put there
+	auto &cache = GetObjectCacheInstance();
+	lock_guard<mutex> guard(cache_entries_lock);
+	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(cache_key);
+	if (cached && cached->catalog_set.GetTableBlocks().get() == &blocks) {
+		cache.Put(std::move(cache_key), std::move(cached));
+	}
 }
 
 set<idx_t> DuckLakeCatalog::GetLoadedNameMapIds() {
@@ -1232,20 +1369,26 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	}
 
 	auto schema_entry = GetSchemaCacheEntry(transaction, snapshot);
-	auto &table_map = schema_entry->catalog_set.GetTableIdMap();
-	if (table_map.find(table_id) == table_map.end()) {
+	auto &catalog_set = schema_entry->catalog_set;
+	if (!GetEntryById(transaction, catalog_set, table_id)) {
 		// a table that is not part of the snapshot, e.g. one created in this transaction, has no stats in it
 		return nullptr;
 	}
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
 	if (commit_tables) {
-		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, commit_tables);
+		requested_entry = LoadTableStats(transaction, snapshot, table_id, catalog_set, commit_tables);
 	} else {
+		auto load_key = StatsLoadKey(snapshot);
+		auto blocks = catalog_set.GetTableBlocks();
+		if (blocks) {
+			auto view = transaction.GetMetadataView();
+			load_key += TableRangeKey(blocks->GetTableRange(blocks->GetLoadedBlocks(table_id, view)));
+		}
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
-		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
+		SharedLoadGuard shared_load(*this, std::move(load_key));
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (!requested_entry || !requested_entry->HoldAt(snapshot, false)) {
-			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
+			requested_entry = LoadTableStats(transaction, snapshot, table_id, catalog_set, nullptr);
 		}
 	}
 	if (!requested_entry || !requested_entry->has_stats) {
@@ -1258,30 +1401,40 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 shared_ptr<DuckLakeTableStatsCacheEntry>
 DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id,
                                 DuckLakeCatalogSet &catalog_set, optional_ptr<const vector<TableIndex>> commit_tables) {
-	auto &table_map = catalog_set.GetTableIdMap();
-	// one query for the whole snapshot or for the given tables, caching the tables without stats as well
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto blocks = catalog_set.GetTableBlocks();
+	// one query for the whole snapshot, for the given tables or for the tables that were loaded together with the
+	// table, tables without stats are cached as well
 	vector<TableIndex> cache_tables;
-	if (!commit_tables) {
-		for (auto &table_entry : table_map) {
-			cache_tables.push_back(table_entry.first);
-		}
-	} else {
+	vector<DuckLakeGlobalStatsInfo> global_stats;
+	if (commit_tables) {
 		unordered_set<idx_t> seen;
 		cache_tables.push_back(table_id);
 		seen.insert(table_id.index);
 		for (auto &commit_table : *commit_tables) {
-			if (table_map.find(commit_table) != table_map.end() && seen.insert(commit_table.index).second) {
+			if (catalog_set.HasTable(commit_table) && seen.insert(commit_table.index).second) {
 				cache_tables.push_back(commit_table);
 			}
 		}
+		global_stats = blocks ? metadata_manager.GetBlockTableStats(snapshot, cache_tables)
+		                      : metadata_manager.GetGlobalTableStats(snapshot, cache_tables);
+	} else if (blocks) {
+		auto loaded_blocks = blocks->GetLoadedBlocks(table_id, transaction.GetMetadataView());
+		cache_tables = blocks->GetTableIds(loaded_blocks);
+		global_stats = metadata_manager.GetBlockTableStats(snapshot, blocks->GetTableRange(loaded_blocks));
+	} else {
+		for (auto &table_entry : catalog_set.GetEntriesOutsideBlocks()) {
+			cache_tables.push_back(table_entry.first);
+		}
+		global_stats = metadata_manager.GetGlobalTableStats(snapshot);
 	}
-	auto global_stats = transaction.GetMetadataManager().GetGlobalTableStats(
-	    snapshot, commit_tables ? cache_tables : vector<TableIndex>());
 	map<TableIndex, unique_ptr<DuckLakeTableStats>> table_stats;
 	for (auto &stats : global_stats) {
-		table_stats[stats.table_id] = ConstructTableStats(catalog_set.GetEntryById(stats.table_id), stats);
+		auto table_entry = GetEntryById(transaction, catalog_set, stats.table_id);
+		table_stats[stats.table_id] = ConstructTableStats(table_entry, stats);
 	}
 
+	const bool in_block = blocks != nullptr;
 	shared_ptr<DuckLakeTableStatsCacheEntry> requested_entry;
 	vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> cache_entries_to_put;
 	cache_entries_to_put.reserve(cache_tables.size());
@@ -1290,9 +1443,9 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		auto stats_entry = table_stats.find(current_id);
 		if (stats_entry == table_stats.end() || !stats_entry->second) {
 			// cache negative result to avoid repeated metadata queries on empty tables
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot);
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot, in_block);
 		} else {
-			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot, std::move(*stats_entry->second));
+			entry = make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot, in_block, std::move(*stats_entry->second));
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;
@@ -1943,6 +2096,8 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 }
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
+	// a load of tables puts their set in the cache again, under the lock so that it does not bring back this one
+	lock_guard<mutex> guard(cache_entries_lock);
 	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
 }
 

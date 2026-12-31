@@ -16,7 +16,7 @@ include benchmark/micro/fixtures/big_lake.benchmark.in
 
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 
-# Every DDL commits a new schema version, so the read after it loads the whole catalog again
+# Every DDL commits a new schema version, so the read after it loads the names of all tables and some tables again
 run
 CREATE TABLE lake.main.ddl_created (a INTEGER, b VARCHAR);
 SELECT count(*) FROM lake.main.bg_1999;

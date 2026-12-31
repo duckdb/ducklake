@@ -475,8 +475,9 @@ public:
 	//! The shared companion of the inlined rows of every table, under the given name
 	static string GetInlinedVisibilityTableStatement(const string &table);
 	//! Whether a version row of the alias is visible in the view of the chain at the read snapshot, latest when empty
+	//! The end filter, a conjunct on the alias vis, narrows the scan of the ends and never decides what is visible
 	static string RowVisibility(const DuckLakeBranchChain &chain, const string &alias, const RowVisibilityKind &kind,
-	                            const string &read_snapshot);
+	                            const string &read_snapshot, const string &end_filter = string());
 	//! The same on the main branch alone
 	static string RowVisibility(const string &alias, const RowVisibilityKind &kind, const string &read_snapshot);
 	//! Ends the version rows of a kind the filter selects, live in the view of the chain at the commit snapshot
@@ -589,7 +590,17 @@ public:
 	static bool ResultHasColumn(QueryResult &result, const string &name);
 
 	//! Get the catalog information for a specific snapshot
-	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
+	//! With more tables than max_tables it has their names in place of the tables and their partition and sort keys
+	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+	                                                  optional_idx max_tables = optional_idx());
+	//! How many snapshots up to the newest one are gone from the attached branch
+	idx_t CountExpiredSnapshots(idx_t newest_snapshot_id);
+	//! Whether the attached branch still sees a snapshot of the schema version
+	bool HasSnapshotAtSchemaVersion(idx_t schema_version);
+	//! The tables of the range at the snapshot with their partition and sort keys, for the schemas with a given path
+	DuckLakeCatalogInfo GetTablesForSnapshot(DuckLakeSnapshot snapshot, const DuckLakeTableRange &table_range,
+	                                         const map<SchemaIndex, string> &schema_paths,
+	                                         const DuckLakeTableRowKinds &row_kinds);
 	using SnapshotQueryExecutor = std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)>;
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
@@ -598,7 +609,8 @@ public:
 	                                                   const SnapshotQueryExecutor &query_executor,
 	                                                   const string &base_data_path, const string &separator,
 	                                                   bool supports_v1_1_metadata, bool row_visibility,
-	                                                   const DuckLakeBranchChain &chain);
+	                                                   const DuckLakeBranchChain &chain,
+	                                                   optional_idx max_tables = optional_idx());
 	//! The partition and sort keys of the tables of the snapshot, without the rest of the catalog
 	static DuckLakeCatalogInfo BuildTableKeysForSnapshot(DuckLakeSnapshot snapshot,
 	                                                     const SnapshotQueryExecutor &query_executor,
@@ -606,6 +618,10 @@ public:
 	//! The global stats of every table of the snapshot, or of the given tables
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});
+	//! The global stats of tables that load in blocks, without the bounds once a commit follows the snapshot
+	vector<DuckLakeGlobalStatsInfo> GetBlockTableStats(DuckLakeSnapshot snapshot, const vector<TableIndex> &table_ids);
+	vector<DuckLakeGlobalStatsInfo> GetBlockTableStats(DuckLakeSnapshot snapshot,
+	                                                   const DuckLakeTableRange &table_range);
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
 	//! The projection lists the top-level columns that the scan reads, all of them if it is not set
@@ -1063,6 +1079,7 @@ public:
 	//! Deletes the snapshots once the caller checked the catalog version
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
+	//! An open transaction tells by the deleted snapshots that it is gone, which shared table blocks rely on
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
@@ -1507,10 +1524,18 @@ protected:
 
 	//! The query for the newest snapshot a chain reads
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! The query as one statement of the metadata server, which reads one state at any isolation level
+	virtual string ServerSideQuery(const DuckLakeSnapshot &snapshot, string query) const {
+		return query;
+	}
+	//! The kinds of rows that the catalog holds for any table at any snapshot
+	DuckLakeTableRowKinds GetTableRowKinds(DuckLakeSnapshot snapshot);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
 	string AttachedSnapshotFilter() const;
+	//! The same for the snapshots that the attached branch sees, also those of its parents
+	string AttachedChainFilter() const;
 	//! The conjunct that keeps the files that began on the attached branch, empty on main
 	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
@@ -1593,7 +1618,7 @@ protected:
 	string FromRelativePath(const DuckLakePath &path);
 	string FromRelativePath(TableIndex table_id, const DuckLakePath &path);
 	string GetPath(TableIndex table_id, const vector<DuckLakeTableInfo> &new_tables);
-	//! Loads the paths of tables that are not in the current snapshot with a single query
+	//! Loads the paths of tables that are not loaded with the current snapshot with a single query
 	void LoadTablePaths(const vector<TableIndex> &table_ids);
 	FileSystem &GetFileSystem();
 
@@ -1608,6 +1633,8 @@ private:
 	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row
 	string RowTableStatement(const string &kind, string columns) const;
 	class CatalogReader;
+	vector<DuckLakeGlobalStatsInfo> ReadGlobalTableStats(DuckLakeSnapshot snapshot, string stats_query);
+	vector<DuckLakeGlobalStatsInfo> ReadBlockTableStats(DuckLakeSnapshot snapshot, const string &table_condition);
 
 protected:
 	string GetFileSelectList(const string &prefix);

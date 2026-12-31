@@ -72,6 +72,20 @@
       ]
     },
     {
+      "reason": "The REST server sends every table along with the schemas, so a client does not load them in blocks",
+      "paths": [
+        "test/sql/catalog/table_blocks.test",
+        "test/sql/catalog/table_blocks_concurrent.test",
+        "test/sql/catalog/table_blocks_expired_rows.test",
+        "test/sql/catalog/table_blocks_expired_table.test",
+        "test/sql/catalog/table_blocks_loads.test",
+        "test/sql/catalog/table_blocks_many.test_slow",
+        "test/sql/catalog/table_blocks_statements.test",
+        "test/sql/catalog/table_blocks_threshold.test",
+        "test/sql/catalog/table_blocks_transactions.test"
+      ]
+    },
+    {
       "reason": "Snapshots that are expired in a transaction are expired when the transaction commits",
       "paths": [
         "test/sql/transaction/expire_cleanup_same_transaction.test"
@@ -913,6 +927,7 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/retry/dropped_file_commit_read_committed_postgres.test",
         "test/sql/stats/file_list_read_committed_postgres.test",
+        "test/sql/catalog/table_blocks_read_committed_postgres.test",
         "test/sql/data_inlining/renamed_column_read_committed_postgres.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
@@ -1508,7 +1523,9 @@
         "test/sql/branches/branch_write_inlined_attach_replace_reads.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/catalog/table_blocks_branch.test",
+        "test/sql/catalog/table_blocks_branch_expiry.test"
       ]
     },
     {

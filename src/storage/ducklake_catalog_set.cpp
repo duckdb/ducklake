@@ -79,7 +79,24 @@ optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetEntryById(SchemaIndex index) {
 	return entry->second.get();
 }
 
-optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetEntryById(TableIndex index) {
+void DuckLakeCatalogSet::SetTableBlocks(unique_ptr<DuckLakeTableBlocks> blocks) {
+	table_blocks = std::move(blocks);
+}
+
+bool DuckLakeCatalogSet::HasTable(TableIndex index) const {
+	return table_entry_map.find(index) != table_entry_map.end() ||
+	       (table_blocks && table_blocks->FindTable(index).IsValid());
+}
+
+optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetLoadedEntryById(TableIndex index) {
+	auto position = table_blocks ? table_blocks->FindTable(index) : optional_idx();
+	if (position.IsValid()) {
+		return table_blocks->GetAnyEntry(position.GetIndex()).get();
+	}
+	return GetEntryOutsideBlocks(index);
+}
+
+optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetEntryOutsideBlocks(TableIndex index) {
 	auto entry = table_entry_map.find(index);
 	if (entry == table_entry_map.end()) {
 		return nullptr;

@@ -1,0 +1,290 @@
+# name: test/sql/catalog/table_blocks_loads.test
+# description: A statement over many tables of a lake with more than 1000 tables loads them with few queries
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+# 7 blocks of tables
+statement ok
+BEGIN
+
+loop s 0 100
+
+statement ok
+CREATE SCHEMA lake.s{s}
+
+loop t 0 16
+
+statement ok
+CREATE TABLE lake.s{s}.t{t} (i INTEGER)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE VIEW loads AS SELECT count(*) AS n FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a join of two tables that are far apart loads two blocks
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM lake.s0.t0, lake.s99.t0
+----
+0
+
+query I
+FROM loads
+----
+2
+
+# a query that reads three tables again and again makes three loads, which leave out a table of another block
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+SET VARIABLE three_tables = (SELECT flatten(list(['lake.s0.t0', 'lake.s99.t0'])) || ['lake.s50.t0'] FROM range(8))
+
+query I
+SELECT count(*) FROM query_table(getvariable('three_tables'))
+----
+0
+
+query I
+SELECT count(*) FROM lake.s20.t0
+----
+0
+
+query I
+FROM loads
+----
+4
+
+# the loads of a query over tables of all seven blocks grow, so it makes four of them
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+SET VARIABLE first_tables = (SELECT list('lake.s' || s || '.t0' ORDER BY s) FROM range(100) r(s))
+
+query I
+SELECT count(*) FROM query_table(getvariable('first_tables'))
+----
+0
+
+query I
+FROM loads
+----
+4
+
+# so does a list of the tables with one name
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't0'
+----
+100
+
+query I
+FROM loads
+----
+4
+
+# a list of two schemas that are far apart does not load the tables between them
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name IN ('s0', 's99')
+----
+32
+
+query I
+SELECT count(*) FROM lake.s20.t0
+----
+0
+
+query I
+FROM loads
+----
+3
+
+# a list of all schemas loads them like the query over tables of every block
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1600
+
+query I
+FROM loads
+----
+4
+
+# a lake without comments and keys does not look for them
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%FROM%ducklake_column_tag col_tag%' OR query LIKE '%FROM%ducklake_sort_info sort%'
+----
+0
+
+# a read of an altered table loads one block of the version before, also when its block has the stats of many tables
+statement ok
+BEGIN
+
+loop t 0 16
+
+statement ok
+INSERT INTO lake.s0.t{t} VALUES ({t})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE before_alter = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE lake.s0.t0 ADD COLUMN j INTEGER
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+FROM lake.s0.t0 WHERE i >= 0
+----
+0	NULL
+
+# the next transaction reads the loaded tables of both versions and asks for no more than the newest snapshot
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+FROM lake.s0.t0 WHERE i >= 0
+----
+0	NULL
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_snapshot%' AND query NOT LIKE '%ducklake_inlined_data%'
+----
+1
+
+query I
+SELECT count(*) FROM lake.s99.t0
+----
+0
+
+statement ok
+SET VARIABLE earlier_loads = (FROM loads)
+
+query I
+SELECT count(*) FROM lake.s99.t0 AT (VERSION => getvariable('before_alter'))
+----
+0
+
+query I
+SELECT n - getvariable('earlier_loads') FROM loads
+----
+1
+
+statement ok
+COMMENT ON COLUMN lake.s5.t5.i IS 'the first comment'
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND comment IS NOT NULL
+----
+the first comment
+
+# a read of rows from five older schema versions loads one block of each version
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+loop v 0 5
+
+statement ok
+INSERT INTO lake.s1.t0 (i) VALUES ({v})
+
+statement ok
+ALTER TABLE lake.s1.t0 ADD COLUMN c{v} INTEGER
+
+endloop
+
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT sum(i) FROM lake.s1.t0 WHERE i >= 0
+----
+10
+
+query II
+SELECT count(*), max(regexp_extract(query, 'tbl.table_id BETWEEN \d+ AND (\d+)', 1)::INT - regexp_extract(query, 'tbl.table_id BETWEEN (\d+)', 1)::INT)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+6	255

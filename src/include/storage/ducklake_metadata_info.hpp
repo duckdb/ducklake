@@ -97,6 +97,10 @@ struct DuckLakeInlinedTableInfo {
 	idx_t schema_version;
 	//! The branch that registered the table, 0 for main
 	idx_t branch_id = 0;
+
+	bool operator==(const DuckLakeInlinedTableInfo &other) const {
+		return table_name == other.table_name && schema_version == other.schema_version && branch_id == other.branch_id;
+	}
 };
 
 //! The schema versions of the creation and the last schema change of a table
@@ -699,9 +703,34 @@ struct DuckLakeNewColumn {
 	optional_idx parent_idx;
 };
 
+//! The tables whose ids are between two ids, both included
+struct DuckLakeTableRange {
+	TableIndex first;
+	TableIndex last;
+};
+
+//! What is known of a table before its entry is loaded
+struct DuckLakeTableName {
+	TableIndex id;
+	SchemaIndex schema_id;
+	Identifier name;
+};
+
+//! Which kinds of rows about its tables a catalog holds, a load of some tables reads no other kinds
+struct DuckLakeTableRowKinds {
+	bool tags = true;
+	bool column_tags = true;
+	bool partitions = true;
+	bool sorts = true;
+};
+
 struct DuckLakeCatalogInfo {
 	vector<DuckLakeSchemaInfo> schemas;
 	vector<DuckLakeTableInfo> tables;
+	//! In the order of the table ids, in place of the tables if there are more than the caller reads at once
+	vector<DuckLakeTableName> table_names;
+	//! Set together with the table names
+	DuckLakeTableRowKinds table_row_kinds;
 	vector<DuckLakeViewInfo> views;
 	vector<DuckLakeMacroInfo> macros;
 	vector<DuckLakePartitionInfo> partitions;

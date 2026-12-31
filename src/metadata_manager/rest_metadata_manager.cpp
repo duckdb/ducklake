@@ -244,7 +244,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 
-DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
+DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot, optional_idx max_tables) {
 	auto &client = GetClient();
 	{
 		lock_guard<mutex> guard(cache_lock);

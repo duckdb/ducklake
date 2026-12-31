@@ -56,19 +56,22 @@ class LogicalGet;
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
-	DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot, DuckLakeTableStats stats_p)
-	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), stats(std::move(stats_p)),
-	      has_stats(true) {
+	DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot, bool in_block, DuckLakeTableStats stats_p)
+	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), in_block(in_block),
+	      stats(std::move(stats_p)), has_stats(true) {
 	}
 	//! Negative entry: table has no stats at this snapshot.
-	explicit DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot)
-	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), has_stats(false) {
+	DuckLakeTableStatsCacheEntry(const DuckLakeSnapshot &snapshot, bool in_block)
+	    : schema_version(snapshot.schema_version), snapshot_id(snapshot.snapshot_id), in_block(in_block),
+	      has_stats(false) {
 	}
 
 	//! Schema version that stamped the stats types
 	idx_t schema_version;
 	//! The snapshot that the stats were loaded for
 	idx_t snapshot_id;
+	//! Whether the table loads in a block
+	bool in_block;
 	DuckLakeTableStats stats;
 	bool has_stats;
 
@@ -124,13 +127,13 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
-	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
-	}
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p);
 
 	DuckLakeCatalogSet catalog_set;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
+	//! The memory of the set without the tables that load in blocks
+	idx_t estimated_memory;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -351,9 +354,25 @@ public:
 	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                        SchemaIndex schema_id);
 	//! The committed table, view or macro at the snapshot, without the changes of the transaction
-	template <class INDEX>
-	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, INDEX id) {
-		return GetSchemaForSnapshot(transaction, snapshot).GetEntryById(id);
+	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                        TableIndex table_id);
+	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                        MacroIndex macro_id);
+	//! The table or view of a set
+	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeCatalogSet &catalog_set,
+	                                        TableIndex table_id);
+	//! The entry of the table at the position, loaded with its block if it was not yet, nullptr if its rows are gone
+	optional_ptr<CatalogEntry> LoadTable(DuckLakeTransaction &transaction, DuckLakeTableBlocks &blocks, idx_t position);
+	//! The entries of the tables at the positions, without tables whose rows are gone
+	//! A list mostly goes on to the tables of every schema, so it loads ahead sooner than a lookup
+	vector<reference<DuckLakeTableEntry>> LoadTables(DuckLakeTransaction &transaction, DuckLakeTableBlocks &blocks,
+	                                                 const vector<idx_t> &positions, bool is_lookup);
+	//! How many loads of tables in blocks have ended
+	idx_t GetEndedTableLoads() const {
+		return ended_table_loads;
+	}
+	idx_t GetNewMetadataViewId() {
+		return ++last_metadata_view_id;
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
 	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
@@ -591,6 +610,8 @@ private:
 	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	unique_ptr<DuckLakeTableEntry> CreateTableEntry(DuckLakeSchemaEntry &schema_entry, DuckLakeTableInfo &table);
+	void LoadTableBlocks(DuckLakeTransaction &transaction, DuckLakeTableBlocks &blocks,
+	                     const DuckLakeTableBlocks::BlockRange &block_range);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
@@ -695,6 +716,8 @@ private:
 	mutex shared_loads_lock;
 	//! The catalog and stats loads in progress by key
 	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;
+	atomic<idx_t> ended_table_loads {0};
+	atomic<idx_t> last_metadata_view_id {0};
 	//! Whether or not the catalog is initialized
 	bool initialized = false;
 	//! Whether or not the metadata server can execute the commit retry loop server-side.

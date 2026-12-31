@@ -223,6 +223,12 @@
         "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_table_gone.test"
       ]
+    },
+    {
+      "reason": "A table that is dropped on Postgres is gone for open transactions too, so one that reads its inlined rows later fails",
+      "paths": [
+        "test/sql/catalog/table_blocks_expired_rows.test"
+      ]
     }
   ]
 }

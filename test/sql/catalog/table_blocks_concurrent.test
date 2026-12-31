@@ -1,0 +1,98 @@
+# name: test/sql/catalog/table_blocks_concurrent.test
+# description: Readers that miss tables at the same time load each table once
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables of each commit make up one block
+loop block 0 8
+
+statement ok
+BEGIN
+
+loop i 0 256
+
+statement ok
+CREATE TABLE lake.b{block}_{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CREATE TABLE lake.items AS SELECT 2 AS id
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+concurrentloop reader 0 8
+
+query I
+SELECT * FROM lake.items
+----
+2
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the readers loaded the tables next to items and their stats once
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_column col%BETWEEN%'), count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%BETWEEN%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# each reader loads one more block than the one before it
+concurrentloop reader 1 9
+
+query I
+SELECT count(*) - {reader} * 256 FROM duckdb_tables() WHERE database_name = 'lake' AND table_name < 'b{reader}'
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+2049
+
+statement ok
+SET VARIABLE overlapping_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+2049
+
+# the loads that overlapped keep each table once
+query I
+SELECT getvariable('overlapping_memory') < memory_usage_bytes * 1.1 FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true

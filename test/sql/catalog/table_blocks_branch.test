@@ -1,0 +1,122 @@
+# name: test/sql/catalog/table_blocks_branch.test
+# description: An attached branch of a lake with more than 1000 tables loads the tables that a statement reads
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.events (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'events')
+
+statement ok
+INSERT INTO lake.events VALUES (1)
+
+statement ok
+SET VARIABLE one_table = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.items AS SELECT 1 AS id
+
+statement ok
+ALTER TABLE lake.events ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# main changes tables that dev keeps as they were at the fork
+statement ok
+ALTER TABLE lake.items ADD COLUMN name VARCHAR DEFAULT 'item'
+
+statement ok
+DROP TABLE lake.t0
+
+statement ok
+CREATE TABLE lake.returns AS SELECT 3 AS id
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.items VALUES (2)
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+FROM dev.items ORDER BY id
+----
+1
+2
+
+query I
+SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables()
+WHERE database_name = 'dev' AND table_name IN ('t0', 't1', 'returns')
+----
+t0 t1
+
+# the lookup loaded one part of the tables and the list the rest
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+2
+
+query II
+FROM lake.items
+----
+1	item
+
+query I
+SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables()
+WHERE database_name = 'lake' AND table_name IN ('t0', 't1', 'returns')
+----
+returns t1
+
+# dev at a snapshot with one table reads the later inlined data table of events too, whose schema version has 1102
+statement ok
+DETACH dev
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', SNAPSHOT_VERSION getvariable('one_table'))
+
+query I
+SELECT * FROM dev.events
+----
+1
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%BETWEEN%') FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+2	1

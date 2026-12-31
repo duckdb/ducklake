@@ -866,6 +866,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       name_at_start(ducklake_catalog.GetName()), extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
+	ResetMetadataView();
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
@@ -1096,12 +1097,19 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	metadata_transaction_released = false;
 }
 
+void DuckLakeTransaction::RestartMetadataTransaction() {
+	ResetMetadataView();
+	connection->BeginTransaction();
+}
+
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
+	lock_guard<mutex> guard(snapshot_lock);
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
 		metadata_transaction_ever_released = true;
+		ResetMetadataView();
 	}
 }
 
@@ -1834,7 +1842,7 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 
 void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
-		connection->BeginTransaction();
+		RestartMetadataTransaction();
 		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
@@ -2087,7 +2095,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		snapshots_locked = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
-		connection->BeginTransaction();
+		RestartMetadataTransaction();
 		snapshot.reset();
 	};
 	context.verify_retry = [&]() {
@@ -3811,6 +3819,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		metadata_view.SetNewestSnapshot(*snapshot);
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3868,6 +3877,50 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot() {
 
 idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
+}
+
+DuckLakeTableBlocks::MetadataView DuckLakeTransaction::GetMetadataView() {
+	lock_guard<mutex> guard(snapshot_lock);
+	return metadata_view;
+}
+
+DuckLakeTableBlocks::MetadataView DuckLakeTransaction::ReadMetadataView() {
+	lock_guard<mutex> guard(snapshot_lock);
+	auto &newest_snapshot_id = metadata_view.newest_snapshot_id;
+	if (!newest_snapshot_id.IsValid()) {
+		metadata_view.SetNewestSnapshot(*metadata_manager->GetSnapshot());
+	}
+	metadata_view.has_own_expiry = ExpiredSnapshotsInMetadataTransaction();
+	auto &expired_snapshots = metadata_view.expired_snapshots;
+	if (ducklake_catalog.RecordsExpiredSnapshots() && !ducklake_catalog.OnBranch()) {
+		// an expiry of a 2.0 catalog commits a snapshot to main, so the newest one shows it there
+		expired_snapshots = 0;
+	} else if (!expired_snapshots.IsValid() && !metadata_view.has_own_expiry) {
+		expired_snapshots = metadata_manager->CountExpiredSnapshots(newest_snapshot_id.GetIndex());
+	}
+	return metadata_view;
+}
+
+idx_t DuckLakeTransaction::GetBlockLoads(idx_t schema_version) {
+	lock_guard<mutex> guard(snapshot_lock);
+	auto loads = block_loads.find(schema_version);
+	return block_load_query == GetActiveQuery() && loads != block_loads.end() ? loads->second : 0;
+}
+
+void DuckLakeTransaction::CountBlockLoad(idx_t schema_version) {
+	lock_guard<mutex> guard(snapshot_lock);
+	auto query = GetActiveQuery();
+	if (block_load_query != query) {
+		block_load_query = query;
+		block_loads.clear();
+	}
+	block_loads[schema_version]++;
+}
+
+void DuckLakeTransaction::ResetMetadataView() {
+	metadata_view = DuckLakeTableBlocks::MetadataView();
+	metadata_view.id = ducklake_catalog.GetNewMetadataViewId();
+	metadata_view.ended_loads = ducklake_catalog.GetEndedTableLoads();
 }
 
 bool DuckLakeTransaction::HasLatestSnapshot() {
@@ -4379,6 +4432,11 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 	default:
 		throw InternalException("Catalog type not supported for IsRenamed");
 	}
+}
+
+bool DuckLakeTransaction::HidesTable(TableIndex table_id) const {
+	return state->dropped_tables.find(table_id) != state->dropped_tables.end() ||
+	       state->renamed_tables.find(table_id) != state->renamed_tables.end();
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {

@@ -543,6 +543,7 @@ public:
 	static DuckLakeFileInfo GetNewDataFile(const DuckLakeDataFile &file, DuckLakeCommitState &commit_state,
 	                                       TableIndex table_id, optional_idx row_id_start);
 
+	//! A table with rows has to stay, as no snapshot tells an open transaction that it is gone
 	static void DropEmptySupersededInlinedTables(const DuckLakeCommitContext &context);
 	//! The definition of a macro, without its ids
 	static DuckLakeMacroInfo GetMacroInfo(const MacroCatalogEntry &macro_entry);

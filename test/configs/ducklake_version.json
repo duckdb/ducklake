@@ -1355,7 +1355,9 @@
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
         "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test",
-        "test/sql/branches/branch_merge_resolve_tags.test"
+        "test/sql/branches/branch_merge_resolve_tags.test",
+        "test/sql/catalog/table_blocks_branch.test",
+        "test/sql/catalog/table_blocks_branch_expiry.test"
       ]
     },
     {

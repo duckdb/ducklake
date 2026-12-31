@@ -154,6 +154,7 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/retry/dropped_file_commit_read_committed_postgres.test",
         "test/sql/stats/file_list_read_committed_postgres.test",
+        "test/sql/catalog/table_blocks_read_committed_postgres.test",
         "test/sql/data_inlining/renamed_column_read_committed_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
@@ -388,6 +389,14 @@
       "paths": [
         "test/sql/compaction/rewrite_narrow_older_transaction.test",
         "test/sql/remove_files/remove_data_files_concurrent.test"
+      ]
+    },
+    {
+      "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a transaction does not find a table that was dropped and expired after it began.",
+      "paths": [
+        "test/sql/catalog/table_blocks_expired_rows.test",
+        "test/sql/catalog/table_blocks_branch_expiry.test",
+        "test/sql/catalog/table_blocks_expired_table.test"
       ]
     },
     {
