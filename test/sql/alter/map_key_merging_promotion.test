@@ -176,10 +176,24 @@ ALTER TABLE ducklake.n ALTER l SET DATA TYPE MAP(DOUBLE[], VARCHAR)
 statement ok
 ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(a HUGEINT, b VARCHAR), VARCHAR)
 
+# two keys can differ in a removed field alone, a new field keeps them apart
+statement error
+ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(b VARCHAR), VARCHAR)
+----
+<REGEX>:.*Cannot change type of column "k" from .* - a map key cannot change from STRUCT\(a HUGEINT, b VARCHAR\) to STRUCT\(b VARCHAR\), different keys could become equal.*
+
+statement error
+ALTER TABLE ducklake.n DROP COLUMN k.key.a
+----
+<REGEX>:.*a map key cannot change from STRUCT\(a HUGEINT, b VARCHAR\) to STRUCT\(b VARCHAR\), different keys could become equal.*
+
+statement ok
+ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(a HUGEINT, b VARCHAR, c INTEGER), VARCHAR)
+
 query II
 SELECT k, l FROM ducklake.n
 ----
-{{'a': 16777216, 'b': x}=a, {'a': 16777217, 'b': x}=b}	{[16777216]=a, [16777217]=b}
+{{'a': 16777216, 'b': x, 'c': NULL}=a, {'a': 16777217, 'b': x, 'c': NULL}=b}	{[16777216]=a, [16777217]=b}
 
 # a map below a struct, a list or the value of another map, and the value of a map that is a key
 statement ok
@@ -260,7 +274,10 @@ statement ok
 CREATE TABLE ducklake.v (c MAP(VARCHAR, BIGINT), p BIGINT, k MAP(DOUBLE, STRUCT(a INTEGER)), z MAP(TIMESTAMPTZ, INTEGER))
 
 statement ok
-ALTER TABLE ducklake.v ALTER k SET DATA TYPE MAP(DOUBLE, STRUCT(a BIGINT))
+ALTER TABLE ducklake.v ALTER k SET DATA TYPE MAP(DOUBLE, STRUCT(a BIGINT, b INTEGER))
+
+statement ok
+ALTER TABLE ducklake.v ALTER k SET DATA TYPE MAP(DOUBLE, STRUCT(b INTEGER))
 
 statement ok
 ALTER TABLE ducklake.v ALTER z SET DATA TYPE MAP(TIMESTAMPTZ, BIGINT)

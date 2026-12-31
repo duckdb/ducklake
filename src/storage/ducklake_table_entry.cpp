@@ -1007,9 +1007,9 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 	}
 }
 
-//! Finds a promotion below a map key that can make two keys equal
-static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType &target, bool in_key,
-                                    LogicalType &key_source, LogicalType &key_target) {
+//! Finds a change below a map key that can make two keys equal
+static bool FindMergingKeyChange(const LogicalType &source, const LogicalType &target, bool in_key,
+                                 LogicalType &key_source, LogicalType &key_target) {
 	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
 		if (!in_key || !TypePromotionIsAllowed(source, target) || !PromotionCanMergeValues(source, target)) {
 			return false;
@@ -1026,16 +1026,34 @@ static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType
 	for (idx_t child_idx = 0; child_idx < source_children.size(); child_idx++) {
 		auto entry = target_children.find(source_children[child_idx].first);
 		if (entry == target_children.end()) {
+			if (in_key) {
+				// two keys can differ in the removed field alone
+				key_source = source;
+				key_target = target;
+				return true;
+			}
 			continue;
 		}
 		// the first child of a map is its key
 		bool child_in_key = in_key || (source.id() == LogicalTypeId::MAP && child_idx == 0);
-		if (FindMergingKeyPromotion(source_children[child_idx].second, entry->second, child_in_key, key_source,
-		                            key_target)) {
+		if (FindMergingKeyChange(source_children[child_idx].second, entry->second, child_in_key, key_source,
+		                         key_target)) {
 			return true;
 		}
 	}
 	return false;
+}
+
+//! Refuses a new type for a column that can make two keys of a map equal
+static void VerifyMapKeysStayDistinct(const Identifier &column, const LogicalType &source, const LogicalType &target) {
+	LogicalType key_source;
+	LogicalType key_target;
+	// the stored keys are cast when they are read, an ALTER does not see them
+	if (FindMergingKeyChange(source, target, false, key_source, key_target)) {
+		throw CatalogException("Cannot change type of column %s from %s to %s - a map key cannot change from %s to "
+		                       "%s, different keys could become equal",
+		                       column, source, target, key_source, key_target);
+	}
 }
 
 static bool IsSimpleCast(const ParsedExpression &expr) {
@@ -1193,14 +1211,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	if (!IsSimpleCast(*info.expression)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
-	LogicalType key_source;
-	LogicalType key_target;
-	// the stored keys are cast when they are read, an ALTER does not see them
-	if (FindMergingKeyPromotion(field_id.Type(), info.target_type, false, key_source, key_target)) {
-		throw CatalogException("Cannot change type of column %s from %s to %s - a map key cannot change from %s to "
-		                       "%s, different keys could become equal",
-		                       col.Name(), field_id.Type(), info.target_type, key_source, key_target);
-	}
+	VerifyMapKeysStayDistinct(col.Name(), field_id.Type(), info.target_type);
 	auto change_info = make_uniq<ColumnChangeInfo>();
 	// only a nested target adds fields, they are numbered from a copy that travels to the new entry
 	optional_idx next_id;
@@ -1338,6 +1349,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).RemoveField(info.column_path);
+	VerifyMapKeysStayDistinct(col.Name(), col.Type(), new_root_id->Type());
 	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
