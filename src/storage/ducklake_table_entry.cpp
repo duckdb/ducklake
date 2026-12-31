@@ -1044,15 +1044,14 @@ static bool FindMergingKeyChange(const LogicalType &source, const LogicalType &t
 	return false;
 }
 
-//! Refuses a new type for a column that can make two keys of a map equal
-static void VerifyMapKeysStayDistinct(const Identifier &column, const LogicalType &source, const LogicalType &target) {
+//! Refuses a change of a column that can make two keys of a map equal
+static void VerifyMapKeysStayDistinct(const LogicalType &source, const LogicalType &target, const string &change) {
 	LogicalType key_source;
 	LogicalType key_target;
 	// the stored keys are cast when they are read, an ALTER does not see them
 	if (FindMergingKeyChange(source, target, false, key_source, key_target)) {
-		throw CatalogException("Cannot change type of column %s from %s to %s - a map key cannot change from %s to "
-		                       "%s, different keys could become equal",
-		                       column, source, target, key_source, key_target);
+		throw CatalogException("Cannot %s - a map key cannot change from %s to %s, different keys could become equal",
+		                       change, key_source, key_target);
 	}
 }
 
@@ -1214,7 +1213,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	if (!IsSimpleCast(*info.expression)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
-	VerifyMapKeysStayDistinct(col.Name(), field_id.Type(), info.target_type);
+	VerifyMapKeysStayDistinct(
+	    field_id.Type(), info.target_type,
+	    StringUtil::Format("change type of column %s from %s to %s", col.Name(), field_id.Type(), info.target_type));
 	auto change_info = make_uniq<ColumnChangeInfo>();
 	// only a nested target adds fields, they are numbered from a copy that travels to the new entry
 	optional_idx next_id;
@@ -1356,7 +1357,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).RemoveField(info.column_path);
-	VerifyMapKeysStayDistinct(col.Name(), col.Type(), new_root_id->Type());
+	VerifyMapKeysStayDistinct(
+	    col.Type(), new_root_id->Type(),
+	    StringUtil::Format("drop field %s from column %s", info.column_path.back(), info.column_path.front()));
 	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 

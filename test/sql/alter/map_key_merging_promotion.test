@@ -185,7 +185,7 @@ ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(b VARCHAR), VARCHAR)
 statement error
 ALTER TABLE ducklake.n DROP COLUMN k.key.a
 ----
-<REGEX>:.*a map key cannot change from STRUCT\(a HUGEINT, b VARCHAR\) to STRUCT\(b VARCHAR\), different keys could become equal.*
+<REGEX>:.*Cannot drop field "a" from column "k" - a map key cannot change from STRUCT\(a HUGEINT, b VARCHAR\) to STRUCT\(b VARCHAR\), different keys could become equal.*
 
 statement ok
 ALTER TABLE ducklake.n ALTER k SET DATA TYPE MAP(STRUCT(a HUGEINT, b VARCHAR, c INTEGER), VARCHAR)
