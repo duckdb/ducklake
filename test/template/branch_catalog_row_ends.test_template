@@ -1,0 +1,24 @@
+# Fills catalog_row_ends with the rows of schemas, views, macros and view comments and the branches that ended each
+
+statement ok
+CREATE OR REPLACE TEMP TABLE catalog_row_ends AS
+SELECT r.kind, r.id, r.name, r.branch_id, r.begin_snapshot, e.branch_id AS ended_by, e.end_snapshot
+FROM (SELECT 'schema' AS kind, schema_id AS id, '' AS key, schema_name AS name, branch_id, begin_snapshot
+          FROM meta.ducklake_schema
+      UNION ALL SELECT 'view', view_id, '', view_name, branch_id, begin_snapshot FROM meta.ducklake_view
+      UNION ALL SELECT 'macro', macro_id, '', macro_name, branch_id, begin_snapshot FROM meta.ducklake_macro
+      UNION ALL SELECT 'comment', object_id, key, value, branch_id, begin_snapshot FROM meta.ducklake_tag
+      UNION ALL SELECT 'comment on ' || column_name, view_id, key, value, branch_id, begin_snapshot
+          FROM meta.ducklake_view_column_tag) r
+LEFT JOIN (SELECT 'schema' AS kind, schema_id AS id, '' AS key, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_schema_visibility
+           UNION ALL SELECT 'view', view_id, '', row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_view_visibility
+           UNION ALL SELECT 'macro', macro_id, '', row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_macro_visibility
+           UNION ALL SELECT 'comment', object_id, key, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_tag_visibility
+           UNION ALL SELECT 'comment on ' || column_name, view_id, key, row_branch_id, row_snapshot, branch_id,
+               end_snapshot FROM meta.ducklake_view_column_tag_visibility) e
+    ON e.kind = r.kind AND e.id = r.id AND e.key = r.key AND e.row_branch_id = r.branch_id
+    AND e.row_snapshot = r.begin_snapshot

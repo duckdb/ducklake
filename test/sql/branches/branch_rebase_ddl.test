@@ -1,0 +1,206 @@
+# name: test/sql/branches/branch_rebase_ddl.test
+# description: a rebase replays the schemas, views and macros a branch wrote by statements above the commits of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE VIEW dl.r AS SELECT 1 AS x
+
+statement ok
+COMMENT ON COLUMN dl.r.x IS 'col'
+
+statement ok
+CREATE VIEW dl.d AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+statement ok
+CREATE SCHEMA dl.s
+
+# dev forks from main at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 7 to 14, those of main between them at 8 to 10
+statement ok
+CREATE SCHEMA dev.a
+
+statement ok
+CREATE VIEW dev.a.w AS SELECT 3 AS x
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER VIEW dev.r RENAME TO r2
+
+statement ok
+COMMENT ON COLUMN dev.r2.x IS 'dev'
+
+statement ok
+CREATE VIEW dl.m AS SELECT 9 AS x
+
+statement ok
+DROP VIEW dev.d
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 2
+
+statement ok
+COMMENT ON VIEW dl.m IS 'of main'
+
+statement ok
+DROP SCHEMA dev.s
+
+statement ok
+CREATE OR REPLACE VIEW dev.a.w AS SELECT 4 AS x
+
+foreach lineage dev
+
+loop version 7 15
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+include test/template/branch_lake_state.test_template
+
+# each commit of dev moves four snapshots up, nothing of main meets it
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+8	4	4	0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	dev	0	10
+
+# the rows and the ends of dev stand under its new id, main holds its own rows as before
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+ORDER BY kind, id, begin_snapshot
+----
+comment	8	of main	0	10	NULL	NULL
+comment on x	2	col	0	3	2	13
+comment on x	2	col	2	13	2	14
+comment on x	2	dev	2	14	NULL	NULL
+macro	4	f	0	5	2	16
+macro	9	f	2	16	NULL	NULL
+schema	0	main	0	0	NULL	NULL
+schema	5	s	0	6	2	17
+schema	6	a	2	11	NULL	NULL
+view	2	r	0	2	2	13
+view	2	r2	2	13	NULL	NULL
+view	3	d	0	4	2	15
+view	7	w	2	12	2	18
+view	8	m	0	9	NULL	NULL
+view	10	w	2	18	NULL	NULL
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
+ORDER BY snapshot_id
+----
+2	11	created_schema:"a"
+2	12	created_view:"a"."w"
+2	13	created_view:"main"."r2"
+2	14	altered_view:2
+2	15	dropped_view:3
+2	16	created_scalar_macro:"main"."f",dropped_scalar_macro:4
+2	17	dropped_schema:5
+2	18	dropped_view:7,created_view:"a"."w"
+
+# dev reads at each of these versions what it read before, beside the view m of main
+statement ok
+ALTER TABLE catalog_reads RENAME TO reads_before
+
+foreach lineage dev
+
+loop version 11 19
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+query III
+SELECT count(*), count(*) FILTER (WHERE a.schemas = b.schemas AND a.macros = b.macros),
+       count(*) FILTER (WHERE replace(a.views, 'main.m(9 AS x) ', '') = b.views
+                        AND replace(a.comments, 'm=of main ', '') = b.comments)
+FROM reads_before b JOIN catalog_reads a ON a.version = b.version + 4
+----
+8	8	8
+
+query TTTT
+SELECT schemas, views, macros, comments FROM catalog_reads WHERE version = 18
+----
+a main	a.w(4 AS x) main.m(9 AS x) main.r2(1 AS x)	main.f((x + 2))	m=of main r2.x=dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev goes on at 19 with a comment on the view main made, main at 12
+statement ok
+COMMENT ON VIEW dev.m IS 'of dev'
+
+statement ok
+CREATE VIEW dl.o AS SELECT 8 AS x
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+9	2	2	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main reads what dev read at its head beside its own view o
+query TIIT
+SELECT (SELECT string_agg(view_name, ' ' ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'dl'),
+       dl.f(1), w.x, (SELECT comment FROM duckdb_views() WHERE database_name = 'dl' AND view_name = 'm')
+FROM dl.a.w
+----
+m o r2 w	3	4	of dev
+
+include test/template/branch_write_invariants.test_template

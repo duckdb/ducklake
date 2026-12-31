@@ -1,0 +1,243 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_inlined.test
+# description: a dropped table with inlined deletions meets main in one file alone, rows main inlined or flushed go too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 2)
+
+# the tables take the ids 1 to 4 at 1 to 4 and the files of three rows the ids 0 to 3 at 5 to 8
+foreach name shared apart inserted flushed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name,first shared,1 apart,1 apart,4 inserted,1
+
+statement ok
+INSERT INTO dl.{name} SELECT {first} + i FROM range(3) r(i)
+
+endloop
+
+statement ok
+INSERT INTO dl.flushed VALUES (1), (2)
+
+# dev and one fork from main behind these two inlined rows at 9
+foreach branch dev one
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 2)
+
+endloop
+
+# each deletes a row and drops its table in one commit at 10, dev drops two other tables at 11 and 12
+foreach branch,name dev,apart one,shared
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM {branch}.{name} WHERE i = 2
+
+statement ok
+DROP TABLE {branch}.{name}
+
+statement ok
+COMMIT
+
+endloop
+
+foreach name inserted flushed
+
+statement ok
+DROP TABLE dev.{name}
+
+endloop
+
+# main deletes from the second file at 12 and from the file one deleted from at 13, it inlines two rows at 14
+statement ok
+DELETE FROM dl.apart WHERE i = 5
+
+statement ok
+DELETE FROM dl.shared WHERE i = 1
+
+statement ok
+INSERT INTO dl.inserted VALUES (100), (101)
+
+# at 15 it writes the two rows of 9 to a file, which stands from 9 on
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9
+    AND (branch_id > 0 OR snapshot_id > 11) ORDER BY ALL
+----
+0	12	inlined_delete:2
+0	13	inlined_delete:1
+0	14	inlined_insert:3
+0	15	inline_flush:4
+1	10	dropped_table:2,inlined_delete:2
+1	11	dropped_table:3
+1	12	dropped_table:4
+2	10	dropped_table:1,inlined_delete:1
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch dev one
+
+statement ok
+DETACH {branch}
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+foreach way merge rebase
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_{way}_branch('dl', 'one', dry_run => true)
+----
+10	16	snapshot 13 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_{way}_branch('dl', 'one')
+----
+its snapshot 10 meets snapshot 13 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_{way}_branch('dl', 'dev', dry_run => true)
+----
+10	16	NULL
+11	17	NULL
+12	18	NULL
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# behind the rebase dev reads the rows of main at 15 and its drops at 16 to 18
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+set variable lineage dev
+
+loop version 15 19
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIT
+SELECT name, min(version), max(version), value FROM table_reads GROUP BY name, value ORDER BY ALL
+----
+apart	15	15	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 6}]
+flushed	15	17	[{'i': 1}, {'i': 2}]
+inserted	15	16	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}]
+shared	15	18	[{'i': 2}, {'i': 3}]
+
+include test/template/branch_write_invariants.test_template
+
+# main deletes from the second file once more at 17 and inlines another row at 18, dev lands at 19 to 21
+statement ok
+DELETE FROM dl.apart WHERE i = 6
+
+statement ok
+INSERT INTO dl.inserted VALUES (102)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+16	19	NULL
+17	20	NULL
+18	21	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main reads the rows it deleted, inlined or flushed up to the landed drops
+set variable lineage main
+
+loop version 9 23
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads WHERE lineage = 'main'
+GROUP BY name, value ORDER BY 1, 2
+----
+apart	9	11	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 5}, {'i': 6}]
+apart	12	16	5	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 6}]
+apart	17	18	2	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+flushed	9	20	12	[{'i': 1}, {'i': 2}]
+inserted	9	13	5	[{'i': 1}, {'i': 2}, {'i': 3}]
+inserted	14	17	4	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}]
+inserted	18	19	2	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 100}, {'i': 101}, {'i': 102}]
+shared	9	12	4	[{'i': 1}, {'i': 2}, {'i': 3}]
+shared	13	22	10	[{'i': 2}, {'i': 3}]
+
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
+----
+data	1	main 5 to one 10
+data	2	main 6 to main 19, main 7 to main 19
+data	3	main 8 to main 20
+data	4	main 9 to main 21
+
+include test/template/branch_write_invariants.test_template
+
+# without the other branch an expiry leaves the first table alone, the inlined tables of the others go with their files
+statement ok
+CALL ducklake_drop_branch('dl', 'one')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query TI
+SELECT (SELECT list(table_name) FROM meta.ducklake_inlined_data_tables), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+[ducklake_inlined_data_1_1]	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+foreach table ducklake_inlined_delete_2 ducklake_inlined_data_3_3 ducklake_inlined_data_4_4
+
+statement error
+SELECT count(*) FROM meta.{table}
+----
+does not exist
+
+endloop
+
+query I
+SELECT count(*) FROM dl.shared
+----
+2

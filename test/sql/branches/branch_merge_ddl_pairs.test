@@ -1,0 +1,137 @@
+# name: test/sql/branches/branch_merge_ddl_pairs.test
+# description: pairs of a change of a branch and one of main, each a named conflict of a merge and a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+foreach name s1 s2
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach branch a b
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+DROP SCHEMA a.s1
+
+statement ok
+CREATE VIEW b.s2.v AS SELECT 1 AS x
+
+# main dropped no schema
+statement ok
+CREATE VIEW dl.s1.v AS SELECT 1 AS x
+
+statement error
+CALL ducklake_merge_branch('dl', 'a')
+----
+attempting to drop schema with name "s1" - but another transaction has created an entry in this schema
+
+# the branch dropped no schema
+statement ok
+DROP SCHEMA dl.s2
+
+statement error
+CALL ducklake_merge_branch('dl', 'b')
+----
+attempting to create view "v" in schema "s2" with index "2" - but another transaction has dropped this schema
+
+# main creates the schemas 5 to 11, the views 12 and 13 and the macros 14 and 15, dev forks at 17
+foreach name s_both s_n s_m s_t g_n g_m g_t
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name v_both v_ren
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+statement ok
+CREATE MACRO dl.m_both(x) AS x
+
+statement ok
+CREATE MACRO dl.tm_both(x) AS TABLE SELECT x AS x
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a pair is a change of dev and behind the comma one of main, dev commits at 18 to 32 and main at 19 to 33
+statement ok
+SET VARIABLE pairs = ['DROP VIEW dev.v_both,DROP VIEW dl.v_both', 'DROP MACRO dev.m_both,DROP MACRO dl.m_both',
+    'DROP MACRO TABLE dev.tm_both,DROP MACRO TABLE dl.tm_both',
+    'ALTER VIEW dev.v_ren RENAME TO v_ren2,DROP VIEW dl.v_ren', 'DROP SCHEMA dev.s_both,DROP SCHEMA dl.s_both',
+    'DROP SCHEMA dev.s_n,CREATE SCHEMA dl.s_n.n', 'DROP SCHEMA dev.s_m,CREATE MACRO dl.s_m.f(x) AS x',
+    'DROP SCHEMA dev.s_t,CREATE MACRO dl.s_t.f(x) AS TABLE SELECT x AS x',
+    'CREATE SCHEMA dev.dup,CREATE SCHEMA dl.dup', 'CREATE SCHEMA dev.g_n.n,DROP SCHEMA dl.g_n',
+    'CREATE MACRO dev.g_m.f(x) AS x,DROP SCHEMA dl.g_m',
+    'CREATE MACRO dev.g_t.f(x) AS TABLE SELECT x AS x,DROP SCHEMA dl.g_t',
+    'CREATE VIEW dev.dup_v AS SELECT 2 AS x,CREATE VIEW dl.dup_v AS SELECT 1 AS x',
+    'CREATE MACRO dev.dup_m(x) AS x + 2,CREATE MACRO dl.dup_m(x) AS x + 1',
+    'CREATE MACRO dev.dup_t(x) AS TABLE SELECT x + 2 AS x,CREATE MACRO dl.dup_t(x) AS TABLE SELECT x + 1 AS x']
+
+foreach of_dev,of_main <variable:pairs>
+
+statement ok
+{of_dev}
+
+statement ok
+{of_main}
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+18	snapshot 19 of main - attempting to drop view with index "12" - but another transaction has dropped it already
+19	snapshot 20 of main - attempting to drop macro with index "14" - but another transaction has dropped it already
+20	snapshot 21 of main - attempting to drop macro with index "15" - but another transaction has dropped it already
+21	snapshot 22 of main - attempting to rename view with index "13" - but another transaction has dropped it
+22	snapshot 23 of main - attempting to drop schema with index "5" - but another transaction has dropped it already
+23	snapshot 24 of main - attempting to drop schema with name "s_n" - but another transaction has created a schema inside this schema
+24	snapshot 25 of main - attempting to drop schema with name "s_m" - but another transaction has created an entry in this schema
+25	snapshot 26 of main - attempting to drop schema with name "s_t" - but another transaction has created an entry in this schema
+26	snapshot 27 of main - attempting to create schema with name "dup" - but another transaction has created a schema with this name already
+27	snapshot 28 of main - attempting to create schema with name "g_n"."n" - but another transaction has dropped one of its parent schemas "g_n"
+28	snapshot 29 of main - attempting to create scalar "f" in schema "g_m" with index "10" - but another transaction has dropped this schema
+29	snapshot 30 of main - attempting to create table "f" in schema "g_t" with index "11" - but another transaction has dropped this schema
+30	snapshot 31 of main - attempting to create view "dup_v" in schema "main" - but this view has been created by another transaction already
+31	snapshot 32 of main - attempting to create scalar "dup_m" in schema "main" - but this scalar_macro has been created by another transaction already
+32	snapshot 33 of main - attempting to create table "dup_t" in schema "main" - but this table_macro has been created by another transaction already
+
+# a rebase meets the same commits of main
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----

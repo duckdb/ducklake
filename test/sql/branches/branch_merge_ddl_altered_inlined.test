@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_merge_ddl_altered_inlined.test
+# description: a rebase and a merge read the rows that main inlined into a table under the columns a branch gave it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b VARCHAR, c INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 10), (2, 'b', 20)
+
+# dev forks from main at 2 and writes files alone, main inlines its rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 3 to 7, main inlines a row at 4 and creates a table at 5
+statement ok
+ALTER TABLE dev.t ADD COLUMN e INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dl.t VALUES (9, 'm', 90)
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'c', 30, 50)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN b
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO cc
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN a TYPE BIGINT
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+5	3	3	0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TEMP TABLE reads (run VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
+
+loop version 4 11
+
+statement ok
+INSERT INTO reads SELECT 'rebased', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+DETACH dev
+
+# main inlines one more row at 7, the commits of dev land two above
+statement ok
+INSERT INTO dl.t VALUES (8, 'n', 80)
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	2	2	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+loop version 7 14
+
+statement ok
+INSERT INTO reads SELECT 'merged', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.t AT (VERSION => {version})
+
+endloop
+
+query TIITT
+SELECT run, min(version), max(version), columns, value FROM reads GROUP BY run, columns, value ORDER BY 1, 2
+----
+merged	7	7	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[({'a': 1, 'b': a, 'c': 10}, 0), ({'a': 2, 'b': b, 'c': 20}, 1), ({'a': 9, 'b': m, 'c': 90}, 2), ({'a': 8, 'b': n, 'c': 80}, 4)]
+merged	8	8	STRUCT(a INTEGER, b VARCHAR, c INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'e': 5}, 2), ({'a': 8, 'b': n, 'c': 80, 'e': 5}, 4)]
+merged	9	9	STRUCT(a INTEGER, b VARCHAR, c INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'e': 5}, 2), ({'a': 3, 'b': c, 'c': 30, 'e': 50}, 3), ({'a': 8, 'b': n, 'c': 80, 'e': 5}, 4)]
+merged	10	10	STRUCT(a INTEGER, c INTEGER, e INTEGER)	[({'a': 1, 'c': 10, 'e': 5}, 0), ({'a': 2, 'c': 20, 'e': 5}, 1), ({'a': 9, 'c': 90, 'e': 5}, 2), ({'a': 3, 'c': 30, 'e': 50}, 3), ({'a': 8, 'c': 80, 'e': 5}, 4)]
+merged	11	11	STRUCT(a INTEGER, cc INTEGER, e INTEGER)	[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'e': 50}, 3), ({'a': 8, 'cc': 80, 'e': 5}, 4)]
+merged	12	13	STRUCT(a BIGINT, cc INTEGER, e INTEGER)	[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'e': 50}, 3), ({'a': 8, 'cc': 80, 'e': 5}, 4)]
+rebased	4	5	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[({'a': 1, 'b': a, 'c': 10}, 0), ({'a': 2, 'b': b, 'c': 20}, 1), ({'a': 9, 'b': m, 'c': 90}, 2)]
+rebased	6	6	STRUCT(a INTEGER, b VARCHAR, c INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'e': 5}, 2)]
+rebased	7	7	STRUCT(a INTEGER, b VARCHAR, c INTEGER, e INTEGER)	[({'a': 1, 'b': a, 'c': 10, 'e': 5}, 0), ({'a': 2, 'b': b, 'c': 20, 'e': 5}, 1), ({'a': 9, 'b': m, 'c': 90, 'e': 5}, 2), ({'a': 3, 'b': c, 'c': 30, 'e': 50}, 3)]
+rebased	8	8	STRUCT(a INTEGER, c INTEGER, e INTEGER)	[({'a': 1, 'c': 10, 'e': 5}, 0), ({'a': 2, 'c': 20, 'e': 5}, 1), ({'a': 9, 'c': 90, 'e': 5}, 2), ({'a': 3, 'c': 30, 'e': 50}, 3)]
+rebased	9	9	STRUCT(a INTEGER, cc INTEGER, e INTEGER)	[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'e': 50}, 3)]
+rebased	10	10	STRUCT(a BIGINT, cc INTEGER, e INTEGER)	[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 9, 'cc': 90, 'e': 5}, 2), ({'a': 3, 'cc': 30, 'e': 50}, 3)]
+
+# the next small insert of main creates an inlined table under schema version 6, that of the last change of dev
+statement ok
+INSERT INTO dl.t VALUES (6000000000, 60, 61)
+
+statement ok
+DELETE FROM dl.t WHERE cc = 90
+
+query IIT
+SELECT table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	1	ducklake_inlined_data_1_1
+1	6	ducklake_inlined_data_1_6
+2	2	ducklake_inlined_data_2_2
+
+query IIT
+SELECT snapshot_id, schema_version, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+WHERE branch_id = 0 AND snapshot_id > 6 ORDER BY snapshot_id
+----
+7	2	inlined_insert:1
+8	3	altered_table:1
+9	3	inserted_into_table:1
+10	4	altered_table:1
+11	5	altered_table:1
+12	6	altered_table:1
+13	6	merged_branch:"dev"
+14	7	inlined_insert:1
+15	7	inlined_delete:1
+
+query T
+SELECT list((t, rowid) ORDER BY rowid) FROM dl.t
+----
+[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 3, 'cc': 30, 'e': 50}, 3), ({'a': 8, 'cc': 80, 'e': 5}, 4), ({'a': 6000000000, 'cc': 60, 'e': 61}, 5)]
+
+# a flush writes the rows of both inlined tables, main reads at each version what it read before
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+loop version 7 14
+
+statement ok
+INSERT INTO reads SELECT 'flushed', {version}, any_value(typeof(t)), list((t, rowid) ORDER BY rowid)::VARCHAR
+FROM dl.t AT (VERSION => {version})
+
+endloop
+
+query I
+SELECT count(*) FROM (FROM reads WHERE run = 'merged') m JOIN (FROM reads WHERE run = 'flushed') f
+    USING (version, columns, value)
+----
+7
+
+query T
+SELECT list((t, rowid) ORDER BY rowid) FROM dl.t
+----
+[({'a': 1, 'cc': 10, 'e': 5}, 0), ({'a': 2, 'cc': 20, 'e': 5}, 1), ({'a': 3, 'cc': 30, 'e': 50}, 3), ({'a': 8, 'cc': 80, 'e': 5}, 4), ({'a': 6000000000, 'cc': 60, 'e': 61}, 5)]
+
+include test/template/branch_write_invariants.test_template

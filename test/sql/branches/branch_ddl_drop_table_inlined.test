@@ -1,0 +1,207 @@
+# name: test/sql/branches/branch_ddl_drop_table_inlined.test
+# description: a branch drops a table it inlined rows and deletions into, they stay for its versions and its child
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the table 1 holds twenty rows in the file 0 and two inlined rows
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 21)
+
+statement ok
+INSERT INTO dl.t VALUES (101), (102)
+
+# dev forks from main at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows, a deletion on the file and the end of one of its rows at 4 to 6
+statement ok
+INSERT INTO dev.t VALUES (201), (202)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 201
+
+# kid forks from dev at 6
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows into the table 2, which it creates at 8
+statement ok
+CREATE TABLE dev.other (i INTEGER)
+
+statement ok
+INSERT INTO dev.other VALUES (1), (2)
+
+include test/template/branch_lake_state.test_template
+
+# the drop at 10 changes no row of main, no statistic, no counter and no file
+statement ok
+DROP TABLE dev.t
+
+include test/template/branch_lake_state.test_template
+
+query IIIIII
+SELECT count(DISTINCT branch_1), count(DISTINCT main), count(DISTINCT table_stats), count(DISTINCT id_counter),
+       count(DISTINCT row_counters), count(DISTINCT files)
+FROM lake_state
+----
+2	1	1	1	1	1
+
+include test/template/branch_write_invariants.test_template
+
+# kid inlines four rows at 7 to 10, so its head stands at the drop of dev
+loop i 301 305
+
+statement ok
+INSERT INTO kid.t VALUES ({i})
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# neither a flush of dev nor a call or a drop of main reaches what dev inlined for the table
+foreach step none flush main_flush main_drop main_expire main_cleanup
+
+onlyif step=flush
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	other	2
+
+onlyif step=main_flush
+query TTI
+CALL ducklake_flush_inlined_data('dl')
+----
+main	t	2
+
+onlyif step=main_drop
+statement ok
+DROP TABLE dl.t
+
+onlyif step=main_expire
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif step=main_cleanup
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+# the rows of dev in the table 1, the end of one, the deletion on the file and the registered table
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM meta.ducklake_inlined_data_1_2_1),
+       (SELECT list((row_id, row_snapshot, end_snapshot)) FROM meta.ducklake_inlined_data_visibility
+        WHERE branch_id = 1 AND table_id = 1),
+       (SELECT list((file_id, row_id, begin_snapshot)) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1),
+       (SELECT list(table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 1 AND table_id = 1) -- {step}
+----
+[201, 202]	[(22, 4, 6)]	[(0, 0, 5)]	[ducklake_inlined_data_1_2_1]
+
+# dev reads its fork, its insert, its deletion on the file and the version in front of the drop
+query TTTT
+SELECT (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 3)),
+       (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 4)),
+       (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 5)),
+       (SELECT (count(*), sum(i))::VARCHAR FROM dev.t AT (VERSION => 9)) -- {step}
+----
+(22, 413)	(24, 816)	(23, 815)	(22, 614)
+
+query TT
+SELECT (SELECT (count(*), sum(i))::VARCHAR FROM kid.t AT (VERSION => 6)),
+       (SELECT (count(*), sum(i))::VARCHAR FROM kid.t) -- {step}
+----
+(22, 614)	(26, 1824)
+
+query II
+SELECT count(*), sum(i) FROM dl.t AT (VERSION => 3) -- {step}
+----
+22	413
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query T
+SELECT list(i ORDER BY i) FROM dev.other
+----
+[1, 2]
+
+# kid cannot delete the row 202 it inherits from dev, it deletes a row of the file and one it inlined
+statement error
+DELETE FROM kid.t WHERE i = 202
+----
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
+
+statement ok
+DELETE FROM kid.t WHERE i IN (2, 301)
+
+query II
+SELECT count(*), sum(i) FROM kid.t
+----
+24	1521
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template
+
+# the tables of dev for both of its tables and the one of kid go with their branch
+include test/template/table_count_by_name.test_template
+
+foreach table 1_2_1 2_4_1 1_3_2
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+1
+
+endloop
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+foreach table 1_2_1 2_4_1 1_3_2
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+0	0	0

@@ -582,9 +582,13 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
-			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-			if (current) {
-				return &current->Cast<DuckLakeTableEntry>();
+			auto current_snapshot = transaction.GetSnapshot();
+			// above the version of the snapshot the table can have changed again
+			if (schema_version <= current_snapshot.schema_version) {
+				auto current = GetEntryById(transaction, current_snapshot, table_id);
+				if (current) {
+					return &current->Cast<DuckLakeTableEntry>();
+				}
 			}
 		}
 	}
@@ -910,10 +914,11 @@ void DuckLakeCatalog::SetEntryOids(const ducklake_entry_oids_t &oids) {
 	entry_oids.insert(oids.begin(), oids.end());
 }
 
-unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction,
-                                                                      DuckLakeSnapshot snapshot) {
+unique_ptr<DuckLakeCatalogSet>
+DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot);
+	auto catalog = metadata_manager.GetCatalogForSnapshot(snapshot, read_chain);
 	// schemas with invisible parents count as dropped
 	auto skipped_schemas = FindUnreachableSchemas(catalog.schemas);
 	set<TableIndex> skipped_tables;

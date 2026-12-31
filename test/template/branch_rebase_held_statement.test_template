@@ -1,7 +1,20 @@
 # Reads held behind their branch listing across a rebase, needs dl, gate_wait, a listing gate and the attach variables
 
+# snapshot 1 of main holds a view and a macro beside the table o
+statement ok
+BEGIN
+
 statement ok
 CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 'main' AS src
+
+statement ok
+CREATE MACRO dl.f() AS 'main'
+
+statement ok
+COMMIT
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -13,8 +26,8 @@ INSERT INTO dl.t VALUES (1), (2), (3)
 statement ok
 INSERT INTO dl.o VALUES (1)
 
-# the file list, the snapshots, the tags, the table sizes and the size of the database, and the snapshots in autocommit
-foreach held files snapshots tags info size auto
+# five reads in a transaction, then the snapshots, a view, a macro and the list of views in autocommit
+foreach held files snapshots tags info size auto view macro views
 
 statement ok
 CALL ducklake_create_branch('dl', 'held_{held}', version => 3)
@@ -29,6 +42,19 @@ INSERT INTO held_{held}.t VALUES (10)
 
 statement ok
 CALL ducklake_create_tag('held_{held}', 'own_{held}')
+
+# the branch replaces the view or the macro of main as its snapshot 6
+onlyif held=view
+statement ok
+CREATE OR REPLACE VIEW held_view.v AS SELECT 'dev' AS src
+
+onlyif held=macro
+statement ok
+CREATE OR REPLACE MACRO held_macro.f() AS 'dev'
+
+onlyif held=views
+statement ok
+CREATE OR REPLACE VIEW held_views.v AS SELECT 'dev' AS src
 
 # the reading attach is the one attach of the branch, the engine asks every attached catalog for its size
 statement ok
@@ -48,6 +74,9 @@ concurrentloop threadid 0 2
 # the transaction reads its head by the statement it runs again
 onlyif threadid=0
 skipif held=auto
+skipif held=view
+skipif held=macro
+skipif held=views
 statement ok
 BEGIN
 
@@ -144,9 +173,34 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('held_auto
 ----
 The branch "held_auto" that DuckLake "held_auto_reader" is attached at was reset: detach and attach it again
 
+# the first statement of an attach loads its catalog behind that listing
+onlyif threadid=0
+onlyif held=view
+statement error
+SELECT src FROM held_view_reader.v
+----
+The branch "held_view" that DuckLake "held_view_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=macro
+statement error
+SELECT held_macro_reader.f()
+----
+The branch "held_macro" that DuckLake "held_macro_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif held=views
+statement error
+SELECT sql FROM duckdb_views() WHERE database_name = 'held_views_reader' AND view_name = 'v'
+----
+The branch "held_views" that DuckLake "held_views_reader" is attached at was reset: detach and attach it again
+
 # the engine ends the statement behind the refused one and the commit rolls back
 onlyif threadid=0
 skipif held=auto
+skipif held=view
+skipif held=macro
+skipif held=views
 statement error
 SELECT 42
 ----
@@ -154,6 +208,9 @@ Current transaction is aborted (please ROLLBACK)
 
 onlyif threadid=0
 skipif held=auto
+skipif held=view
+skipif held=macro
+skipif held=views
 statement ok
 COMMIT
 
@@ -190,6 +247,9 @@ endloop
 
 # ahead of the rebase the statement made its read and then listed the branches, the last statement it sent
 skipif held=auto
+skipif held=view
+skipif held=macro
+skipif held=views
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
     ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held_{held}_reader'
@@ -204,7 +264,7 @@ DETACH held_{held}_reader
 
 endloop
 
-# every branch holds its two commits under the id the rebase gave its name and no other
+# every branch holds its commits under the id the rebase gave its name and no other
 query TI
 SELECT b.branch_name, count(s.snapshot_id)
 FROM meta.ducklake_branch b LEFT JOIN meta.ducklake_snapshot s USING (branch_id)
@@ -213,6 +273,9 @@ WHERE b.branch_id <> 0 GROUP BY ALL ORDER BY ALL
 held_auto	2
 held_files	2
 held_info	2
+held_macro	3
 held_size	2
 held_snapshots	2
 held_tags	2
+held_view	3
+held_views	3

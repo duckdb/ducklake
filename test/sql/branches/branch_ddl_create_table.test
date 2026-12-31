@@ -1,0 +1,386 @@
+# name: test/sql/branches/branch_ddl_create_table.test
+# description: a branch creates tables, writes into them and flushes what it inlined, main and a child read their own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the file 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# dev creates a table, one with both keys, a schema, a table in it, and a schema with a table and two rows at 3 to 7
+statement ok
+CREATE TABLE dev.a (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dev.p (k INTEGER, v VARCHAR) PARTITIONED BY (k) SORTED BY (v)
+
+statement ok
+CREATE SCHEMA dev.own
+
+statement ok
+CREATE TABLE dev.own.b (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA dev.fresh
+
+statement ok
+CREATE TABLE dev.fresh.c (i INTEGER, j INTEGER DEFAULT 5)
+
+statement ok
+INSERT INTO dev.fresh.c (i) VALUES (1), (2)
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# each commit raises the schema version, the ids of the tables, keys and schemas come from the one series
+query IIIIT
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	2	3	1	created_table:"main"."a"
+4	3	6	1	created_table:"main"."p"
+5	4	7	1	created_schema:"own"
+6	5	8	1	created_table:"own"."b"
+7	6	10	2	created_schema:"fresh",created_table:"fresh"."c",inserted_into_table:9
+
+query TIIIIT
+SELECT table_name, table_id, schema_id, begin_snapshot, branch_id, path FROM meta.ducklake_table ORDER BY table_id
+----
+t	1	0	1	0	t/
+a	2	0	3	1	a/
+p	3	0	4	1	p/
+b	7	6	6	1	b/
+c	9	8	7	1	c/
+
+query IIIIT
+SELECT table_id, column_id, begin_snapshot, branch_id, column_name FROM meta.ducklake_column ORDER BY ALL
+----
+1	1	1	0	i
+2	1	3	1	i
+2	2	3	1	j
+3	1	4	1	k
+3	2	4	1	v
+7	1	6	1	i
+9	1	7	1	i
+9	2	7	1	j
+
+query IIIII
+SELECT c.table_id, c.next_column_id, v.begin_snapshot, v.schema_version, v.branch_id
+FROM meta.ducklake_column_id_counter c JOIN meta.ducklake_schema_versions v USING (table_id) ORDER BY ALL
+----
+1	2	1	1	0
+2	3	3	2	1
+3	3	4	3	1
+7	2	6	5	1
+9	3	7	6	1
+
+query IIIIT
+SELECT partition_id, i.table_id, i.begin_snapshot, i.branch_id, c.column_id || ' ' || c.transform
+FROM meta.ducklake_partition_info i JOIN meta.ducklake_partition_column c USING (partition_id)
+UNION ALL SELECT sort_id, i.table_id, i.begin_snapshot, i.branch_id, e.expression || ' ' || e.sort_direction
+FROM meta.ducklake_sort_info i JOIN meta.ducklake_sort_expression e USING (sort_id) ORDER BY 1
+----
+4	3	4	1	1 identity
+5	3	4	1	v ASC
+
+# the table with rows alone has a stats row, it holds the row counter and no count, no size and no column statistics
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats WHERE table_id > 1
+----
+9	0	2	0
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id > 1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id > 1 OR branch_id <> 0)
+----
+0	0
+
+# dev inserts, updates and deletes at 8 to 10 and fills two partitions at 11
+statement ok
+INSERT INTO dev.a VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+UPDATE dev.a SET j = 'bb' WHERE i = 2
+
+statement ok
+DELETE FROM dev.a WHERE i = 3
+
+statement ok
+INSERT INTO dev.p VALUES (1, 'y'), (2, 'z'), (1, 'x')
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_invariants.test_template
+
+query IIIT
+SELECT version, i, rowid, j FROM (SELECT 8 AS version, i, rowid, j FROM dev.a AT (VERSION => 8)
+                                  UNION ALL SELECT 9, i, rowid, j FROM dev.a AT (VERSION => 9)
+                                  UNION ALL SELECT 10, i, rowid, j FROM dev.a) ORDER BY version, i
+----
+8	1	0	a
+8	2	1	b
+8	3	2	c
+9	1	0	a
+9	2	1	bb
+9	3	2	c
+10	1	0	a
+10	2	1	bb
+
+query ITIT
+SELECT snapshot_id, change_type, i, j FROM dev.table_changes('a', 3, 10) ORDER BY ALL
+----
+8	insert	1	a
+8	insert	2	b
+8	insert	3	c
+9	update_postimage	2	bb
+9	update_preimage	2	b
+10	delete	3	c
+
+# the files of the partitioned table name its spec, their rows are sorted
+query IIT
+SELECT f.partition_id, f.record_count, v.partition_value FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_partition_value v USING (data_file_id) WHERE f.table_id = 3 ORDER BY v.partition_value
+----
+4	2	1
+4	1	2
+
+query IIT
+SELECT k, file_row_number, v FROM dev.p ORDER BY ALL
+----
+1	0	x
+1	1	y
+2	0	z
+
+# main creates a table and commits until its head stands above that of dev, it holds none of the tables of dev
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+loop i 0 8
+
+statement ok
+INSERT INTO dl.u VALUES ({i})
+
+endloop
+
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0),
+       (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'u')
+----
+12	10
+
+query TT
+SELECT database_name, list(schema_name || '.' || table_name ORDER BY table_name) FROM duckdb_tables()
+WHERE database_name IN ('dl', 'dev') GROUP BY database_name ORDER BY database_name
+----
+dev	[main.a, own.b, fresh.c, main.p, main.t]
+dl	[main.t, main.u]
+
+statement error
+SELECT i FROM dl.a
+----
+Table with name a does not exist
+
+statement error
+SELECT i FROM dev.u
+----
+Table with name u does not exist
+
+include test/template/branch_lake_state.test_template
+
+# another attach of dev inlines, it inserts two rows into the table of the last schema at 12
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.fresh.c VALUES (3, 6), (4, 7)
+
+# dev deletes a row of the data file and one of the inlined rows at 13 and 14
+statement ok
+DELETE FROM dev.fresh.c WHERE i = 1
+
+statement ok
+DELETE FROM dev.fresh.c WHERE i = 4
+
+include test/template/branch_lake_state.test_template
+
+# kid forks from dev at 12, its creation is the snapshot 13 of main and 15 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 12)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# it adds a column to the table of dev and commits up to 16, the snapshot the flush of dev takes
+statement ok
+ALTER TABLE kid.fresh.c ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO kid.fresh.c VALUES (5, 8, 9)
+
+foreach row 1 2
+
+statement ok
+INSERT INTO kid.own.b VALUES ({row})
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the commit of dev at 12 registered its table for the creation of c under the version it raised, a deletion takes none
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0
+----
+1	12	9	ducklake_inlined_data_9_7_1	7
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	6
+12	7
+13	7
+14	7
+15	7
+
+query III
+SELECT row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_9
+----
+0	13	1
+
+# every read of dev and of kid in front of the flush of dev and behind it
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, lake VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before after
+
+onlyif step=after
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+fresh	c	2
+
+foreach lake dev kid
+
+loop v 7 15
+
+statement ok
+INSERT INTO reads SELECT '{step}', '{lake}', 'rows', {v}, list(c ORDER BY i)::VARCHAR
+FROM {lake}.fresh.c AT (VERSION => {v})
+
+statement ok
+INSERT INTO reads SELECT '{step}', '{lake}', 'changes', {v},
+    list({'c': change_type, 'i': i, 'r': rowid} ORDER BY change_type, i)::VARCHAR
+FROM ducklake_table_changes('{lake}', 'fresh', 'c', {v}, {v})
+
+endloop
+
+statement ok
+INSERT INTO reads SELECT '{step}', '{lake}', 'head', NULL, list(c ORDER BY i)::VARCHAR FROM {lake}.fresh.c
+
+statement ok
+INSERT INTO reads SELECT '{step}', '{lake}', 'insertions', NULL, list(i ORDER BY i)::VARCHAR
+FROM ducklake_table_insertions('{lake}', 'fresh', 'c', 7, 14)
+
+statement ok
+INSERT INTO reads SELECT '{step}', '{lake}', 'deletions', NULL, list(i ORDER BY i)::VARCHAR
+FROM ducklake_table_deletions('{lake}', 'fresh', 'c', 7, 14)
+
+endloop
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM reads b JOIN reads a ON a.lake = b.lake AND a.read = b.read AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+38	0
+
+query TTIT
+SELECT lake, read, version, value FROM reads WHERE step = 'after' AND (read = 'head' OR read = 'deletions'
+    OR (read = 'rows' AND version IN (7, 12, 13))) ORDER BY ALL
+----
+dev	deletions	NULL	[1, 4]
+dev	head	NULL	[{'i': 2, 'j': 5}, {'i': 3, 'j': 6}]
+dev	rows	7	[{'i': 1, 'j': 5}, {'i': 2, 'j': 5}]
+dev	rows	12	[{'i': 1, 'j': 5}, {'i': 2, 'j': 5}, {'i': 3, 'j': 6}, {'i': 4, 'j': 7}]
+dev	rows	13	[{'i': 2, 'j': 5}, {'i': 3, 'j': 6}, {'i': 4, 'j': 7}]
+kid	deletions	NULL	NULL
+kid	head	NULL	[{'i': 1, 'j': 5, 'x': 7}, {'i': 2, 'j': 5, 'x': 7}, {'i': 3, 'j': 6, 'x': 7}, {'i': 4, 'j': 7, 'x': 7}, {'i': 5, 'j': 8, 'x': 9}]
+kid	rows	7	[{'i': 1, 'j': 5}, {'i': 2, 'j': 5}]
+kid	rows	12	[{'i': 1, 'j': 5}, {'i': 2, 'j': 5}, {'i': 3, 'j': 6}, {'i': 4, 'j': 7}]
+kid	rows	13	[{'i': 1, 'j': 5, 'x': 7}, {'i': 2, 'j': 5, 'x': 7}, {'i': 3, 'j': 6, 'x': 7}, {'i': 4, 'j': 7, 'x': 7}]
+
+# the flush moved both inlined rows into a file dated back to 12, each deletion into a delete file
+query IIII
+SELECT v.snapshot_id, f.record_count, d.delete_count, e.snapshot_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_delete_file d USING (data_file_id)
+JOIN meta.ducklake_delete_file_visibility e USING (delete_file_id)
+WHERE f.table_id = 9 AND v.branch_id = 1 AND e.branch_id = 1 ORDER BY v.snapshot_id
+----
+7	2	1	13
+12	2	1	14
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_9_7_1), (SELECT count(*) FROM meta.ducklake_inlined_delete_9),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+0	0	0
+
+# the new column of kid took the next number of the table, dev holds the two columns it created
+query IITI
+SELECT column_id, branch_id, column_name, begin_snapshot FROM meta.ducklake_column WHERE table_id = 9 ORDER BY ALL
+----
+1	1	i	7
+2	1	j	7
+3	2	x	13
+
+include test/template/branch_lake_state.test_template
+
+# no commit of dev or kid changed a row of main, its own commits stand in front of the third and the fifth capture
+query T
+SELECT list(main_before = main ORDER BY capture) FROM (
+    SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
+----
+[NULL, true, false, true, false, true]

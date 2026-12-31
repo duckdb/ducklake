@@ -157,11 +157,11 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
 3
 
-# the server listed the inlined data tables of t once and looked its latest table up once, both among those of main
+# two lists for each delete, one for the recomputed stats and one lookup of the latest table, all among those of main
 query II
 SELECT * FROM quack_query_by_name('meta', '
-SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "main".ducklake_inlined_data_tables '' ||
-           ''WHERE table_id = 1 AND branch_id = 0''),
+SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name, schema_version FROM '' ||
+           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 ORDER BY schema_version ASC''),
        count(*) FILTER (WHERE statement = ''SELECT table_name, schema_version FROM '' ||
            ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 AND schema_version = ( '' ||
            ''SELECT MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1 AND '' ||
@@ -169,7 +169,7 @@ SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "mai
 FROM (SELECT trim(regexp_replace(message, ''\s+'', '' '', ''g'')) AS statement
       FROM duckdb_logs WHERE type = ''QueryLog'')')
 ----
-1	1
+5	1
 
 # every statement of the server over the registrations names main, none names the table of dev
 query I

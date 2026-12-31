@@ -1,0 +1,249 @@
+# name: test/sql/branches/branch_ddl_defining.test
+# description: a branch renames, alters and creates a table while main alters and drops it, each keeps its own schema
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main creates a table at 1 and writes two rows at 2, dev forks at 2 and its creation is the snapshot 3 of main
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev renames it at 3, main adds a column at 4, dev adds one at 4 and creates a table at 5, main drops its table at 5
+statement ok
+ALTER TABLE dev.t RENAME TO u
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dev.u ADD COLUMN j INTEGER
+
+statement ok
+CREATE TABLE dev.v (x INTEGER)
+
+statement ok
+DROP TABLE dl.t
+
+# each lineage counts its own schema versions, a snapshot that takes no id repeats the ids of the one it continues
+query IIIII
+SELECT branch_id, snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+ORDER BY branch_id, snapshot_id
+----
+0	0	0	1	0
+0	1	1	2	0
+0	2	1	2	1
+0	3	1	2	1
+0	4	2	2	1
+0	5	3	2	1
+1	3	2	2	1
+1	4	3	2	1
+1	5	4	3	1
+
+# dev continues from the snapshot 2 of main, the snapshot that created it is not in its listing
+query IIT
+SELECT snapshot_id, schema_version, changes::VARCHAR FROM ducklake_snapshots('dev') ORDER BY snapshot_id
+----
+0	0	{schemas_created=[main]}
+1	1	{tables_created=[main.t]}
+2	1	{tables_inserted_into=[1]}
+3	2	{tables_created=[main.u]}
+4	3	{tables_altered=[1]}
+5	4	{tables_created=[main.v]}
+
+query T
+SELECT list(t ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => 4)
+----
+[{'i': 1, 'k': NULL}, {'i': 2, 'k': NULL}]
+
+# every row stays and every read of dev is the same behind the maintenance of main
+foreach step written maintained
+
+onlyif step=maintained
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif step=maintained
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+onlyif step=maintained
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+onlyif step=maintained
+statement ok
+CHECKPOINT dl
+
+# the two lineages share the counters, v took the catalog id 2 and the three columns of t the numbers 1 to 3
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+3	1
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	4
+2	2
+
+# the rename of dev bore a row with the id and the path of the table of main
+query IITTI
+SELECT table_id, begin_snapshot, table_name, path, branch_id FROM meta.ducklake_table ORDER BY table_id, begin_snapshot
+----
+1	1	t	t/	0
+1	3	u	t/	1
+2	5	v	v/	1
+
+# the row of main ends on each lineage, for main with its drop and for dev with its rename
+query IIIII
+SELECT branch_id, table_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_table_visibility
+ORDER BY branch_id
+----
+0	1	0	1	5
+1	1	0	1	3
+
+query IIITI
+SELECT table_id, column_id, begin_snapshot, column_name, branch_id FROM meta.ducklake_column
+ORDER BY table_id, column_id
+----
+1	1	1	i	0
+1	2	4	k	0
+1	3	4	j	1
+2	1	5	x	1
+
+query IIIIII
+SELECT branch_id, table_id, column_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_column_visibility
+ORDER BY column_id
+----
+0	1	1	0	1	5
+0	1	2	0	4	5
+
+query IIII
+SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions
+ORDER BY branch_id, begin_snapshot
+----
+1	1	1	0
+4	2	1	0
+3	2	1	1
+4	3	1	1
+5	4	2	1
+
+# the one file and the statistics of the table stay as well
+query IIIT
+SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility ORDER BY snapshot_id
+----
+0	0	2	false
+0	0	5	true
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	2	2
+
+# dev reads its two tables from the file of main and not the column of main
+query T
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dev'
+----
+[u, v]
+
+query TIT
+SELECT u::VARCHAR, rowid, (SELECT count(*) FROM dev.v) FROM dev.u ORDER BY rowid
+----
+{'i': 1, 'j': NULL}	0	0
+{'i': 2, 'j': NULL}	1	0
+
+query TTT
+SELECT (SELECT list(t ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => 2)),
+       (SELECT list(u ORDER BY i)::VARCHAR FROM dev.u AT (VERSION => 3)),
+       (SELECT list(u ORDER BY i)::VARCHAR FROM dev.u AT (VERSION => 4))
+----
+[{'i': 1}, {'i': 2}]	[{'i': 1}, {'i': 2}]	[{'i': 1, 'j': NULL}, {'i': 2, 'j': NULL}]
+
+statement error
+SELECT i FROM dev.t
+----
+Table with name t does not exist
+
+statement error
+SELECT x FROM dev.v AT (VERSION => 4)
+----
+Table with name v does not exist at version 4
+
+# main has no table, also none of those of dev
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+0
+
+foreach name t u v
+
+statement error
+SELECT count(*) FROM dl.{name}
+----
+does not exist
+
+endloop
+
+endloop
+
+# main keeps the fork of dev, its head and the snapshot of the expiry, dev lists its history from the fork on
+query IT
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
+ORDER BY branch_id
+----
+0	[2, 5, 6]
+1	[3, 4, 5]
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dev')
+----
+[2, 3, 4, 5]
+
+statement error
+SELECT i FROM dl.t AT (VERSION => 4)
+----
+No snapshot found at version 4
+
+# a new attach of dev reads both tables and goes on writing
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.u VALUES (3, 30)
+
+query T
+SELECT list((u, rowid) ORDER BY i)::VARCHAR FROM dev.u
+----
+[({'i': 1, 'j': NULL}, 0), ({'i': 2, 'j': NULL}, 1), ({'i': 3, 'j': 30}, 2)]
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template

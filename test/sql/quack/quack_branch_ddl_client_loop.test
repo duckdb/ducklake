@@ -1,0 +1,169 @@
+# name: test/sql/quack/quack_branch_ddl_client_loop.test
+# description: each schema change of a branch attach on a quack catalog is one batch of the client that the server runs
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 with the file 0, r is table 2 and v is view 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+# dev is branch 1 and continues from snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# each kind of schema change once, the snapshots 5 to 24 of dev
+statement ok
+SET VARIABLE changes = ['CREATE SCHEMA dev.s', 'CREATE TABLE dev.s.n (a INTEGER, b VARCHAR)',
+    'ALTER TABLE dev.t ADD COLUMN k INTEGER', 'ALTER TABLE dev.t RENAME COLUMN k TO l',
+    'ALTER TABLE dev.t ALTER i SET TYPE BIGINT', 'ALTER TABLE dev.t ALTER l SET DEFAULT 7',
+    'ALTER TABLE dev.t ALTER i SET NOT NULL', 'ALTER TABLE dev.t DROP COLUMN l',
+    'ALTER TABLE dev.t SET PARTITIONED BY (i)', 'ALTER TABLE dev.t SET SORTED BY (i)',
+    'COMMENT ON TABLE dev.t IS ''it''''s''', 'COMMENT ON COLUMN dev.t.i IS ''dev''', 'ALTER TABLE dev.r RENAME TO r2',
+    'CREATE VIEW dev.s.w AS SELECT 2 AS x', 'COMMENT ON COLUMN dev.s.w.x IS ''two''', 'CREATE MACRO dev.f(x) AS x + 1',
+    'DROP MACRO dev.f', 'DROP VIEW dev.v', 'DROP TABLE dev.t', 'DROP SCHEMA dev.s CASCADE']
+
+# the client logs the calls it sends and the server the statements it runs
+statement ok
+CALL quack_query_by_name('meta', 'CALL enable_logging(''QueryLog'', storage => ''memory'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+# a data only commit of main on the table that dev renamed
+statement ok
+INSERT INTO dl.r VALUES (5)
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('meta', 'CALL disable_logging()')
+
+# the client sent each change as one call from its begin to its commit and staged the commit of main alone
+query IIII
+SELECT count(*) FILTER (WHERE catalog = 'dev' AND regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ' ||
+           '''BEGIN TRANSACTION;\s*INSERT INTO \S*ducklake_snapshot \(.*;\s*COMMIT;''\)$', 's')),
+       count(*) FILTER (WHERE catalog = 'dev' AND query LIKE '%ducklake_commit(%'),
+       count(*) FILTER (WHERE catalog = 'dl' AND query LIKE '%BEGIN TRANSACTION%'),
+       count(*) FILTER (WHERE catalog = 'dl' AND query LIKE '%ducklake_commit(%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+20	0	0	1
+
+# the statements of the server, those behind the commit of a change belong to the next one
+statement ok
+CREATE TEMP TABLE server_log AS
+SELECT position, query, regexp_extract(query, 'ducklake_(\w+)', 1) AS name,
+       regexp_extract(query, '\b(BEGIN|COMMIT|SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b', 1) AS verb,
+       5 + count(*) FILTER (WHERE query = 'COMMIT;') OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND
+           1 PRECEDING) AS snapshot
+FROM quack_query_by_name('meta', 'SELECT row_number() OVER (ORDER BY timestamp) AS position, trim(regexp_replace(message, ''\s+'', '' '', ''g'')) AS query FROM duckdb_logs WHERE type = ''QueryLog''')
+
+# it reads a counter in front of the transaction that moves it, each transaction holds one change
+query ITT
+SELECT snapshot, max(regexp_extract(query, 'ducklake_snapshot_changes \([^)]*\) VALUES \(\d+, ''(.*)'', NULL, ', 1)),
+       string_agg(trim(verb || ' ' || name), ', ' ORDER BY position)
+FROM server_log WHERE snapshot < 25 AND (verb NOT IN ('', 'SELECT') OR name LIKE '%id_counter')
+GROUP BY snapshot ORDER BY snapshot
+----
+5	created_schema:"s"	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT schema, INSERT snapshot_changes, COMMIT
+6	created_table:"s"."n"	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+7	altered_table:1	SELECT column_id_counter, SELECT column_id_counter, BEGIN, INSERT snapshot, UPDATE column_id_counter, INSERT column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+8	altered_table:1	BEGIN, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+9	altered_table:1	BEGIN, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+10	altered_table:1	BEGIN, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+11	altered_table:1	BEGIN, INSERT snapshot, INSERT column_visibility, INSERT column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+12	altered_table:1	BEGIN, INSERT snapshot, INSERT column_visibility, INSERT column_tag_visibility, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+13	altered_table:1	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT partition_visibility, INSERT partition_info, INSERT partition_column, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+14	altered_table:1	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT sort_visibility, INSERT sort_info, INSERT sort_expression, INSERT snapshot_changes, COMMIT
+15	altered_table:1	BEGIN, INSERT snapshot, INSERT tag_visibility, INSERT tag, INSERT snapshot_changes, COMMIT
+16	altered_table:1	BEGIN, INSERT snapshot, INSERT column_tag_visibility, INSERT column_tag, INSERT snapshot_changes, COMMIT
+17	created_table:"main"."r2"	BEGIN, INSERT snapshot, INSERT table_visibility, INSERT table, INSERT schema_versions, INSERT snapshot_changes, COMMIT
+18	created_view:"s"."w"	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT view, INSERT snapshot_changes, COMMIT
+19	altered_view:8	BEGIN, INSERT snapshot, INSERT view_column_tag_visibility, INSERT view_column_tag, INSERT snapshot_changes, COMMIT
+20	created_scalar_macro:"main"."f"	SELECT id_counter, BEGIN, INSERT snapshot, UPDATE id_counter, INSERT macro, INSERT macro_impl, INSERT macro_parameters, INSERT snapshot_changes, COMMIT
+21	dropped_scalar_macro:9	BEGIN, INSERT snapshot, INSERT macro_visibility, INSERT snapshot_changes, COMMIT
+22	dropped_view:3	BEGIN, INSERT snapshot, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT snapshot_changes, COMMIT
+23	dropped_table:1	BEGIN, INSERT snapshot, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT snapshot_changes, COMMIT
+24	dropped_schema:4,dropped_table:5,dropped_view:8	BEGIN, INSERT snapshot, INSERT table_visibility, INSERT partition_visibility, INSERT column_visibility, INSERT column_tag_visibility, INSERT file_visibility, INSERT delete_file_visibility, INSERT tag_visibility, INSERT sort_visibility, INSERT view_visibility, INSERT tag_visibility, INSERT view_column_tag_visibility, INSERT schema_visibility, INSERT snapshot_changes, COMMIT
+
+# a string arrives with its quotes written once
+query T
+SELECT regexp_extract(query, 'VALUES (.*);$', 1) FROM server_log
+WHERE verb = 'INSERT' AND name = 'tag' AND snapshot = 15
+----
+(1, 15, 'comment', 'it''s', 1)
+
+# behind the changes of dev the server ran the one staged commit of main and no transaction of the client
+query III
+SELECT count(*) FILTER (WHERE query LIKE 'SELECT * FROM ducklake_commit(%'),
+       count(*) FILTER (WHERE query LIKE 'SELECT * FROM ducklake_commit(%' AND snapshot = 25),
+       count(*) FILTER (WHERE verb = 'BEGIN' AND snapshot = 25)
+FROM server_log
+----
+1	1	0
+
+# it read the path of table 2 from the row of each branch and stored the file under it
+query IITT
+SELECT branch_id, begin_snapshot, table_name, path FROM meta.ducklake_table WHERE table_id = 2 ORDER BY ALL
+----
+0	3	r	r/
+1	17	r2	r/
+
+query TI
+SELECT regexp_replace(path, '^ducklake-[0-9a-f-]{36}', 'ducklake-UUID'), path_is_relative FROM meta.ducklake_data_file
+WHERE table_id = 2
+----
+ducklake-UUID.parquet	true
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/r/*.parquet')
+----
+1
+
+# main reads its row and keeps what dev dropped, dev holds the table under its new name alone
+query II
+SELECT table_name, (SELECT list(i ORDER BY i) FROM dl.r) FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY ALL
+----
+r	[5]
+t	[5]
+
+query II
+SELECT table_name, (SELECT count(*) FROM dev.r2) FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY ALL
+----
+r2	0
+
+include test/template/branch_write_invariants.test_template

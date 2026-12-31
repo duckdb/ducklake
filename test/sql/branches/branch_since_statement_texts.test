@@ -658,7 +658,7 @@ FROM logged_steps(2)
 ----
 [head, branches, branches, steps, end]
 
-# where reads show concurrent commits the statement lists once more behind its steps and behind its list of insertions
+# where reads show concurrent commits it lists once more behind its steps, its catalog and its list of insertions
 onlyif catalog=quack
 query IIIII
 SELECT count(*) FILTER (WHERE lists_branches(query)),
@@ -669,13 +669,13 @@ SELECT count(*) FILTER (WHERE lists_branches(query)),
     count(*) FILTER (WHERE looks_up(query, 2))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-4	4	1	1	1
+5	5	1	1	1
 
 onlyif catalog=quack
 query I
 FROM logged_steps(2)
 ----
-[head, branches, branches, steps, branches, end, branches]
+[head, branches, branches, steps, branches, end, branches, branches]
 
 endloop
 

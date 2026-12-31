@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_conflicts.test
+# description: a table a branch dropped or replaced and main changed or dropped is a conflict of a merge and a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 13, one for each pair of statements below, the one with a key 14 and its key 15
+foreach name keyed sorted first second on_col added renamed gone replaced again both taken free
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.rekeyed (i INTEGER) PARTITIONED BY (i)
+
+# the schemas take the ids 16 to 18 and their tables 19 to 21
+foreach name sc kept lost
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name sc kept lost
+
+statement ok
+CREATE TABLE dl.{name}.x (i INTEGER)
+
+endloop
+
+statement ok
+COMMENT ON TABLE dl.second IS 'fork'
+
+# dev forks from main at 21
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 22 to 39, the last drop meets nothing
+foreach name keyed sorted first second on_col added renamed gone
+
+statement ok
+DROP TABLE dev.{name}
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE dev.replaced (k INTEGER)
+
+statement ok
+CREATE OR REPLACE TABLE dev.again AS SELECT 1 AS k
+
+statement ok
+CREATE OR REPLACE TABLE dev.both (k INTEGER)
+
+statement ok
+DROP TABLE dev.taken
+
+statement ok
+CREATE TABLE dev.taken (k INTEGER)
+
+statement ok
+DROP TABLE dev.rekeyed
+
+foreach name sc kept lost
+
+statement ok
+DROP SCHEMA dev.{name} CASCADE
+
+endloop
+
+statement ok
+DROP TABLE dev.free
+
+# main commits the other half of each pair at 23 to 40, a key, a comment, a column, a name or a drop
+statement ok
+ALTER TABLE dl.keyed SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dl.sorted SET SORTED BY (i)
+
+foreach kind,object TABLE,first TABLE,second COLUMN,on_col.i
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'main'
+
+endloop
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO renamed_main
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+ALTER TABLE dl.replaced RENAME COLUMN i TO j
+
+statement ok
+COMMENT ON TABLE dl.again IS 'main'
+
+statement ok
+CREATE OR REPLACE TABLE dl.both (j INTEGER)
+
+statement ok
+DROP TABLE dl.taken
+
+statement ok
+CREATE TABLE dl.taken (j INTEGER)
+
+statement ok
+ALTER TABLE dl.rekeyed RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE dl.sc.x ADD COLUMN j INTEGER
+
+statement ok
+CREATE TABLE dl.kept.fresh (i INTEGER)
+
+statement ok
+DROP TABLE dl.lost.x
+
+statement ok
+INSERT INTO dl.free VALUES (7)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+22	41	snapshot 23 of main - attempting to drop table with index "1" - but another transaction has altered it
+23	42	snapshot 24 of main - attempting to drop table with index "2" - but another transaction has altered it
+24	43	snapshot 25 of main - attempting to drop table with index "3" - but another transaction has altered it
+25	44	snapshot 26 of main - attempting to drop table with index "4" - but another transaction has altered it
+26	45	snapshot 27 of main - attempting to drop table with index "5" - but another transaction has altered it
+27	46	snapshot 28 of main - attempting to drop table with index "6" - but another transaction has altered it
+28	47	snapshot 29 of main - attempting to drop table with index "7" - but another transaction has renamed it
+29	48	snapshot 30 of main - attempting to drop table with index "8" - but another transaction has dropped it already
+30	49	snapshot 31 of main - attempting to drop table with index "9" - but another transaction has altered it
+31	50	snapshot 32 of main - attempting to drop table with index "10" - but another transaction has altered it
+32	51	snapshot 33 of main - attempting to drop table with index "11" - but another transaction has dropped it already
+33	52	snapshot 34 of main - attempting to drop table with index "12" - but another transaction has dropped it already
+34	53	snapshot 35 of main - attempting to create table "taken" in schema "main" - but this table has been created by another transaction already
+35	54	snapshot 36 of main - attempting to drop table with index "14" - but another transaction has altered it
+36	55	snapshot 37 of main - attempting to drop table with index "19" - but another transaction has altered it
+37	56	snapshot 38 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
+38	57	snapshot 39 of main - attempting to drop table with index "21" - but another transaction has dropped it already
+39	58	NULL
+
+# a rebase meets the same commits of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+
+# the calls end with the first conflict and write nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 22 meets snapshot 23 of main - attempting to drop table with index "1" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 22 meets snapshot 23 of main - attempting to drop table with index "1" - but another transaction has altered it
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the way out, dev gives its commits up, takes over the head of main and drops these tables in one commit at 42
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 21)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+foreach name keyed sorted first second on_col added renamed_main replaced again both taken rekeyed
+
+statement ok
+DROP TABLE dev.{name}
+
+endloop
+
+foreach name sc kept lost
+
+statement ok
+DROP SCHEMA dev.{name} CASCADE
+
+endloop
+
+statement ok
+COMMIT
+
+# main inserts under its new key meanwhile
+statement ok
+INSERT INTO dl.keyed VALUES (1)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+42	44	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main loads its catalog in front of the landed drops and behind them, where no key or comment of these tables is left
+loop version 41 46
+
+query T
+SELECT list(free) FROM dl.free AT (VERSION => {version})
+----
+[{'i': 7}]
+
+onlyif version<44
+statement ok
+SELECT count(*) FROM dl.rekeyed AT (VERSION => {version})
+
+onlyif version>=44
+statement error
+SELECT count(*) FROM dl.rekeyed AT (VERSION => {version})
+----
+does not exist
+
+endloop
+
+query T
+SELECT list(keyed) FROM dl.keyed AT (VERSION => 43)
+----
+[{'i': 1}]
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+main	free
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITI
+SELECT kind, id, part, name, begin_snapshot FROM table_row_ends WHERE end_snapshot IS NULL ORDER BY ALL
+----
+column	13	1	i	13
+table	13	0	free	13
+
+query II
+SELECT DISTINCT ended_by, end_snapshot FROM table_row_ends WHERE id IN (1, 2, 3, 5)
+----
+0	44
+
+include test/template/branch_write_invariants.test_template

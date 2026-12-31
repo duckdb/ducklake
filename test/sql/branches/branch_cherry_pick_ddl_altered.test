@@ -1,0 +1,252 @@
+# name: test/sql/branches/branch_cherry_pick_ddl_altered.test
+# description: a cherry pick refuses what a branch altered in a table and takes its rows while main has the same columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 and 2, dev changes the columns of the first and keeps those of the second
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO dl.n VALUES (1, 10)
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev in the first table at 5 to 14, the last adds a column and sets it NOT NULL in one transaction
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40, 50)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN k
+
+statement ok
+INSERT INTO dev.t VALUES (5, 60)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN j TO jj
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN jj TYPE BIGINT
+
+statement ok
+INSERT INTO dev.t VALUES (6, 70)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN b INTEGER DEFAULT 1
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN b SET NOT NULL
+
+statement ok
+COMMIT
+
+# its commits in the second table at 15 to 25, the last inserts a row and comments on the table
+statement ok
+ALTER TABLE dev.n ALTER COLUMN j SET DEFAULT 7
+
+statement ok
+INSERT INTO dev.n (i) VALUES (2)
+
+statement ok
+ALTER TABLE dev.n ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.n SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dev.n SET SORTED BY (j)
+
+statement ok
+COMMENT ON TABLE dev.n IS 'of dev'
+
+statement ok
+COMMENT ON COLUMN dev.n.j IS 'j of dev'
+
+statement ok
+INSERT INTO dev.n VALUES (3, 30)
+
+statement ok
+ALTER TABLE dev.n RENAME TO nn
+
+statement ok
+DELETE FROM dev.nn WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.nn VALUES (5, 50)
+
+statement ok
+COMMENT ON TABLE dev.nn IS 'again'
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# main takes no change of a table, also not beside a row
+foreach snapshot 6 8 10 12 14
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+of branch "dev": it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
+
+endloop
+
+foreach snapshot 15 17 18 19 20 21 25
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+of branch "dev": it holds the change altered_table:2, only inserts, updates and deletes of rows are picked
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 23)
+----
+Cannot cherry pick snapshot 23 of branch "dev": it holds the change created_table:"main"."nn", only inserts, updates and deletes of rows are picked
+
+# the rows that dev wrote and deleted behind a new column, another name or another type do not land
+foreach snapshot 7 11 13
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+endloop
+
+# those in front of the first change land at 6, those behind the drop of the new column at 7
+foreach snapshot 5 9
+
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted
+FROM ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+main	t	1	0	0
+
+endloop
+
+# behind a default, a NOT NULL, a key, a comment and a rename they land at 8 to 10 under the name of main
+foreach snapshot 16 22
+
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted
+FROM ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+main	n	1	0	0
+
+endloop
+
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted FROM ducklake_cherry_pick('dl', 'dev', 24)
+----
+main	n	0	0	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	created_branch:"dev"
+6	inserted_into_table:1
+7	inserted_into_table:1
+8	inserted_into_table:2
+9	inserted_into_table:2
+10	deleted_from_table:2
+
+# main reads its own columns at each version
+set variable lineage main
+
+loop version 5 11
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIITTT
+SELECT name, min(version), max(version), columns, value, row_ids FROM table_reads
+GROUP BY name, columns, value, row_ids ORDER BY 1, 2
+----
+n	5	7	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}]	[0]
+n	8	8	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 7}]	[0, 4]
+n	9	9	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 7}, {'i': 3, 'j': 30}]	[0, 4, 5]
+n	10	10	STRUCT(i INTEGER, j INTEGER)	[{'i': 2, 'j': 7}, {'i': 3, 'j': 30}]	[4, 5]
+t	5	5	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}]	[0, 1]
+t	6	6	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}]	[0, 1, 6]
+t	7	10	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}, {'i': 5, 'j': 60}]	[0, 1, 6, 7]
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'dl'
+    AND (NOT is_nullable OR column_default IS NOT NULL OR comment IS NOT NULL)
+----
+0
+
+# dev takes rows of main as well, its NOT NULL and its columns decide which
+statement ok
+INSERT INTO dl.n VALUES (6, NULL)
+
+statement ok
+INSERT INTO dl.n VALUES (7, 80)
+
+statement ok
+INSERT INTO dl.t VALUES (8, 90)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+NOT NULL constraint failed: nn.j
+
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted FROM ducklake_cherry_pick('dev', 'main', 12)
+----
+main	nn	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 13)
+----
+of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+query T
+SELECT list(nn ORDER BY i) FROM dev.nn
+----
+[{'i': 2, 'j': 7}, {'i': 3, 'j': 30}, {'i': 5, 'j': 50}, {'i': 7, 'j': 80}]
+
+include test/template/branch_write_invariants.test_template

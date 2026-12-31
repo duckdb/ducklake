@@ -1,0 +1,388 @@
+# name: test/sql/branches/branch_ddl_views_macros.test
+# description: a branch creates, renames, replaces and drops inherited and own views and macros, main keeps its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dl.a AS SELECT 1 AS x
+
+statement ok
+COMMENT ON COLUMN dl.a.x IS 'col'
+
+statement ok
+CREATE VIEW dl.d AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.g AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.s(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.t(x) AS TABLE SELECT x + 1 AS x
+
+statement ok
+CREATE MACRO dl.s2(x) AS x
+
+statement ok
+CREATE MACRO dl.t2(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE MACRO dl.held() AS 7
+
+statement ok
+CREATE TABLE dl.k (i INTEGER DEFAULT dl.held())
+
+# dev forks from main at 10
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main renames g, creates o and drops d and s at 12 to 15
+statement ok
+ALTER VIEW dl.g RENAME TO g2
+
+statement ok
+CREATE VIEW dl.o AS SELECT 5 AS x
+
+statement ok
+DROP VIEW dl.d
+
+statement ok
+DROP MACRO dl.s
+
+include test/template/branch_lake_state.test_template
+
+# dev renames the inherited view and then its own row of it, the comment of the column goes along
+statement ok
+ALTER VIEW dev.a RENAME TO b
+
+statement ok
+ALTER VIEW dev.b RENAME TO c
+
+# the same text replaces a view that holds a comment and changes nothing where the view holds none
+statement ok
+CREATE OR REPLACE VIEW dev.c AS SELECT 1 AS x
+
+statement ok
+CREATE OR REPLACE VIEW dev.c AS SELECT 1 AS x
+
+statement ok
+CREATE OR REPLACE VIEW dev.c AS SELECT 2 AS x
+
+statement ok
+DROP VIEW dev.c
+
+statement ok
+CREATE OR REPLACE VIEW dev.d AS SELECT 1 AS x
+
+statement ok
+CREATE OR REPLACE VIEW dev.d AS SELECT 2 AS x
+
+statement ok
+CREATE VIEW dev.n AS SELECT 3 AS x
+
+# the head of dev stands above the rename and the creation of main, whose names dev does not know
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+17
+
+statement error
+DROP VIEW dev.g2
+----
+View with name g2 does not exist!
+
+statement error
+DROP VIEW dev.o
+----
+View with name o does not exist!
+
+statement ok
+DROP VIEW dev.g
+
+# a scalar macro and a table macro of main are replaced, those of dev replaced again and dropped
+statement ok
+CREATE OR REPLACE MACRO dev.s(x) AS x + 2
+
+statement ok
+CREATE OR REPLACE MACRO dev.s(x) AS x + 3
+
+statement ok
+DROP MACRO dev.s
+
+statement ok
+CREATE OR REPLACE MACRO dev.t(x) AS TABLE SELECT x + 2 AS x
+
+statement ok
+CREATE OR REPLACE MACRO dev.t(x) AS TABLE SELECT x + 3 AS x
+
+statement ok
+DROP MACRO TABLE dev.t
+
+statement ok
+DROP MACRO dev.s2
+
+statement ok
+DROP MACRO TABLE dev.t2
+
+statement ok
+CREATE MACRO dev.m(x) AS x + 4
+
+statement ok
+CREATE MACRO dev.u(x) AS TABLE SELECT x + 4 AS x
+
+# a macro that the default of a column calls stays, as on main
+statement error
+DROP MACRO dev.held
+----
+Cannot drop macro "held" because the default of column "i" of table "k" calls it
+
+include test/template/branch_lake_state.test_template
+
+# kid continues from the snapshot 18 of dev, its creation is the snapshot 16 of main and 29 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 18)
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# it renames and replaces a view of dev and drops the macro of main that dev ended behind that snapshot
+statement ok
+ALTER VIEW kid.n RENAME TO n2
+
+statement ok
+CREATE OR REPLACE VIEW kid.d AS SELECT 3 AS x
+
+statement ok
+DROP MACRO kid.s
+
+include test/template/branch_lake_state.test_template
+
+# no commit of a branch changed a row of main, which created kid between the second and the third capture
+query T
+SELECT list(main_before = main ORDER BY capture) FROM (
+    SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
+----
+[NULL, true, false, true]
+
+include test/template/branch_write_invariants.test_template
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id > 0 ORDER BY branch_id, snapshot_id
+----
+1	11	created_view:"main"."b"
+1	12	created_view:"main"."c"
+1	13	dropped_view:1,created_view:"main"."c"
+1	14	dropped_view:11,created_view:"main"."c"
+1	15	dropped_view:12
+1	16	dropped_view:2,created_view:"main"."d"
+1	17	created_view:"main"."n"
+1	18	dropped_view:3
+1	19	created_scalar_macro:"main"."s",dropped_scalar_macro:4
+1	20	created_scalar_macro:"main"."s",dropped_scalar_macro:15
+1	21	dropped_scalar_macro:16
+1	22	created_table_macro:"main"."t",dropped_table_macro:5
+1	23	created_table_macro:"main"."t",dropped_table_macro:17
+1	24	dropped_table_macro:18
+1	25	dropped_scalar_macro:6
+1	26	dropped_table_macro:7
+1	27	created_scalar_macro:"main"."m"
+1	28	created_table_macro:"main"."u"
+1	29	created_branch:"kid"
+2	19	created_view:"main"."n2"
+2	20	dropped_view:13,created_view:"main"."d"
+2	21	dropped_scalar_macro:4
+
+# each row with the branch it was born on and the branches that ended it, the row g2 of main has no end
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends WHERE kind <> 'schema'
+ORDER BY kind, id, begin_snapshot, ended_by
+----
+comment on x	1	col	0	2	1	11
+comment on x	1	col	1	11	1	12
+comment on x	1	col	1	12	1	13
+macro	4	s	0	5	0	15
+macro	4	s	0	5	1	19
+macro	4	s	0	5	2	21
+macro	5	t	0	6	1	22
+macro	6	s2	0	7	1	25
+macro	7	t2	0	8	1	26
+macro	8	held	0	9	NULL	NULL
+macro	15	s	1	19	1	20
+macro	16	s	1	20	1	21
+macro	17	t	1	22	1	23
+macro	18	t	1	23	1	24
+macro	19	m	1	27	NULL	NULL
+macro	20	u	1	28	NULL	NULL
+view	1	a	0	1	1	11
+view	1	b	1	11	1	12
+view	1	c	1	12	1	13
+view	2	d	0	3	0	14
+view	2	d	0	3	1	16
+view	3	g	0	4	0	12
+view	3	g	0	4	1	18
+view	3	g2	0	12	NULL	NULL
+view	10	o	0	13	NULL	NULL
+view	11	c	1	13	1	14
+view	12	c	1	14	1	15
+view	13	d	1	16	2	20
+view	14	n	1	17	2	19
+view	14	n2	2	19	NULL	NULL
+view	21	d	2	20	NULL	NULL
+
+# main commits up to the last change of dev and reads nothing of the branches
+loop i 0 12
+
+statement ok
+INSERT INTO dl.k VALUES ({i})
+
+endloop
+
+foreach lineage,version main,10 main,15 main,28
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query IITTT
+SELECT lineage, version, views, macros, comments FROM catalog_reads ORDER BY version
+----
+main	10	main.a(1 AS x) main.d(1 AS x) main.g(1 AS x)	main.held(7) main.s((x + 1)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)	a.x=col
+main	15	main.a(1 AS x) main.g2(1 AS x) main.o(5 AS x)	main.held(7) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)	a.x=col
+main	28	main.a(1 AS x) main.g2(1 AS x) main.o(5 AS x)	main.held(7) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)	a.x=col
+
+# an expiry and a cleanup of main leave the rows and the bodies the branches read at their versions
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok
+TRUNCATE catalog_reads
+
+foreach lineage dev
+
+loop version 10 29
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+foreach lineage kid
+
+loop version 18 22
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+query IITT
+SELECT lineage, version, views, comments FROM catalog_reads WHERE version <= 18 OR lineage = 'kid'
+ORDER BY lineage, version
+----
+dev	10	main.a(1 AS x) main.d(1 AS x) main.g(1 AS x)	a.x=col
+dev	11	main.b(1 AS x) main.d(1 AS x) main.g(1 AS x)	b.x=col
+dev	12	main.c(1 AS x) main.d(1 AS x) main.g(1 AS x)	c.x=col
+dev	13	main.c(1 AS x) main.d(1 AS x) main.g(1 AS x)	NULL
+dev	14	main.c(2 AS x) main.d(1 AS x) main.g(1 AS x)	NULL
+dev	15	main.d(1 AS x) main.g(1 AS x)	NULL
+dev	16	main.d(2 AS x) main.g(1 AS x)	NULL
+dev	17	main.d(2 AS x) main.g(1 AS x) main.n(3 AS x)	NULL
+dev	18	main.d(2 AS x) main.n(3 AS x)	NULL
+kid	18	main.d(2 AS x) main.n(3 AS x)	NULL
+kid	19	main.d(2 AS x) main.n2(3 AS x)	NULL
+kid	20	main.d(3 AS x) main.n2(3 AS x)	NULL
+kid	21	main.d(3 AS x) main.n2(3 AS x)	NULL
+
+query IIT
+SELECT lineage, version, macros FROM catalog_reads WHERE version >= 18 ORDER BY lineage, version
+----
+dev	18	main.held(7) main.s((x + 1)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+dev	19	main.held(7) main.s((x + 2)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+dev	20	main.held(7) main.s((x + 3)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+dev	21	main.held(7) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+dev	22	main.held(7) main.s2(x) main.t(SELECT (x + 2) AS x) main.t2(SELECT x AS x)
+dev	23	main.held(7) main.s2(x) main.t(SELECT (x + 3) AS x) main.t2(SELECT x AS x)
+dev	24	main.held(7) main.s2(x) main.t2(SELECT x AS x)
+dev	25	main.held(7) main.t2(SELECT x AS x)
+dev	26	main.held(7)
+dev	27	main.held(7) main.m((x + 4))
+dev	28	main.held(7) main.m((x + 4)) main.u(SELECT (x + 4) AS x)
+kid	18	main.held(7) main.s((x + 1)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+kid	19	main.held(7) main.s((x + 1)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+kid	20	main.held(7) main.s((x + 1)) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+kid	21	main.held(7) main.s2(x) main.t(SELECT (x + 1) AS x) main.t2(SELECT x AS x)
+
+# the attaches that wrote resolve the names of their lineages
+query IIII
+SELECT n.x, d.x, dev.m(1), u.x FROM dev.n, dev.d, dev.u(1) u
+----
+3	2	5	5
+
+query III
+SELECT n2.x, d.x, kid.s2(1) FROM kid.n2, kid.d
+----
+3	3	1
+
+query III
+SELECT a.x, o.x, dl.s2(1) FROM dl.a, dl.o
+----
+1	5	1
+
+include test/template/branch_write_invariants.test_template
+
+# a view and an expiry of the branch land in one snapshot, as on main
+statement ok
+BEGIN
+
+statement ok
+CREATE VIEW dev.z AS SELECT 6 AS x
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [13])
+----
+13
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 29
+----
+30	created_view:"main"."z",expired_snapshot:13
+
+query I
+SELECT x FROM dev.z
+----
+6
+
+statement error
+SELECT x FROM dev.n AT (VERSION => 13)
+----
+No snapshot found at version 13

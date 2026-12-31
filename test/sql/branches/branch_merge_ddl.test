@@ -1,0 +1,243 @@
+# name: test/sql/branches/branch_merge_ddl.test
+# description: a merge gives main the schemas, views and macros a branch wrote by statements beside commits of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.s.v AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.r AS SELECT 1 AS x
+
+statement ok
+COMMENT ON COLUMN dl.r.x IS 'col'
+
+statement ok
+CREATE VIEW dl.p AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.g(x) AS TABLE SELECT x AS x
+
+# dev forks from main at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main inserts and creates a view with a comment at 10 to 12
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE VIEW dl.m AS SELECT 9 AS x
+
+statement ok
+COMMENT ON VIEW dl.m IS 'of main'
+
+# the commits of dev at 9 to 21, main inserts once more between them at 13
+statement ok
+CREATE SCHEMA dev.a
+
+statement ok
+CREATE SCHEMA dev.a.b
+
+statement ok
+CREATE VIEW dev.a.b.w AS SELECT 3 AS x
+
+statement ok
+CREATE VIEW dev.q AS SELECT i FROM t
+
+statement ok
+ALTER VIEW dev.r RENAME TO r2
+
+statement ok
+COMMENT ON COLUMN dev.r2.x IS 'dev'
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+COMMENT ON VIEW dev.q IS 'of dev'
+
+statement ok
+CREATE OR REPLACE VIEW dev.p AS SELECT 2 AS x
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 2
+
+statement ok
+DROP MACRO TABLE dev.g
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+# the text of this macro names the attach and the text of this view the branch
+statement ok
+CREATE MACRO dev.n() AS (SELECT count(*) FROM dev.main.t)
+
+statement ok
+CREATE VIEW dev.past AS SELECT i FROM t AT (VERSION => 'dev')
+
+query II
+SELECT dev.n(), (SELECT count(*) FROM dev.past)
+----
+0	0
+
+foreach lineage dev
+
+loop version 9 20
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# each commit of dev lands five above the snapshot it has, nothing of main meets it
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+13	5	5	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	created_schema:"a"
+15	created_schema:"a"."b"
+16	created_view:"a"."b"."w"
+17	created_view:"main"."q"
+18	created_view:"main"."r2"
+19	altered_view:4
+20	altered_view:12
+21	dropped_view:5,created_view:"main"."p"
+22	created_scalar_macro:"main"."f",dropped_scalar_macro:6
+23	dropped_table_macro:7
+24	dropped_schema:2,dropped_view:3
+25	created_scalar_macro:"main"."n"
+26	created_view:"main"."past"
+27	merged_branch:"dev"
+
+# the rows and the ends of dev stand under main at the snapshots its commits landed at
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+ORDER BY kind, id, begin_snapshot
+----
+comment	8	of main	0	12	NULL	NULL
+comment	12	of dev	0	20	NULL	NULL
+comment on x	4	col	0	5	0	18
+comment on x	4	col	0	18	0	19
+comment on x	4	dev	0	19	NULL	NULL
+macro	6	f	0	7	0	22
+macro	7	g	0	8	0	23
+macro	14	f	0	22	NULL	NULL
+macro	15	n	0	25	NULL	NULL
+schema	0	main	0	0	NULL	NULL
+schema	2	s	0	2	0	24
+schema	9	a	0	14	NULL	NULL
+schema	10	b	0	15	NULL	NULL
+view	3	v	0	3	0	24
+view	4	r	0	4	0	18
+view	4	r2	0	18	NULL	NULL
+view	5	p	0	6	0	21
+view	8	m	0	11	NULL	NULL
+view	11	w	0	16	NULL	NULL
+view	12	q	0	17	NULL	NULL
+view	13	p	0	21	NULL	NULL
+view	16	past	0	26	NULL	NULL
+
+query II
+SELECT branch_id, branch_name FROM meta.ducklake_branch
+----
+0	main
+
+# main reads at each of these versions what dev read at its own, beside its view m
+foreach lineage main
+
+loop version 14 25
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+endloop
+
+query III
+SELECT count(*), count(*) FILTER (WHERE m.schemas = d.schemas AND m.macros = d.macros),
+       count(*) FILTER (WHERE replace(m.views, 'main.m(9 AS x) ', '') = d.views
+                        AND replace(m.comments, 'm=of main ', '') = d.comments)
+FROM catalog_reads d JOIN catalog_reads m ON m.version = d.version + 5
+WHERE d.lineage = 'dev' AND m.lineage = 'main'
+----
+11	11	11
+
+# the view of dev reads the rows of main
+query IIIII
+SELECT list(q.i ORDER BY q.i), any_value(w.x), any_value(p.x), any_value(r2.x), any_value(dl.f(1))
+FROM dl.q, dl.a.b.w, dl.p, dl.r2
+----
+[1, 2]	3	2	1	3
+
+# a text that names the attach or the branch stays as it was written and no longer resolves
+statement error
+SELECT dl.n()
+----
+schema "dev.main" does not exist
+
+statement error
+SELECT i FROM dl.past
+----
+No snapshot tag with the name "dev" exists, nor does a branch
+
+# main takes the next id, and an expiry leaves the rows and the bodies its head reads
+statement ok
+CREATE VIEW dl.next AS SELECT 4 AS x
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query TT
+SELECT (SELECT list((view_id, view_name) ORDER BY view_id) FROM meta.ducklake_view),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl)
+----
+[(4, r2), (8, m), (11, w), (12, q), (13, p), (16, past), (17, next)]	[14, 15]
+
+query III
+SELECT w.x, p.x, dl.f(1) FROM dl.a.b.w, dl.p
+----
+3	2	3
+
+include test/template/branch_write_invariants.test_template

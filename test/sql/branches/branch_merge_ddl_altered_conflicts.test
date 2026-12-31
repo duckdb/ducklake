@@ -1,0 +1,276 @@
+# name: test/sql/branches/branch_merge_ddl_altered_conflicts.test
+# description: a table that a branch and main both changed is a named conflict of a merge and a rebase
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 15, one for each pair of statements below
+foreach name at_once checked added dropped typed keyed described twice moved away taken emptied thinned
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.nested (i INTEGER, j STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.strict (i INTEGER NOT NULL, j INTEGER)
+
+foreach name emptied thinned
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1), (2, 2)
+
+endloop
+
+# dev forks from main at 17
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 18 to 34, the first adds a column and sets it NOT NULL in one transaction
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.at_once ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dev.at_once ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.checked ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO dev.added VALUES (1, 1, 1)
+
+statement ok
+ALTER TABLE dev.dropped DROP COLUMN j
+
+statement ok
+ALTER TABLE dev.typed ALTER COLUMN j TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.keyed SET PARTITIONED BY (i)
+
+statement ok
+COMMENT ON TABLE dev.described IS 'dev'
+
+statement ok
+ALTER TABLE dev.twice RENAME TO twice_dev
+
+statement ok
+ALTER TABLE dev.moved RENAME TO moved_dev
+
+statement ok
+ALTER TABLE dev.away RENAME TO away_dev
+
+statement ok
+ALTER TABLE dev.taken RENAME TO wanted
+
+statement ok
+DELETE FROM dev.emptied WHERE i = 1
+
+# the last four meet nothing, main deletes from the first of these tables and inserts into the next two
+statement ok
+ALTER TABLE dev.thinned ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.nested RENAME COLUMN j.a TO b
+
+statement ok
+ALTER TABLE dev.strict ALTER COLUMN i TYPE BIGINT
+
+statement ok
+CREATE TABLE dev.born (i INTEGER NOT NULL)
+
+# main commits the other half of each pair at 19 to 33, the row of the second one is inlined
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'checked')
+
+statement ok
+INSERT INTO dl.at_once VALUES (1, 1)
+
+statement ok
+INSERT INTO dl.checked VALUES (1, 1)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN x INTEGER
+
+statement ok
+COMMENT ON COLUMN dl.dropped.j IS 'main'
+
+statement ok
+ALTER TABLE dl.typed SET SORTED BY (j)
+
+statement ok
+DROP TABLE dl.keyed
+
+statement ok
+ALTER TABLE dl.described RENAME COLUMN j TO jj
+
+statement ok
+ALTER TABLE dl.twice RENAME TO twice_main
+
+statement ok
+ALTER TABLE dl.moved ALTER COLUMN j SET DEFAULT 7
+
+statement ok
+DROP TABLE dl.away
+
+statement ok
+CREATE TABLE dl.wanted (i INTEGER)
+
+statement ok
+ALTER TABLE dl.emptied ADD COLUMN x INTEGER
+
+statement ok
+DELETE FROM dl.thinned WHERE i = 1
+
+statement ok
+INSERT INTO dl.nested VALUES (1, {'a': 1})
+
+statement ok
+INSERT INTO dl.strict VALUES (1, 1)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 20
+----
+inlined_insert:2
+
+# the tables both sides created behind the fork take their ids from one series, the keys take 16 and 18
+query TII
+SELECT table_name, table_id, branch_id FROM meta.ducklake_table WHERE table_id > 15 ORDER BY table_id
+----
+born	17	1
+wanted	19	0
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+18	34	snapshot 19 of main - attempting to set not null on table with index "1" - but another transaction has inserted into it
+19	35	snapshot 20 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it
+20	36	snapshot 21 of main - attempting to alter table with index "3" - but another transaction has altered it
+21	37	snapshot 21 of main - attempting to insert into table with index "3" - but another transaction has altered it
+22	38	snapshot 22 of main - attempting to alter table with index "4" - but another transaction has altered it
+23	39	snapshot 23 of main - attempting to alter table with index "5" - but another transaction has altered it
+24	40	snapshot 24 of main - attempting to alter table with index "6" - but another transaction has dropped it
+25	41	snapshot 25 of main - attempting to alter table with index "7" - but another transaction has altered it
+26	42	snapshot 26 of main - attempting to rename table with index "8" - but another transaction has renamed it
+27	43	snapshot 27 of main - attempting to rename table with index "9" - but another transaction has altered it
+28	44	snapshot 28 of main - attempting to rename table with index "10" - but another transaction has dropped it
+29	45	snapshot 29 of main - attempting to create table "wanted" in schema "main" - but this table has been created by another transaction already
+30	46	snapshot 30 of main - attempting to delete from table with index "12" - but another transaction has altered it
+31	47	NULL
+32	48	NULL
+33	49	NULL
+34	50	NULL
+
+# a rebase meets the same commits of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+
+# the calls end with the first conflict and write nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 18 meets snapshot 19 of main - attempting to set not null on table with index "1" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 18 meets snapshot 19 of main - attempting to set not null on table with index "1" - but another transaction has inserted into it
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the way out, dev gives its commits up and takes over the head of main, its NOT NULL is checked on the row of main then
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 17)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.at_once ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dev.at_once ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+35	36	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query T
+SELECT at_once FROM dl.at_once AT (VERSION => 35)
+----
+{'i': 1, 'j': 1}
+
+foreach version 36 37
+
+query T
+SELECT at_once FROM dl.at_once AT (VERSION => {version})
+----
+{'i': 1, 'j': 1, 'k': 5}
+
+endloop
+
+statement error
+INSERT INTO dl.at_once VALUES (2, 2, NULL)
+----
+NOT NULL constraint failed: at_once.k
+
+include test/template/branch_write_invariants.test_template

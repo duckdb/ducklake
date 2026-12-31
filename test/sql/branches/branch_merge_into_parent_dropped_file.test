@@ -1,0 +1,55 @@
+# name: test/sql/branches/branch_merge_into_parent_dropped_file.test
+# description: a drop that a merge moves to a parent branch ends the files this branch holds from main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid')
+
+statement ok
+DROP TABLE kid.t
+
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+
+# the drop ends the file of main and the one of dev, as a drop on dev itself does
+query III
+SELECT data_file_id, snapshot_id, branch_id FROM meta.ducklake_file_visibility WHERE is_delete ORDER BY data_file_id
+----
+0	4	1
+1	4	1
+
+# main still reads its own
+query I
+SELECT * FROM dl.t
+----
+1

@@ -1,0 +1,326 @@
+# name: test/sql/branches/branch_rebase_ddl_altered.test
+# description: a rebase replays what a branch altered in tables of main above the rows main wrote and deleted meanwhile
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the tables 1, 2 and 5, the partition key 3 and the sort key 4, its snapshots 6 and 7 insert rows
+statement ok
+CREATE TABLE dl.t (a INTEGER DEFAULT 1, b VARCHAR, c INTEGER)
+
+statement ok
+CREATE TABLE dl.k (p INTEGER, v VARCHAR) PARTITIONED BY (p) SORTED BY (v)
+
+statement ok
+CREATE TABLE dl.o AS SELECT 1 AS i
+
+statement ok
+COMMENT ON TABLE dl.k IS 'of main'
+
+statement ok
+COMMENT ON COLUMN dl.k.v IS 'v of main'
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 10), (2, 'b', 20)
+
+statement ok
+INSERT INTO dl.k VALUES (1, 'y'), (1, 'x'), (2, 'z')
+
+# dev forks from main at 7
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 8 to 21, those of main between them at 9 to 12
+statement ok
+ALTER TABLE dev.t RENAME COLUMN b TO bb
+
+statement ok
+INSERT INTO dl.t VALUES (9, 'm', 90)
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'c', 30)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN s STRUCT(x INTEGER, y VARCHAR)
+
+statement ok
+DELETE FROM dl.k WHERE v = 'x'
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN a DROP DEFAULT
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN c TYPE BIGINT
+
+statement ok
+INSERT INTO dev.t (bb, s) VALUES ('d', {'x': 1, 'y': 'z'})
+
+statement ok
+ALTER TABLE dl.o ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dev.t RENAME TO tt
+
+statement ok
+ALTER TABLE dev.k ALTER COLUMN p SET NOT NULL
+
+statement ok
+ALTER TABLE dev.k SET PARTITIONED BY (v)
+
+statement ok
+ALTER TABLE dev.k RESET SORTED BY
+
+statement ok
+COMMENT ON TABLE dev.k IS 'of dev'
+
+statement ok
+INSERT INTO dl.t VALUES (8, 'n', 80)
+
+statement ok
+COMMENT ON COLUMN dev.k.v IS 'v of dev'
+
+statement ok
+ALTER TABLE dev.k ADD COLUMN w INTEGER DEFAULT 4
+
+statement ok
+ALTER TABLE dev.k DROP COLUMN w
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# each commit of dev moves five snapshots up, nothing of main meets it
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+14	5	5	0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	dev	0	12
+
+query IIT
+SELECT snapshot_id, schema_version, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+WHERE branch_id = 2 ORDER BY snapshot_id
+----
+13	7	altered_table:1
+14	7	inserted_into_table:1
+15	8	altered_table:1
+16	9	altered_table:1
+17	10	altered_table:1
+18	10	inserted_into_table:1
+19	11	created_table:"main"."tt"
+20	12	altered_table:2
+21	13	altered_table:2
+22	14	altered_table:2
+23	15	altered_table:2
+24	16	altered_table:2
+25	17	altered_table:2
+26	18	altered_table:2
+
+# the rows of dev and its ends of rows of main stand under its new id, main holds no row of dev
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+ORDER BY kind, id, part, begin_snapshot
+----
+column	1	1	a	0	1	2	16
+column	1	1	a	2	16	NULL	NULL
+column	1	2	b	0	1	2	13
+column	1	2	bb	2	13	NULL	NULL
+column	1	3	c	0	1	2	17
+column	1	3	c	2	17	NULL	NULL
+column	1	4	s	2	15	NULL	NULL
+column	1	5	x	2	15	NULL	NULL
+column	1	6	y	2	15	NULL	NULL
+column	2	1	p	0	2	2	20
+column	2	1	p	2	20	NULL	NULL
+column	2	2	v	0	2	NULL	NULL
+column	2	3	w	2	25	2	26
+column	5	1	i	0	3	NULL	NULL
+column	5	2	x	0	11	NULL	NULL
+comment	2	0	of main	0	4	2	23
+comment	2	0	of dev	2	23	NULL	NULL
+comment on column	2	2	v of main	0	5	2	24
+comment on column	2	2	v of dev	2	24	NULL	NULL
+partition key	2	3	NULL	0	2	2	21
+partition key	2	6	NULL	2	21	NULL	NULL
+sort key	2	4	NULL	0	2	2	22
+table	1	0	t	0	1	2	19
+table	1	0	tt	2	19	NULL	NULL
+table	2	0	k	0	2	NULL	NULL
+table	5	0	o	0	3	NULL	NULL
+
+query IIII
+SELECT table_id, begin_snapshot, schema_version, branch_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1	0
+1	13	7	2
+1	15	8	2
+1	16	9	2
+1	17	10	2
+1	19	11	2
+2	2	2	0
+2	20	12	2
+2	21	13	2
+2	25	17	2
+2	26	18	2
+5	3	3	0
+5	11	6	0
+
+# dev reads up to 12 what main reads, from 13 on the rows of both under its own changes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+set variable lineage dev
+
+loop version 8 27
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIITTT
+SELECT name, min(version), max(version), count(*), columns, value, row_ids FROM table_reads
+GROUP BY name, columns, value, row_ids ORDER BY 1, 2
+----
+k	8	9	2	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': x}, {'p': 1, 'v': y}, {'p': 2, 'v': z}]	[0, 1, 2]
+k	10	26	16	STRUCT(p INTEGER, v VARCHAR)	[{'p': 1, 'v': y}, {'p': 2, 'v': z}]	[1, 2]
+k	25	25	1	STRUCT(p INTEGER, v VARCHAR, w INTEGER)	[{'p': 1, 'v': y, 'w': 4}, {'p': 2, 'v': z, 'w': 4}]	[1, 2]
+o	8	10	3	STRUCT(i INTEGER)	[{'i': 1}]	[0]
+o	11	26	16	STRUCT(i INTEGER, x INTEGER)	[{'i': 1, 'x': 7}]	[0]
+t	8	8	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}]	[0, 1]
+t	9	11	3	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}, {'a': 9, 'b': m, 'c': 90}]	[0, 1, 2]
+t	12	12	1	STRUCT(a INTEGER, b VARCHAR, c INTEGER)	[{'a': 1, 'b': a, 'c': 10}, {'a': 2, 'b': b, 'c': 20}, {'a': 9, 'b': m, 'c': 90}, {'a': 8, 'b': n, 'c': 80}]	[0, 1, 2, 5]
+t	13	13	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[{'a': 1, 'bb': a, 'c': 10}, {'a': 2, 'bb': b, 'c': 20}, {'a': 9, 'bb': m, 'c': 90}, {'a': 8, 'bb': n, 'c': 80}]	[0, 1, 2, 5]
+t	14	14	1	STRUCT(a INTEGER, bb VARCHAR, c INTEGER)	[{'a': 1, 'bb': a, 'c': 10}, {'a': 2, 'bb': b, 'c': 20}, {'a': 9, 'bb': m, 'c': 90}, {'a': 3, 'bb': c, 'c': 30}, {'a': 8, 'bb': n, 'c': 80}]	[0, 1, 2, 3, 5]
+t	15	16	2	STRUCT(a INTEGER, bb VARCHAR, c INTEGER, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 5]
+t	17	17	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 5]
+t	18	18	1	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 4, 5]
+tt	19	26	8	STRUCT(a INTEGER, bb VARCHAR, c BIGINT, s STRUCT(x INTEGER, y VARCHAR))	[{'a': 1, 'bb': a, 'c': 10, 's': NULL}, {'a': 2, 'bb': b, 'c': 20, 's': NULL}, {'a': 9, 'bb': m, 'c': 90, 's': NULL}, {'a': 3, 'bb': c, 'c': 30, 's': NULL}, {'a': NULL, 'bb': d, 'c': NULL, 's': {'x': 1, 'y': z}}, {'a': 8, 'bb': n, 'c': 80, 's': NULL}]	[0, 1, 2, 3, 4, 5]
+
+# main keeps its names, types, default and comments
+query TTTTTT
+SELECT database_name, table_name, column_name, data_type, is_nullable, coalesce(column_default, comment)
+FROM duckdb_columns() WHERE database_name IN ('dl', 'dev') AND table_name <> 'o'
+ORDER BY database_name, table_name, column_index
+----
+dev	k	p	INTEGER	false	NULL
+dev	k	v	VARCHAR	true	v of dev
+dev	tt	a	INTEGER	true	NULL
+dev	tt	bb	VARCHAR	true	NULL
+dev	tt	c	BIGINT	true	NULL
+dev	tt	s	STRUCT(x INTEGER, y VARCHAR)	true	NULL
+dl	k	p	INTEGER	true	NULL
+dl	k	v	VARCHAR	true	v of main
+dl	t	a	INTEGER	true	1
+dl	t	b	VARCHAR	true	NULL
+dl	t	c	INTEGER	true	NULL
+
+query TT
+SELECT database_name, comment FROM duckdb_tables() WHERE database_name IN ('dl', 'dev') AND table_name = 'k' ORDER BY 1
+----
+dev	of dev
+dl	of main
+
+# dev goes on at 27 and 28 with the next column id and under its keys and its NOT NULL, main at 14 under its own
+statement ok
+ALTER TABLE dev.tt ADD COLUMN g INTEGER
+
+statement error
+INSERT INTO dev.k VALUES (NULL, 'c')
+----
+NOT NULL constraint failed: k.p
+
+statement ok
+INSERT INTO dev.k VALUES (3, 'b')
+
+statement ok
+INSERT INTO dl.t (b, c) VALUES ('o', 70)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query II
+SELECT column_id, branch_id FROM meta.ducklake_column WHERE column_name = 'g'
+----
+7	2
+
+query II
+SELECT partition_id, count(*) FROM meta.ducklake_data_file WHERE table_id = 2 GROUP BY partition_id ORDER BY ALL
+----
+3	2
+6	1
+
+# the sixteen commits of dev land two above, main holds its changes then
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+16	2	2	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TIII
+SELECT bb, a, c, g FROM dl.tt ORDER BY rowid
+----
+a	1	10	NULL
+b	2	20	NULL
+m	9	90	NULL
+c	3	30	NULL
+d	NULL	NULL	NULL
+n	8	80	NULL
+o	1	70	NULL
+
+query TT
+SELECT (SELECT list(k ORDER BY rowid) FROM dl.k), (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl'
+    AND table_name = 'k')
+----
+[{'p': 1, 'v': y}, {'p': 2, 'v': z}, {'p': 3, 'v': b}]	of dev
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE kind <> 'column' ORDER BY kind, id, part, begin_snapshot
+----
+comment	2	0	of main	0	4	0	25
+comment	2	0	of dev	0	25	NULL	NULL
+comment on column	2	2	v of main	0	5	0	26
+comment on column	2	2	v of dev	0	26	NULL	NULL
+partition key	2	3	NULL	0	2	0	23
+partition key	2	6	NULL	0	23	NULL	NULL
+sort key	2	4	NULL	0	2	0	24
+table	1	0	t	0	1	0	21
+table	1	0	tt	0	21	NULL	NULL
+table	2	0	k	0	2	NULL	NULL
+table	5	0	o	0	3	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

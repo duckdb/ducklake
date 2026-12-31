@@ -277,6 +277,11 @@ INSERT INTO dev_shared.t VALUES (200, 'b')
 ----
 Cannot execute statement of type "INSERT" on database "dev_shared" which is attached in read-only mode!
 
+statement error
+CREATE VIEW dev.w AS SELECT 1 AS x
+----
+Cannot execute statement of type "CREATE" on database "dev" which is attached in read-only mode!
+
 # dev writes through the metadata catalog of its own beside main under READ COMMITTED
 statement ok
 INSERT INTO dev_repeatable.t VALUES (200, 'b')
@@ -425,7 +430,12 @@ UPDATE dev_repeatable.t SET s = 'u' WHERE i = 10
 ----
 <REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
 
-# the three refused commits left no file and no snapshot of dev behind its five
+statement error
+CREATE VIEW dev_repeatable.w AS SELECT 1 AS x
+----
+<REGEX>:.*A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+
+# the four refused commits left no file and no snapshot of dev behind its five
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
        (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 1)

@@ -1,0 +1,9 @@
+# Fills child_ids with the ids of the keys, macros and tables that hold child rows or options
+
+statement ok
+CREATE OR REPLACE TEMP TABLE child_ids AS
+SELECT (SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_column) AS partition_keys,
+       (SELECT list(sort_id ORDER BY sort_id) FROM meta.ducklake_sort_expression) AS sort_keys,
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl) AS macro_bodies,
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters) AS macro_parameters,
+       (SELECT list(scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table') AS table_options

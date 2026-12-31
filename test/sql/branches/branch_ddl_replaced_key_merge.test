@@ -1,0 +1,169 @@
+# name: test/sql/branches/branch_ddl_replaced_key_merge.test
+# description: a branch merges and rewrites files of a partition key that it set and then replaced or reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the tables 1 and 2 without a key, dev forks from it at 4 and creates the table 3 at 5
+foreach name replaced unkeyed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+foreach name replaced unkeyed
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.created (i INTEGER, j INTEGER)
+
+# dev gives them the partition specs 4 to 6 at 6 to 8 and writes two files into each at 9 to 14
+foreach name replaced unkeyed created
+
+statement ok
+ALTER TABLE dev.{name} SET PARTITIONED BY (i)
+
+endloop
+
+foreach name replaced unkeyed created
+
+statement ok
+INSERT INTO dev.{name} VALUES (5, 50), (5, 51)
+
+statement ok
+INSERT INTO dev.{name} VALUES (5, 52), (5, 53)
+
+endloop
+
+# it replaces two of the specs by 7 and 8 and the third by 9, which holds no key, at 15 to 17
+foreach name replaced created
+
+statement ok
+ALTER TABLE dev.{name} SET PARTITIONED BY (j)
+
+endloop
+
+statement ok
+ALTER TABLE dev.unkeyed RESET PARTITIONED BY
+
+include test/template/branch_write_invariants.test_template
+
+# a merge gives one file for the two of each table at 18 to 20, a rewrite one behind a delete at 21 to 26
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, replaced VARCHAR, unkeyed VARCHAR, created VARCHAR)
+
+foreach step written merged rewritten
+
+foreach name replaced unkeyed created
+
+onlyif step=merged
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', '{name}')
+----
+2	1
+
+onlyif step=rewritten
+statement ok
+DELETE FROM dev.{name} WHERE j = 50
+
+endloop
+
+foreach name replaced unkeyed created
+
+onlyif step=rewritten
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', '{name}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+# dev reads each table at the snapshots of the six inserts
+loop version 9 15
+
+statement ok
+INSERT INTO reads
+SELECT {version}, (SELECT list(j ORDER BY j) FROM dev.replaced AT (VERSION => {version})),
+       (SELECT list(j ORDER BY j) FROM dev.unkeyed AT (VERSION => {version})),
+       (SELECT list(j ORDER BY j) FROM dev.created AT (VERSION => {version}))
+
+endloop
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query IITTT
+SELECT version, count(*), replaced, unkeyed, created FROM reads GROUP BY ALL ORDER BY version
+----
+9	3	[1, 50, 51]	[1]	NULL
+10	3	[1, 50, 51, 52, 53]	[1]	NULL
+11	3	[1, 50, 51, 52, 53]	[1, 50, 51]	NULL
+12	3	[1, 50, 51, 52, 53]	[1, 50, 51, 52, 53]	NULL
+13	3	[1, 50, 51, 52, 53]	[1, 50, 51, 52, 53]	[50, 51]
+14	3	[1, 50, 51, 52, 53]	[1, 50, 51, 52, 53]	[50, 51, 52, 53]
+
+# the files of the merge and of the rewrite keep the spec, the value and the directory of the files they replaced
+query ITIITT
+SELECT v.snapshot_id, t.table_name, f.record_count, f.partition_id, p.partition_value,
+       regexp_extract(f.path, '^[^/\\]+')
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_table t ON t.table_id = f.table_id
+JOIN meta.ducklake_file_partition_value p USING (data_file_id)
+WHERE v.branch_id = 1 AND NOT v.is_delete ORDER BY v.snapshot_id
+----
+9	replaced	4	4	5	i=5
+11	unkeyed	4	5	5	i=5
+13	created	4	6	5	i=5
+24	replaced	3	4	5	i=5
+25	unkeyed	3	5	5	i=5
+26	created	3	6	5	i=5
+
+# the next file of each table follows the last spec
+foreach name replaced unkeyed created
+
+statement ok
+INSERT INTO dev.{name} VALUES (6, 60)
+
+endloop
+
+query ITTT
+SELECT f.partition_id, t.table_name, p.partition_value, regexp_extract(f.path, '^j=60')
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_table t ON t.table_id = f.table_id
+LEFT JOIN meta.ducklake_file_partition_value p USING (data_file_id)
+WHERE v.branch_id = 1 AND v.snapshot_id > 26 ORDER BY v.snapshot_id
+----
+7	replaced	60	j=60
+NULL	unkeyed	NULL	(empty)
+8	created	60	j=60
+
+query TTT
+SELECT (SELECT list(j ORDER BY j) FROM dev.replaced), (SELECT list(j ORDER BY j) FROM dev.unkeyed),
+       (SELECT list(j ORDER BY j) FROM dev.created)
+----
+[1, 51, 52, 53, 60]	[1, 51, 52, 53, 60]	[51, 52, 53, 60]
+
+include test/template/branch_write_invariants.test_template

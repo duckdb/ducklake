@@ -1,0 +1,272 @@
+# name: test/sql/branches/branch_ddl_schema_versions.test
+# description: four lineages change one table to one schema version each and every attach reads its own at each version
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the tables 1 and 2 without an inlined data table, one with a row in a file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+# dev forks from main at 3 and sib at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach branch dev sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# each changes t to its version 3, main at 6, dev at 4 and sib at 5, dev changes u to its version 4 as well
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN d VARCHAR
+
+statement ok
+ALTER TABLE dev.u ADD COLUMN e INTEGER
+
+statement ok
+ALTER TABLE sib.t ADD COLUMN s DOUBLE
+
+# each inlines a row into both, the row of main in u is its first there and takes the version 4 without a version row
+statement ok
+PREPARE dev_insert AS INSERT INTO dev.t (i, d) VALUES ($1, $2)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+EXECUTE dev_insert(2, 'dev')
+
+statement ok
+INSERT INTO dev.u VALUES (2, 20)
+
+statement ok
+INSERT INTO sib.t VALUES (3, 0.5)
+
+statement ok
+INSERT INTO sib.u VALUES (3)
+
+# dev changes t to its version 7 at 8, its prepared insert is bound again behind the change
+statement ok
+ALTER TABLE dev.t ADD COLUMN d2 INTEGER DEFAULT 40
+
+statement ok
+EXECUTE dev_insert(4, 'more')
+
+# main and sib commit up to 9 as dev did
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+loop i 4 6
+
+statement ok
+INSERT INTO sib.u VALUES ({i})
+
+endloop
+
+# kid forks from dev at 7, the snapshot 10 of main and of dev name it, it changes t to its version 7 at 8 as well
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE kid.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO kid.t VALUES (5, 'kid', 50)
+
+include test/template/branch_write_invariants.test_template
+
+query IIII
+SELECT branch_id, table_id, begin_snapshot, schema_version FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+0	1	1	1
+0	1	6	3
+0	2	2	2
+1	1	4	3
+1	1	8	7
+1	2	5	4
+2	1	5	3
+3	1	8	7
+
+# the first row of main in t went into the table of its change, that in u made one, as each first row of a branch did
+query IITI
+SELECT branch_id, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+0	1	ducklake_inlined_data_1_3	3
+0	2	ducklake_inlined_data_2_4	4
+1	1	ducklake_inlined_data_1_3_1	3
+1	1	ducklake_inlined_data_1_7_1	7
+1	2	ducklake_inlined_data_2_4_1	4
+2	1	ducklake_inlined_data_1_3_2	3
+2	2	ducklake_inlined_data_2_5_2	5
+3	1	ducklake_inlined_data_1_7_3	7
+
+query IT
+SELECT branch_id, list(schema_version ORDER BY snapshot_id) FROM meta.ducklake_snapshot
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[0, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4]
+1	[3, 4, 5, 6, 7, 8, 8]
+2	[3, 4, 5, 5, 5]
+3	[7, 8]
+
+# each attach that stayed open reads both tables and the feed of the first at every version
+statement ok
+CREATE TEMP TABLE reads (attach VARCHAR, lake VARCHAR, version BIGINT, t VARCHAR, u VARCHAR, feed VARCHAR,
+    last_changes VARCHAR)
+
+foreach lake dl dev sib kid
+
+loop version 3 10
+
+statement ok
+INSERT INTO reads
+SELECT 'open', '{lake}', {version}, (SELECT list(t ORDER BY i) FROM {lake}.t AT (VERSION => {version})),
+       (SELECT list(u ORDER BY i) FROM {lake}.u AT (VERSION => {version})),
+       (SELECT list(c ORDER BY i) FROM {lake}.table_changes('t', 0, {version}) c),
+       (SELECT list(c ORDER BY i) FROM {lake}.table_changes('t', {version}, {version}) c)
+
+endloop
+
+statement ok
+DETACH {lake}
+
+endloop
+
+# fresh attaches read three of them and pinned ones the versions whose number another lineage holds
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach branch dev sib kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+foreach lake dl dev sib kid
+
+foreach version 4 6 8
+
+statement ok
+INSERT INTO reads
+SELECT 'fresh', '{lake}', {version}, (SELECT list(t ORDER BY i) FROM {lake}.t AT (VERSION => {version})),
+       (SELECT list(u ORDER BY i) FROM {lake}.u AT (VERSION => {version})),
+       (SELECT list(c ORDER BY i) FROM {lake}.table_changes('t', 0, {version}) c),
+       (SELECT list(c ORDER BY i) FROM {lake}.table_changes('t', {version}, {version}) c)
+
+endloop
+
+statement ok
+DETACH {lake}
+
+endloop
+
+foreach lake,version dev,4 dev,6 dev,8 sib,5 kid,6 kid,8
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH '{lake}', SNAPSHOT_VERSION {version}, READ_ONLY)
+
+statement ok
+INSERT INTO reads
+SELECT 'pin', '{lake}', {version}, (SELECT list(t ORDER BY i) FROM pin.t), (SELECT list(u ORDER BY i) FROM pin.u),
+       (SELECT list(c ORDER BY i) FROM pin.table_changes('t', 0, {version}) c),
+       (SELECT list(c ORDER BY i) FROM pin.table_changes('t', {version}, {version}) c)
+
+statement ok
+DETACH pin
+
+endloop
+
+query III
+SELECT lake, count(*), count(DISTINCT (version, t, u, feed, last_changes)) FROM reads GROUP BY lake ORDER BY lake
+----
+dev	13	7
+dl	10	7
+kid	12	7
+sib	11	7
+
+query TTT
+SELECT lake, list(version ORDER BY version), t FROM reads WHERE attach = 'open' GROUP BY lake, t ORDER BY 1, 2
+----
+dev	[3]	[{'i': 0}]
+dev	[4, 5]	[{'i': 0, 'd': NULL}]
+dev	[6, 7]	[{'i': 0, 'd': NULL}, {'i': 2, 'd': dev}]
+dev	[8]	[{'i': 0, 'd': NULL, 'd2': 40}, {'i': 2, 'd': dev, 'd2': 40}]
+dev	[9]	[{'i': 0, 'd': NULL, 'd2': 40}, {'i': 2, 'd': dev, 'd2': 40}, {'i': 4, 'd': more, 'd2': 40}]
+dl	[3, 4, 5]	[{'i': 0}]
+dl	[6]	[{'i': 0, 'm': NULL}]
+dl	[7, 8, 9]	[{'i': 0, 'm': NULL}, {'i': 1, 'm': 10}]
+kid	[3]	[{'i': 0}]
+kid	[4, 5]	[{'i': 0, 'd': NULL}]
+kid	[6, 7]	[{'i': 0, 'd': NULL}, {'i': 2, 'd': dev}]
+kid	[8]	[{'i': 0, 'd': NULL, 'k': NULL}, {'i': 2, 'd': dev, 'k': NULL}]
+kid	[9]	[{'i': 0, 'd': NULL, 'k': NULL}, {'i': 2, 'd': dev, 'k': NULL}, {'i': 5, 'd': kid, 'k': 50}]
+sib	[3, 4]	[{'i': 0}]
+sib	[5]	[{'i': 0, 's': NULL}]
+sib	[6, 7, 8, 9]	[{'i': 0, 's': NULL}, {'i': 3, 's': 0.5}]
+
+query TTT
+SELECT lake, list(version ORDER BY version), u FROM reads WHERE attach = 'open' GROUP BY lake, u ORDER BY 1, 2
+----
+dev	[3, 4, 5, 6]	NULL
+dev	[7, 8, 9]	[{'i': 2, 'e': 20}]
+dl	[3, 4, 5, 6, 7]	NULL
+dl	[8]	[{'i': 1}]
+dl	[9]	[{'i': 1}, {'i': 2}]
+kid	[3, 4, 5, 6]	NULL
+kid	[7, 8, 9]	[{'i': 2, 'e': 20}]
+sib	[3, 4, 5, 6]	NULL
+sib	[7]	[{'i': 3}]
+sib	[8]	[{'i': 3}, {'i': 4}]
+sib	[9]	[{'i': 3}, {'i': 4}, {'i': 5}]
+
+query TT
+SELECT lake, feed FROM reads WHERE attach = 'open' AND version = 9 ORDER BY lake
+----
+dev	[{'snapshot_id': 3, 'rowid': 0, 'change_type': insert, 'i': 0, 'd': NULL, 'd2': 40}, {'snapshot_id': 6, 'rowid': 2, 'change_type': insert, 'i': 2, 'd': dev, 'd2': 40}, {'snapshot_id': 9, 'rowid': 4, 'change_type': insert, 'i': 4, 'd': more, 'd2': 40}]
+dl	[{'snapshot_id': 3, 'rowid': 0, 'change_type': insert, 'i': 0, 'm': NULL}, {'snapshot_id': 7, 'rowid': 1, 'change_type': insert, 'i': 1, 'm': 10}]
+kid	[{'snapshot_id': 3, 'rowid': 0, 'change_type': insert, 'i': 0, 'd': NULL, 'k': NULL}, {'snapshot_id': 6, 'rowid': 2, 'change_type': insert, 'i': 2, 'd': dev, 'k': NULL}, {'snapshot_id': 9, 'rowid': 5, 'change_type': insert, 'i': 5, 'd': kid, 'k': 50}]
+sib	[{'snapshot_id': 3, 'rowid': 0, 'change_type': insert, 'i': 0, 's': NULL}, {'snapshot_id': 6, 'rowid': 3, 'change_type': insert, 'i': 3, 's': 0.5}]

@@ -132,12 +132,13 @@ SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM branch_drop_
 2
 
 # the branch held a snapshot in both attempts, so the one sent again lists again
-query II
+query III
 SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 1;%'),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (1)%')
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (1)%'),
+       count(*) FILTER (WHERE query LIKE '%, table_id FROM %ducklake_table WHERE branch_id IN (1)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	4
+2	4	2
 
 query IIII
 SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_branch WHERE branch_id = 1),
@@ -214,12 +215,13 @@ statement ok
 CALL disable_logging()
 
 # the attempt that read no snapshot of the branch listed no file, the one sent behind it lists and schedules
-query II
+query III
 SELECT count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_branch WHERE branch_id = 2;%'),
-       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (2)%')
+       count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (2)%'),
+       count(*) FILTER (WHERE query LIKE '%, table_id FROM %ducklake_table WHERE branch_id IN (2)%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	2
+2	2	1
 
 query IIII
 SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_snapshot WHERE branch_id = 2),

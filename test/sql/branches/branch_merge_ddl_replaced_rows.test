@@ -1,0 +1,454 @@
+# name: test/sql/branches/branch_merge_ddl_replaced_rows.test
+# description: a merge and a rebase conflict with rows main wrote to a table whose name the branch gave to another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE SCHEMA dl.s
+
+# main writes the tables 2 to 7 later as their names say, each of the tables 2 to 12 has a file of six rows
+foreach name inserted inlined deleted ended updated flushed recreated swapped renamed viewed s.x
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT i::INTEGER AS i FROM range(6) r(i)
+
+endloop
+
+statement ok
+INSERT INTO dl.flushed VALUES (6)
+
+# dev forks from main at 13
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 2)
+
+# the commits of dev at 14 to 19 replace the first six tables by their own rows
+foreach name inserted inlined deleted ended updated flushed
+
+statement ok
+CREATE OR REPLACE TABLE dev.{name} AS SELECT i::BIGINT AS i FROM dev.{name}
+
+endloop
+
+# dev deletes from the next table at 20, in front of its replacement
+statement ok
+DELETE FROM dev.recreated WHERE i < 3
+
+# the names of the next four go to a new table at 21, a renamed copy at 24, a copy behind a rename at 26, a view at 29
+statement ok
+CREATE OR REPLACE TABLE dev.recreated (k VARCHAR)
+
+statement ok
+CREATE TABLE dev.next AS FROM dev.swapped
+
+statement ok
+DROP TABLE dev.swapped
+
+statement ok
+ALTER TABLE dev.next RENAME TO swapped
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO previous
+
+statement ok
+CREATE TABLE dev.renamed AS FROM dev.previous
+
+statement ok
+DROP TABLE dev.previous
+
+statement ok
+DROP TABLE dev.viewed
+
+statement ok
+CREATE VIEW dev.viewed AS SELECT 1 AS i
+
+# the schema and its table come back in another case at 31 and 32
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+statement ok
+CREATE SCHEMA dev.S
+
+statement ok
+CREATE TABLE dev.S.X (k VARCHAR)
+
+# main writes each table in a commit of its own at 15 to 25
+statement ok
+INSERT INTO dl.inserted FROM range(10, 13)
+
+statement ok
+INSERT INTO dl.inlined VALUES (10)
+
+statement ok
+DELETE FROM dl.deleted WHERE i < 3
+
+statement ok
+DELETE FROM dl.ended WHERE i = 0
+
+statement ok
+UPDATE dl.updated SET i = 10 WHERE i = 0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+foreach name recreated swapped renamed viewed s.x
+
+statement ok
+INSERT INTO dl.{name} VALUES (10)
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	created_branch:"dev"
+15	inserted_into_table:2
+16	inlined_insert:3
+17	deleted_from_table:4
+18	inlined_delete:5
+19	inlined_insert:6,inlined_delete:6
+20	inline_flush:7
+21	inlined_insert:8
+22	inlined_insert:9
+23	inlined_insert:10
+24	inlined_insert:11
+25	inlined_insert:12
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+14	dropped_table:2,created_table:"main"."inserted",inserted_into_table:13
+15	dropped_table:3,created_table:"main"."inlined",inserted_into_table:14
+16	dropped_table:4,created_table:"main"."deleted",inserted_into_table:15
+17	dropped_table:5,created_table:"main"."ended",inserted_into_table:16
+18	dropped_table:6,created_table:"main"."updated",inserted_into_table:17
+19	dropped_table:7,created_table:"main"."flushed",inserted_into_table:18
+20	deleted_from_table:8
+21	dropped_table:8,created_table:"main"."recreated"
+22	created_table:"main"."next",inserted_into_table:20
+23	dropped_table:9
+24	created_table:"main"."swapped"
+25	created_table:"main"."previous"
+26	created_table:"main"."renamed",inserted_into_table:21
+27	dropped_table:10
+28	dropped_table:11
+29	created_view:"main"."viewed"
+30	dropped_schema:1,dropped_table:12
+31	created_schema:"S"
+32	created_table:"S"."X"
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+include test/template/branch_lake_state.test_template
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+14	snapshot 15 of main - attempting to drop table with index "2" - but another transaction has inserted into it
+15	snapshot 16 of main - attempting to drop table with index "3" - but another transaction has inserted into it
+16	snapshot 17 of main - attempting to drop table with index "4" - but another transaction has deleted from it
+17	snapshot 18 of main - attempting to drop table with index "5" - but another transaction has deleted inlined data from it
+18	snapshot 19 of main - attempting to drop table with index "6" - but another transaction has inserted into it
+19	NULL
+20	snapshot 21 of main - attempting to delete from table with index "8" - but another transaction has inserted into it
+21	snapshot 21 of main - attempting to drop table with index "8" - but another transaction has inserted into it
+22	NULL
+23	snapshot 22 of main - attempting to drop table with index "9" - but another transaction has inserted into it
+24	NULL
+25	NULL
+26	NULL
+27	snapshot 23 of main - attempting to drop table with index "10" - but another transaction has inserted into it
+28	snapshot 24 of main - attempting to drop table with index "11" - but another transaction has inserted into it
+29	NULL
+30	snapshot 25 of main - attempting to drop table with index "12" - but another transaction has inserted into it
+31	NULL
+32	NULL
+
+# a rebase meets the same commits of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+
+# no answer for a table ends such a conflict
+query TIIITT
+SELECT unit, table_id, first_source_snapshot, main_snapshot, answers, rule FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE first_source_snapshot < 16
+----
+other	NULL	14	15	[]	attempting to drop table with index "2" - but another transaction has inserted into it
+other	NULL	15	16	[]	attempting to drop table with index "3" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 14 meets snapshot 15 of main - attempting to drop table with index "2" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "dev", resolve_tables names table 2, which has no conflict in this merge
+
+# the answer both takes the delete dev made in front of a replacement, the replacement still conflicts
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {8: 'both'}) WHERE source_snapshot IN (20, 21)
+----
+20	NULL
+21	snapshot 21 of main - attempting to drop table with index "8" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 14 meets snapshot 15 of main - attempting to drop table with index "2" - but another transaction has inserted into it
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# a reset keeps the replacement at 14 and the drop at 23, but not the rename at 24 that gave the name away
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 23)
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+WHERE source_snapshot IN (14, 23)
+----
+14	snapshot 15 of main - attempting to drop table with index "2" - but another transaction has inserted into it
+23	NULL
+
+# the way out, dev gives its commits up, takes over the head of main at 27 and replaces the tables again from 28 on
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 13)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 2)
+
+# main flushes one of these tables at 29 and rewrites the file of another one at 30, neither is a conflict
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'inlined')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'deleted', delete_threshold => 0)
+
+foreach name inserted inlined deleted ended updated
+
+statement ok
+CREATE OR REPLACE TABLE dev.{name} AS SELECT i * 2 AS i FROM dev.{name}
+
+endloop
+
+# dev drops a table that it renamed for a while, one that it copied and one whose name a table of another schema takes
+statement ok
+ALTER TABLE dev.recreated RENAME TO away
+
+statement ok
+ALTER TABLE dev.away RENAME TO recreated
+
+statement ok
+DROP TABLE dev.recreated
+
+statement ok
+CREATE TABLE dev.copied AS FROM dev.swapped
+
+statement ok
+DROP TABLE dev.swapped
+
+statement ok
+DROP TABLE dev.s.x
+
+statement ok
+CREATE TABLE dev.x (k VARCHAR)
+
+# a renamed table stays, another one takes its name
+statement ok
+ALTER TABLE dev.renamed RENAME TO kept
+
+statement ok
+CREATE TABLE dev.renamed (k VARCHAR)
+
+# main inserts into these four tables
+foreach name recreated swapped s.x renamed
+
+statement ok
+INSERT INTO dl.{name} VALUES (11)
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query III
+SELECT count(*), min(source_snapshot), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+14	28	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TT
+SELECT table_name, rows FROM (
+    SELECT 'inserted' AS table_name, list(i ORDER BY i) AS rows FROM dl.inserted
+    UNION ALL SELECT 'inlined', list(i ORDER BY i) FROM dl.inlined
+    UNION ALL SELECT 'deleted', list(i ORDER BY i) FROM dl.deleted
+    UNION ALL SELECT 'ended', list(i ORDER BY i) FROM dl.ended
+    UNION ALL SELECT 'updated', list(i ORDER BY i) FROM dl.updated
+    UNION ALL SELECT 'copied', list(i ORDER BY i) FROM dl.copied
+    UNION ALL SELECT 'kept', list(i ORDER BY i) FROM dl.kept) ORDER BY table_name
+----
+copied	[0, 1, 2, 3, 4, 5, 10]
+deleted	[6, 8, 10]
+ended	[2, 4, 6, 8, 10]
+inlined	[0, 2, 4, 6, 8, 10, 20]
+inserted	[0, 2, 4, 6, 8, 10, 20, 22, 24]
+kept	[0, 1, 2, 3, 4, 5, 10, 11]
+updated	[2, 4, 6, 8, 10, 20]
+
+query T
+SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+copied deleted ended flushed inlined inserted kept renamed updated viewed x
+
+include test/template/branch_write_invariants.test_template
+
+# next renames two tables, kid continues from it and takes the new name of one and the old name of the other
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 2)
+
+foreach name inserted deleted
+
+statement ok
+ALTER TABLE next.{name} RENAME TO {name}_next
+
+endloop
+
+# twin replaces the table that kid only drops
+foreach branch,name kid,inserted_next twin,deleted_next
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE OR REPLACE TABLE {branch}.{name} AS FROM {branch}.{name}
+
+endloop
+
+statement ok
+DROP TABLE kid.deleted_next
+
+statement ok
+CREATE TABLE kid.deleted (k VARCHAR)
+
+# the inherited table kept has the name of the dropped copied in snapshot 56 of kid alone and goes itself at 58
+statement ok
+DROP TABLE kid.copied
+
+statement ok
+ALTER TABLE kid.kept RENAME TO copied
+
+statement ok
+ALTER TABLE kid.copied RENAME TO kept
+
+statement ok
+DROP TABLE kid.kept
+
+# twin replaces a table under the name it gave it and drops another one under a name that a third table had before
+statement ok
+ALTER TABLE twin.inserted_next RENAME TO moved
+
+statement ok
+CREATE OR REPLACE TABLE twin.moved AS FROM twin.moved
+
+statement ok
+CREATE TABLE twin.scratch (k VARCHAR)
+
+statement ok
+DROP TABLE twin.scratch
+
+statement ok
+ALTER TABLE twin.copied RENAME TO scratch
+
+statement ok
+DROP TABLE twin.scratch
+
+foreach name inserted_next deleted_next copied
+
+statement ok
+INSERT INTO next.{name} VALUES (12)
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch next kid twin
+
+statement ok
+DETACH {branch}
+
+endloop
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'next', dry_run => true)
+----
+52	snapshot 54 of branch "next" - attempting to drop table with index "25" - but another transaction has inserted into it
+53	NULL
+54	NULL
+55	snapshot 56 of branch "next" - attempting to drop table with index "30" - but another transaction has inserted into it
+56	NULL
+57	NULL
+58	NULL
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'twin', into_branch => 'next', dry_run => true)
+----
+53	snapshot 55 of branch "next" - attempting to drop table with index "27" - but another transaction has inserted into it
+54	NULL
+55	snapshot 54 of branch "next" - attempting to drop table with index "25" - but another transaction has inserted into it
+56	NULL
+57	NULL
+58	NULL
+59	NULL
+
+# a table row of kid that was written by hand and lacks its schema stops no merge
+statement ok
+INSERT INTO meta.ducklake_table (table_id, table_name, begin_snapshot, branch_id)
+SELECT 99, 'by_hand', 58, branch_id FROM meta.ducklake_branch WHERE branch_name = 'kid'
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'kid', into_branch => 'next', dry_run => true)
+----
+2

@@ -1,0 +1,209 @@
+# name: test/sql/branches/branch_ddl_specs_defaults.test
+# description: a branch sets, resets and renames the keys and defaults of inherited tables beside those main set later
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the plain tables 1 to 3, the table 4 with the partition spec 5, 6 with the sort spec 7 and 8 with 9
+foreach name parted sorted defaulted
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.unparted (i INTEGER, j INTEGER) PARTITIONED BY (i)
+
+statement ok
+CREATE TABLE dl.unsorted (i INTEGER, j INTEGER) SORTED BY (j)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER, j INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed SET SORTED BY (i, j DESC)
+
+# dev forks from main at 7, main sets the partition spec 10, the sort spec 11 and a default at 9 to 11
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.parted SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dl.sorted SET SORTED BY (j)
+
+statement ok
+ALTER TABLE dl.defaulted ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# dev resets a key of each kind at 8 and 9 and renames a column that the sort key names and one it does not at 10 and 11
+statement ok
+ALTER TABLE dev.unparted RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE dev.unsorted RESET SORTED BY
+
+statement ok
+ALTER TABLE dev.renamed RENAME COLUMN i TO ii
+
+statement ok
+ALTER TABLE dev.renamed RENAME COLUMN k TO kk
+
+# above the changes of main it inserts without a default at 12 and sets the same keys and its own default at 13 to 15
+statement ok
+INSERT INTO dev.defaulted (i) VALUES (1)
+
+statement ok
+ALTER TABLE dev.parted SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dev.sorted SET SORTED BY (j)
+
+statement ok
+ALTER TABLE dev.defaulted ALTER COLUMN j SET DEFAULT 7
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+# each spec that dev writes takes an id, the renames take one each on a table with a sort key and only the first uses it
+query IIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE branch_id = 1 ORDER BY s.snapshot_id
+----
+8	8	13	altered_table:4
+9	9	13	altered_table:6
+10	10	14	altered_table:8
+11	11	15	altered_table:8
+12	11	15	inserted_into_table:3
+13	12	16	altered_table:1
+14	13	17	altered_table:2
+15	14	17	altered_table:3
+
+include test/template/branch_table_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, part, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE kind IN ('partition key', 'sort key') ORDER BY kind, id, part
+----
+partition key	1	10	0	9	NULL	NULL
+partition key	1	15	1	13	NULL	NULL
+partition key	4	5	0	4	1	8
+partition key	4	12	1	8	NULL	NULL
+sort key	2	11	0	10	NULL	NULL
+sort key	2	16	1	14	NULL	NULL
+sort key	6	7	0	5	1	9
+sort key	8	9	0	7	1	10
+sort key	8	13	1	10	NULL	NULL
+
+# the reset spec of dev has no key, the renamed one names the new column
+query IT
+SELECT partition_id, column_id || ' ' || transform FROM meta.ducklake_partition_column WHERE table_id IN (1, 4)
+UNION ALL SELECT sort_id, string_agg(expression || ' ' || sort_direction, ', ' ORDER BY sort_key_index)
+FROM meta.ducklake_sort_expression GROUP BY sort_id ORDER BY 1
+----
+5	1 identity
+7	j ASC
+9	i ASC, j DESC
+10	1 identity
+11	j ASC
+13	ii ASC, j DESC
+15	1 identity
+16	j ASC
+
+query TTIIIII
+SELECT id, name, part, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE kind = 'column' AND ((id = 3 AND part = 2) OR (id = 8 AND part <> 2)) ORDER BY ALL
+----
+3	j	2	0	3	0	11
+3	j	2	0	3	1	15
+3	j	2	0	11	NULL	NULL
+3	j	2	1	15	NULL	NULL
+8	i	1	0	6	1	10
+8	ii	1	1	10	NULL	NULL
+8	k	3	0	6	1	11
+8	kk	3	1	11	NULL	NULL
+
+query TTT
+SELECT database_name, column_name, column_default FROM duckdb_columns()
+WHERE database_name IN ('dl', 'dev') AND table_name = 'defaulted' ORDER BY ALL
+----
+dev	i	NULL
+dev	j	7
+dl	i	NULL
+dl	j	5
+
+# both write the same rows, dev at 16 to 21 and main at 12 to 17
+foreach attach dev dl
+
+statement ok
+INSERT INTO {attach}.parted VALUES (1, 1), (2, 2)
+
+statement ok
+INSERT INTO {attach}.sorted VALUES (1, 3), (2, 1), (3, 2)
+
+statement ok
+INSERT INTO {attach}.defaulted (i) VALUES (2)
+
+statement ok
+INSERT INTO {attach}.unparted VALUES (1, 1), (2, 2)
+
+statement ok
+INSERT INTO {attach}.unsorted VALUES (1, 3), (2, 1), (3, 2)
+
+statement ok
+INSERT INTO {attach}.renamed VALUES (2, 1, 1), (1, 1, 2), (1, 2, 3)
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the files of each side name the spec of that side, the one dev reset names none
+query IITIT
+SELECT v.branch_id, f.table_id, f.partition_id, f.record_count, p.partition_value
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+LEFT JOIN meta.ducklake_file_partition_value p USING (data_file_id) WHERE f.table_id IN (1, 4) ORDER BY ALL
+----
+0	1	10	1	1
+0	1	10	1	2
+0	4	5	1	1
+0	4	5	1	2
+1	1	15	1	1
+1	1	15	1	2
+1	4	NULL	2	NULL
+
+# and the rows stand in the order of the sort key of that side
+query TTTT
+SELECT (SELECT list(i ORDER BY rowid) FROM dev.sorted), (SELECT list(i ORDER BY rowid) FROM dev.unsorted),
+       (SELECT list((ii, j, kk) ORDER BY rowid) FROM dev.renamed), (SELECT list(j ORDER BY i) FROM dev.defaulted)
+----
+[2, 3, 1]	[1, 2, 3]	[(1, 2, 3), (1, 1, 2), (2, 1, 1)]	[NULL, 7]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY rowid) FROM dl.sorted), (SELECT list(i ORDER BY rowid) FROM dl.unsorted),
+       (SELECT list((i, j, k) ORDER BY rowid) FROM dl.renamed), (SELECT list(j ORDER BY i) FROM dl.defaulted)
+----
+[2, 3, 1]	[2, 3, 1]	[(1, 2, 3), (1, 1, 2), (2, 1, 1)]	[5]

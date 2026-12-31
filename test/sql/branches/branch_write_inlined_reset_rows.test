@@ -94,27 +94,27 @@ WHERE branch_id <> 0 ORDER BY ALL
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 statement error
 UPDATE dev.t SET i = 10 WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN DELETE
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 statement error
 MERGE INTO dev.t USING (SELECT 1 AS i) src ON t.i = src.i WHEN MATCHED THEN UPDATE SET i = 10
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 statement error
 TRUNCATE dev.t
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 # a flush through the name moves no row of the row without a name, which no attach reaches
 query TTI
@@ -128,7 +128,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement error
 DELETE FROM dev.t WHERE i = 1
 ----
-flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
+flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name and the table
 
 # side continues from snapshot 3 of main, its reset through the attach of dev is refused where it is called
 statement ok

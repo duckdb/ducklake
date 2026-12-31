@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_snapshot_tags_inlined.test
+# description: a tag of a branch reads the rows its snapshot inlined across flushes and lands beside an inlined write
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines the rows 1 and 2 and writes the rows 100 to 119 into a file, dev continues from snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows at its snapshot 4 and tags it
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+CALL ducklake_create_tag('dev', 'a')
+
+# dev ends one of them, inlines a deletion of a row of the file of main and tags its snapshot 7
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+CALL ducklake_create_tag('dev', 'b')
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY tag_name
+----
+a	4	5
+b	7	8
+
+# what the two tags read, with the row ids, before the flush, behind it, behind an expiry and from a new attach
+statement ok
+CREATE MACRO tag_reads() AS (
+SELECT [(SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'a')) = [1, 2, 10, 11] || range(100, 120),
+        (SELECT list(rowid ORDER BY i) FROM dev.t AT (VERSION => 'a')) = [0, 1, 22, 23] || range(2, 22),
+        (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'b')) = [1, 2, 11] || range(101, 120),
+        (SELECT list(rowid ORDER BY i) FROM dev.t AT (VERSION => 'b')) = [0, 1, 23] || range(3, 22)])
+
+query T
+SELECT tag_reads()
+----
+[true, true, true, true]
+
+# an expiry of main in front of the flush keeps the fork and removes no row of the table of dev
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+[0, 1, 2]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query II
+SELECT count(*), (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+FROM meta.ducklake_inlined_data_1_2_1
+----
+2	1
+
+query T
+SELECT tag_reads()
+----
+[true, true, true, true]
+
+# the flush moves the rows of dev, the end and the file deletion into files of dev
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_visibility),
+       (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+0	0	0
+
+query T
+SELECT tag_reads()
+----
+[true, true, true, true]
+
+# main flushes the rows dev inherits, expires and cleans up
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query T
+SELECT tag_reads()
+----
+[true, true, true, true]
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT tag_reads()
+----
+[true, true, true, true]
+
+# a tag call and an inlined write of one transaction land in one snapshot, in both orders
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_tag('dev', 'c')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 12
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inlined_insert:1,created_tag:"c"
+11	inlined_delete:1,dropped_tag:"c"
+
+query T
+SELECT count(DISTINCT rowid) = count(*) FROM dev.t
+----
+true
+
+# main commits until its head stands at the head of dev
+loop i 3 7
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+query II
+SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	11
+1	11
+
+# main reads the row of its file that dev deleted and no row and no tag of dev
+query TII
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dl.t), (SELECT count(*) FROM dl.t WHERE i >= 100),
+       (SELECT count(*) FROM ducklake_tags('dl'))
+----
+[1, 2, 3, 4, 5, 6]	20	0
+
+# dev reads no row main wrote above its fork
+query TI
+SELECT (SELECT list(i ORDER BY i) FILTER (WHERE i < 100) FROM dev.t), (SELECT count(*) FROM dev.t WHERE i >= 100)
+----
+[1, 2, 11]	19
+
+include test/template/branch_write_invariants.test_template

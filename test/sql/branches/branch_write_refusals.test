@@ -36,8 +36,18 @@ CALL ducklake_create_tag('dl', 'v1')
 statement ok
 CREATE TABLE dl.w (i INTEGER) WITH (data_inlining_row_limit = 10)
 
+# the columns of the table b have bounds that a type change can move
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.b (f FLOAT, ts TIMESTAMP_S, s STRUCT(f FLOAT, ts TIMESTAMP_S))
+
 statement ok
 INSERT INTO dl.w VALUES (1)
+
+statement ok
+COMMIT
 
 # dev forks from main at its head
 statement ok
@@ -50,176 +60,42 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 # the state of the lake is recorded here and after every statement the attach refuses
 include test/template/branch_lake_state.test_template
 
-# schema changes
+# a type change that rewrites the bounds of the files every lineage reads, refused by the statement and not by a commit
+statement ok
+SET VARIABLE changes = ['f TYPE DOUBLE', 'ts TYPE TIMESTAMP', 's TYPE STRUCT(f DOUBLE, ts TIMESTAMP_S)',
+    's TYPE STRUCT(f FLOAT, ts TIMESTAMP_NS)']
+
+foreach change <variable:changes>
+
+statement ok
+BEGIN
+
 statement error
-CREATE TABLE dev.u (i INTEGER)
+ALTER TABLE dev.b ALTER COLUMN {change}
 ----
-A DuckLake attached at a branch does not support schema changes yet
+A DuckLake attached at a branch does not support type changes that rewrite file statistics yet: replace the table with CREATE OR REPLACE TABLE ... AS
+
+statement ok
+ROLLBACK
 
 include test/template/branch_lake_state.test_template
 
-statement error
-CREATE TABLE dev.u AS SELECT range AS i FROM range(1000)
+endloop
+
+# the way out that the text names
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TABLE dev.b AS SELECT * REPLACE (f::DOUBLE AS f) FROM dev.b
+
+query T
+SELECT column_type FROM (DESCRIBE dev.b) WHERE column_name = 'f'
 ----
-A DuckLake attached at a branch does not support schema changes yet
+DOUBLE
 
-include test/template/branch_lake_state.test_template
-
-statement error
-CREATE OR REPLACE TABLE dev.t (i INTEGER)
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-# a replacement that reads the table it replaces
-statement error
-CREATE OR REPLACE TABLE dev.t AS SELECT i + 1 AS i, j FROM dev.t
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CREATE SCHEMA dev.s2
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CREATE VIEW dev.v2 AS SELECT 1 AS x
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CREATE MACRO dev.m2() AS 1
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-DROP TABLE dev.t
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-DROP SCHEMA dev.s
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-DROP VIEW dev.v
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-DROP MACRO dev.m
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t RENAME TO t2
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t ADD COLUMN k INTEGER
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t DROP COLUMN j
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t RENAME COLUMN j TO k
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t ALTER COLUMN i TYPE BIGINT
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t ALTER COLUMN j SET DEFAULT 'x'
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t ALTER COLUMN i SET NOT NULL
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t SET PARTITIONED BY (i)
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER TABLE dev.t SET SORTED BY (i)
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-ALTER VIEW dev.v RENAME TO v2
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-COMMENT ON TABLE dev.t IS 'c'
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-statement error
-COMMENT ON COLUMN dev.t.i IS 'c'
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
-
-# an ALTER that finds nothing to change is refused as well
-statement error
-ALTER TABLE dev.t ADD COLUMN IF NOT EXISTS i INTEGER
-----
-A DuckLake attached at a branch does not support schema changes yet
-
-include test/template/branch_lake_state.test_template
+statement ok
+ROLLBACK
 
 # options, the text ends in the way out
 statement error
@@ -341,13 +217,19 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 # maintenance, a flush behind a change of its transaction is refused where it is planned
 statement ok
+SET VARIABLE changes = ['INSERT INTO dev.t VALUES (9, ''x'')', 'CALL ducklake_drop_tag(''dev'', ''v1'')',
+    'CREATE VIEW dev.v2 AS SELECT 1 AS x']
+
+foreach change <variable:changes>
+
+statement ok
 BEGIN
 
 statement ok
-INSERT INTO dev.t VALUES (9, 'x')
+{change}
 
 statement error
-CALL ducklake_flush_inlined_data('dev')
+CALL ducklake_flush_inlined_data('dev') -- {change}
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
@@ -355,6 +237,8 @@ statement ok
 ROLLBACK
 
 include test/template/branch_lake_state.test_template
+
+endloop
 
 # a read of a table behind the flush of its transaction is refused where it lists the table
 statement ok
@@ -375,42 +259,15 @@ include test/template/branch_lake_state.test_template
 
 # a change behind the flush of its transaction is refused where the transaction commits
 statement ok
-BEGIN
-
-statement ok
-CALL ducklake_flush_inlined_data('dev')
-
-statement ok
-INSERT INTO dev.t VALUES (9, 'x')
-
-statement error
-COMMIT
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-include test/template/branch_lake_state.test_template
-
-# a removal of a data file behind the flush of its transaction is refused where the transaction commits
-statement ok
 SET VARIABLE t_file = (SELECT filename FROM dev.t WHERE i = 1)
 
 statement ok
-BEGIN
+SET VARIABLE changes = ['INSERT INTO dev.t VALUES (9, ''x'')',
+    'CALL ducklake_remove_data_files(''dev'', ''t'', getvariable(''t_file''))',
+    'CALL ducklake_drop_tag(''dev'', ''v1'')', 'CREATE VIEW dev.v2 AS SELECT 1 AS x']
 
-statement ok
-CALL ducklake_flush_inlined_data('dev')
+foreach change <variable:changes>
 
-statement ok
-CALL ducklake_remove_data_files('dev', 't', getvariable('t_file'))
-
-statement error
-COMMIT
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-include test/template/branch_lake_state.test_template
-
-# a drop of an inherited snapshot tag behind the flush of its transaction is refused where the transaction commits
 statement ok
 BEGIN
 
@@ -418,31 +275,16 @@ statement ok
 CALL ducklake_flush_inlined_data('dev')
 
 statement ok
-CALL ducklake_drop_tag('dev', 'v1')
+{change}
 
 statement error
-COMMIT
+COMMIT -- {change}
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
 include test/template/branch_lake_state.test_template
 
-# a flush behind a tag change of its transaction is refused where it is planned
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_drop_tag('dev', 'v1')
-
-statement error
-CALL ducklake_flush_inlined_data('dev')
-----
-A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
-
-statement ok
-ROLLBACK
-
-include test/template/branch_lake_state.test_template
+endloop
 
 # a second flush in one transaction is refused where it is planned
 statement ok
@@ -653,12 +495,30 @@ DELETE FROM dev.w WHERE i = 1
 
 include test/template/branch_lake_state.test_template
 
-# a CREATE or a DROP that finds nothing to change writes nothing and stays allowed
+# a CREATE, a DROP or an ALTER that finds nothing to change writes nothing and stays allowed
 statement ok
 CREATE TABLE IF NOT EXISTS dev.t (i INTEGER)
 
 statement ok
 DROP TABLE IF EXISTS dev.u
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN IF NOT EXISTS i INTEGER
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN IF EXISTS k
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS dev.s
+
+statement ok
+CREATE VIEW IF NOT EXISTS dev.v AS SELECT 1 AS x
+
+statement ok
+DROP VIEW IF EXISTS dev.v2
+
+statement ok
+DROP MACRO IF EXISTS dev.m2
 
 include test/template/branch_lake_state.test_template
 
@@ -678,7 +538,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-59	1
+41	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok
@@ -787,7 +647,14 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# an insert behind a flush that moved rows is refused where the transaction commits, which removes its files
+# a change behind a flush that moved rows is refused where the transaction commits, which removes its files
+statement ok
+SET VARIABLE changes = ['INSERT INTO dev.w VALUES (4)', 'CALL ducklake_create_tag(''dev'', ''beside_flush'')',
+    'CALL ducklake_drop_tag(''dev'', ''v1'')', 'CREATE VIEW dev.v2 AS SELECT i FROM w',
+    'CREATE TABLE dev.u (i INTEGER)', 'ALTER TABLE dev.w ADD COLUMN k INTEGER', 'DROP TABLE dev.w']
+
+foreach change <variable:changes>
+
 statement ok
 BEGIN
 
@@ -797,10 +664,10 @@ CALL ducklake_flush_inlined_data('dev')
 main	w	2
 
 statement ok
-INSERT INTO dev.w VALUES (4)
+{change}
 
 statement error
-COMMIT
+COMMIT -- {change}
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
 
@@ -809,35 +676,43 @@ INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHA
 
 include test/template/branch_lake_state.test_template
 
-# a snapshot tag behind a flush that moved rows is refused where the transaction commits as well
+endloop
+
+# a flush that would move rows is refused behind a change where it is planned
+statement ok
+SET VARIABLE changes = ['CALL ducklake_create_tag(''dev'', ''ahead'')', 'DROP SCHEMA dev.s',
+    'CREATE TABLE dev.u (i INTEGER)', 'ALTER TABLE dev.w ADD COLUMN k INTEGER', 'DROP TABLE dev.w']
+
+foreach change <variable:changes>
+
 statement ok
 BEGIN
 
-query TTI
-CALL ducklake_flush_inlined_data('dev')
-----
-main	w	2
-
 statement ok
-CALL ducklake_create_tag('dev', 'beside_flush')
+{change}
 
 statement error
-COMMIT
+CALL ducklake_flush_inlined_data('dev') -- {change}
 ----
 A DuckLake attached at a branch does not support flushing inlined data together with other reads or changes of the same transaction yet: run ducklake_flush_inlined_data in a transaction of its own
+
+statement ok
+ROLLBACK
 
 statement ok
 INSERT INTO branch_rows SELECT string_agg(r::VARCHAR, chr(10) ORDER BY r::VARCHAR) FROM meta."{dev_w}" r
 
 include test/template/branch_lake_state.test_template
 
-# the six refused statements left the table of dev, the metadata catalog and the data path as they were
+endloop
+
+# the sixteen refused statements left the table of dev, the metadata catalog and the data path as they were
 query IIII
 SELECT count(*), count(DISTINCT (meta, files)), (SELECT count(DISTINCT content) FROM branch_rows),
        (SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true))
-FROM (FROM lake_state ORDER BY rowid DESC LIMIT 7)
+FROM (FROM lake_state ORDER BY rowid DESC LIMIT 17)
 ----
-7	1	1	0
+17	1	1	0
 
 query III
 SELECT _ducklake_row_id, i, _ducklake_branch_id FROM meta."{dev_w}" ORDER BY ALL
@@ -1062,6 +937,16 @@ statement error
 CREATE TABLE dev.u AS SELECT 1 AS i
 ----
 Cannot execute statement of type "CREATE" on database "dev" which is attached in read-only mode!
+
+statement error
+CREATE OR REPLACE TABLE dev.t AS SELECT 1 AS i
+----
+Cannot execute statement of type "CREATE" on database "dev" which is attached in read-only mode!
+
+statement error
+DROP VIEW dev.v
+----
+Cannot execute statement of type "DROP" on database "dev" which is attached in read-only mode!
 
 statement error
 CALL ducklake_merge_adjacent_files('dev')

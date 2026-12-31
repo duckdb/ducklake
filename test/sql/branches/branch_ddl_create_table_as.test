@@ -1,0 +1,185 @@
+# name: test/sql/branches/branch_ddl_create_table_as.test
+# description: a branch creates tables from queries, above the inlining limit in files and up to it in its own tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main holds the table 1 with an inlined row, which takes the file id 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev forks from main at 2, its attach dev0 inlines nothing
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach attach,row_limit dev,10 dev0,0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {row_limit})
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# one row more than the limit at 3 and 4, as many as the limit and fewer at 5 and 6, fewer without a limit at 7
+statement ok
+CREATE TABLE dev.large AS SELECT range AS i FROM range(11)
+
+statement ok
+CREATE TABLE dev.large_p PARTITIONED BY (k) AS SELECT range AS i, range % 2 AS k FROM range(11)
+
+statement ok
+CREATE TABLE dev.small AS SELECT range AS i FROM range(10)
+
+statement ok
+CREATE TABLE dev.small_p PARTITIONED BY (k) AS SELECT range AS i, range % 2 AS k FROM range(3)
+
+statement ok
+CREATE TABLE dev0.zero AS SELECT range AS i FROM range(3)
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+# each creation raises the schema version by one, also where it registers the table that holds its rows
+query IIIIT
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	2	3	2	created_table:"main"."large",inserted_into_table:2
+4	3	5	4	created_table:"main"."large_p",inserted_into_table:3
+5	4	6	5	created_table:"main"."small",inlined_insert:5
+6	5	8	6	created_table:"main"."small_p",inlined_insert:6
+7	6	9	7	created_table:"main"."zero",inserted_into_table:8
+
+query IIIITI
+SELECT branch_id, begin_snapshot, table_id, schema_version, table_name,
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 0)
+FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_id
+----
+1	5	5	4	ducklake_inlined_data_5_4_1	1
+1	6	6	5	ducklake_inlined_data_6_5_1	1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_5_4_1 WHERE _ducklake_begin_snapshot = 5),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_6_5_1 WHERE _ducklake_begin_snapshot = 6)
+----
+10	3
+
+# only the rows above the limit are in files, those of the partitioned table in one for each value of its key
+query IIIII
+SELECT f.table_id, f.record_count, f.partition_id, v.snapshot_id, v.branch_id
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+ORDER BY f.table_id, f.record_count DESC
+----
+2	11	NULL	3	1
+3	6	4	4	1
+3	5	4	4	1
+8	3	NULL	7	1
+
+# the first stats row of a table holds its row counter alone
+query IIII
+SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats WHERE table_id > 1
+ORDER BY table_id
+----
+2	0	11	0
+3	0	11	0
+5	0	10	0
+6	0	3	0
+8	0	3	0
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id > 1
+----
+0
+
+# kid forks from dev at 7 and commits once above it
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+include test/template/branch_lake_state.test_template
+
+foreach attach,branch kid,kid fresh,dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+CREATE TABLE kid.own AS SELECT i, k FROM kid.small_p WHERE i > 0
+
+include test/template/branch_write_invariants.test_template
+
+foreach attach dev dev0 fresh kid
+
+query TIII
+SELECT 'large', count(*), sum(i), count(DISTINCT rowid) FROM {attach}.large
+UNION ALL SELECT 'large_p', count(*), sum(i), count(DISTINCT rowid) FROM {attach}.large_p
+UNION ALL SELECT 'small', count(*), sum(i), count(DISTINCT rowid) FROM {attach}.small
+UNION ALL SELECT 'small_p', count(*), sum(i), count(DISTINCT rowid) FROM {attach}.small_p
+UNION ALL SELECT 'zero', count(*), sum(i), count(DISTINCT rowid) FROM {attach}.zero ORDER BY ALL
+----
+large	11	55	11
+large_p	11	55	11
+small	10	45	10
+small_p	3	3	3
+zero	3	3	3
+
+endloop
+
+# a table is there from the snapshot of its creation on
+query II
+SELECT (SELECT count(*) FROM fresh.small AT (VERSION => 5)), (SELECT count(*) FROM fresh.small_p AT (VERSION => 6))
+----
+10	3
+
+statement error
+SELECT i FROM fresh.small_p AT (VERSION => 5)
+----
+Table with name small_p does not exist
+
+# the table kid creates from the rows it inherits is its own, under the version behind the last one of dev
+query IIIIT
+SELECT branch_id, begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 2
+----
+2	8	9	7	ducklake_inlined_data_9_7_2
+
+query II
+SELECT i, k FROM kid.own ORDER BY i
+----
+1	1
+2	0
+
+query TT
+SELECT database_name, list(table_name ORDER BY table_name) FROM duckdb_tables()
+WHERE database_name IN ('dl', 'dev') GROUP BY database_name ORDER BY database_name
+----
+dev	[large, large_p, small, small_p, t, zero]
+dl	[t]
+
+# no commit of dev or kid changed a row of main, which created kid between the second and the third capture
+include test/template/branch_lake_state.test_template
+
+query T
+SELECT list(main_before = main ORDER BY capture) FROM (
+    SELECT rowid AS capture, main, lag(main) OVER (ORDER BY rowid) AS main_before FROM lake_state)
+----
+[NULL, true, false, true]

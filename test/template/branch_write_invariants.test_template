@@ -27,12 +27,12 @@ query IIIII
 WITH RECURSIVE file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_file
                             UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file
                             UNION ALL SELECT mapping_id FROM meta.ducklake_column_mapping),
-     catalog_ids AS (SELECT schema_id AS id FROM meta.ducklake_schema
-                     UNION ALL SELECT table_id FROM meta.ducklake_table
-                     UNION ALL SELECT view_id FROM meta.ducklake_view
-                     UNION ALL SELECT macro_id FROM meta.ducklake_macro
-                     UNION ALL SELECT partition_id FROM meta.ducklake_partition_info
-                     UNION ALL SELECT sort_id FROM meta.ducklake_sort_info),
+     catalog_ids AS (SELECT DISTINCT schema_id AS id FROM meta.ducklake_schema
+                     UNION ALL SELECT DISTINCT table_id FROM meta.ducklake_table
+                     UNION ALL SELECT DISTINCT view_id FROM meta.ducklake_view
+                     UNION ALL SELECT DISTINCT macro_id FROM meta.ducklake_macro
+                     UNION ALL SELECT DISTINCT partition_id FROM meta.ducklake_partition_info
+                     UNION ALL SELECT DISTINCT sort_id FROM meta.ducklake_sort_info),
      numbered_files AS (SELECT row_id_start, max(row_id_start + record_count) OVER (
                                    PARTITION BY table_id ORDER BY row_id_start, data_file_id
                                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS rows_before_end
@@ -46,7 +46,8 @@ WITH RECURSIVE file_ids AS (SELECT data_file_id AS id FROM meta.ducklake_data_fi
                    SELECT i.branch_id, b.parent_id, least(i.last_snapshot, b.parent_branch_snapshot)
                    FROM inherited i JOIN meta.ducklake_branch b ON b.branch_id = i.ancestor_id
                    WHERE b.parent_id IS NOT NULL)
-SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1)),
+SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*) > 1))
+       + (SELECT count(*) FROM (SELECT id FROM catalog_ids GROUP BY id HAVING count(*) > 1)),
        (SELECT count(*) FROM numbered_files WHERE row_id_start < rows_before_end),
        (SELECT count(*) FROM meta.ducklake_id_counter c
         WHERE c.next_file_id <= (SELECT max(id) FROM file_ids)
@@ -66,7 +67,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
 ----
 0	0	0	0	0
 
-# Counts wrong registrations (name, count, date, version), raises without one outside a merge, wrong ends and deletes
+# Counts wrong registrations, raises that no commit or merge explains, wrong ends and doubled delete files
 query IIIIIIII
 WITH RECURSIVE chain(branch_id, member, cap) AS (
     SELECT branch_id, branch_id, CAST(NULL AS BIGINT) FROM meta.ducklake_branch WHERE branch_id <> 0
@@ -75,10 +76,20 @@ WITH RECURSIVE chain(branch_id, member, cap) AS (
         b.parent_branch_snapshot ELSE c.cap END
     FROM chain c JOIN meta.ducklake_branch b ON b.branch_id = c.member
     WHERE b.parent_id IS NOT NULL
+), schema_changes AS (
+    SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes
+    WHERE regexp_matches(changes_made, '(^|,)(created_schema|created_table|created_view|created_scalar_macro|' ||
+        'created_table_macro|dropped_schema|dropped_table|dropped_view|dropped_scalar_macro|dropped_table_macro|' ||
+        'altered_table|altered_view):')
+), lineage AS (
+    SELECT c.branch_id, c.member, s.snapshot_id, s.schema_version - lag(s.schema_version) OVER w AS raised,
+           s.snapshot_id - lag(s.snapshot_id) OVER w > 1 AS behind_expired
+    FROM chain c JOIN meta.ducklake_snapshot s ON s.branch_id = c.member AND (c.cap IS NULL OR s.snapshot_id <= c.cap)
+    WINDOW w AS (PARTITION BY c.branch_id ORDER BY s.snapshot_id)
 )
 SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
-        WHERE begin_snapshot IS NULL OR branch_id IS NULL
-           OR table_name <> 'ducklake_inlined_data_' || table_id || '_' || schema_version
+        WHERE begin_snapshot IS NULL OR table_name IS NULL
+           OR table_name IS DISTINCT FROM 'ducklake_inlined_data_' || table_id || '_' || schema_version
               || CASE WHEN branch_id = 0 THEN '' ELSE '_' || branch_id END),
        (SELECT count(*) FROM (SELECT table_name FROM meta.ducklake_inlined_data_tables
                               GROUP BY table_name HAVING count(*) > 1)),
@@ -91,13 +102,14 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
                               JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
                               WHERE NOT v.is_delete AND v.branch_id <> 0
                               GROUP BY d.data_file_id, v.branch_id HAVING count(*) > 1)),
-       (SELECT count(*) FROM (SELECT branch_id, snapshot_id, schema_version, lag(schema_version) OVER (PARTITION BY
-                                  branch_id ORDER BY snapshot_id) AS v
-                              FROM meta.ducklake_snapshot WHERE branch_id <> 0) s
-        WHERE v IS NOT NULL AND (schema_version < v OR (schema_version > v AND NOT EXISTS (SELECT 1 FROM
-            meta.ducklake_inlined_data_tables r WHERE r.branch_id = s.branch_id AND r.begin_snapshot =
-            s.snapshot_id) AND NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_remap m WHERE m.branch_id = s.branch_id
-            AND m.new_snapshot_id = s.snapshot_id)))),
+       (SELECT count(*) FROM (SELECT l.raised, l.behind_expired, EXISTS (
+                                  SELECT 1 FROM meta.ducklake_snapshot_remap m WHERE m.branch_id = l.branch_id
+                                  AND m.new_snapshot_id = l.snapshot_id) AS moved, CASE WHEN EXISTS (SELECT 1 FROM schema_changes c
+                                  WHERE c.branch_id = l.branch_id AND c.snapshot_id = l.snapshot_id) THEN 1 ELSE (
+                                      SELECT count(*) FROM meta.ducklake_inlined_data_tables r
+                                      WHERE r.branch_id = l.branch_id AND r.begin_snapshot = l.snapshot_id) END AS most
+                              FROM lineage l WHERE l.member = l.branch_id)
+        WHERE raised IS NULL OR raised < least(most, 1) OR (raised > most AND NOT behind_expired AND NOT moved)),
        (SELECT count(*)
         FROM meta.ducklake_inlined_data_tables r
         LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
@@ -112,3 +124,95 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
             ORDER BY p.snapshot_id DESC LIMIT 1)))
 ----
 0	0	0	0	0	0	0	0
+
+# Counts version rows and ends of a branch dated at or below its fork, ends without a version row and rows of no branch
+query III
+WITH version_rows AS (
+    SELECT 'schema' AS kind, schema_id::VARCHAR AS id, branch_id, begin_snapshot FROM meta.ducklake_schema
+    UNION ALL SELECT 'table', table_id::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_table
+    UNION ALL SELECT 'view', view_id::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_view
+    UNION ALL SELECT 'column', (table_id, column_id)::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_column
+    UNION ALL SELECT 'partition', partition_id::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_partition_info
+    UNION ALL SELECT 'sort', sort_id::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_sort_info
+    UNION ALL SELECT 'macro', macro_id::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_macro
+    UNION ALL SELECT 'tag', (object_id, key)::VARCHAR, branch_id, begin_snapshot FROM meta.ducklake_tag
+    UNION ALL SELECT 'column_tag', (table_id, column_id, key)::VARCHAR, branch_id, begin_snapshot
+        FROM meta.ducklake_column_tag
+    UNION ALL SELECT 'view_column_tag', (view_id, column_name, key)::VARCHAR, branch_id, begin_snapshot
+        FROM meta.ducklake_view_column_tag
+    UNION ALL SELECT 'snapshot_tag', tag_name, branch_id, begin_snapshot FROM meta.ducklake_snapshot_tag
+), ends AS (
+    SELECT 'schema' AS kind, schema_id::VARCHAR AS id, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_schema_visibility
+    UNION ALL SELECT 'table', table_id::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_table_visibility
+    UNION ALL SELECT 'view', view_id::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_view_visibility
+    UNION ALL SELECT 'column', (table_id, column_id)::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_column_visibility
+    UNION ALL SELECT 'partition', partition_id::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_partition_visibility
+    UNION ALL SELECT 'sort', sort_id::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_sort_visibility
+    UNION ALL SELECT 'macro', macro_id::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_macro_visibility
+    UNION ALL SELECT 'tag', (object_id, key)::VARCHAR, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_tag_visibility
+    UNION ALL SELECT 'column_tag', (table_id, column_id, key)::VARCHAR, branch_id, row_branch_id, row_snapshot,
+        end_snapshot FROM meta.ducklake_column_tag_visibility
+    UNION ALL SELECT 'view_column_tag', (view_id, column_name, key)::VARCHAR, branch_id, row_branch_id, row_snapshot,
+        end_snapshot FROM meta.ducklake_view_column_tag_visibility
+    UNION ALL SELECT 'snapshot_tag', tag_name, branch_id, row_branch_id, row_snapshot, end_snapshot
+        FROM meta.ducklake_snapshot_tag_visibility
+)
+SELECT (SELECT count(*) FROM (SELECT branch_id, begin_snapshot AS snapshot_id FROM version_rows
+                              UNION ALL SELECT branch_id, end_snapshot FROM ends
+                              UNION ALL SELECT branch_id, begin_snapshot FROM meta.ducklake_schema_versions) r
+        JOIN meta.ducklake_branch b USING (branch_id) WHERE r.snapshot_id <= b.parent_branch_snapshot),
+       (SELECT count(*) FROM ends e ANTI JOIN version_rows r
+        ON r.kind = e.kind AND r.id = e.id AND r.branch_id = e.row_branch_id AND r.begin_snapshot = e.row_snapshot),
+       (SELECT count(*) FROM (SELECT branch_id FROM version_rows UNION ALL SELECT branch_id FROM ends
+                              UNION ALL SELECT branch_id FROM meta.ducklake_schema_versions
+                              UNION ALL SELECT branch_id FROM meta.ducklake_snapshot
+                              UNION ALL SELECT branch_id FROM meta.ducklake_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_delete_file_visibility
+                              UNION ALL SELECT branch_id FROM meta.ducklake_inlined_data_tables
+                              UNION ALL SELECT branch_id FROM meta.ducklake_inlined_data_visibility)
+        ANTI JOIN meta.ducklake_branch USING (branch_id))
+----
+0	0	0
+
+# Counts registrations whose commit inlines nothing into the table, those above its version and numbers that do not rise
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables r WHERE r.branch_id <> 0 AND NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_snapshot_changes c
+            WHERE c.branch_id = r.branch_id AND c.snapshot_id = r.begin_snapshot
+              AND regexp_matches(c.changes_made, '(^|,)inlined_insert:' || r.table_id || '(,|$)'))),
+       (SELECT count(*) FROM meta.ducklake_inlined_data_tables r
+        JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot
+        WHERE r.branch_id <> 0 AND r.schema_version > s.schema_version),
+       (SELECT count(*) FROM (SELECT schema_version, lag(schema_version) OVER (PARTITION BY branch_id, table_id
+                                  ORDER BY begin_snapshot) AS v
+                              FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
+        WHERE v IS NOT NULL AND schema_version <= v)
+----
+0	0	0
+
+# Counts child rows and options without the row they are for, events without a file and snapshots without a changes row
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_partition_column ANTI JOIN meta.ducklake_partition_info USING (partition_id))
+       + (SELECT count(*) FROM meta.ducklake_sort_expression ANTI JOIN meta.ducklake_sort_info USING (sort_id))
+       + (SELECT count(*) FROM meta.ducklake_macro_impl ANTI JOIN meta.ducklake_macro USING (macro_id))
+       + (SELECT count(*) FROM meta.ducklake_macro_parameters
+          ANTI JOIN meta.ducklake_macro_impl USING (macro_id, impl_id))
+       + (SELECT count(*) FROM meta.ducklake_column_mapping ANTI JOIN meta.ducklake_table USING (table_id))
+       + (SELECT count(*) FROM meta.ducklake_name_mapping ANTI JOIN meta.ducklake_column_mapping USING (mapping_id))
+       + (SELECT count(*) FROM meta.ducklake_metadata o ANTI JOIN meta.ducklake_table t ON t.table_id = o.scope_id
+          WHERE o.scope = 'table'),
+       (SELECT count(*) FROM meta.ducklake_file_visibility ANTI JOIN meta.ducklake_data_file USING (data_file_id))
+       + (SELECT count(*) FROM meta.ducklake_delete_file_visibility
+          ANTI JOIN meta.ducklake_delete_file USING (delete_file_id)),
+       (SELECT count(*) FROM meta.ducklake_snapshot
+        ANTI JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id))
+----
+0	0	0

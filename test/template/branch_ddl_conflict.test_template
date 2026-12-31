@@ -1,0 +1,596 @@
+# Schema, view and macro commits of two writers of a branch beside each other and beside main, the wrapper attaches dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the schemas take the ids 2 to 9, the views 10 to 22 and the macros 23 to 26
+foreach name s_twice s_view s_macro s_nested s_lost s_parent s_names s_gone
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name dropped comment_drop comment_twice rename_drop rename_comment rename_twice drop_rename
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+foreach name behind_comment behind_rename replaced v_drop v_comment v_rename
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+statement ok
+CREATE MACRO dl.scalar_twice(x) AS x
+
+statement ok
+CREATE MACRO dl.table_twice(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE MACRO dl.scalar_gone(x) AS x
+
+statement ok
+CREATE MACRO dl.table_gone(x) AS TABLE SELECT x AS x
+
+foreach kind,object VIEW,behind_comment VIEW,replaced COLUMN,behind_rename.x
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'fork'
+
+endloop
+
+# dev forks from main at 29
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# main commits up to 61, the head dev reaches at the end of these cases
+loop i 0 31
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# above it main changes each view and schema of the cases, for most in a way that has another conflict or none
+foreach name dropped comment_drop rename_drop v_comment v_rename
+
+statement ok
+COMMENT ON VIEW dl.{name} IS 'main'
+
+endloop
+
+foreach name comment_twice rename_comment rename_twice drop_rename behind_comment behind_rename replaced v_comment
+
+statement ok
+DROP VIEW dl.{name}
+
+endloop
+
+foreach name v_drop v_rename
+
+statement ok
+ALTER VIEW dl.{name} RENAME TO {name}_main
+
+endloop
+
+statement ok
+DROP VIEW dl.v_drop_main
+
+statement ok
+DROP MACRO dl.scalar_gone
+
+statement ok
+DROP MACRO TABLE dl.table_gone
+
+foreach schema s_twice s_lost s_gone
+
+statement ok
+CREATE VIEW dl.{schema}.v AS SELECT 1 AS x
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.s_parent.n
+
+foreach schema s_view s_macro s_nested s_names s_gone
+
+statement ok
+DROP SCHEMA dl.{schema} CASCADE
+
+endloop
+
+statement ok
+CREATE VIEW dl.v_new AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.scalar_new(x) AS x
+
+statement ok
+CREATE MACRO dl.table_new(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE SCHEMA dl.s_new
+
+query III
+SELECT count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 30 AND NOT starts_with(changes_made, 'inserted_into_table')
+----
+31	62	92
+
+# in each case con2 plans its change first and con1 commits another one meanwhile
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dev.dropped
+
+statement ok con1
+DROP VIEW dev.dropped
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop view with index "10" - but another transaction has dropped it already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+COMMENT ON VIEW dev.comment_drop IS 'second'
+
+statement ok con1
+DROP VIEW dev.comment_drop
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter view with index "11" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+COMMENT ON COLUMN dev.comment_twice.x IS 'second'
+
+statement ok con1
+COMMENT ON VIEW dev.comment_twice IS 'first'
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter view with index "12" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER VIEW dev.rename_drop RENAME TO second
+
+statement ok con1
+DROP VIEW dev.rename_drop
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename view with index "13" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER VIEW dev.rename_comment RENAME TO second
+
+statement ok con1
+COMMENT ON VIEW dev.rename_comment IS 'first'
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename view with index "14" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER VIEW dev.rename_twice RENAME TO second
+
+statement ok con1
+ALTER VIEW dev.rename_twice RENAME TO first
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename view with index "15" - but another transaction has renamed it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dev.drop_rename
+
+statement ok con1
+ALTER VIEW dev.drop_rename RENAME TO moved
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop view with index "16" - but another transaction has renamed it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP MACRO dev.scalar_twice
+
+statement ok con1
+DROP MACRO dev.scalar_twice
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop macro with index "23" - but another transaction has dropped it already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP MACRO TABLE dev.table_twice
+
+statement ok con1
+DROP MACRO TABLE dev.table_twice
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop macro with index "24" - but another transaction has dropped it already
+
+# one name created twice, for each kind
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE VIEW dev.s_names.v AS SELECT 2 AS x
+
+statement ok con1
+CREATE VIEW dev.s_names.v AS SELECT 1 AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create view "v" in schema "s_names" - but this view has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_names.f(x) AS x + 2
+
+statement ok con1
+CREATE MACRO dev.s_names.f(x) AS x + 1
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create scalar "f" in schema "s_names" - but this scalar_macro has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_names.g(x) AS TABLE SELECT x + 2 AS x
+
+statement ok con1
+CREATE MACRO dev.s_names.g(x) AS TABLE SELECT x + 1 AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "g" in schema "s_names" - but this table_macro has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE SCHEMA dev.s_names.n
+
+statement ok con1
+CREATE SCHEMA dev.s_names.n
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create schema with name "s_names"."n" - but another transaction has created a schema with this name already
+
+# a schema dropped beside what is created in it, in both orders
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE VIEW dev.s_lost.v AS SELECT 2 AS x
+
+statement ok con1
+DROP SCHEMA dev.s_lost
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create view "v" in schema "s_lost" with index "6" - but another transaction has dropped this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE SCHEMA dev.s_parent.n
+
+statement ok con1
+DROP SCHEMA dev.s_parent
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create schema with name "s_parent"."n" - but another transaction has dropped one of its parent schemas "s_parent"
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_twice
+
+statement ok con1
+DROP SCHEMA dev.s_twice
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with index "2" - but another transaction has dropped it already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_view
+
+statement ok con1
+CREATE VIEW dev.s_view.v AS SELECT 1 AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_view" - but another transaction has created an entry in this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_macro
+
+statement ok con1
+CREATE MACRO dev.s_macro.f(x) AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_macro" - but another transaction has created an entry in this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_nested
+
+statement ok con1
+CREATE SCHEMA dev.s_nested.n
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_nested" - but another transaction has created a schema inside this schema
+
+# a table macro beside the drop of its schema in both orders, a scalar macro behind the drop
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_macro CASCADE
+
+statement ok con1
+CREATE MACRO dev.s_macro.g(x) AS TABLE SELECT x AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_macro" - but another transaction has created an entry in this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_view.f(x) AS x
+
+statement ok con1
+DROP SCHEMA dev.s_view CASCADE
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create scalar "f" in schema "s_view" with index "3" - but another transaction has dropped this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE MACRO dev.s_macro.h(x) AS TABLE SELECT x AS x
+
+statement ok con1
+DROP SCHEMA dev.s_macro CASCADE
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "h" in schema "s_macro" with index "4" - but another transaction has dropped this schema
+
+# where no rule meets the later commit lands on top of the earlier one, as on main
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dev.behind_comment
+
+statement ok con1
+COMMENT ON VIEW dev.behind_comment IS 'first'
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+COMMENT ON COLUMN dev.behind_rename.x IS 'second'
+
+statement ok con1
+ALTER VIEW dev.behind_rename RENAME TO renamed
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE OR REPLACE VIEW dev.replaced AS SELECT 2 AS x
+
+statement ok con1
+COMMENT ON VIEW dev.replaced IS 'first'
+
+statement ok con2
+COMMIT
+
+# one transaction holds a change of each kind that main made above the head of dev on the same objects and names
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dev.v_drop
+
+statement ok con2
+COMMENT ON VIEW dev.v_comment IS 'dev'
+
+statement ok con2
+ALTER VIEW dev.v_rename RENAME TO v_renamed
+
+statement ok con2
+DROP MACRO dev.scalar_gone
+
+statement ok con2
+DROP MACRO TABLE dev.table_gone
+
+statement ok con2
+DROP SCHEMA dev.s_gone
+
+statement ok con2
+CREATE VIEW dev.v_new AS SELECT 2 AS x
+
+statement ok con2
+CREATE MACRO dev.scalar_new(x) AS x + 2
+
+statement ok con2
+CREATE MACRO dev.table_new(x) AS TABLE SELECT x + 2 AS x
+
+statement ok con2
+CREATE SCHEMA dev.s_new
+
+statement ok con1
+CREATE VIEW dev.other AS SELECT 1 AS x
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# its second attempt lands, the two conflict reads name dev alone and the attempt takes its ids again
+query IIIII
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%WHERE c.snapshot_id > 57 AND c.branch_id = 1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_view t WHERE t.branch_id = 1 AND t.begin_snapshot > 57 AND %'),
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
+       max(regexp_extract(query, 'CASE WHEN next_catalog_id = (\d+) AND', 1))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	1	2	2	45
+
+# an insert lands behind a view
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.t VALUES (10)
+
+statement ok con1
+CREATE VIEW dev.last AS SELECT 1 AS x
+
+statement ok con2
+COMMIT
+
+# the commits that landed behind one of con1, no other commit of con2 is there
+query IT
+SELECT snapshot_id, array_to_string(list_sort(string_split(changes_made, ',')), ' ')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id IN (53, 55, 57, 59, 61) ORDER BY snapshot_id
+----
+53	dropped_view:17
+55	altered_view:18
+57	created_view:"main"."replaced" dropped_view:19
+59	altered_view:21 created_scalar_macro:"main"."scalar_new" created_schema:"s_new" created_table_macro:"main"."table_new" created_view:"main"."v_new" created_view:"main"."v_renamed" dropped_scalar_macro:25 dropped_schema:9 dropped_table_macro:26 dropped_view:20
+61	inserted_into_table:1
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+32
+
+# the drop and the replacement that landed end the comment they did not see
+query TIIII
+SELECT kind, id, row_branch_id, row_snapshot, end_snapshot
+FROM (SELECT 'view' AS kind, view_id AS id, row_branch_id, row_snapshot, end_snapshot, branch_id
+          FROM meta.ducklake_view_visibility
+      UNION ALL SELECT 'comment', object_id, row_branch_id, row_snapshot, end_snapshot, branch_id
+          FROM meta.ducklake_tag_visibility
+      UNION ALL SELECT 'column comment', view_id, row_branch_id, row_snapshot, end_snapshot, branch_id
+          FROM meta.ducklake_view_column_tag_visibility)
+WHERE branch_id = 1 AND id IN (17, 18, 19) ORDER BY id, kind, end_snapshot
+----
+comment	17	0	27	52
+comment	17	1	52	53
+view	17	0	17	53
+column comment	18	0	29	54
+column comment	18	1	54	55
+view	18	0	18	54
+comment	19	0	28	56
+comment	19	1	56	57
+view	19	0	19	57
+
+# no commit that ended with a conflict took an id, the last one is that of the view last
+query II
+SELECT next_catalog_id, (SELECT view_id FROM meta.ducklake_view WHERE view_name = 'last')
+FROM meta.ducklake_id_counter
+----
+50	49

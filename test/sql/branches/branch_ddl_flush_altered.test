@@ -1,0 +1,236 @@
+# name: test/sql/branches/branch_ddl_flush_altered.test
+# description: a branch flushes what it inlined into the layouts of a table it altered and into one it renamed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the tables 1 and 2 with two rows each in a file
+statement ok
+CREATE TABLE dl.t (i INTEGER, k INTEGER)
+
+statement ok
+CREATE TABLE dl.moved (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1), (2, 2)
+
+statement ok
+INSERT INTO dl.moved VALUES (1), (2)
+
+# dev forks from main at 4 and inlines
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# at 5 to 9 it inserts a row in front of an added column and one behind it and renames the other table before its insert
+statement ok
+INSERT INTO dev.t VALUES (10, 100)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.t VALUES (11, 110, 50)
+
+statement ok
+ALTER TABLE dev.moved RENAME TO renamed
+
+statement ok
+INSERT INTO dev.renamed VALUES (10)
+
+# at 10 to 12 it deletes a row of the file of main, one of its own and one of the file of the renamed table
+foreach table,row t,1 t,10 renamed,1
+
+statement ok
+DELETE FROM dev.{table} WHERE i = {row}
+
+endloop
+
+# at 13 and 14 it drops a column and inserts a row behind it
+statement ok
+ALTER TABLE dev.t DROP COLUMN k
+
+statement ok
+INSERT INTO dev.t VALUES (12, 60)
+
+# kid forks from dev at 12, which holds its creation at 15, and commits up to 16, the snapshot of the flush
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (20, 200, 70)
+
+foreach row 20 21 22
+
+statement ok
+INSERT INTO kid.renamed VALUES ({row})
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query IT
+SELECT begin_snapshot, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY begin_snapshot
+----
+5	ducklake_inlined_data_1_3_1
+7	ducklake_inlined_data_1_4_1
+9	ducklake_inlined_data_2_6_1
+14	ducklake_inlined_data_1_8_1
+
+query III
+SELECT (SELECT list(row_id) FROM meta.ducklake_inlined_delete_1),
+       (SELECT list(row_id) FROM meta.ducklake_inlined_delete_2),
+       (SELECT list((row_id, end_snapshot)) FROM meta.ducklake_inlined_data_visibility)
+----
+[0]	[0]	[(2, 11)]
+
+# every read of dev and of kid in front of the flush at 16 and behind it
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, lake VARCHAR, name VARCHAR, read VARCHAR, version BIGINT, value VARCHAR)
+
+foreach step before after
+
+onlyif step=after
+query TII
+SELECT table_name, rows_flushed, count(*) FROM ducklake_flush_inlined_data('dev') GROUP BY ALL ORDER BY ALL
+----
+renamed	1	1
+t	3	1
+
+foreach lake dev kid
+
+loop version 4 15
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', 't', 'rows', {version}, string_agg(concat_ws(' ', rowid, t), ', ' ORDER BY i)
+FROM {lake}.t AT (VERSION => {version})
+
+endloop
+
+loop version 4 8
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', 'moved', 'rows', {version}, string_agg(concat_ws(' ', rowid, i), ', ' ORDER BY i)
+FROM {lake}.moved AT (VERSION => {version})
+
+endloop
+
+loop version 8 15
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', 'renamed', 'rows', {version}, string_agg(concat_ws(' ', rowid, i), ', ' ORDER BY i)
+FROM {lake}.renamed AT (VERSION => {version})
+
+endloop
+
+foreach name t renamed
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', '{name}', 'head', NULL, string_agg(concat_ws(' ', rowid, {name}), ', ' ORDER BY i)
+FROM {lake}.{name}
+
+foreach feed changes insertions deletions
+
+statement ok
+INSERT INTO reads
+SELECT '{step}', '{lake}', '{name}', '{feed}', NULL,
+       string_agg(concat_ws(' ', snapshot_id, rowid, c), ', ' ORDER BY snapshot_id, rowid)
+FROM ducklake_table_{feed}('{lake}', 'main', '{name}', 3, 14) c
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b.value IS DISTINCT FROM a.value)
+FROM reads b JOIN reads a ON a.lake = b.lake AND a.name = b.name AND a.read = b.read
+    AND a.version IS NOT DISTINCT FROM b.version
+WHERE b.step = 'before' AND a.step = 'after'
+----
+60	0
+
+query TTT
+SELECT lake, list(version ORDER BY version), value FROM reads WHERE step = 'after' AND name = 't' AND read = 'rows'
+GROUP BY lake, value ORDER BY 1, 2
+----
+dev	[4]	0 {'i': 1, 'k': 1}, 1 {'i': 2, 'k': 2}
+dev	[5]	0 {'i': 1, 'k': 1}, 1 {'i': 2, 'k': 2}, 2 {'i': 10, 'k': 100}
+dev	[6]	0 {'i': 1, 'k': 1, 'x': 5}, 1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}
+dev	[7, 8, 9]	0 {'i': 1, 'k': 1, 'x': 5}, 1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+dev	[10]	1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+dev	[11, 12]	1 {'i': 2, 'k': 2, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+dev	[13]	1 {'i': 2, 'x': 5}, 3 {'i': 11, 'x': 50}
+dev	[14]	1 {'i': 2, 'x': 5}, 3 {'i': 11, 'x': 50}, 4 {'i': 12, 'x': 60}
+kid	[4]	0 {'i': 1, 'k': 1}, 1 {'i': 2, 'k': 2}
+kid	[5]	0 {'i': 1, 'k': 1}, 1 {'i': 2, 'k': 2}, 2 {'i': 10, 'k': 100}
+kid	[6]	0 {'i': 1, 'k': 1, 'x': 5}, 1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}
+kid	[7, 8, 9]	0 {'i': 1, 'k': 1, 'x': 5}, 1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+kid	[10]	1 {'i': 2, 'k': 2, 'x': 5}, 2 {'i': 10, 'k': 100, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+kid	[11, 12]	1 {'i': 2, 'k': 2, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}
+kid	[13, 14]	1 {'i': 2, 'k': 2, 'x': 5}, 3 {'i': 11, 'k': 110, 'x': 50}, 5 {'i': 20, 'k': 200, 'x': 70}
+
+query TTTT
+SELECT lake, name, list(version ORDER BY version), value FROM reads
+WHERE step = 'after' AND name <> 't' AND read = 'rows' GROUP BY lake, name, value ORDER BY 1, 2, 3
+----
+dev	moved	[4, 5, 6, 7]	0 1, 1 2
+dev	renamed	[8]	0 1, 1 2
+dev	renamed	[9, 10, 11]	0 1, 1 2, 2 10
+dev	renamed	[12, 13, 14]	1 2, 2 10
+kid	moved	[4, 5, 6, 7]	0 1, 1 2
+kid	renamed	[8]	0 1, 1 2
+kid	renamed	[9, 10, 11]	0 1, 1 2, 2 10
+kid	renamed	[12, 13]	1 2, 2 10
+kid	renamed	[14]	1 2, 2 10, 3 20
+
+# the feed of dev in its last layout
+query IITII
+SELECT snapshot_id, rowid, change_type, i, x FROM dev.table_changes('t', 3, 16) ORDER BY ALL
+----
+3	0	insert	1	5
+3	1	insert	2	5
+5	2	insert	10	5
+7	3	insert	11	50
+10	0	delete	1	5
+11	2	delete	10	5
+14	4	insert	12	60
+
+# the file of main and those of the flush hold the columns of the layout their rows were written in, the last is of kid
+statement ok
+SET VARIABLE files = (SELECT list('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/' || path) FROM meta.ducklake_data_file
+    WHERE table_id = 1)
+
+query TI
+SELECT fields, count(*) FROM (SELECT list(field_id ORDER BY field_id) FILTER (WHERE field_id BETWEEN 1 AND 3) AS fields
+    FROM parquet_schema(getvariable('files')) GROUP BY file_name) GROUP BY fields ORDER BY fields
+----
+[1, 2]	2
+[1, 2, 3]	2
+[1, 3]	1

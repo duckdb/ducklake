@@ -1,0 +1,57 @@
+# name: test/sql/branches/branch_merge_ddl_macro_calls.test
+# description: a merge finds the call of a macro main dropped in a table above the head of main and beside a namesake
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+# dev forks from main at 2 and creates a table that calls the macro at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name a b c
+
+statement ok
+CREATE VIEW dev.{name} AS SELECT 1 AS x
+
+endloop
+
+statement ok
+CREATE TABLE dev.t (i INTEGER DEFAULT dev.f(1))
+
+statement ok
+DETACH dev
+
+# main drops the macro at 4 and makes one of its name in another schema at 5
+statement ok
+DROP MACRO dl.f
+
+statement ok
+CREATE MACRO dl.s.f(x) AS x + 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	6	NULL
+4	7	NULL
+5	8	NULL
+6	9	snapshot 4 of main - Cannot drop macro "f" because the default of column "i" of table "t" calls it

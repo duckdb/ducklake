@@ -1,0 +1,78 @@
+# name: test/sql/branches/branch_merge_kept_born_rows.test
+# description: a merge that takes the commits a reset kept leaves the child rows and options of what they created
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev creates the table 1 with the keys 2 and 3 and an option and the macro 4, then the same with the ids 5 to 8
+foreach name kept undone
+
+statement ok
+CREATE TABLE dev.{name} (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+CREATE MACRO dev.m_{name}(a) AS a + 2
+
+endloop
+
+statement ok
+DETACH dev
+
+# the reset keeps the commits 1 and 2 under a row without a name
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	0
+2	dev	1	2
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2]	[3]	[4]	[4]	[1]
+
+# main writes and reads by them
+statement ok
+INSERT INTO dl.kept VALUES (7)
+
+query II
+SELECT dl.m_kept(k), k FROM dl.kept
+----
+9	7
+
+query I
+SELECT partition_value FROM meta.ducklake_file_partition_value
+----
+7
+
+query IT
+SELECT value, scope_entry FROM ducklake_options('dl') WHERE scope = 'TABLE'
+----
+zstd	main.kept
+
+include test/template/branch_write_invariants.test_template

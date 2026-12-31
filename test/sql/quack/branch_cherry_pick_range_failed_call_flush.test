@@ -131,7 +131,7 @@ include test/template/branch_cherry_pick_quack_read_gate.test_template
 
 include test/template/branch_cherry_pick_range_quack_log.test_template
 
-# a range that nothing disturbs lists the inlined data tables of b, c and d for its plan, then twice for each table
+# a range that nothing disturbs lists the inlined data tables of a to d for its plan, then twice for each table
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
@@ -155,7 +155,7 @@ ROLLBACK
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-9
+12
 
 statement ok
 FROM on_server(free_reads('ducklake_inlined_data_tables'))
@@ -177,15 +177,15 @@ FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 # the listing of the check of the flushed table waits, the steps of the tables ahead of it are written by then
 onlyif flushed=b
 statement ok
-FROM on_server(arm_read(4))
+FROM on_server(arm_read(7))
 
 onlyif flushed=c
 statement ok
-FROM on_server(arm_read(6))
+FROM on_server(arm_read(9))
 
 onlyif flushed=d
 statement ok
-FROM on_server(arm_read(8))
+FROM on_server(arm_read(11))
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -281,20 +281,20 @@ onlyif flushed=b
 query T
 SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
-3 before 1 around 0 behind
+6 before 1 around 0 behind
 
 onlyif flushed=c
 query T
 SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
-5 before 1 around 0 behind
+8 before 1 around 0 behind
 
-# the read inside the open transaction lists the tables of b and of c once more
+# the read inside the open transaction lists the tables of a, b, c and w once more
 onlyif flushed=d
 query T
 SELECT reads_beside('lake', 'other', 'SELECT DISTINCT table_name')
 ----
-7 before 1 around 2 behind
+10 before 1 around 4 behind
 
 # main gained the flush alone, it holds the rows it held under their row ids, no row of w and the five files of a
 query IIII

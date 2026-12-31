@@ -79,3 +79,24 @@ CREATE TABLE ducklake."asd/fgh"."🦆"(col INTEGER)
 
 statement ok
 INSERT INTO ducklake."asd/fgh"."🦆" VALUES (42);
+
+# a schema, its table and a data file of one transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA ducklake.s2
+
+statement ok
+CREATE TABLE ducklake.s2.test AS SELECT i FROM range(100) t(i)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT s.path, t.path, t.path_is_relative, f.path_is_relative
+FROM ducklake_meta.ducklake_schema s JOIN ducklake_meta.ducklake_table t USING (schema_id)
+JOIN ducklake_meta.ducklake_data_file f USING (table_id)
+WHERE s.schema_name = 's2'
+----
+s2/	test/	true	true

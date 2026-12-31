@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_merge_ddl_kept.test
+# description: a merge takes the views and macros of the commits a reset kept and leaves those of the undone commits out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+# dev and two fork from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two', version => 2)
+
+foreach branch dev two
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the snapshots 3 to 5 of dev are kept
+statement ok
+CREATE VIEW dev.kept AS SELECT 2 AS x
+
+statement ok
+CREATE MACRO dev.g(x) AS x + 2
+
+statement ok
+COMMENT ON COLUMN dev.v.x IS 'kept'
+
+# its snapshots 6 to 9 are undone, they end a view of main, the kept comment on it and the kept macro
+statement ok
+DROP VIEW dev.v
+
+statement ok
+CREATE OR REPLACE MACRO dev.g(x) AS x + 20
+
+statement ok
+CREATE VIEW dev.undone AS SELECT 3 AS x
+
+statement ok
+CREATE SCHEMA dev.s
+
+# the branch two keeps a drop of the same view at 3 and undoes a view at 4
+statement ok
+DROP VIEW two.v
+
+statement ok
+CREATE VIEW two.u AS SELECT 5 AS x
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH two
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'two', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev goes on at 6 and 7 with a kept view and a macro of main, main at 7
+statement ok
+ALTER VIEW dev.kept RENAME TO kept2
+
+statement ok
+CREATE OR REPLACE MACRO dev.f(x) AS x + 3
+
+statement ok
+CREATE VIEW dl.m AS SELECT 9 AS x
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+foreach lineage,version dev,5 dev,7 two,3
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query TITTTT
+SELECT lineage, version, schemas, views, macros, comments FROM catalog_reads ORDER BY lineage, version
+----
+dev	5	main	main.kept(2 AS x) main.v(1 AS x)	main.f((x + 1)) main.g((x + 2))	v.x=kept
+dev	7	main	main.kept2(2 AS x) main.v(1 AS x)	main.f((x + 3)) main.g((x + 2))	v.x=kept
+two	3	main	NULL	main.f((x + 1))	NULL
+
+# the undone rows and ends stand under the ids 1 and 2 until those leave, dev has the id 3 now
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+ORDER BY kind, id, begin_snapshot, ended_by
+----
+comment on x	1	kept	1	5	1	6
+macro	2	f	0	2	3	7
+macro	4	g	1	4	1	7
+macro	5	g	1	7	NULL	NULL
+macro	9	f	3	7	NULL	NULL
+schema	0	main	0	0	NULL	NULL
+schema	7	s	1	9	NULL	NULL
+view	1	v	0	1	1	6
+view	1	v	0	1	2	3
+view	3	kept	1	3	3	6
+view	3	kept2	3	6	NULL	NULL
+view	6	undone	1	8	NULL	NULL
+view	8	u	2	4	NULL	NULL
+view	10	m	0	7	NULL	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	8	NULL
+4	9	NULL
+5	10	NULL
+6	11	NULL
+7	12	NULL
+
+# the kept rows stand under main at 8 to 10, no undone row, end or body is left
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+ORDER BY kind, id, begin_snapshot, ended_by
+----
+comment on x	1	kept	0	10	NULL	NULL
+macro	2	f	0	2	0	12
+macro	4	g	0	9	NULL	NULL
+macro	9	f	0	12	NULL	NULL
+schema	0	main	0	0	NULL	NULL
+view	1	v	0	1	2	3
+view	3	kept	0	8	0	11
+view	3	kept2	0	11	NULL	NULL
+view	8	u	2	4	NULL	NULL
+view	10	m	0	7	NULL	NULL
+
+query TT
+SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters)
+----
+[2, 4, 9]	[2, 4, 9]
+
+# the kept drop of two meets the comment that came with dev
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'two', dry_run => true)
+----
+3	14	snapshot 10 of main - attempting to drop view with index "1" - but another transaction has altered it
+
+statement ok
+CALL ducklake_drop_branch('dl', 'two')
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_view_visibility WHERE branch_id > 0 OR row_branch_id > 0),
+       (SELECT count(*) FROM meta.ducklake_view WHERE branch_id > 0), (SELECT count(*) FROM meta.ducklake_view)
+----
+0	0	4
+
+query IIIII
+SELECT v.x, kept2.x, m.x, dl.f(1), dl.g(1) FROM dl.v, dl.kept2, dl.m
+----
+1	2	9	4	3
+
+include test/template/branch_write_invariants.test_template

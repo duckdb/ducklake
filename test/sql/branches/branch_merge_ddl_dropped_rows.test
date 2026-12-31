@@ -1,0 +1,294 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_rows.test
+# description: a table that a branch dropped leaves main with the rows main wrote and removed since the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# each of two branches has six tables of its own, main creates them at 1 and writes a file (1, 2) at 2 and (3, 4) at 3
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name inserted thinned emptied updated rewritten replaced
+
+statement ok
+CREATE TABLE dl.{branch}_{name} (i INTEGER)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+foreach rows (1),(2) (3),(4)
+
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name inserted thinned emptied updated rewritten replaced
+
+statement ok
+INSERT INTO dl.{branch}_{name} VALUES {rows}
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+# both fork from main at 3
+foreach branch merged rebased
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main inserts, deletes from a file, removes one and updates each row of one at 6, it rewrites a file at 7 and at 8
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+statement ok
+INSERT INTO dl.{branch}_inserted VALUES (7)
+
+foreach name thinned rewritten
+
+statement ok
+DELETE FROM dl.{branch}_{name} WHERE i = 3
+
+endloop
+
+statement ok
+DELETE FROM dl.{branch}_emptied WHERE i >= 3
+
+statement ok
+UPDATE dl.{branch}_updated SET i = i + 10 WHERE i IN (3, 4)
+
+endloop
+
+statement ok
+COMMIT
+
+foreach branch merged rebased
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{branch}_rewritten', delete_threshold => 0)
+
+endloop
+
+# each branch drops five of its tables at 4 and replaces the sixth, which main leaves alone, at 5
+foreach branch merged rebased
+
+statement ok
+BEGIN
+
+foreach name inserted thinned emptied updated rewritten
+
+statement ok
+DROP TABLE {branch}.{branch}_{name}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE OR REPLACE TABLE {branch}.{branch}_replaced AS SELECT 5 AS i
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch merged rebased
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# nothing of main meets them
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'merged', dry_run => true)
+----
+4	9	NULL
+5	10	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'rebased', dry_run => true)
+----
+4	9	NULL
+5	10	NULL
+
+# the rebase is 9 of main, behind it rebased ends the files that stand at 8 and leaves the end main gave the others
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+include test/template/branch_file_spans.test_template
+
+query TT
+SELECT table_name, spans FROM file_spans JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table)
+USING (table_id) WHERE kind = 'data' AND starts_with(table_name, 'rebased') ORDER BY ALL
+----
+rebased_emptied	main 2 to rebased 9, main 3 to main 6
+rebased_inserted	main 2 to rebased 9, main 3 to rebased 9, main 6 to rebased 9
+rebased_replaced	main 2 to rebased 10, main 3 to rebased 10
+rebased_replaced	rebased 10 to now
+rebased_rewritten	main 2 to rebased 9, main 3 to main 8, main 8 to rebased 9
+rebased_thinned	main 2 to rebased 9, main 3 to rebased 9
+rebased_updated	main 2 to rebased 9, main 3 to main 6, main 6 to rebased 9
+
+set variable lineage rebased
+
+loop version 8 11
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIT
+SELECT name, min(version), max(version), value FROM table_reads WHERE starts_with(name, 'rebased')
+GROUP BY name, value ORDER BY 1, 2
+----
+rebased_emptied	8	8	[{'i': 1}, {'i': 2}]
+rebased_inserted	8	8	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
+rebased_replaced	8	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_replaced	10	10	[{'i': 5}]
+rebased_rewritten	8	8	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_thinned	8	8	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_updated	8	8	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}]
+
+# the commits of merged land at 10 and 11
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+# main writes two tables that rebased dropped once more at 13, the commits of rebased land at 14 and 15 then
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.rebased_inserted VALUES (8)
+
+statement ok
+DELETE FROM dl.rebased_thinned WHERE i = 1
+
+statement ok
+COMMIT
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'rebased', dry_run => true)
+----
+9	14	NULL
+10	15	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'rebased')
+
+# main reads what it wrote up to the landed drops and nothing of it behind them
+set variable lineage main
+
+loop version 3 17
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads WHERE lineage = 'main'
+GROUP BY name, value ORDER BY 1, 2
+----
+merged_emptied	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_emptied	6	9	4	[{'i': 1}, {'i': 2}]
+merged_inserted	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_inserted	6	9	4	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
+merged_replaced	3	10	8	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_replaced	11	16	6	[{'i': 5}]
+merged_rewritten	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_rewritten	6	9	4	[{'i': 1}, {'i': 2}, {'i': 4}]
+merged_thinned	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_thinned	6	9	4	[{'i': 1}, {'i': 2}, {'i': 4}]
+merged_updated	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_updated	6	9	4	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}]
+rebased_emptied	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_emptied	6	13	8	[{'i': 1}, {'i': 2}]
+rebased_inserted	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_inserted	6	12	7	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}]
+rebased_inserted	13	13	1	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}, {'i': 7}, {'i': 8}]
+rebased_replaced	3	14	12	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_replaced	15	16	2	[{'i': 5}]
+rebased_rewritten	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_rewritten	6	13	8	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_thinned	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_thinned	6	12	7	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_thinned	13	13	1	[{'i': 2}, {'i': 4}]
+rebased_updated	3	5	3	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_updated	6	13	8	[{'i': 1}, {'i': 2}, {'i': 13}, {'i': 14}]
+
+include test/template/branch_file_spans.test_template
+
+# every file has one end of main at most, that of the landed drop or an earlier one
+query TT
+SELECT table_name, spans FROM file_spans JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table)
+USING (table_id) WHERE kind = 'data' ORDER BY ALL
+----
+merged_emptied	main 2 to main 10, main 3 to main 6
+merged_inserted	main 2 to main 10, main 3 to main 10, main 6 to main 10
+merged_replaced	main 11 to now
+merged_replaced	main 2 to main 11, main 3 to main 11
+merged_rewritten	main 2 to main 10, main 3 to main 7, main 7 to main 10
+merged_thinned	main 2 to main 10, main 3 to main 10
+merged_updated	main 2 to main 10, main 3 to main 6, main 6 to main 10
+rebased_emptied	main 2 to main 14, main 3 to main 6
+rebased_inserted	main 2 to main 14, main 3 to main 14, main 6 to main 14, main 13 to main 14
+rebased_replaced	main 15 to now
+rebased_replaced	main 2 to main 15, main 3 to main 15
+rebased_rewritten	main 2 to main 14, main 3 to main 8, main 8 to main 14
+rebased_thinned	main 2 to main 14, main 3 to main 14
+rebased_updated	main 2 to main 14, main 3 to main 6, main 6 to main 14
+
+include test/template/branch_write_invariants.test_template
+
+# an expiry leaves the two new tables alone in the catalog and on disk
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_table), (SELECT count(*) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_delete_file_visibility)
+----
+2	2	0	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+2
+
+query TT
+SELECT (SELECT list(i) FROM dl.merged_replaced), (SELECT list(i) FROM dl.rebased_replaced)
+----
+[5]	[5]

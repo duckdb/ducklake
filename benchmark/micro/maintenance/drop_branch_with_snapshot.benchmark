@@ -1,0 +1,32 @@
+# name: benchmark/micro/maintenance/drop_branch_with_snapshot.benchmark
+# description: Drop a branch that holds a snapshot of its own, so the drop lists the files and the ids only it names
+# group: [maintenance]
+
+name Drop Branch With Snapshot
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work drop_branch_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The fixture is shared and restored after every run, so the run creates the branch and seeds its first snapshot
+run
+CALL ducklake_create_branch('lake', 'dev');
+INSERT INTO __ducklake_metadata_lake.ducklake_snapshot
+SELECT b.parent_branch_snapshot + 1, now(), s.schema_version, s.next_catalog_id, s.next_file_id, b.branch_id
+FROM __ducklake_metadata_lake.ducklake_branch b JOIN __ducklake_metadata_lake.ducklake_snapshot s
+ON s.branch_id = 0 AND s.snapshot_id = b.parent_branch_snapshot WHERE b.branch_name = 'dev';
+CALL ducklake_drop_branch('lake', 'dev');
+
+# A drop that did not commit leaves the branch row
+result_query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_branch WHERE branch_id <> 0
+----
+0

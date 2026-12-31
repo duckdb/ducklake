@@ -1,0 +1,451 @@
+# Commits of main on con1 beside commits of dev on con2 in both orders, the wrapper sets what the later one meets
+
+# for each side that commits last one table for each change of dev beside each change of main
+statement ok
+BEGIN
+
+foreach later dl dev
+
+foreach dev_change drop rename remove comment
+
+foreach main_change drop rename add insert delete
+
+statement ok
+CREATE TABLE dl.{later}_{dev_change}_{main_change} AS SELECT i, i + 10 AS j FROM range(1, 3) r(i)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+CREATE TABLE dl.sorted AS SELECT 0 AS i, 1 AS dl_table_1, 2 AS dl_insert_1, 3 AS dev_table_1, 4 AS dev_insert_1,
+    5 AS dl_table_0, 6 AS dl_insert_0, 7 AS dev_table_0, 8 AS dev_insert_0
+
+statement ok
+ALTER TABLE dl.sorted SET SORTED BY (i)
+
+statement ok
+CREATE TABLE dl.added AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.sink (i INTEGER)
+
+statement ok
+COMMIT
+
+# dev forks from main at 1 and dev2 at 2
+foreach branch dev dev2
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# two commits bring dev to the snapshot 3 of main, so both commits of each order in the first part share a number
+foreach old,new i,j j,i
+
+statement ok
+ALTER TABLE dev.sink RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# the commits of dev in the first part take no id, they share no row with a commit of main
+statement ok con1
+SET SESSION ducklake_max_retry_count = {unshared_retry_count}
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = {unshared_retry_count}
+
+foreach later dl dev
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+foreach main_change drop rename add insert delete
+
+statement ok con2
+DROP TABLE dev.{later}_drop_{main_change}
+
+statement ok con2
+ALTER TABLE dev.{later}_rename_{main_change} RENAME COLUMN j TO dev_j
+
+statement ok con2
+ALTER TABLE dev.{later}_remove_{main_change} DROP COLUMN j
+
+statement ok con2
+COMMENT ON TABLE dev.{later}_comment_{main_change} IS 'dev'
+
+endloop
+
+foreach dev_change drop rename remove comment
+
+statement ok con1
+DROP TABLE dl.{later}_{dev_change}_drop
+
+statement ok con1
+ALTER TABLE dl.{later}_{dev_change}_rename RENAME COLUMN j TO main_j
+
+statement ok con1
+ALTER TABLE dl.{later}_{dev_change}_add ADD COLUMN k INTEGER
+
+statement ok con1
+INSERT INTO dl.{later}_{dev_change}_insert VALUES (3, 13)
+
+statement ok con1
+DELETE FROM dl.{later}_{dev_change}_delete WHERE i = 1
+
+endloop
+
+onlyif later=dl
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+onlyif later=dev
+statement ok con2
+COMMIT
+
+endloop
+
+query II
+SELECT snapshot_id, list(branch_id ORDER BY branch_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 3
+GROUP BY ALL ORDER BY ALL
+----
+4	[0, 1]
+5	[0, 1]
+
+# main took the ids of eight data files and eight delete files, dev took none
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+45	58
+
+# each attach reads its own change of a table at its head and what both inherited at the fork
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, change VARCHAR, content VARCHAR)
+
+foreach later dl dev
+
+foreach dev_change drop rename remove comment
+
+foreach main_change drop rename add insert delete
+
+foreach lake dl dev
+
+statement ok
+INSERT INTO reads SELECT '{lake}', 'fork', list(t ORDER BY i)::VARCHAR
+FROM {lake}.{later}_{dev_change}_{main_change} t AT (VERSION => 1)
+
+endloop
+
+onlyif dev_change=drop
+statement error
+SELECT i FROM dev.{later}_{dev_change}_{main_change}
+----
+does not exist
+
+skipif dev_change=drop
+statement ok
+INSERT INTO reads SELECT 'dev', '{dev_change}', list(t ORDER BY i)::VARCHAR
+FROM dev.{later}_{dev_change}_{main_change} t
+
+onlyif main_change=drop
+statement error
+SELECT i FROM dl.{later}_{dev_change}_{main_change}
+----
+does not exist
+
+skipif main_change=drop
+statement ok
+INSERT INTO reads SELECT 'dl', '{main_change}', list(t ORDER BY i)::VARCHAR
+FROM dl.{later}_{dev_change}_{main_change} t
+
+endloop
+
+endloop
+
+endloop
+
+query TTTI
+SELECT lake, change, content, count(*) FROM reads GROUP BY ALL ORDER BY ALL
+----
+dev	comment	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}]	10
+dev	fork	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}]	40
+dev	remove	[{'i': 1}, {'i': 2}]	10
+dev	rename	[{'i': 1, 'dev_j': 11}, {'i': 2, 'dev_j': 12}]	10
+dl	add	[{'i': 1, 'j': 11, 'k': NULL}, {'i': 2, 'j': 12, 'k': NULL}]	8
+dl	delete	[{'i': 2, 'j': 12}]	8
+dl	fork	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}]	40
+dl	insert	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}, {'i': 3, 'j': 13}]	8
+dl	rename	[{'i': 1, 'main_j': 11}, {'i': 2, 'main_j': 12}]	8
+
+# the inherited row of the column j has one end for each lineage that dropped its table or changed the column
+query ITII
+SELECT v.branch_id, string_split(t.table_name, '_')[CASE WHEN v.branch_id = 0 THEN 3 ELSE 2 END] AS change,
+       count(*), count(DISTINCT v.table_id)
+FROM meta.ducklake_column_visibility v JOIN meta.ducklake_table t USING (table_id)
+WHERE v.column_id = 2 GROUP BY ALL ORDER BY ALL
+----
+0	drop	8	8
+0	rename	8	8
+1	drop	10	10
+1	remove	10	10
+1	rename	10	10
+
+# the comments are rows of dev alone
+query ITI
+SELECT branch_id, value, count(*) FROM meta.ducklake_tag GROUP BY ALL
+----
+1	dev	10
+
+# the pairs of the second part share the id counter row, with one retry the later one lands and without one it fails
+foreach count 1 0
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = {count}
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = {count}
+
+statement ok
+SET VARIABLE outcome = [if({count} = 0 AND {later_fails}, 'fails', 'lands')]
+
+foreach outcome <variable:outcome>
+
+# dev creates a table or a view under the name main creates a table with or renames a column of a table with a sort key
+foreach later dl dev
+
+foreach dev_change table view rename
+
+foreach main_change table insert
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+onlyif main_change=table
+statement ok con1
+CREATE TABLE dl.{later}_{dev_change}_{main_change}_{count} (main_i INTEGER)
+
+onlyif main_change=insert
+statement ok con1
+INSERT INTO dl.sink VALUES (1)
+
+onlyif dev_change=table
+statement ok con2
+CREATE TABLE dev.{later}_{dev_change}_{main_change}_{count} (dev_i INTEGER)
+
+onlyif dev_change=view
+statement ok con2
+CREATE VIEW dev.{later}_{dev_change}_{main_change}_{count} AS SELECT 1 AS dev_i
+
+onlyif dev_change=rename
+statement ok con2
+ALTER TABLE dev.sorted RENAME COLUMN {later}_{main_change}_{count} TO dev_{later}_{main_change}_{count}
+
+onlyif later=dl
+statement ok con2
+COMMIT
+
+onlyif later=dl&&outcome=lands
+statement ok con1
+COMMIT
+
+onlyif later=dl&&outcome=fails
+statement error con1
+COMMIT
+----
+{conflict_text}
+
+onlyif later=dev
+statement ok con1
+COMMIT
+
+onlyif later=dev&&outcome=lands
+statement ok con2
+COMMIT
+
+onlyif later=dev&&outcome=fails
+statement error con2
+COMMIT
+----
+{conflict_text}
+
+endloop
+
+endloop
+
+endloop
+
+# one branch creates a table behind a table of the same name of the other branch
+foreach later,earlier dev,dev2 dev2,dev
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE {later}.siblings_{later}_{count} ({later}_i INTEGER)
+
+statement ok con3
+CREATE TABLE {earlier}.siblings_{later}_{count} ({earlier}_i INTEGER)
+
+onlyif outcome=lands
+statement ok con2
+COMMIT
+
+onlyif outcome=fails
+statement error con2
+COMMIT
+----
+{conflict_text}
+
+endloop
+
+# dev adds a column and writes a file with it behind a file of main in another table
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.added ADD COLUMN k_{count} INTEGER
+
+statement ok con2
+INSERT INTO dev.added (i, k_{count}) VALUES (2, 3)
+
+statement ok con1
+INSERT INTO dl.sink VALUES (2)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif outcome=lands
+statement ok con2
+COMMIT
+
+onlyif outcome=fails
+statement error con2
+COMMIT
+----
+{file_conflict_text}
+
+statement ok
+CALL disable_logging()
+
+# each attempt of the commit read the row of the table in the column id counter
+onlyif count=1
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev' AND query LIKE
+    '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter WHERE table^_id IN (%' ESCAPE '^'
+----
+{attempt_reads}
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# that row moved once, the column and the field of the file hold the number that the ALTER read
+onlyif count=1
+query TII
+SELECT c.column_name, c.column_id, n.next_column_id
+FROM meta.ducklake_table t JOIN meta.ducklake_column c USING (table_id)
+JOIN meta.ducklake_column_id_counter n USING (table_id) WHERE t.table_name = 'added' ORDER BY c.column_id
+----
+i	1	3
+k_1	2	3
+
+onlyif count=1
+query TI
+SELECT DISTINCT name, field_id FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/*.parquet')
+WHERE field_id > 1
+----
+k_1	2
+
+onlyif count=1
+query II
+SELECT i, k_1 FROM dev.added ORDER BY i
+----
+1	NULL
+2	3
+
+# dev took fourteen catalog ids and one file id, dev2 two catalog ids, main six catalog ids and seven file ids
+onlyif count=1
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+67	66
+
+endloop
+
+endloop
+
+# each attach resolves a name that both sides created to its own object
+foreach later dl dev
+
+foreach dev_change table view
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dl.{later}_{dev_change}_table_1)
+----
+[main_i]
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dev.{later}_{dev_change}_table_1)
+----
+[dev_i]
+
+endloop
+
+endloop
+
+foreach later dev dev2
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dev.siblings_{later}_1)
+----
+[dev_i]
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dev2.siblings_{later}_1)
+----
+[dev2_i]
+
+endloop
+
+# dev reads the renamed columns of the sorted table under their new names and main under the inherited ones
+query IIIIII
+SELECT dev_dl_table_1, dev_dl_insert_1, dev_dev_table_1, dev_dev_insert_1, dev_dl_table_0, dev_dl_insert_0
+FROM dev.sorted
+----
+1	2	3	4	5	6
+
+query IIIIIIII
+SELECT dl_table_1, dl_insert_1, dev_table_1, dev_insert_1, dl_table_0, dl_insert_0, dev_table_0, dev_insert_0
+FROM dl.sorted
+----
+1	2	3	4	5	6	7	8
+
+# every file id names a file on storage and no file of a failed commit is left
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+query I
+SELECT next_file_id - getvariable('lake_files') FROM meta.ducklake_id_counter
+----
+0

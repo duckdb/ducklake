@@ -1,0 +1,283 @@
+# name: test/sql/branches/branch_reset_ddl_dropped.test
+# description: a reset gives a branch the tables back that it dropped or replaced behind it, a drop in front of it stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main creates the table 1 with its key 2, the tables 3 and 4 and the schema 5 with the table 6
+statement ok
+CREATE TABLE dl.a (i INTEGER, j INTEGER) PARTITIONED BY (i)
+
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+CREATE TABLE dl.q (i INTEGER)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.x (i INTEGER)
+
+statement ok
+COMMENT ON TABLE dl.a IS 'a of main'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.a VALUES (1, 10), (1, 20)
+
+statement ok
+INSERT INTO dl.r VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.q VALUES (1)
+
+statement ok
+INSERT INTO dl.s.x VALUES (1)
+
+statement ok
+COMMIT
+
+# dev and one fork from main at 7
+foreach branch dev one
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 7)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# both insert at 8, drop a table at 9, replace two at 10 and 11, drop the schema at 13 and the first replacement at 14
+foreach branch dev one
+
+statement ok
+INSERT INTO {branch}.a VALUES (1, 30)
+
+statement ok
+DROP TABLE {branch}.r
+
+statement ok
+CREATE OR REPLACE TABLE {branch}.a AS SELECT j AS k FROM {branch}.a
+
+statement ok
+CREATE OR REPLACE TABLE {branch}.q (k VARCHAR)
+
+statement ok
+INSERT INTO {branch}.q VALUES ('x')
+
+statement ok
+DROP SCHEMA {branch}.s CASCADE
+
+statement ok
+DROP TABLE {branch}.a
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch dev one
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# dev goes back to 9, behind its first drop and in front of the others, one goes back to its fork
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 9)
+
+statement ok
+CALL ducklake_reset_branch('dl', 'one', version => 7)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	7
+3	dev	1	9
+4	one	0	7
+
+# of the commits of one no row, no end and no file is left
+include test/template/branch_table_row_ends.test_template
+
+query II
+SELECT (SELECT count(*) FROM table_row_ends WHERE branch_id IN (2, 4) OR ended_by IN (2, 4)),
+       (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id IN (2, 4))
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+3
+
+foreach branch dev one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT (SELECT list(q) FROM {branch}.q), (SELECT list(x) FROM {branch}.s.x),
+       (SELECT comment FROM duckdb_tables() WHERE database_name = '{branch}' AND table_name = 'a')
+----
+[{'i': 1}]	[{'i': 1}]	a of main
+
+endloop
+
+query TTTT
+SELECT (SELECT list(a ORDER BY a) FROM dev.a), (SELECT list(a ORDER BY a) FROM one.a),
+       (SELECT list(r ORDER BY r) FROM dev.r AT (VERSION => 8)), (SELECT list(r ORDER BY r) FROM one.r)
+----
+[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}]	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]	[{'i': 1}, {'i': 2}]	[{'i': 1}, {'i': 2}]
+
+statement error
+SELECT count(*) FROM dev.r
+----
+Table with name r does not exist
+
+# dev inserts into the first table at 10, drops it at 11 and replaces the other at 12, one drops the schema at 8
+statement ok
+INSERT INTO dev.a VALUES (1, 50)
+
+statement ok
+DROP TABLE dev.a
+
+statement ok
+CREATE OR REPLACE TABLE dev.q AS SELECT i + 1 AS i FROM dev.q
+
+statement ok
+DROP SCHEMA one.s CASCADE
+
+# main inserts at 12 and 13 into the tables that dev dropped in front of its reset and behind it
+statement ok
+INSERT INTO dl.r VALUES (3)
+
+statement ok
+INSERT INTO dl.a VALUES (2, 40)
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch dev one
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the five commits of dev land at 14 to 18, the one of one lands at 20
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+8	14	NULL
+9	15	NULL
+10	16	NULL
+11	17	NULL
+12	18	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'one', dry_run => true)
+----
+8	20	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'one')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inserted_into_table:1
+15	dropped_table:3
+16	inserted_into_table:1
+17	dropped_table:1
+18	dropped_table:4,created_table:"main"."q",inserted_into_table:11
+19	merged_branch:"dev"
+20	dropped_schema:5,dropped_table:6
+21	merged_branch:"one"
+
+set variable lineage main
+
+loop version 7 22
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads GROUP BY name, value ORDER BY 1, 2
+----
+a	7	12	6	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}]
+a	13	13	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 2, 'j': 40}]
+a	14	15	2	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}, {'i': 2, 'j': 40}]
+a	16	16	1	[{'i': 1, 'j': 10}, {'i': 1, 'j': 20}, {'i': 1, 'j': 30}, {'i': 1, 'j': 50}, {'i': 2, 'j': 40}]
+q	7	17	11	[{'i': 1}]
+q	18	21	4	[{'i': 2}]
+r	7	11	5	[{'i': 1}, {'i': 2}]
+r	12	14	3	[{'i': 1}, {'i': 2}, {'i': 3}]
+s.x	7	19	13	[{'i': 1}]
+
+# every row and file of a dropped table has one end, no end and no row of an undone commit is left
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE kind <> 'column' ORDER BY kind, id, begin_snapshot
+----
+comment	1	0	a of main	0	6	0	17
+partition key	1	2	NULL	0	1	0	17
+table	1	0	a	0	1	0	17
+table	3	0	r	0	2	0	15
+table	4	0	q	0	3	0	18
+table	6	0	x	0	5	0	20
+table	11	0	q	0	18	NULL	NULL
+
+include test/template/branch_file_spans.test_template
+
+query TIT
+FROM file_spans ORDER BY kind, table_id
+----
+data	1	main 7 to main 17, main 13 to main 17, main 14 to main 17, main 16 to main 17
+data	3	main 7 to main 15, main 12 to main 15
+data	4	main 7 to main 18
+data	6	main 7 to main 20
+data	11	main 18 to now
+
+include test/template/branch_write_invariants.test_template
+
+# an expiry leaves the one table of the head alone in the catalog and on disk
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_table), (SELECT count(*) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+1	1	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1

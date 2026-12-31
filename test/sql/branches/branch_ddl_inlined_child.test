@@ -1,0 +1,219 @@
+# name: test/sql/branches/branch_ddl_inlined_child.test
+# description: children of a branch read the inlined data tables it registered up to their forks around its changes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'main')
+
+# dev forks from main at 2, main registers a table for the version 3 of t behind it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach name m1 m2
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN {name} INTEGER
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (5, 'main', 5, 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row at 3, one behind an added column at 5, one behind a dropped one at 7 and one into a new table at 9
+statement ok
+INSERT INTO dev.t VALUES (2, 'dev')
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN a INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'dev', 50)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN s
+
+statement ok
+INSERT INTO dev.t VALUES (4, 60)
+
+statement ok
+CREATE TABLE dev.w (i INTEGER)
+
+statement ok
+INSERT INTO dev.w VALUES (1)
+
+# front forks from dev in front of the added column, behind behind it and created behind the new table
+foreach child,version front,3 behind,5 created,9
+
+statement ok
+CALL ducklake_create_branch('dl', '{child}', from_branch => 'dev', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {child} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{child}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# front changes the table itself at 4, both go on inlining up to 9, the last insert of dev, and created up to 11
+statement ok
+ALTER TABLE front.t ADD COLUMN e VARCHAR
+
+loop i 30 35
+
+statement ok
+INSERT INTO front.t VALUES ({i}, 'front', 'e')
+
+endloop
+
+loop i 20 24
+
+statement ok
+INSERT INTO behind.t VALUES ({i}, 'behind', 70)
+
+endloop
+
+statement ok
+INSERT INTO created.w VALUES (2)
+
+statement ok
+INSERT INTO created.t VALUES (40, 80)
+
+include test/template/branch_write_invariants.test_template
+
+# the version row of front has the number of the one of dev and of one of main, and so do the tables of four lineages
+query IIII
+SELECT branch_id, table_id, begin_snapshot, schema_version FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+0	1	1	1
+0	1	4	2
+0	1	5	3
+1	1	4	3
+1	1	6	5
+1	2	8	7
+2	1	4	3
+
+query IIIT
+SELECT branch_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY ALL
+----
+1	3	2	ducklake_inlined_data_1_2_1
+1	5	3	ducklake_inlined_data_1_3_1
+1	7	5	ducklake_inlined_data_1_5_1
+1	9	8	ducklake_inlined_data_2_8_1
+2	5	3	ducklake_inlined_data_1_3_2
+3	6	3	ducklake_inlined_data_1_3_3
+4	10	9	ducklake_inlined_data_2_9_4
+4	11	5	ducklake_inlined_data_1_5_4
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_3'
+----
+1
+
+# a fresh attach of each child and of dev reads the table, the log holds its statements
+foreach lake dev front behind created
+
+statement ok
+DETACH {lake}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{lake}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SELECT i FROM {lake}.t
+
+statement ok
+CALL disable_logging()
+
+endloop
+
+# the tables whose rows an attach read, the numbers it looked up to bind one, its listings and the forks that cap them
+statement ok
+CREATE MACRO inlined_reads() AS TABLE
+SELECT catalog, list(DISTINCT name ORDER BY name) FILTER (WHERE name <> '') AS names,
+       list(DISTINCT number ORDER BY number) FILTER (WHERE number <> '') AS numbers,
+       list(DISTINCT listing ORDER BY listing) FILTER (WHERE listing <> '') AS listings,
+       string_agg(DISTINCT forks, ' and ') FILTER (WHERE forks <> '') AS forks
+FROM (SELECT catalog, regexp_extract(query, 'FROM \S*"ducklake_inlined_data_([0-9_]+)" inlined_data WHERE', 1) AS name,
+             regexp_extract(query, 'schema_versions WHERE table_id = 1 AND schema_version <= (\d+) ', 1) AS number,
+             regexp_extract(query, 'data_tables WHERE table_id = (\S+) AND \(\(branch_id', 1) AS listing,
+             regexp_extract(query, 'data_tables WHERE table_id = \S+ AND \((.*? OR branch_id = \d+)\)', 1) AS forks
+      FROM (SELECT catalog, regexp_replace(replace(replace(query, '''''', ''''), 'inlined_data_tables.', ''),
+                                           '\s+', ' ', 'g') AS query
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog IN ('dev', 'front', 'behind', 'created')))
+GROUP BY catalog
+
+# front reads and looks up no table that dev registered above 3, and behind none above 5
+query TTT
+SELECT catalog, names, numbers FROM inlined_reads() ORDER BY catalog
+----
+behind	[1_1, 1_2_1, 1_3_1, 1_3_3]	[1, 2, 3]
+created	[1_1, 1_2_1, 1_3_1, 1_5_1, 1_5_4]	[1, 2, 3, 5]
+dev	[1_1, 1_2_1, 1_3_1, 1_5_1]	[1, 2, 3, 5]
+front	[1_1, 1_2_1, 1_3_2]	[1, 2, 3]
+
+# the listing of the table 1 and the one of every table in the load of the catalog hold the same caps
+query TTT
+SELECT catalog, listings, forks FROM inlined_reads() ORDER BY catalog
+----
+behind	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 5) OR branch_id = 3
+created	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 9) OR branch_id = 4
+dev	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR branch_id = 1
+front	[1, tbl.table_id]	(branch_id = 0 AND begin_snapshot <= 2) OR (branch_id = 1 AND begin_snapshot <= 3) OR branch_id = 2
+
+# each reads the rows of its chain in its own columns
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, value VARCHAR)
+
+foreach lake dl dev front behind created
+
+statement ok
+INSERT INTO reads SELECT '{lake}', list(t ORDER BY i) FROM {lake}.t WHERE i NOT IN (21, 22, 23, 31, 32, 33, 34)
+
+endloop
+
+query TT
+SELECT lake, value FROM reads ORDER BY lake
+----
+behind	[{'i': 1, 's': main, 'a': 5}, {'i': 2, 's': dev, 'a': 5}, {'i': 3, 's': dev, 'a': 50}, {'i': 20, 's': behind, 'a': 70}]
+created	[{'i': 1, 'a': 5}, {'i': 2, 'a': 5}, {'i': 3, 'a': 50}, {'i': 4, 'a': 60}, {'i': 40, 'a': 80}]
+dev	[{'i': 1, 'a': 5}, {'i': 2, 'a': 5}, {'i': 3, 'a': 50}, {'i': 4, 'a': 60}]
+dl	[{'i': 1, 's': main, 'm1': NULL, 'm2': NULL}, {'i': 5, 's': main, 'm1': 5, 'm2': 5}]
+front	[{'i': 1, 's': main, 'e': NULL}, {'i': 2, 's': dev, 'e': NULL}, {'i': 30, 's': front, 'e': e}]
+
+query TT
+SELECT (SELECT list(t ORDER BY i) FROM created.t AT (VERSION => 5)), (SELECT list(i ORDER BY i) FROM created.w)
+----
+[{'i': 1, 's': main, 'a': 5}, {'i': 2, 's': dev, 'a': 5}, {'i': 3, 's': dev, 'a': 50}]	[1, 2]
+
+query T
+SELECT list(t ORDER BY i) FROM front.t AT (VERSION => 3)
+----
+[{'i': 1, 's': main}, {'i': 2, 's': dev}]
+
+query T
+SELECT list(t ORDER BY i) FROM behind.t AT (VERSION => 4)
+----
+[{'i': 1, 's': main, 'a': 5}, {'i': 2, 's': dev, 'a': 5}]

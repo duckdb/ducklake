@@ -1,0 +1,124 @@
+# name: test/sql/branches/branch_ddl_drop_table_written.test
+# description: a file that a branch writes into a table which the same transaction drops ends with the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables 1 and 2 of main hold the files 0 and 1, dev forks from main at 2
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(3)
+
+statement ok
+CREATE TABLE dl.kept AS SELECT range AS i FROM range(4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables 3 and 4 of dev hold the files 2 and 3 at 3 and 4
+statement ok
+CREATE TABLE dev.born AS SELECT range AS i FROM range(5)
+
+statement ok
+CREATE TABLE dev.again AS SELECT range AS i FROM range(6)
+
+# one transaction writes the files 4 to 6 into three tables, drops two of them and replaces the third at 5
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.born VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.again VALUES (30)
+
+statement ok
+DROP TABLE dev.born
+
+statement ok
+DROP TABLE dev.t
+
+statement ok
+CREATE OR REPLACE TABLE dev.again AS SELECT i, 'x' AS j FROM dev.again WHERE i > 4
+
+statement ok
+COMMIT
+
+# each file of the three tables has its end at 5 on dev, the file of the new table 5 has none
+query IIII
+SELECT table_id, count(*) FILTER (NOT is_delete), count(*) FILTER (is_delete), max(snapshot_id) FILTER (is_delete)
+FROM meta.ducklake_file_visibility WHERE branch_id = 1 GROUP BY table_id ORDER BY table_id
+----
+1	1	2	5
+3	2	2	5
+4	2	2	5
+5	1	0	NULL
+
+# kid continues from dev behind the drop
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+INSERT INTO dev.kept VALUES (40)
+
+# an expiry of dev takes the rows of the tables 3 and 4 with every file of dev in a dropped table
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', older_than => now())
+----
+3
+
+query TT
+SELECT (SELECT list(DISTINCT table_id ORDER BY table_id) FROM meta.ducklake_table),
+       (SELECT list(DISTINCT table_id ORDER BY table_id) FROM meta.ducklake_data_file)
+----
+[1, 2, 5]	[1, 2, 5]
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
+----
+5
+
+query II
+SELECT (SELECT list((i, j) ORDER BY i)::VARCHAR FROM dev.again), (SELECT count(*) FROM dev.kept)
+----
+[(5, x), (30, x)]	5
+
+# without kid the branch is merged, and main expires what its table t held
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+SELECT * FROM ducklake_expire_snapshots('dl', older_than => now())
+
+query TT
+SELECT (SELECT list(DISTINCT table_id ORDER BY table_id) FROM meta.ducklake_table),
+       (SELECT list(DISTINCT table_id ORDER BY table_id) FROM meta.ducklake_data_file)
+----
+[2, 5]	[2, 5]
+
+query II
+SELECT (SELECT list((i, j) ORDER BY i)::VARCHAR FROM dl.again), (SELECT count(*) FROM dl.kept)
+----
+[(5, x), (30, x)]	5
+
+statement ok
+CHECKPOINT dl

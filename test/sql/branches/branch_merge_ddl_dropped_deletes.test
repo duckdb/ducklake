@@ -1,0 +1,358 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_deletes.test
+# description: a branch that deletes from a table and drops it meets a delete of main where both deleted from one file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# three branches with one table each meet main, two others with four tables each do not
+statement ok
+BEGIN
+
+foreach name shared chained split
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach branch merged rebased
+
+foreach name apart whole same emptied
+
+statement ok
+CREATE TABLE dl.{branch}_{name} (i INTEGER)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# shared holds the files 0 and 1, chained the file 2 under the delete file 3 and split the files 4 and 5
+statement ok
+INSERT INTO dl.shared VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.shared VALUES (3), (4)
+
+statement ok
+INSERT INTO dl.chained VALUES (1), (2), (3), (4)
+
+statement ok
+DELETE FROM dl.chained WHERE i = 1
+
+statement ok
+INSERT INTO dl.split VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.split VALUES (3), (4)
+
+# the other eight tables hold a file (1, 2) from 8 on and a file (3, 4) from 9 on
+foreach rows (1),(2) (3),(4)
+
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name apart whole same emptied
+
+statement ok
+INSERT INTO dl.{branch}_{name} VALUES {rows}
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+# all branches fork from main at 9
+foreach branch merged rebased shared chained split
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 9)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# a branch deletes a row of the first file, or both, and drops the table in one commit at 10
+foreach branch merged rebased
+
+statement ok
+BEGIN
+
+foreach name apart emptied
+
+statement ok
+DELETE FROM {branch}.{branch}_{name} WHERE i = 2
+
+endloop
+
+foreach name whole same
+
+statement ok
+DELETE FROM {branch}.{branch}_{name} WHERE i <= 2
+
+endloop
+
+foreach name apart whole same emptied
+
+statement ok
+DROP TABLE {branch}.{branch}_{name}
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+foreach name shared chained
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM {name}.{name} WHERE i = 2
+
+statement ok
+DROP TABLE {name}.{name}
+
+statement ok
+COMMIT
+
+endloop
+
+# split does both in commits of their own at 10 and 11
+statement ok
+DELETE FROM split.split WHERE i >= 3
+
+statement ok
+DROP TABLE split.split
+
+include test/template/branch_write_invariants.test_template
+
+# main deletes from the same file at 15 to 17
+statement ok
+DELETE FROM dl.shared WHERE i = 1
+
+statement ok
+DELETE FROM dl.chained WHERE i = 3
+
+statement ok
+DELETE FROM dl.split WHERE i >= 3
+
+# in the other tables it deletes from the second file, from the one the branch emptied and all of the second one at 18
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name apart whole
+
+statement ok
+DELETE FROM dl.{branch}_{name} WHERE i = 3
+
+endloop
+
+statement ok
+DELETE FROM dl.{branch}_same WHERE i = 1
+
+statement ok
+DELETE FROM dl.{branch}_emptied WHERE i >= 3
+
+endloop
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch merged rebased shared chained split
+
+statement ok
+DETACH {branch}
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# a merge and a rebase give the same answers
+statement ok
+CREATE TEMP TABLE plans (way VARCHAR, branch VARCHAR, source_snapshot BIGINT, snapshot BIGINT, conflict VARCHAR)
+
+foreach way merge rebase
+
+foreach branch merged rebased shared chained split
+
+statement ok
+INSERT INTO plans SELECT '{way}', '{branch}', source_snapshot, snapshot, conflict
+FROM ducklake_{way}_branch('dl', '{branch}', dry_run => true)
+
+endloop
+
+endloop
+
+query ITIIT
+SELECT count(*), branch, source_snapshot, snapshot, conflict FROM plans
+GROUP BY branch, source_snapshot, snapshot, conflict ORDER BY 2, 3
+----
+2	chained	10	19	snapshot 16 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+2	merged	10	19	NULL
+2	rebased	10	19	NULL
+2	shared	10	19	snapshot 15 of main - attempting to delete from file with index "0" - but another transaction has deleted from it
+2	split	10	19	snapshot 17 of main - attempting to delete from file with index "5" - but another transaction has deleted from it
+2	split	11	20	NULL
+
+# the calls that meet main write nothing
+foreach way merge rebase
+
+foreach branch shared chained split
+
+statement error
+CALL ducklake_{way}_branch('dl', '{branch}')
+----
+<REGEX>:.*branch "[a-z]+" - but its snapshot 10 meets snapshot 1[567] of main - attempting to delete from file with index "[025]" - but another transaction has deleted from it.*
+
+endloop
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# rebased moves to 19, where it reads what main left at 18 up to its drops
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+set variable lineage rebased
+
+loop version 18 20
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIT
+SELECT name, min(version), max(version), value FROM table_reads WHERE starts_with(name, 'rebased')
+GROUP BY name, value ORDER BY ALL
+----
+rebased_apart	18	18	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_emptied	18	18	[{'i': 1}, {'i': 2}]
+rebased_same	18	18	[{'i': 2}, {'i': 3}, {'i': 4}]
+rebased_whole	18	18	[{'i': 1}, {'i': 2}, {'i': 4}]
+
+include test/template/branch_write_invariants.test_template
+
+# merged lands at 20, main deletes the last row of a second file at 22, which ends it, and rebased lands at 23
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+statement ok
+DELETE FROM dl.rebased_apart WHERE i = 4
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'rebased', dry_run => true)
+----
+19	23	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'rebased')
+
+# main keeps its own deletes at each version in front of the landed drops, those of the branches never show
+set variable lineage main
+
+loop version 9 25
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TIIIT
+SELECT name, min(version), max(version), count(*), value FROM table_reads
+WHERE lineage = 'main' AND name NOT IN ('shared', 'chained', 'split') GROUP BY name, value ORDER BY 1, 2
+----
+merged_apart	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_apart	18	19	2	[{'i': 1}, {'i': 2}, {'i': 4}]
+merged_emptied	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_emptied	18	19	2	[{'i': 1}, {'i': 2}]
+merged_same	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_same	18	19	2	[{'i': 2}, {'i': 3}, {'i': 4}]
+merged_whole	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+merged_whole	18	19	2	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_apart	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_apart	18	21	4	[{'i': 1}, {'i': 2}, {'i': 4}]
+rebased_apart	22	22	1	[{'i': 1}, {'i': 2}]
+rebased_emptied	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_emptied	18	22	5	[{'i': 1}, {'i': 2}]
+rebased_same	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_same	18	22	5	[{'i': 2}, {'i': 3}, {'i': 4}]
+rebased_whole	9	17	9	[{'i': 1}, {'i': 2}, {'i': 3}, {'i': 4}]
+rebased_whole	18	22	5	[{'i': 1}, {'i': 2}, {'i': 4}]
+
+# every file has one end, that of the landed drop or an earlier one of main
+include test/template/branch_file_spans.test_template
+
+query TT
+SELECT table_name, spans FROM file_spans JOIN meta.ducklake_table USING (table_id)
+WHERE kind = 'data' AND table_name NOT IN ('shared', 'chained', 'split') ORDER BY table_name
+----
+merged_apart	main 8 to main 20, main 9 to main 20
+merged_emptied	main 8 to main 20, main 9 to main 18
+merged_same	main 8 to main 20, main 9 to main 20
+merged_whole	main 8 to main 20, main 9 to main 20
+rebased_apart	main 8 to main 23, main 9 to main 22
+rebased_emptied	main 8 to main 23, main 9 to main 18
+rebased_same	main 8 to main 23, main 9 to main 23
+rebased_whole	main 8 to main 23, main 9 to main 23
+
+include test/template/branch_write_invariants.test_template
+
+# without the other three branches and tables an expiry leaves no file and no event
+foreach name shared chained split
+
+statement ok
+CALL ducklake_drop_branch('dl', '{name}')
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_file_visibility),
+       (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_delete_file_visibility)
+----
+0	0	0	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

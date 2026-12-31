@@ -1154,6 +1154,13 @@ void DuckLakeTransaction::VerifyBranchWrites(optional_ptr<bool> check_failed) co
 	}
 }
 
+void DuckLakeTransaction::VerifySchemaChange() const {
+	if (ducklake_catalog.OnBranch() && (ducklake_catalog.IsREST() || FilesOwnedByClient())) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes",
+		                                          "run the statement on a direct attach of the branch");
+	}
+}
+
 void DuckLakeTransaction::ThrowBranchFlushNotAlone() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "flushing inlined data together with other reads or changes of the same transaction",
@@ -1709,27 +1716,26 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
-		// a commit on a branch writes data, name maps and snapshot tags, flushes, compacts or expires, and nothing else
+		// a commit on a branch changes no branch or option and flushes only what a flush of the branch marked
 		bool holds_flush = HoldsBranchFlush();
-		bool flushed_nothing = GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
-		bool data_changes_alone = transaction_changes.OnlyWritesData(holds_flush) && (holds_flush || flushed_nothing) &&
-		                          ConfigOptionLockSql().empty();
+		bool flushed_nothing = transaction_changes.tables_flushed_inlined.empty() &&
+		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
+		bool allowed =
+		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
 		// a commit of a REST client on a branch carries files alone
 		bool client_inlines = FilesOwnedByClient() && (!transaction_changes.tables_inserted_inlined.empty() ||
 		                                               !transaction_changes.tables_deleted_inlined.empty());
-		if (!data_changes_alone || client_inlines) {
+		if (!allowed || client_inlines) {
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
 		}
 		if (holds_flush) {
 			// a transaction that flushes on a branch commits its flush alone
-			bool flush_alone = transaction_changes.tables_inserted_into.empty() &&
+			bool flush_alone = transaction_changes.IsDataOnly() && transaction_changes.tables_inserted_into.empty() &&
 			                   transaction_changes.tables_inserted_inlined.empty() &&
 			                   transaction_changes.tables_deleted_inlined.empty() &&
 			                   transaction_changes.tables_merge_adjacent.empty() &&
-			                   transaction_changes.tables_rewrite_delete.empty() &&
-			                   transaction_changes.created_snapshot_tags.empty() &&
-			                   transaction_changes.dropped_snapshot_tags.empty() && !HasDroppedFiles() &&
+			                   transaction_changes.tables_rewrite_delete.empty() && !HasDroppedFiles() &&
 			                   !HasNewNameMaps() && !state->local_changes.HasRegularDeleteFiles() &&
 			                   !ExpiresSnapshotsOnCommit();
 			if (!flush_alone) {
@@ -1899,6 +1905,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 		return metadata_manager->ListBranchFiles(branch_ids, kept);
+	};
+	context.drop_branch_child_rows = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
+		return metadata_manager->DropBranchChildRows(branch_ids, kept);
 	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
@@ -2248,7 +2257,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
-		// the superseded inlined tables are tables of main, which a commit of a branch leaves
+		// the drop of superseded inlined tables looks at those of main alone, which a commit of a branch leaves
 		context.skip_drop_empty_inlined = true;
 		context.verify_branch_writes = [&]() {
 			VerifyBranchWrites(branch_check_failed);
@@ -2945,9 +2954,25 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 	}
 	merge.collect_conflicts = collect_conflicts;
 	merge.answers = answers;
+	map<idx_t, unique_ptr<DuckLakeCatalogSet>> branch_entries;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, plan_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
+	    [&](TableIndex table_id, const identifier_set_t &macro_names, bool of_branch) {
+		    auto branch_id = of_branch ? committed.branch_id : target_id;
+		    auto &entries = branch_entries[branch_id];
+		    if (branch_id != 0 && !entries) {
+			    // the schema cache of the attach holds the entries of main alone
+			    auto branch_head = plan_head;
+			    branch_head.snapshot_id = of_branch ? merge.head : plan_head.snapshot_id;
+			    entries = ducklake_catalog.LoadSchemaForSnapshot(*this, branch_head,
+			                                                     DuckLakeBranchChain::Resolve(branches, branch_id));
+		    }
+		    auto table =
+		        entries ? entries->GetEntryById(table_id) : ducklake_catalog.GetEntryById(*this, target_head, table_id);
+		    return table ? DuckLakeSchemaEntry::DescribeMacroCall(table->Cast<DuckLakeTableEntry>(), macro_names)
+		                 : string();
+	    });
 	bool conflicts = false;
 	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
@@ -4161,9 +4186,7 @@ DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &c
 }
 
 void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
-	if (ducklake_catalog.OnBranch()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
-	}
+	VerifySchemaChange();
 	if (entry->name.empty()) {
 		// only a column can have an empty name
 		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry->type));
@@ -4266,6 +4289,10 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
+	if (IsTransactionLocal(table_id.index)) {
+		// deletes from a table the transaction created cannot conflict with other transactions
+		return;
+	}
 	lock_guard<mutex> guard(delete_attempted_lock);
 	state->tables_delete_attempted.insert(table_id);
 }
@@ -4299,9 +4326,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 }
 
 void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
-	if (ducklake_catalog.OnBranch()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
-	}
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
@@ -4382,9 +4407,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
-	if (ducklake_catalog.OnBranch()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
-	}
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	if (!new_entry) {
 		return;

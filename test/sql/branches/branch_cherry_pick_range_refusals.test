@@ -867,6 +867,14 @@ UPDATE meta.ducklake_data_file SET row_id_start = 17 WHERE data_file_id = getvar
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 18 WHERE data_file_id = getvariable('local_file')
 
+# root leaves by hand as it came, no snapshot stands ahead of its first one
+foreach rows branch snapshot snapshot_changes
+
+statement ok
+DELETE FROM meta.ducklake_{rows} WHERE branch_id = 4
+
+endloop
+
 include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template

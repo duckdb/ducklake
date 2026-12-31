@@ -1,0 +1,230 @@
+# name: test/sql/branches/branch_ddl_main_maintenance.test
+# description: the maintenance of main keeps a table of a branch, only a delete file the branch replaced goes with it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table t with the rows 1 to 5 in one file
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 6)
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev creates the table u with an option and the same rows in one file, and deletes the row 1 of each table at 5 and 6
+statement ok
+CREATE TABLE dev.u (i INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO dev.u SELECT range FROM range(1, 6)
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+# kid forks from dev at 6, its creation is the snapshot 4 of main and 7 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# the delete files of dev at 8 and 9 replace the two that kid reads up to its fork
+statement ok
+DELETE FROM dev.u WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+CREATE TEMP TABLE replaced AS SELECT regexp_extract(path, '[^/\\]+$') AS name
+FROM meta.ducklake_files_scheduled_for_deletion
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/*/*')
+WHERE regexp_extract(file, '[^/\\]+$') IN (SELECT name FROM replaced)
+----
+2
+
+# kid commits up to 9 as well, main up to 11 with two files to merge, one to rewrite, a dropped table and an inlined row
+foreach table,row t,6 u,6 t,7
+
+statement ok
+INSERT INTO kid.{table} VALUES ({row})
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+INSERT INTO dl.t VALUES (11)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+CREATE TABLE dl.w AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dl.w
+
+statement ok
+CREATE TABLE dl.x (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.x VALUES (1)
+
+include test/template/branch_write_invariants.test_template
+
+# what dev reads at its head, at the versions around the two deletes and in its feed
+statement ok
+CREATE MACRO dev_reads() AS TABLE
+SELECT (SELECT list(i ORDER BY i) FROM dev.u) AS u_head,
+       (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 6)) AS u_between,
+       (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 4)) AS u_before,
+       (SELECT list(snapshot_id || ' ' || i ORDER BY i) FROM dev.table_changes('u', 5, 8)) AS u_deleted,
+       (SELECT list(i ORDER BY i) FROM dev.t) AS t_head,
+       (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)) AS t_between
+
+# the calls of main one behind the other, kid is read by its open attach and by a fresh one behind each
+foreach step none flush merge rewrite expire cleanup orphans checkpoint
+
+onlyif step=flush
+query TTI
+CALL ducklake_flush_inlined_data('dl')
+----
+main	x	1
+
+onlyif step=merge
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+t	2	1
+
+onlyif step=rewrite
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+t	1	1
+
+onlyif step=expire
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the replaced delete files of dev, the merged files and the file of the dropped table, the rewrite keeps the rest
+onlyif step=cleanup
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+5
+
+onlyif step=orphans
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+onlyif step=checkpoint
+statement ok
+CHECKPOINT dl
+
+query TTTTTT
+FROM dev_reads() -- {step}
+----
+[3, 4, 5]	[2, 3, 4, 5]	[1, 2, 3, 4, 5]	[5 1, 8 2]	[3, 4, 5]	[2, 3, 4, 5]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+foreach attach kid again
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM {attach}.u), (SELECT list(i ORDER BY i) FROM {attach}.u AT (VERSION => 6)),
+       (SELECT list(i ORDER BY i) FROM {attach}.t), (SELECT list(i ORDER BY i) FROM {attach}.t AT (VERSION => 6))
+----
+[2, 3, 4, 5, 6]	[2, 3, 4, 5]	[2, 3, 4, 5, 6, 7]	[2, 3, 4, 5]
+
+endloop
+
+statement ok
+DETACH again
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t -- {step}
+----
+[1, 2, 4, 5, 10, 11]
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the replaced delete files are gone, every file a branch names is there
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/*/*')
+WHERE regexp_extract(file, '[^/\\]+$') IN (SELECT name FROM replaced)
+----
+0
+
+include test/template/branch_named_files.test_template
+
+# the table of dev keeps its row, both counters and its option, which main lists without a name
+query TIIIIT
+SELECT t.table_name, s.record_count, s.next_row_id, s.file_size_bytes, c.next_column_id, m.value
+FROM meta.ducklake_table t JOIN meta.ducklake_table_stats s USING (table_id)
+JOIN meta.ducklake_column_id_counter c USING (table_id)
+JOIN meta.ducklake_metadata m ON m.scope = 'table' AND m.scope_id = t.table_id WHERE t.branch_id = 1
+----
+u	0	6	0	2	zstd
+
+query TT
+SELECT option_name, scope_entry FROM ducklake_options('dl') WHERE scope = 'TABLE' ORDER BY ALL
+----
+data_inlining_row_limit	main.x
+parquet_compression	NULL
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM ducklake_table_info('dl')
+----
+[t, x]
+
+# dev and kid go on writing
+statement ok
+DELETE FROM dev.u WHERE i = 3
+
+statement ok
+DELETE FROM kid.u WHERE i = 2
+
+include test/template/branch_write_invariants.test_template
+
+query T
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[4, 5]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.u
+----
+[3, 4, 5, 6]

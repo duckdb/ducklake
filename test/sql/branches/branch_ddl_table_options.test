@@ -1,0 +1,264 @@
+# name: test/sql/branches/branch_ddl_table_options.test
+# description: a branch creates tables with options, each lineage that holds one writes under them, main under its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev forks from main at 2, a second attach of it is open in front of the commits that create tables
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach attach dev early
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query I
+SELECT count(*) FROM early.t
+----
+2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev creates the tables 2 to 6 with options, by a query, two in one transaction and one that takes its option back
+statement ok
+CREATE TABLE dev.o (i INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+CREATE TABLE dev.q WITH (parquet_compression = 'gzip') AS SELECT range AS i FROM range(3)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.b (i INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+ALTER TABLE dev.b SET (parquet_row_group_size = '1000')
+
+statement ok
+ALTER TABLE dev.b RESET (parquet_compression)
+
+statement ok
+CREATE TABLE dev.c (i INTEGER) WITH (parquet_compression = 'zstd', parquet_compression_level = 5)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+ALTER TABLE dev.n SET (parquet_compression = 'zstd')
+
+statement ok
+ALTER TABLE dev.n RESET (parquet_compression)
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_write_invariants.test_template
+
+# a creating commit writes all options of its tables with one statement, a row each, the last one has none to write
+query II
+SELECT len(regexp_extract_all(query, '(INSERT INTO|UPDATE|DELETE FROM) \S+ducklake_metadata\b')),
+       len(regexp_extract_all(regexp_extract(query, 'INSERT INTO \S+ducklake_metadata VALUES ([^;]*);', 1), '\('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %' ORDER BY timestamp
+----
+1	1
+1	1
+1	3
+0	0
+
+# no other statement writes that table
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, '(INSERT INTO|UPDATE|DELETE FROM) \S+ducklake_metadata\b')
+----
+3
+
+query TTT
+SELECT t.table_name, m.key, m.value FROM meta.ducklake_metadata m JOIN meta.ducklake_table t ON t.table_id = m.scope_id
+WHERE m.scope = 'table' ORDER BY ALL
+----
+b	parquet_row_group_size	1000
+c	parquet_compression	zstd
+c	parquet_compression_level	5
+o	parquet_compression	zstd
+q	parquet_compression	gzip
+
+# each attach of dev lists the options with the table, main lists them without a name
+foreach attach dev early
+
+query TTT
+SELECT scope_entry, option_name, value FROM ducklake_options('{attach}') WHERE scope = 'TABLE' ORDER BY ALL
+----
+main.b	parquet_row_group_size	1000
+main.c	parquet_compression	zstd
+main.c	parquet_compression_level	5
+main.o	parquet_compression	zstd
+main.q	parquet_compression	gzip
+
+endloop
+
+query II
+SELECT count(*), count(scope_entry) FROM ducklake_options('dl') WHERE scope = 'TABLE'
+----
+5	0
+
+# an attach that was open before the creation applies the option from its next attach on
+statement ok
+INSERT INTO dev.o VALUES (1)
+
+statement ok
+INSERT INTO early.o VALUES (2)
+
+statement ok
+DETACH early
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO early.o VALUES (3)
+
+# kid forks from dev at 9
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.o VALUES (4)
+
+statement ok
+INSERT INTO dev.b VALUES (1)
+
+statement ok
+INSERT INTO dev.c VALUES (1)
+
+# main writes its own table as before
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+include test/template/branch_write_invariants.test_template
+
+query TIT
+SELECT DISTINCT regexp_extract(m.file_name, 'main[/\\](\w+)[/\\]', 1) AS table_name, f.row_id_start, m.compression
+FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/*/*.parquet') m
+JOIN meta.ducklake_data_file f ON ends_with(m.file_name, f.path) ORDER BY ALL
+----
+b	0	SNAPPY
+c	0	ZSTD
+o	0	ZSTD
+o	1	SNAPPY
+o	2	ZSTD
+o	3	ZSTD
+q	0	GZIP
+t	0	SNAPPY
+t	2	SNAPPY
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.o), (SELECT list(i ORDER BY i) FROM dev.q)
+----
+[1, 2, 3]	[0, 1, 2]
+
+query T
+SELECT list(i ORDER BY i) FROM early.o
+----
+[1, 2, 3]
+
+query T
+SELECT list(i ORDER BY i) FROM kid.o
+----
+[1, 2, 3, 4]
+
+include test/template/branch_lake_state.test_template
+
+# the options of a table stay as its creation wrote them, neither dev nor kid changes one
+foreach attach dev kid
+
+statement error
+ALTER TABLE {attach}.o SET (parquet_compression = 'gzip')
+----
+A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+
+statement error
+ALTER TABLE {attach}.o RESET (parquet_compression)
+----
+A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+
+statement error
+CALL {attach}.set_option('parquet_compression', 'gzip', table_name => 'o')
+----
+A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT meta) FROM lake_state
+----
+2	1
+
+# main drops a table of its own with an option and expires, that row goes with the table and those of dev stay
+statement ok
+CREATE TABLE dl.w (i INTEGER) WITH (parquet_compression = 'gzip')
+
+statement ok
+DROP TABLE dl.w
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query TT
+SELECT (SELECT list(table_name ORDER BY table_id) FROM meta.ducklake_table WHERE table_id IN (1, 2, 3, 7)),
+       (SELECT list(DISTINCT scope_id ORDER BY scope_id) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+[t, o, q]	[2, 3, 4, 5]
+
+statement ok
+INSERT INTO dev.o VALUES (5)
+
+include test/template/branch_write_invariants.test_template
+
+query TI
+SELECT compression, count(DISTINCT file_name)
+FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/o/*.parquet') GROUP BY compression ORDER BY compression
+----
+SNAPPY	1
+ZSTD	4

@@ -1,0 +1,21 @@
+# name: test/sql/compaction/postgres_compaction_beside_alter_read_committed.test
+# description: under READ COMMITTED a compaction leaves the files that a commit after the snapshot of its transaction wrote
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/compaction_beside_alter.test_template

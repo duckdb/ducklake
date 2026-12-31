@@ -1,0 +1,152 @@
+# name: test/sql/branches/branch_ddl_added_files_merge.test
+# description: a branch merges and rewrites files it added to a table it created and still reads its later tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+COPY (SELECT i, j FROM (VALUES (1, 'a'), (2, 'b')) v(i, j)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/one.parquet'
+
+statement ok
+COPY (SELECT i, j FROM (VALUES (3, 'c')) v(i, j)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/two.parquet'
+
+# dev forks from main at 2 and inserts twice, main creates two tables at 4 and 5 meanwhile
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 2 4
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+foreach name x y
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# dev creates a table at 5 and one more at 6, adds a file to the first at 7 and at 8 and creates a third table at 9
+statement ok
+CREATE TABLE dev.b (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dev.z (i INTEGER)
+
+foreach file one two
+
+statement ok
+CALL ducklake_add_data_files('dev', 'b', '{DATA_PATH}/{BASE_TEST_NAME}_files/{file}.parquet')
+
+endloop
+
+statement ok
+CREATE TABLE dev.w (i INTEGER)
+
+include test/template/branch_write_invariants.test_template
+
+# snapshot 5 of main has the schema version that dev has from its second table on, not the one at which it created b
+query IIT
+SELECT branch_id, max(schema_version) FILTER (WHERE snapshot_id = 5), list(snapshot_id ORDER BY snapshot_id)
+    FILTER (WHERE schema_version = 3)
+FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY branch_id
+----
+0	3	[5]
+1	2	[6, 7, 8]
+
+# a merge and behind a delete a rewrite, each on a new attach, which has read no older catalog of dev
+foreach step merge rewrite
+
+onlyif step=rewrite
+statement ok
+DELETE FROM dev.b WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif step=merge
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'b')
+----
+b	2	1
+
+onlyif step=rewrite
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dev', 'b', delete_threshold => 0)
+----
+b	1	1
+
+include test/template/branch_write_invariants.test_template
+
+# dev reads its second table at each version from its creation on and the rows of the first at each version
+foreach version 6 7 8 9
+
+query I
+SELECT count(*) FROM dev.z AT (VERSION => {version})
+----
+0
+
+endloop
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 6)),
+       (SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 7)),
+       (SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 8))
+----
+NULL	[1, 2]	[1, 2, 3]
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, j FROM dev.table_changes('b', 5, 8) ORDER BY rowid
+----
+7	0	insert	1	a
+7	1	insert	2	b
+8	2	insert	3	c
+
+# the merged file keeps the snapshot of each row, the rows of a rewritten file have the snapshot of the rewrite
+onlyif step=merge
+query ITII
+SELECT i, j, rowid, snapshot_id FROM dev.b ORDER BY i
+----
+1	a	0	7
+2	b	1	7
+3	c	2	8
+
+onlyif step=rewrite
+query ITII
+SELECT i, j, rowid, snapshot_id FROM dev.b ORDER BY i
+----
+1	a	0	12
+3	c	2	12
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3]

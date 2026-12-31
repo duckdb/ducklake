@@ -1,0 +1,544 @@
+# name: test/sql/branches/branch_merge_ddl_conflicts.test
+# description: a merge and a rebase name what both sides did with a view, macro, schema or callers of a dropped macro
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the schemas take the ids 1 to 3, the views 4 to 14 and the macro 15, four views and a column hold a comment
+foreach name sc kept lost
+
+statement ok
+CREATE SCHEMA dl.{name}
+
+endloop
+
+foreach name second first on_col replaced sc.inside both gone renamed twice away free
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+foreach kind,object VIEW,second VIEW,replaced VIEW,both VIEW,gone COLUMN,on_col.x
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'fork'
+
+endloop
+
+statement ok
+CREATE MACRO dl.m(x) AS x
+
+# dev and one fork from main at 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', version => 20)
+
+foreach branch dev one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the branch one comments on two views main renames at 21 and 22
+statement ok
+COMMENT ON VIEW one.away IS 'one'
+
+statement ok
+COMMENT ON COLUMN one.twice.x IS 'one'
+
+# the commits of dev at 21 to 34, the drop of free meets nothing
+foreach name second first on_col
+
+statement ok
+DROP VIEW dev.{name}
+
+endloop
+
+statement ok
+CREATE OR REPLACE VIEW dev.replaced AS SELECT 2 AS x
+
+statement ok
+DROP SCHEMA dev.sc CASCADE
+
+statement ok
+COMMENT ON VIEW dev.both IS 'dev'
+
+statement ok
+COMMENT ON VIEW dev.gone IS 'dev'
+
+statement ok
+ALTER VIEW dev.renamed RENAME TO renamed_dev
+
+statement ok
+ALTER VIEW dev.twice RENAME TO twice_dev
+
+statement ok
+DROP VIEW dev.away
+
+statement ok
+DROP VIEW dev.free
+
+statement ok
+DROP MACRO dev.m
+
+statement ok
+DROP SCHEMA dev.kept
+
+statement ok
+CREATE VIEW dev.lost.v AS SELECT 1 AS x
+
+# main commits the other half of each pair but one at 23 to 35
+foreach kind,object VIEW,second VIEW,first COLUMN,on_col.x VIEW,replaced VIEW,sc.inside VIEW,both
+
+statement ok
+COMMENT ON {kind} dl.{object} IS 'main'
+
+endloop
+
+statement ok
+DROP VIEW dl.gone
+
+statement ok
+COMMENT ON VIEW dl.renamed IS 'main'
+
+statement ok
+ALTER VIEW dl.twice RENAME TO twice_main
+
+statement ok
+ALTER VIEW dl.away RENAME TO away_main
+
+statement ok
+DROP MACRO dl.m
+
+statement ok
+CREATE VIEW dl.kept.v AS SELECT 1 AS x
+
+statement ok
+DROP SCHEMA dl.lost
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH one
+
+include test/template/branch_lake_state.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+21	36	snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+22	37	snapshot 24 of main - attempting to drop view with index "5" - but another transaction has altered it
+23	38	snapshot 25 of main - attempting to drop view with index "6" - but another transaction has altered it
+24	39	snapshot 26 of main - attempting to drop view with index "7" - but another transaction has altered it
+25	40	snapshot 27 of main - attempting to drop view with index "8" - but another transaction has altered it
+26	41	snapshot 28 of main - attempting to alter view with index "9" - but another transaction has altered it
+27	42	snapshot 29 of main - attempting to alter view with index "10" - but another transaction has dropped it
+28	43	snapshot 30 of main - attempting to rename view with index "11" - but another transaction has altered it
+29	44	snapshot 31 of main - attempting to rename view with index "12" - but another transaction has renamed it
+30	45	snapshot 32 of main - attempting to drop view with index "13" - but another transaction has renamed it
+31	46	NULL
+32	47	snapshot 33 of main - attempting to drop macro with index "15" - but another transaction has dropped it already
+33	48	snapshot 34 of main - attempting to drop schema with name "kept" - but another transaction has created an entry in this schema
+34	49	snapshot 35 of main - attempting to create view "v" in schema "lost" with index "3" - but another transaction has dropped this schema
+
+# a rebase meets the same commits of main
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
+----
+21	36	snapshot 32 of main - attempting to alter view with index "13" - but another transaction has renamed it
+22	37	snapshot 31 of main - attempting to alter view with index "12" - but another transaction has renamed it
+
+# the calls end with the first conflict and write nothing
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 21 meets snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 21 meets snapshot 23 of main - attempting to drop view with index "4" - but another transaction has altered it
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT meta) FROM lake_state
+----
+2	1
+
+# the way out, dev gives its commits up, takes over the head of main and drops the view again
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 20)
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP VIEW dev.second
+
+# main comments on another view meanwhile
+statement ok
+COMMENT ON VIEW dl.both IS 'again'
+
+statement ok
+DROP VIEW dev.free
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query I
+SELECT conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+NULL
+NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 35
+ORDER BY snapshot_id
+----
+36	created_branch:"dev",dropped_branch:"dev"
+37	created_branch:"dev",dropped_branch:"dev"
+38	altered_view:9
+39	dropped_view:4
+40	dropped_view:14
+41	merged_branch:"dev"
+
+# both comments of the dropped view have ended, the comment main wrote meanwhile stays
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+WHERE branch_id = 0 AND id IN (4, 9, 14) ORDER BY kind, id, begin_snapshot, ended_by
+----
+comment	4	fork	0	15	0	23
+comment	4	main	0	23	0	39
+comment	9	fork	0	17	0	28
+comment	9	main	0	28	0	38
+comment	9	again	0	38	NULL	NULL
+view	4	second	0	4	0	39
+view	9	both	0	9	NULL	NULL
+view	14	free	0	14	0	40
+
+# main begins to call a macro that a branch drops, gives and keeps fork from main at 48
+foreach name f g k
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.sm
+
+statement ok
+CREATE MACRO dl.sm.h(x) AS x * 2
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.a (i INTEGER, j INTEGER DEFAULT dl.k(1))
+
+foreach branch gives keeps
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 48)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO {branch}.f
+
+statement ok
+CREATE OR REPLACE MACRO {branch}.g(x) AS x
+
+statement ok
+DROP MACRO {branch}.g
+
+statement ok
+DROP SCHEMA {branch}.sm CASCADE
+
+endloop
+
+# no default can call a table macro
+statement ok
+CREATE MACRO gives.f(x) AS TABLE SELECT x AS y
+
+# the branch keeps makes its macros again, one in another case with a parameter more and one with its schema
+statement ok
+CREATE MACRO keeps.F(x, y := 10) AS x + y
+
+statement ok
+CREATE MACRO keeps.g(x) AS x
+
+statement ok
+CREATE SCHEMA keeps.sm
+
+statement ok
+CREATE MACRO keeps.sm.h(x) AS x * 3
+
+# it drops a macro of its own that has the name of a function, and one that it took out of a default itself
+statement ok
+CREATE MACRO keeps.upper(x) AS x
+
+statement ok
+DROP MACRO keeps.upper
+
+statement ok
+ALTER TABLE keeps.a ALTER j DROP DEFAULT
+
+statement ok
+DROP MACRO keeps.k
+
+# the commits of main at 51 to 53
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER DEFAULT dl.f(41), l VARCHAR DEFAULT upper('a'), m INTEGER DEFAULT dl.sm.h(2))
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (dl.g(i))
+
+statement ok
+ALTER TABLE dl.a RENAME TO b
+
+statement ok
+DETACH gives
+
+statement ok
+DETACH keeps
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'gives', dry_run => true)
+----
+49	54	snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
+50	55	NULL
+51	56	snapshot 52 of main - Cannot drop macro "g" because the sort key of table "t" calls it
+52	57	snapshot 51 of main - Cannot drop macro "h" because the default of column "m" of table "u" calls it
+53	58	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'gives', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'gives', dry_run => true)
+----
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'gives')
+----
+branch "gives" - but its snapshot 49 meets snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
+
+endloop
+
+# a macro of that name in another schema does not answer for the one the branch dropped
+statement ok
+CALL ducklake_create_branch('dl', 'moves', version => 48)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moves (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'moves', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DROP MACRO moves.f
+
+statement ok
+CREATE MACRO moves.sm.f(x) AS x
+
+statement ok
+DETACH moves
+
+statement error
+CALL ducklake_merge_branch('dl', 'moves')
+----
+branch "moves" - but its snapshot 49 meets snapshot 51 of main - Cannot drop macro "f" because the default of column "j" of table "u" calls it
+
+# the macros of keeps answer for the tables of main behind the merge
+statement ok
+CALL ducklake_merge_branch('dl', 'keeps')
+
+foreach table u t b
+
+statement ok
+INSERT INTO dl.{table} (i) VALUES (1)
+
+endloop
+
+query IITII
+SELECT u.*, b.j FROM dl.u, dl.b
+----
+1	51	A	6	NULL
+
+# a branch begins to call macros that main drops, one of main with the name of a function is gone at the fork at 78
+foreach name p q r again lower
+
+statement ok
+CREATE MACRO dl.{name}(x) AS x + 1
+
+endloop
+
+statement ok
+DROP MACRO dl.lower
+
+statement ok
+CREATE SCHEMA dl.sn
+
+statement ok
+CREATE MACRO dl.sn.s(x) AS x * 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'calls')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calls (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calls', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of calls at 79 to 84, it drops the last table that calls a macro again
+statement ok
+CREATE TABLE calls.c (i INTEGER, j INTEGER DEFAULT p(5), k VARCHAR DEFAULT lower('A'), l INTEGER DEFAULT again(1))
+
+statement ok
+ALTER TABLE calls.t ALTER i SET DEFAULT q(5)
+
+statement ok
+ALTER TABLE calls.b SET SORTED BY (r(i))
+
+statement ok
+CREATE TABLE calls.d (i INTEGER, j INTEGER DEFAULT sn.s(5))
+
+statement ok
+CREATE TABLE calls.e (i INTEGER DEFAULT p(5))
+
+statement ok
+DROP TABLE calls.e
+
+statement ok
+DETACH calls
+
+# the commits of main at 80 to 88, a table macro answers for no default and a macro made again does
+statement ok
+DROP MACRO dl.p
+
+statement ok
+CREATE MACRO dl.p(x) AS TABLE SELECT x AS y
+
+statement ok
+DROP MACRO dl.q
+
+statement ok
+DROP MACRO dl.r
+
+statement ok
+DROP SCHEMA dl.sn CASCADE
+
+statement ok
+DROP MACRO dl.again
+
+statement ok
+CREATE MACRO dl.again(x) AS x + 2
+
+statement ok
+CREATE MACRO dl.lower(x) AS x + 1
+
+statement ok
+DROP MACRO dl.lower
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'calls', dry_run => true)
+----
+79	89	snapshot 80 of main - Cannot drop macro "p" because the default of column "j" of table "c" calls it
+80	90	snapshot 82 of main - Cannot drop macro "q" because the default of column "i" of table "t" calls it
+81	91	snapshot 83 of main - Cannot drop macro "r" because the sort key of table "b" calls it
+82	92	snapshot 84 of main - Cannot drop macro "s" because the default of column "j" of table "d" calls it
+83	93	NULL
+84	94	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'calls', dry_run => true)
+EXCEPT SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'calls', dry_run => true)
+----
+
+foreach verb merge rebase
+
+statement error
+CALL ducklake_{verb}_branch('dl', 'calls')
+----
+branch "calls" - but its snapshot 79 meets snapshot 80 of main - Cannot drop macro "p" because the default of column "j" of table "c" calls it
+
+endloop
+
+# the ways out, main makes a macro again or the branch takes its call out
+statement ok
+CREATE MACRO dl.q(x) AS x + 3
+
+statement ok
+CREATE SCHEMA dl.sn
+
+statement ok
+CREATE MACRO dl.sn.s(x) AS x * 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calls (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calls', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE calls.c ALTER j DROP DEFAULT
+
+statement ok
+ALTER TABLE calls.b RESET SORTED BY
+
+statement ok
+DETACH calls
+
+foreach verb rebase merge
+
+statement ok
+CALL ducklake_{verb}_branch('dl', 'calls')
+
+endloop
+
+foreach table c t b d
+
+statement ok
+INSERT INTO dl.{table} DEFAULT VALUES
+
+endloop
+
+query IITIII
+SELECT c.*, d.j, (SELECT max(i) FROM dl.t) FROM dl.c, dl.d
+----
+NULL	NULL	a	3	20	8
+
+include test/template/branch_write_invariants.test_template

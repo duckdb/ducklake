@@ -1,0 +1,242 @@
+# A compaction beside a change of the columns, needs a DuckLake dl that inlines no rows and reads later commits
+
+foreach change added dropped
+
+statement ok
+CREATE TABLE dl.{change} (k INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO dl.{change} VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.{change} VALUES (2, NULL)
+
+statement ok
+SET VARIABLE before_change = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con1
+BEGIN
+
+query II con1
+FROM dl.{change} ORDER BY k
+----
+1	10
+2	NULL
+
+statement ok con2
+BEGIN
+
+onlyif change=added
+statement ok con2
+ALTER TABLE dl.added ADD COLUMN d INTEGER
+
+onlyif change=dropped
+statement ok con2
+ALTER TABLE dl.dropped DROP COLUMN c
+
+statement ok con2
+INSERT INTO dl.{change} (k) VALUES (3)
+
+onlyif change=added
+statement ok con2
+INSERT INTO dl.added VALUES (4, 40, 400)
+
+statement ok con2
+COMMIT
+
+# the transaction does not know the columns of the newer files, the next merge takes them
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '{change}')
+----
+2	1
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO dl.{change} (k) VALUES (5)
+
+onlyif change=added
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'added')
+----
+4	1
+
+onlyif change=dropped
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'dropped')
+----
+2	1
+
+# the version before the change keeps the column
+query II
+FROM dl.{change} AT (VERSION => getvariable('before_change')) ORDER BY k
+----
+1	10
+2	NULL
+
+endloop
+
+query III
+FROM dl.added ORDER BY k
+----
+1	10	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	40	400
+5	NULL	NULL
+
+query I
+FROM dl.dropped ORDER BY k
+----
+1
+2
+3
+5
+
+# a file that another merge wrote counts by its newest row
+statement ok
+CREATE TABLE dl.merged (k INTEGER)
+
+statement ok
+INSERT INTO dl.merged FROM range(10000)
+
+statement ok
+INSERT INTO dl.merged VALUES (-1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.merged
+----
+10001
+
+statement ok con2
+ALTER TABLE dl.merged ADD COLUMN d INTEGER
+
+statement ok con2
+INSERT INTO dl.merged VALUES (-2, 200)
+
+query II con2
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'merged', max_file_size => 2000)
+----
+2	1
+
+query I con1
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'merged')
+----
+0
+
+statement ok con1
+COMMIT
+
+query II
+FROM dl.merged WHERE k < 0 ORDER BY k
+----
+-2	200
+-1	NULL
+
+# a rewrite of files with deletions leaves them too
+statement ok
+CREATE TABLE dl.rewritten (k INTEGER)
+
+statement ok
+INSERT INTO dl.rewritten FROM range(10)
+
+statement ok
+DELETE FROM dl.rewritten WHERE k < 5
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.rewritten
+----
+5
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dl.rewritten ADD COLUMN d INTEGER
+
+statement ok con2
+INSERT INTO dl.rewritten SELECT i, 100 * i FROM range(20, 30) r(i)
+
+statement ok con2
+DELETE FROM dl.rewritten WHERE k BETWEEN 20 AND 24
+
+statement ok con2
+COMMIT
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
+----
+1	1
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(d) FROM dl.rewritten
+----
+10	13500
+
+# a flush dates its file by the rows, a rewrite at the older snapshot would bring back what a later commit ended
+foreach ended deleted updated
+
+statement ok
+CREATE TABLE dl.{ended} (k INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.{ended} VALUES (1), (2), (3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.{ended}
+----
+3
+
+onlyif ended=deleted
+statement ok con2
+DELETE FROM dl.deleted WHERE k = 2
+
+onlyif ended=updated
+statement ok con2
+ALTER TABLE dl.updated ADD COLUMN d INTEGER
+
+onlyif ended=updated
+statement ok con2
+UPDATE dl.updated SET d = 100 * k
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => '{ended}')
+
+query I con1
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', '{ended}', delete_threshold => 0)
+----
+0
+
+statement ok con1
+COMMIT
+
+endloop
+
+query I
+FROM dl.deleted ORDER BY k
+----
+1
+3
+
+query II
+FROM dl.updated ORDER BY k
+----
+1	100
+2	200
+3	300
+
+statement ok
+DETACH dl

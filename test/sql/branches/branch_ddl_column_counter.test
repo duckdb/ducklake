@@ -1,0 +1,33 @@
+# name: test/sql/branches/branch_ddl_column_counter.test
+# description: of two commits of two lineages or of one branch that number a column of one table the later one conflicts
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the first attempt of a commit on a Quack catalog reads what others committed and ends there
+statement ok
+SET VARIABLE attempt_reads = (SELECT CASE WHEN type = 'quack' THEN 1 ELSE 2 END FROM duckdb_databases()
+    WHERE database_name = 'meta')
+
+# there the moved number answers, elsewhere the retry reads the changes of the branch first
+statement ok
+SET VARIABLE double_case = (SELECT CASE WHEN type = 'quack' THEN 'altered it' ELSE 'dropped it' END
+    FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable attempt_reads <variable:attempt_reads>
+
+set variable double_case <variable:double_case>
+
+include test/template/branch_ddl_column_counter.test_template
+
+include test/template/branch_write_invariants.test_template

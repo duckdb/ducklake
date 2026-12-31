@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_ddl_reset_again.test
+# description: a branch makes the schema changes once more that a reset undid
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+COMMENT ON VIEW dl.v IS 'v'
+
+statement ok
+COMMENT ON COLUMN dl.v.x IS 'x'
+
+statement ok
+CREATE MACRO dl.f(x) AS x
+
+# dev forks from main at 5, its snapshot 6 is kept, the changes at 7 to 11 are undone
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dev.a AS SELECT 1 AS x
+
+statement ok
+DROP SCHEMA dev.s
+
+statement ok
+COMMENT ON VIEW dev.v IS 'one'
+
+statement ok
+COMMENT ON COLUMN dev.v.x IS 'one'
+
+statement ok
+DROP VIEW dev.v
+
+statement ok
+DROP MACRO dev.f
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the same changes stand at the same numbers once more
+statement ok
+DROP SCHEMA dev.s
+
+statement ok
+COMMENT ON VIEW dev.v IS 'two'
+
+statement ok
+COMMENT ON COLUMN dev.v.x IS 'two'
+
+statement ok
+DROP VIEW dev.v
+
+statement ok
+DROP MACRO dev.f
+
+statement ok
+DETACH dev
+
+# each change ends the entry of main once more
+foreach lineage,version dev,6 dev,9 dev,11
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query TITTTT
+SELECT lineage, version, schemas, views, macros, comments FROM catalog_reads ORDER BY version
+----
+dev	6	main s	main.a(1 AS x) main.v(1 AS x)	main.f(x)	v.x=x v=v
+dev	9	main	main.a(1 AS x) main.v(1 AS x)	main.f(x)	v.x=two v=two
+dev	11	main	main.a(1 AS x)	NULL	NULL
+
+include test/template/branch_catalog_row_ends.test_template
+
+query TITIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends
+WHERE id <> 0 AND name <> 'a' ORDER BY kind, id, begin_snapshot, branch_id, ended_by
+----
+comment	2	v	0	3	1	8
+comment	2	v	0	3	2	8
+comment	2	one	1	8	1	10
+comment	2	two	2	8	2	10
+comment on x	2	x	0	4	1	9
+comment on x	2	x	0	4	2	9
+comment on x	2	one	1	9	1	10
+comment on x	2	two	2	9	2	10
+macro	3	f	0	5	1	11
+macro	3	f	0	5	2	11
+schema	1	s	0	1	1	7
+schema	1	s	0	1	2	7
+view	2	v	0	2	1	10
+view	2	v	0	2	2	10
+
+include test/template/branch_write_invariants.test_template

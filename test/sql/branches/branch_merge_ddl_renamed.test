@@ -1,0 +1,234 @@
+# name: test/sql/branches/branch_merge_ddl_renamed.test
+# description: a rebase and a merge put what a branch changed in a table that main renamed under the name of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5, snapshot 6 inserts a row into each
+foreach name added defaulted keyed commented described
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+BEGIN
+
+foreach name added defaulted keyed commented described
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10)
+
+endloop
+
+statement ok
+COMMIT
+
+# dev forks from main at 6 and changes each table at 7 to 11
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dev.defaulted ALTER COLUMN j SET DEFAULT 6
+
+statement ok
+ALTER TABLE dev.keyed SET PARTITIONED BY (i)
+
+statement ok
+COMMENT ON TABLE dev.commented IS 'of dev'
+
+statement ok
+COMMENT ON COLUMN dev.described.j IS 'j of dev'
+
+# main renames each table at 8 to 12
+foreach name added defaulted keyed commented described
+
+statement ok
+ALTER TABLE dl.{name} RENAME TO {name}_2
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+7	13	NULL
+8	14	NULL
+9	15	NULL
+10	16	NULL
+11	17	NULL
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+# no table, column, comment or key stands twice, each change of dev is one row under its new id
+include test/template/branch_table_row_ends.test_template
+
+query II
+SELECT count(*), count(DISTINCT (kind, id, part)) FROM table_row_ends WHERE end_snapshot IS NULL
+----
+19	19
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE branch_id = 2 OR ended_by = 2 ORDER BY kind, id, part, begin_snapshot
+----
+column	1	3	k	2	13	NULL	NULL
+column	2	2	j	0	2	2	14
+column	2	2	j	2	14	NULL	NULL
+comment	4	0	of dev	2	16	NULL	NULL
+comment on column	5	2	j of dev	2	17	NULL	NULL
+partition key	3	6	NULL	2	15	NULL	NULL
+
+# dev reads its changes under the names of main and goes on at 18 and 19 under its default and its key
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+added_2	NULL
+commented_2	of dev
+defaulted_2	NULL
+described_2	NULL
+keyed_2	NULL
+
+query TTTT
+SELECT table_name, column_name, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'dev' AND coalesce(column_default, comment) IS NOT NULL ORDER BY table_name
+----
+added_2	k	5	NULL
+defaulted_2	j	6	NULL
+described_2	j	NULL	j of dev
+
+statement ok
+INSERT INTO dev.defaulted_2 (i) VALUES (2)
+
+statement ok
+INSERT INTO dev.keyed_2 VALUES (2, 20)
+
+query III
+SELECT i, j, k FROM dev.added_2
+----
+1	10	5
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# main renames each table once more at 14 to 18
+foreach name added defaulted keyed commented described
+
+statement ok
+ALTER TABLE dl.{name}_2 RENAME TO {name}_3
+
+endloop
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+7	6	6	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+include test/template/branch_table_row_ends.test_template
+
+query II
+SELECT count(*), count(DISTINCT (kind, id, part)) FROM table_row_ends WHERE end_snapshot IS NULL
+----
+19	19
+
+# behind the last rename of main at 18 the changes of dev stand under main and end one row of it
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE begin_snapshot > 18 OR end_snapshot > 18 ORDER BY kind, id, part, begin_snapshot
+----
+column	1	3	k	0	19	NULL	NULL
+column	2	2	j	0	2	0	20
+column	2	2	j	0	20	NULL	NULL
+comment	4	0	of dev	0	22	NULL	NULL
+comment on column	5	2	j of dev	0	23	NULL	NULL
+partition key	3	6	NULL	0	21	NULL	NULL
+
+# the attach of main that stood open and a new one answer the same
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TEMP TABLE reads (attach VARCHAR, name VARCHAR, version BIGINT, columns VARCHAR, value VARCHAR)
+
+foreach attach dl again
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = '{attach}' ORDER BY table_name
+----
+added_3	NULL
+commented_3	of dev
+defaulted_3	NULL
+described_3	NULL
+keyed_3	NULL
+
+query TTTT
+SELECT table_name, column_name, column_default, comment FROM duckdb_columns()
+WHERE database_name = '{attach}' AND coalesce(column_default, comment) IS NOT NULL ORDER BY table_name
+----
+added_3	k	5	NULL
+defaulted_3	j	6	NULL
+described_3	j	NULL	j of dev
+
+foreach name added defaulted keyed commented described
+
+loop version 18 27
+
+statement ok
+INSERT INTO reads SELECT '{attach}', '{name}', {version}, any_value(typeof({name}_3)),
+    list(({name}_3, rowid) ORDER BY rowid)::VARCHAR FROM {attach}.{name}_3 AT (VERSION => {version})
+
+endloop
+
+endloop
+
+endloop
+
+# snapshot 18 is the last rename of main, the commits of dev follow at 19 to 25 and the merge at 26
+query TIITT
+SELECT name, min(version), max(version), columns, value FROM reads GROUP BY name, columns, value
+HAVING count(*) = 2 * (max(version) - min(version) + 1) ORDER BY 1, 2
+----
+added	18	18	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
+added	19	26	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[({'i': 1, 'j': 10, 'k': 5}, 0)]
+commented	18	26	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
+defaulted	18	23	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
+defaulted	24	26	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 6}, 1)]
+described	18	26	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
+keyed	18	24	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0)]
+keyed	25	26	STRUCT(i INTEGER, j INTEGER)	[({'i': 1, 'j': 10}, 0), ({'i': 2, 'j': 20}, 1)]
+
+include test/template/branch_write_invariants.test_template

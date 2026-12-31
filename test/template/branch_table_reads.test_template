@@ -1,0 +1,22 @@
+# Appends the columns and rows of each table that an attach of {lineage} holds at {version} to table_reads
+
+statement ok
+CREATE TEMP TABLE IF NOT EXISTS table_reads (lineage VARCHAR, version BIGINT, name VARCHAR, columns VARCHAR,
+    value VARCHAR, row_ids VARCHAR)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{lineage}', SNAPSHOT_VERSION {version})
+
+statement ok
+SET VARIABLE table_reads = (
+    SELECT string_agg(format('SELECT ''{}'', typeof(any_value(r)), list(r ORDER BY rowid)::VARCHAR, ' ||
+                             'list(rowid ORDER BY rowid)::VARCHAR FROM pinned.{} r', replace(path, 'main.', ''), path),
+                      ' UNION ALL ')
+    FROM (SELECT schema_name || '.' || table_name AS path FROM duckdb_tables() WHERE database_name = 'pinned'))
+
+statement ok
+INSERT INTO table_reads SELECT '{lineage}', {version}, * FROM query(getvariable('table_reads'))
+
+statement ok
+DETACH pinned

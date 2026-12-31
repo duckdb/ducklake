@@ -1,0 +1,149 @@
+# name: test/sql/branches/branch_ddl_expiry.test
+# description: an expiry of a branch takes its ended schemas, views, macros and comments that no kept snapshot reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev bears a schema, a view with two comments and a macro at 4 to 8, ends them at 9 to 11 and goes on at 12 and 13
+statement ok
+CREATE SCHEMA dev.a
+
+statement ok
+CREATE VIEW dev.w AS SELECT 1 AS x
+
+statement ok
+COMMENT ON VIEW dev.w IS 'c'
+
+statement ok
+COMMENT ON COLUMN dev.w.x IS 'c'
+
+statement ok
+CREATE MACRO dev.g(x) AS x + 1
+
+statement ok
+DROP SCHEMA dev.a
+
+statement ok
+DROP VIEW dev.w
+
+statement ok
+DROP MACRO dev.g
+
+statement ok
+CREATE VIEW dev.kept AS SELECT 2 AS x
+
+statement ok
+DROP VIEW dev.v
+
+# main holds a snapshot of each of these numbers
+loop i 0 9
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+13
+
+include test/template/branch_write_invariants.test_template
+
+# an expiry that leaves a snapshot between the birth and the end takes no row
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5])
+----
+5
+
+foreach lineage,version dev,8
+
+include test/template/branch_catalog_reads.test_template
+
+endloop
+
+query TITTTT
+SELECT lineage, version, schemas, views, macros, comments FROM catalog_reads
+----
+dev	8	a main	main.v(1 AS x) main.w(1 AS x)	main.f(x) main.g((x + 1))	w.x=c w=c
+
+# behind the expiry of the snapshots that read them the rows, their ends and the body are gone
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [4, 6, 7, 8, 9, 10])
+----
+6
+
+# a view of main keeps the end dev wrote
+include test/template/branch_catalog_row_ends.test_template
+
+query TIIIIII
+SELECT kind, id, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM catalog_row_ends ORDER BY kind, id
+----
+macro	3	f	0	3	NULL	NULL
+schema	0	main	0	0	NULL	NULL
+view	2	v	0	2	1	13
+view	7	kept	1	12	NULL	NULL
+
+query IIIII
+SELECT (SELECT count(*) FROM meta.ducklake_schema_visibility), (SELECT count(*) FROM meta.ducklake_view_visibility),
+       (SELECT count(*) FROM meta.ducklake_macro_visibility), (SELECT count(*) FROM meta.ducklake_tag_visibility),
+       (SELECT count(*) FROM meta.ducklake_view_column_tag_visibility)
+----
+0	1	0	0	0
+
+# the macro of main keeps its body
+query TT
+SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters)
+----
+[3]	[3]
+
+query IIT
+SELECT kept.x, dev.f(4), (SELECT string_agg(view_name, ' ' ORDER BY view_name) FROM duckdb_views()
+                          WHERE database_name = 'dev') FROM dev.kept
+----
+2	4	kept
+
+query II
+SELECT v.x, dl.f(5) FROM dl.v
+----
+1	5
+
+# an expiry of main leaves the bodies of the macros of dev
+statement ok
+CREATE MACRO dev.late(x) AS x + 2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query TT
+SELECT (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_impl),
+       (SELECT list(macro_id ORDER BY macro_id) FROM meta.ducklake_macro_parameters)
+----
+[3, 8]	[3, 8]

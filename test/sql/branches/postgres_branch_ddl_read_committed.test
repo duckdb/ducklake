@@ -1,0 +1,251 @@
+# name: test/sql/branches/postgres_branch_ddl_read_committed.test
+# description: schema changes of main under READ COMMITTED land or conflict in one attempt beside those of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the file 0
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# dev forks from main at 1 and writes through a metadata catalog of its own, which reads at the default level
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT level FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'') AS level')),
+       (SELECT level FROM postgres_query('meta_dev', 'SELECT current_setting(''transaction_isolation'') AS level'))
+----
+read committed	repeatable read
+
+# what the commit of an attach logged, its reads of a column number, of the ids and of the changes and its batches
+statement ok
+CREATE MACRO commit_log(attach) AS TABLE
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter ' ||
+                                         'WHERE table^_id IN (%' ESCAPE '^') AS number_reads,
+       count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %') AS id_reads,
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%') AS conflict_reads,
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %') AS batches
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+# con1 commits last, without a retry and then with one
+foreach count 0 1
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = {count}
+
+# main numbers a column of t and writes a file behind a new column of dev
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN main_later_{count} INTEGER
+
+statement ok con1
+INSERT INTO dl.t (i) VALUES (2)
+
+statement ok con2
+ALTER TABLE dev.t ADD COLUMN dev_earlier_{count} INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+# the one attempt of main reads the number behind that of dev and sends no batch
+query IIII
+SELECT number_reads, id_reads, conflict_reads, batches FROM commit_log('dl')
+----
+1	0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+ALTER TABLE dl.t ADD COLUMN main_later_{count} INTEGER
+
+# dev numbers a column of t and writes a file behind a new column of main
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dev.t ADD COLUMN dev_later_{count} INTEGER
+
+statement ok con1
+INSERT INTO dev.t (i) VALUES (2)
+
+statement ok con2
+ALTER TABLE dl.t ADD COLUMN main_earlier_{count} INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+# the batch of dev fails at its move of the number, the look behind it finds the new one
+query IIII
+SELECT number_reads, id_reads, conflict_reads, batches FROM commit_log('dev')
+----
+2	1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+ALTER TABLE dev.t ADD COLUMN dev_later_{count} INTEGER
+
+# a table of the same name and an insert of main beside a table that dev creates
+foreach change table insert
+
+statement ok con1
+BEGIN
+
+onlyif change=table
+statement ok con1
+CREATE TABLE dl.main_{change}_{count} (main_i INTEGER)
+
+onlyif change=insert
+statement ok con1
+INSERT INTO dl.t (i) VALUES (2)
+
+statement ok con2
+CREATE TABLE dev.main_{change}_{count} (dev_i INTEGER)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# main reads the ids behind those of dev and lands in its first attempt
+query IIII
+SELECT number_reads, id_reads, conflict_reads, batches FROM commit_log('dl') -- {count} {change}
+----
+0	1	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dev.dev_{change}_{count} (dev_i INTEGER)
+
+onlyif change=table
+statement ok con2
+CREATE TABLE dl.dev_{change}_{count} (main_i INTEGER)
+
+onlyif change=insert
+statement ok con2
+INSERT INTO dl.t (i) VALUES (2)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif count=0
+statement error con1
+COMMIT
+----
+could not serialize access due to concurrent update
+
+onlyif count=1
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# dev reads the ids of its snapshot first and needs one retry
+query I
+SELECT (number_reads, id_reads, conflict_reads, batches) = (0, 1 + {count}, 1, 1 + {count}) FROM commit_log('dev')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+endloop
+
+# no number and no id was given out twice, the tables of a name have one id for each side
+query II
+SELECT branch_id, list(column_id ORDER BY column_id) FROM meta.ducklake_column WHERE table_id = 1
+GROUP BY ALL ORDER BY ALL
+----
+0	[1, 3, 4, 7, 8]
+1	[2, 5, 6, 9]
+
+query II
+SELECT branch_id, list((table_name, table_id) ORDER BY table_id) FROM meta.ducklake_table GROUP BY ALL ORDER BY ALL
+----
+0	[(t, 1), (main_table_0, 3), (dev_table_0, 4), (main_table_1, 7), (dev_table_1, 8)]
+1	[(main_table_0, 2), (main_insert_0, 5), (main_table_1, 6), (dev_table_1, 9), (main_insert_1, 10), (dev_insert_1, 11)]
+
+query III
+SELECT next_catalog_id, next_file_id,
+       (SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 1)
+FROM meta.ducklake_id_counter
+----
+12	5	10
+
+# a commit that failed left no snapshot and no file
+query IIII
+SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	15	0	14
+1	10	2	11
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+5
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dl.main_table_0)
+----
+[main_i]
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dev.main_table_0)
+----
+[dev_i]
+
+include test/template/branch_write_invariants.test_template

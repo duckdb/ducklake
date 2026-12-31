@@ -1,0 +1,214 @@
+# Two lineages or two writers of dev that number a column of one table, needs {attempt_reads} and {double_case}
+
+# main holds the table 1 with the file 0 and the table 2, which each branch drops
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.gone (i INTEGER)
+
+# dev forks from main at 2 and dev2 at 3
+foreach branch dev dev2
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# dev creates the table 3
+statement ok
+CREATE TABLE dev.own (i INTEGER)
+
+# how often the logged commit of an attach read the row of a table in the column id counter
+statement ok
+CREATE MACRO counter_reads(attach) AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE catalog = attach AND query LIKE
+        '%SELECT table^_id, next^_column^_id FROM %ducklake^_column^_id^_counter WHERE table^_id IN (%' ESCAPE '^')
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+foreach count 10 0
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = {count}
+
+# the later lineage numbers a column of t and writes a file, the earlier one numbers a column of t and commits first
+foreach later,earlier dev,dev2 dl,dev dev,dl
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE {later}.t ADD COLUMN {later}_behind_{earlier}_{count} INTEGER
+
+statement ok con1
+INSERT INTO {later}.t (i) VALUES (2)
+
+statement ok con2
+ALTER TABLE {earlier}.t ADD COLUMN {earlier}_before_{later}_{count} INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "1" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+# an attempt that reads the row as its transaction found it fails at its move, the look behind it finds the new number
+query I
+SELECT counter_reads('{later}')
+----
+{attempt_reads}
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# run again the statement takes the next number
+statement ok con1
+ALTER TABLE {later}.t ADD COLUMN {later}_behind_{earlier}_{count} INTEGER
+
+endloop
+
+# two writers of dev number a column of the table dev created, the later one also writes a file into another table
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dev.own ADD COLUMN second_{count} INTEGER
+
+statement ok con1
+INSERT INTO dev.t (i) VALUES (2)
+
+statement ok con2
+ALTER TABLE dev.own ADD COLUMN first_{count} INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "3" - but another transaction has altered it
+
+statement ok
+CALL disable_logging()
+
+# the changes of dev answer in front of a second read of the row
+query I
+SELECT counter_reads('dev')
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con1
+ALTER TABLE dev.own ADD COLUMN second_{count} INTEGER
+
+endloop
+
+# a branch adds a column to a table while its second writer drops the table and main adds a column to it
+foreach branch,count dev,10 dev2,0
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = {count}
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE {branch}.gone ADD COLUMN j INTEGER
+
+statement ok con1
+INSERT INTO {branch}.t (i) VALUES (2)
+
+statement ok con2
+DROP TABLE {branch}.gone
+
+statement ok con2
+ALTER TABLE dl.gone ADD COLUMN {branch}_{count} INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "2" - but another transaction has {double_case}
+
+endloop
+
+# no number was given out twice and each lineage holds the columns that its own statements added
+query III
+SELECT table_id, branch_id, list(column_id ORDER BY column_id) FROM meta.ducklake_column GROUP BY ALL ORDER BY ALL
+----
+1	0	[1, 5, 6, 11, 12]
+1	1	[3, 4, 7, 9, 10, 13]
+1	2	[2, 8]
+2	0	[1, 2, 3]
+3	1	[1, 2, 3, 4, 5]
+
+query I
+SELECT list(next_column_id ORDER BY table_id) FROM meta.ducklake_column_id_counter
+----
+[14, 4, 6]
+
+# no commit took a catalog id or a file id, one that failed left no snapshot and no file
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+4	1
+
+query IIII
+SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	11	0	10
+1	12	3	14
+2	3	4	6
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# each attach reads its own columns and NULL for the inherited row
+query T
+SELECT t::VARCHAR FROM dl.t
+----
+{'i': 1, 'dl_behind_dev_10': NULL, 'dl_before_dev_10': NULL, 'dl_behind_dev_0': NULL, 'dl_before_dev_0': NULL}
+
+query T
+SELECT t::VARCHAR FROM dev.t
+----
+{'i': 1, 'dev_behind_dev2_10': NULL, 'dev_before_dl_10': NULL, 'dev_behind_dl_10': NULL, 'dev_behind_dev2_0': NULL, 'dev_before_dl_0': NULL, 'dev_behind_dl_0': NULL}
+
+query T
+SELECT t::VARCHAR FROM dev2.t
+----
+{'i': 1, 'dev2_before_dev_10': NULL, 'dev2_before_dev_0': NULL}
+
+query T
+SELECT list(column_name) FROM (DESCRIBE dev.own)
+----
+[i, first_10, second_10, first_0, second_0]
+
+# main keeps the table that both branches dropped, with a new column for each of them
+query T
+SELECT list(column_name) FROM (DESCRIBE dl.gone)
+----
+[i, dev_10, dev2_0]
+
+foreach branch dev dev2
+
+statement error
+SELECT i FROM {branch}.gone
+----
+Table with name gone does not exist
+
+endloop

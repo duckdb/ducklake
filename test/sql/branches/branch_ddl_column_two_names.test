@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_ddl_column_two_names.test
+# description: a column that an old version shows under two names is renamed on a branch ahead of other changes of its table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS a, 10 AS b
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN c TO d
+
+# DuckDB 1.3 ended every earlier name of a column at its last rename
+statement ok
+UPDATE meta.ducklake_column SET end_snapshot = 3 WHERE column_name = 'b'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement error
+ALTER TABLE dev.t DROP COLUMN c
+----
+rename the column in a transaction of its own first
+
+statement error
+ALTER TABLE dev.t ALTER b TYPE BIGINT
+----
+rename the column in a transaction of its own first
+
+statement error
+ALTER TABLE dev.t ALTER c SET DEFAULT 5
+----
+rename the column in a transaction of its own first
+
+statement error
+COMMENT ON COLUMN dev.t.c IS 'renamed'
+----
+rename the column in a transaction of its own first
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO e
+
+statement error
+ALTER TABLE dev.t DROP COLUMN e
+----
+rename the column in a transaction of its own first
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO e
+
+statement ok
+ALTER TABLE dev.t ALTER e SET DEFAULT 5
+
+statement ok
+INSERT INTO dev.t (a) VALUES (2)
+
+query II
+SELECT a, e FROM dev.t ORDER BY a
+----
+1	10
+2	5
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN e
+
+query I
+FROM dev.t ORDER BY a
+----
+1
+2
+
+query II
+SELECT a, d FROM dl.t
+----
+1	10

@@ -1,0 +1,280 @@
+# name: test/sql/branches/branch_reset_ddl_tables.test
+# description: a reset takes a branch back to the tables and comments it had, at the fork nothing of its tables is left
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the file 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 3 to 9, main creates a table of the same name between them at 4 to 6
+statement ok
+CREATE TABLE dev.a (i INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO dev.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.a (j VARCHAR)
+
+statement ok
+INSERT INTO dl.a VALUES ('m')
+
+statement ok
+COMMENT ON TABLE dl.a IS 'of main'
+
+statement ok
+COMMENT ON TABLE dev.a IS 'first'
+
+statement ok
+COMMENT ON TABLE dev.a IS 'second'
+
+statement ok
+CREATE TABLE dev.late (i INTEGER) PARTITIONED BY (i) SORTED BY (i)
+
+statement ok
+INSERT INTO dev.late VALUES (5), (6)
+
+statement ok
+INSERT INTO dev.a VALUES (3)
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+# the table of dev meets the table of main in a merge
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE conflict IS NOT NULL
+----
+3	snapshot 4 of main - attempting to create table "a" in schema "main" - but this table has been created by another transaction already
+
+# dev goes back to its snapshot 5, behind the first comment and in front of the second table
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	5
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+a	first
+t	NULL
+
+query T
+SELECT list(i ORDER BY i) FROM dev.a
+----
+[1, 2]
+
+# it creates the second table again with another column and writes and comments on the first at 6 to 9
+statement ok
+CREATE TABLE dev.late (k VARCHAR)
+
+statement ok
+INSERT INTO dev.late VALUES ('x')
+
+statement ok
+COMMENT ON TABLE dev.a IS 'third'
+
+statement ok
+INSERT INTO dev.a VALUES (4)
+
+include test/template/branch_write_invariants.test_template
+
+# the commits up to 5 are those of the row without a name, which ended its comment at 6 and dev the same one at 8
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends ORDER BY ALL
+----
+column	1	1	i	0	1	NULL	NULL
+column	2	1	i	1	3	NULL	NULL
+column	3	1	j	0	4	NULL	NULL
+column	4	1	i	1	7	NULL	NULL
+column	7	1	k	2	6	NULL	NULL
+comment	2	0	first	1	5	1	6
+comment	2	0	first	1	5	2	8
+comment	2	0	second	1	6	NULL	NULL
+comment	2	0	third	2	8	NULL	NULL
+comment	3	0	of main	0	6	NULL	NULL
+partition key	4	5	NULL	1	7	NULL	NULL
+sort key	4	6	NULL	1	7	NULL	NULL
+table	1	0	t	0	1	NULL	NULL
+table	2	0	a	1	3	NULL	NULL
+table	3	0	a	0	4	NULL	NULL
+table	4	0	late	1	7	NULL	NULL
+table	7	0	late	2	6	NULL	NULL
+
+# main expires and cleans up, dev reads the same as before at each version and in the feed
+foreach maintained false true
+
+onlyif maintained=true
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif maintained=true
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.a), (SELECT list(i ORDER BY i) FROM dev.a AT (VERSION => 8)),
+       (SELECT list(k) FROM dev.late AT (VERSION => 7))
+----
+[1, 2, 4]	[1, 2]	[x]
+
+query ITII
+SELECT snapshot_id, change_type, rowid, i FROM dev.table_changes('a', 3, 9) ORDER BY ALL
+----
+4	insert	0	1
+4	insert	1	2
+9	insert	3	4
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+a	third
+late	NULL
+t	NULL
+
+endloop
+
+query T
+SELECT list(j) FROM dl.a
+----
+[m]
+
+statement ok
+DETACH dev
+
+# dev goes back to its fork, both of its rows go with their tables, comments, keys, options and files
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	2
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends ORDER BY ALL
+----
+column	1	1	i	0	1	NULL	NULL
+column	3	1	j	0	4	NULL	NULL
+comment	3	0	of main	0	6	NULL	NULL
+table	1	0	t	0	1	NULL	NULL
+table	3	0	a	0	4	NULL	NULL
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_partition_column), (SELECT count(*) FROM meta.ducklake_sort_expression),
+       (SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table')
+----
+0	0	0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**/*.parquet')
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i) FROM dev.t
+----
+[1]
+
+statement error
+SELECT count(*) FROM dev.a
+----
+Table with name a does not exist
+
+statement ok
+DETACH dev
+
+# behind a rebase dev holds the table of main, creates a table under its old name and gives it to main
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.late AS SELECT 8 AS i
+
+statement ok
+COMMENT ON TABLE dev.late IS 'of dev'
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dev' ORDER BY table_name
+----
+a	of main
+late	of dev
+t	NULL
+
+query T
+SELECT list(j) FROM dev.a
+----
+[m]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+a	of main
+late	of dev
+t	NULL
+
+query T
+SELECT list(i) FROM dl.late
+----
+[8]

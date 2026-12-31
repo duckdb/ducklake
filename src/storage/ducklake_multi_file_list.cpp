@@ -650,13 +650,20 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	}
 }
 
-void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+void DuckLakeMultiFileList::ListInlinedDataTables(DuckLakeTransaction &transaction) const {
 	if (read_info.chain) {
 		// the table entry lists the inlined data tables of the attached chain
 		return;
 	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+}
+
+void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+	if (transaction.GetMetadataManager().IsRemote()) {
+		// a remote catalog sends the list with the files
+		ListInlinedDataTables(transaction);
+	}
 	for (auto &table : inlined_data_tables) {
 		files.push_back(InlinedDataEntry(table));
 	}
@@ -842,6 +849,10 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	}
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
+	if (!transaction.GetMetadataManager().IsRemote()) {
+		// a flush moves rows from an inlined data table to a file, so the tables are listed ahead of the files
+		ListInlinedDataTables(transaction);
+	}
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,

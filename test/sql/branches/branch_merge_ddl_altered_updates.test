@@ -1,0 +1,152 @@
+# name: test/sql/branches/branch_merge_ddl_altered_updates.test
+# description: a rebase and a merge replay the updates and deletes of rows of main between the changes of their table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40), (5, 50)
+
+# dev forks from main at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits of dev at 5 to 10 put k in the place of j, main writes another table at 6 and 7
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER DEFAULT 0
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+# the first deletes from a file of main, the second ends the other one, the last deletes from the file of the first
+statement ok
+UPDATE dev.t SET k = j * 2 WHERE i < 3
+
+statement ok
+DELETE FROM dev.t WHERE i > 3
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN k SET NOT NULL
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN j
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+6	3	3	0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+set variable lineage dev
+
+loop version 7 14
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# main writes the other table once more at 9, the commits of dev land two above
+statement ok
+INSERT INTO dl.o VALUES (3)
+
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+6	2	2	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main reads at each version what dev read two snapshots earlier
+set variable lineage main
+
+loop version 9 17
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query TTTT
+SELECT list((lineage, version) ORDER BY lineage, version), columns, value, row_ids FROM table_reads WHERE name = 't'
+GROUP BY columns, value, row_ids ORDER BY min(version)
+----
+[(dev, 7), (main, 9)]	STRUCT(i INTEGER, j INTEGER)	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}, {'i': 3, 'j': 30}, {'i': 4, 'j': 40}, {'i': 5, 'j': 50}]	[0, 1, 2, 3, 4]
+[(dev, 8), (main, 10)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 0}, {'i': 2, 'j': 20, 'k': 0}, {'i': 3, 'j': 30, 'k': 0}, {'i': 4, 'j': 40, 'k': 0}, {'i': 5, 'j': 50, 'k': 0}]	[0, 1, 2, 3, 4]
+[(dev, 9), (main, 11)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 20}, {'i': 2, 'j': 20, 'k': 40}, {'i': 3, 'j': 30, 'k': 0}, {'i': 4, 'j': 40, 'k': 0}, {'i': 5, 'j': 50, 'k': 0}]	[0, 1, 2, 3, 4]
+[(dev, 10), (dev, 11), (main, 12), (main, 13)]	STRUCT(i INTEGER, j INTEGER, k INTEGER)	[{'i': 1, 'j': 10, 'k': 20}, {'i': 2, 'j': 20, 'k': 40}, {'i': 3, 'j': 30, 'k': 0}]	[0, 1, 2]
+[(dev, 12), (main, 14)]	STRUCT(i INTEGER, k INTEGER)	[{'i': 1, 'k': 20}, {'i': 2, 'k': 40}, {'i': 3, 'k': 0}]	[0, 1, 2]
+[(dev, 13), (main, 15), (main, 16)]	STRUCT(i INTEGER, k INTEGER)	[{'i': 2, 'k': 40}, {'i': 3, 'k': 0}]	[1, 2]
+
+# the feed of main shows both images of an update and the deleted rows under the columns of now
+query IITII
+SELECT snapshot_id, rowid, change_type, i, k FROM dl.table_changes('t', 5, 16) ORDER BY ALL
+----
+11	0	update_postimage	1	20
+11	0	update_preimage	1	0
+11	1	update_postimage	2	40
+11	1	update_preimage	2	0
+12	3	delete	4	0
+12	4	delete	5	0
+15	0	delete	1	20
+
+query I
+SELECT list(i) FROM dl.t WHERE k = 0
+----
+[3]
+
+# main goes on under the NOT NULL of dev and updates the row that its own first file still holds
+statement error
+INSERT INTO dl.t VALUES (6, NULL)
+----
+NOT NULL constraint failed: t.k
+
+statement ok
+UPDATE dl.t SET k = 60 WHERE i = 3
+
+query II
+SELECT i, k FROM dl.t ORDER BY i
+----
+2	40
+3	60
+
+include test/template/branch_write_invariants.test_template

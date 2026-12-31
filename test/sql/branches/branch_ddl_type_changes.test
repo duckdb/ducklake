@@ -1,0 +1,148 @@
+# name: test/sql/branches/branch_ddl_type_changes.test
+# description: a branch and main widen the types of one table, no change rewrites or misreads the bounds the other needs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER, f INTEGER, r FLOAT)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1, 1, 0.1), (2, 2, 2, 0.2)
+
+# dev forks from main at 2, main changes f to FLOAT at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN f TYPE FLOAT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev changes i to BIGINT, j to DOUBLE and, above the change of main, f from INTEGER to DOUBLE, at 3 to 5
+statement ok
+ALTER TABLE dev.t ALTER COLUMN i TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN j TYPE DOUBLE
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+# it writes file 1 with values that only the new types hold and two of the column r, main writes file 2 behind it at 5
+statement ok
+INSERT INTO dev.t VALUES (10000000000, 2.5, 0.1, 0.3), (3, 3, 3, 0.1)
+
+statement ok
+INSERT INTO dl.t VALUES (5, 5, 0.5, 0.5)
+
+# what dev answers for each column from the bounds of its files and from its rows
+statement ok
+CREATE TEMP TABLE answers (step VARCHAR, i VARCHAR, j VARCHAR, f VARCHAR, r VARCHAR)
+
+foreach step before after
+
+# main changes both columns to DOUBLE at 6 and 7, which rewrites their bounds in every file below its own next one
+onlyif step=after
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif step=after
+statement ok
+ALTER TABLE dl.t ALTER COLUMN r TYPE DOUBLE
+
+onlyif step=after
+statement ok
+CALL disable_logging()
+
+onlyif step=after
+statement ok
+ALTER TABLE dl.t ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+INSERT INTO answers
+SELECT '{step}', (SELECT (min(i), max(i)) FROM dev.t), (SELECT (min(j), max(j)) FROM dev.t),
+       (SELECT (min(f), max(f)) FROM dev.t), (SELECT (min(r), max(r)) FROM dev.t)
+
+statement ok
+INSERT INTO answers
+SELECT '{step}', (SELECT list(i ORDER BY i) FROM dev.t WHERE i > 2), (SELECT list(i ORDER BY i) FROM dev.t WHERE j > 2),
+       (SELECT list(i ORDER BY i) FROM dev.t WHERE f < 1), (SELECT list(i ORDER BY i) FROM dev.t WHERE r > 0.2::FLOAT)
+
+statement ok
+INSERT INTO answers
+SELECT '{step}', (SELECT list(i ORDER BY i) FROM dev.t WHERE i = 10000000000),
+       (SELECT list(i ORDER BY i) FROM dev.t WHERE j = 2.5), (SELECT list(i ORDER BY i) FROM dev.t WHERE f = 0.1),
+       (SELECT list(i ORDER BY i) FROM dev.t WHERE r = 0.1::FLOAT)
+
+endloop
+
+query TTTTT
+SELECT list(step ORDER BY step), i, j, f, r FROM answers GROUP BY ALL ORDER BY i
+----
+[after, before]	(1, 10000000000)	(1.0, 3.0)	(0.1, 3.0)	(0.1, 0.3)
+[after, before]	[10000000000]	[10000000000]	[10000000000]	[1, 3]
+[after, before]	[3, 10000000000]	[3, 10000000000]	[10000000000]	[10000000000]
+
+# the change of f on dev updated no bounds, the change of r on main did
+query II
+SELECT count(*) FILTER (WHERE catalog = 'dev' AND query LIKE '%UPDATE %ducklake_file_column_stats SET %'),
+       count(*) FILTER (WHERE catalog = 'dl' AND query LIKE '%UPDATE %ducklake_file_column_stats SET %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+query ITTT
+SELECT f.data_file_id, s.column_id, s.min_value, s.max_value
+FROM meta.ducklake_file_column_stats s JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE s.column_id > 2 ORDER BY ALL
+----
+0	3	NULL	NULL
+0	4	0.10000000149011612	0.20000000298023224
+1	3	NULL	NULL
+1	4	0.10000000149011612	0.30000001192092896
+2	3	NULL	NULL
+2	4	0.5	0.5
+
+query TTTT
+SELECT (SELECT list(column_type) FROM (DESCRIBE dev.t)), (SELECT list(r ORDER BY i) FROM dev.t),
+       (SELECT list(f ORDER BY i) FROM dev.t), (SELECT list(j ORDER BY i) FROM dev.t)
+----
+[BIGINT, DOUBLE, DOUBLE, FLOAT]	[0.1, 0.2, 0.1, 0.3]	[1.0, 2.0, 3.0, 0.1]	[1.0, 2.0, 3.0, 2.5]
+
+query TTTT
+SELECT (SELECT list(column_type) FROM (DESCRIBE dl.t)), (SELECT list(r ORDER BY i) FROM dl.t),
+       (SELECT list(f ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t WHERE r > 0.15)
+----
+[INTEGER, INTEGER, DOUBLE, DOUBLE]	[0.10000000149011612, 0.20000000298023224, 0.5]	[1.0, 2.0, 0.5]	[2, 5]
+
+include test/template/branch_write_invariants.test_template

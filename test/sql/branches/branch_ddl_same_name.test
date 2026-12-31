@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_ddl_same_name.test
+# description: main and a branch create tables of one name in both orders, they share a directory and no file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# dev forks from main at 1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev creates u in front of main and w behind it
+statement ok
+CREATE TABLE dev.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (j VARCHAR)
+
+statement ok
+CREATE TABLE dl.w (j VARCHAR)
+
+statement ok
+CREATE TABLE dev.w (i INTEGER)
+
+query IITT
+SELECT table_id, branch_id, table_name, path FROM meta.ducklake_table WHERE table_id > 1 ORDER BY table_id
+----
+2	1	u	u/
+3	0	u	u/
+4	0	w	w/
+5	1	w	w/
+
+# each lineage writes two data files into each directory, dev a delete file as well, dev at 4 to 9 and main at 5 to 8
+foreach name u w
+
+statement ok
+INSERT INTO dev.{name} VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('a')
+
+statement ok
+INSERT INTO dev.{name} VALUES (3)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('b')
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# what dev reads of its tables at its head, in front of its last commit and in the feed
+statement ok
+CREATE MACRO dev_reads() AS TABLE
+SELECT (SELECT list(i ORDER BY i) FROM dev.u) AS u_head, (SELECT list(i ORDER BY i) FROM dev.w) AS w_head,
+       (SELECT list(i ORDER BY i) FROM dev.w AT (VERSION => 8)) AS w_before,
+       (SELECT list(change_type || ' ' || i ORDER BY snapshot_id, i) FROM dev.table_changes('u', 2, 9)) AS u_changes
+
+query TTTT
+FROM dev_reads()
+----
+[2, 3]	[2, 3]	[1, 2, 3]	[insert 1, insert 2, insert 3, delete 1]
+
+foreach name u w
+
+query T
+SELECT list(j ORDER BY j) FROM dl.{name}
+----
+[a, b]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/{name}/*')
+----
+5
+
+endloop
+
+# main merges its files, drops its tables, expires and cleans up, its files alone go
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl') ORDER BY table_name
+----
+u	2	1
+w	2	1
+
+query TTTT
+FROM dev_reads()
+----
+[2, 3]	[2, 3]	[1, 2, 3]	[insert 1, insert 2, insert 3, delete 1]
+
+foreach name u w
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+foreach name u w
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/{name}/*')
+----
+3
+
+endloop
+
+query TTTT
+FROM dev_reads()
+----
+[2, 3]	[2, 3]	[1, 2, 3]	[insert 1, insert 2, insert 3, delete 1]
+
+query IT
+SELECT branch_id, table_name FROM meta.ducklake_table ORDER BY table_id
+----
+0	t
+1	u
+1	w
+
+# main creates one of the names again beside the table of dev, both go on writing
+statement ok
+CREATE TABLE dl.u (j VARCHAR)
+
+statement ok
+INSERT INTO dl.u VALUES ('c')
+
+statement ok
+INSERT INTO dev.u VALUES (4)
+
+include test/template/branch_write_invariants.test_template
+
+query T
+SELECT list(i ORDER BY i) FROM dev.u
+----
+[2, 3, 4]
+
+# the drop of dev and the cleanup behind it take the files of dev alone
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+7
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/*/*')
+----
+1
+
+query T
+SELECT list(j ORDER BY j) FROM dl.u
+----
+[c]
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

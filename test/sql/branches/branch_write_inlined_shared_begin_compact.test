@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_shared_begin_compact.test
-# description: a compaction of a branch that inlined a row keeps columns whose version row begins with the table
+# description: a compaction of a branch keeps the columns and finds the partition key of version rows that share a begin
 # group: [branches]
 
 require ducklake
@@ -101,5 +101,54 @@ ORDER BY name
 ----
 a	1
 b	1
+
+# the files of a partition key that a branch takes away find the key in the newest of such version rows
+statement ok
+CREATE TABLE dl.p (i INTEGER)
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k)
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 4, schema_version = 10 - schema_version WHERE table_id = 2
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 2 ORDER BY ALL
+----
+4	4
+4	5
+4	6
+
+statement ok
+CALL ducklake_create_branch('dl', 'keyed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keyed', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 0 2
+
+statement ok
+INSERT INTO keyed.p SELECT range, range % 2 FROM range(20)
+
+endloop
+
+statement ok
+ALTER TABLE keyed.p RESET PARTITIONED BY
+
+query TTII
+CALL ducklake_merge_adjacent_files('keyed')
+----
+main	p	2	1
+main	p	2	1
+
+query III
+SELECT k, count(*), sum(i) FROM keyed.p GROUP BY k ORDER BY k
+----
+0	20	180
+1	20	200
 
 include test/template/branch_write_invariants.test_template

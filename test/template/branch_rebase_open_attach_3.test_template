@@ -972,12 +972,12 @@ SELECT count(*) FROM calm_reader.t
 
 foreach reads <variable:reader_reads>
 
-# each of the two lists them again behind its file list where the catalog reads what is committed
+# where the catalog reads what is committed the first scan lists them behind the catalog it loads, each behind its files
 onlyif reads=committed
 query I
 FROM listings('calm_reader')
 ----
-4
+5
 
 onlyif reads=snapshot
 query I

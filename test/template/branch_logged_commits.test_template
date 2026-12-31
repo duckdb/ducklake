@@ -1,0 +1,65 @@
+# Runs each of {changes} in a commit of {branch}, fills statements with those of the commits behind the fork {fork}
+
+# the log holds the commit of each and not the statement itself
+foreach change <variable:changes>
+
+statement ok
+BEGIN
+
+statement ok
+{change}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+endloop
+
+# the logged statements with quotes undoubled, a segment of the chain that is capped at the fork is a token
+statement ok
+CREATE OR REPLACE TEMP TABLE logged AS
+SELECT position, query, query LIKE '%INSERT INTO %ducklake_snapshot_changes %' AS batch,
+       {fork} + 1 + count(*) FILTER (WHERE batch)
+           OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS snapshot
+FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+             regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
+                 '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= {fork}\)',
+                 'CAPPED', 'g') AS query
+      FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = '{branch}')
+
+# those that name a table of the catalog, the batch one by one, without the rows of a file that a DuckDB file appends
+statement ok
+CREATE OR REPLACE TEMP TABLE statements AS
+SELECT snapshot, row_number() OVER (ORDER BY position, place) AS place, statement
+FROM (SELECT snapshot, position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM logged)
+WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INTO \S*ducklake_(data_file|file_\w+) VALUES')
+
+foreach catalog <variable:catalog_type>
+
+# through Quack the client commits them, one call from the begin to the commit of the batch
+onlyif catalog=quack
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query, '^CALL \S*quack_query_by_name\(''meta'', ''BEGIN TRANSACTION; ' ||
+           'INSERT INTO \S*ducklake_snapshot \(.* COMMIT;''\)$')) = len(getvariable('changes')),
+       count(*) FILTER (WHERE query LIKE '%ducklake_commit(%')
+FROM logged
+----
+true	0
+
+# the batch of a Postgres catalog stands behind the setting of the float digits
+onlyif catalog=postgres
+query I
+SELECT count(*) = len(getvariable('changes')) FROM logged
+WHERE regexp_matches(query, '^CALL postgres_execute\(''meta'', ''SET LOCAL extra_float_digits = 3;INSERT INTO ' ||
+          '\S*ducklake_snapshot \(')
+----
+true
+
+endloop

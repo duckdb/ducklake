@@ -279,6 +279,44 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 12	inserted_into_table:1
 
+# snapshot 13 of main inserts, its pick lands in the commit of kid that creates a schema and a view
+statement ok
+INSERT INTO lake.t VALUES (30, 30, 'r')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA kid.s
+
+statement ok
+CREATE VIEW kid.s.w AS SELECT id FROM main.t
+
+query TTIII
+CALL ducklake_cherry_pick('kid', 'main', 13)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+query I
+SELECT list(id ORDER BY id) FROM kid.s.w
+----
+[5, 12, 20, 20, 20, 30]
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+12	inserted_into_table:1
+13	created_schema:"s",created_view:"s"."w",inserted_into_table:1
+
+# main does not pick that commit
+statement error
+CALL ducklake_cherry_pick('lake', 'kid', 13)
+----
+it holds the change created_schema:"s", only inserts, updates and deletes of rows are picked
+
 include test/template/branch_write_invariants.test_template
 
 statement ok

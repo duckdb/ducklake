@@ -1,0 +1,24 @@
+# name: test/sql/quack/quack_branch_compaction_beside_alter.test
+# description: on Quack a compaction of a branch leaves the files that a later commit of the branch wrote
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS main_lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CALL ducklake_create_branch('main_lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/compaction_beside_alter.test_template

@@ -1,0 +1,159 @@
+# name: test/sql/branches/branch_merge_ddl_own_ends.test
+# description: what a branch created and took back stays gone behind a merge, a rebase and a merge of kept commits
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+foreach branch merged rebased kept
+
+statement ok
+CREATE VIEW dl.v_{branch} AS SELECT 1 AS x
+
+endloop
+
+# the three branches fork from main at 3
+foreach branch merged rebased kept
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+# each creates a schema, a scalar macro and a table macro and drops them, and writes each comment twice
+statement ok
+CREATE SCHEMA {branch}.s_{branch}
+
+statement ok
+DROP SCHEMA {branch}.s_{branch}
+
+statement ok
+CREATE MACRO {branch}.f_{branch}(x) AS x
+
+statement ok
+DROP MACRO {branch}.f_{branch}
+
+statement ok
+CREATE MACRO {branch}.g_{branch}(x) AS TABLE SELECT x AS x
+
+statement ok
+DROP MACRO TABLE {branch}.g_{branch}
+
+statement ok
+CREATE VIEW {branch}.w_{branch} AS SELECT 2 AS y
+
+statement ok
+DROP VIEW {branch}.w_{branch}
+
+foreach text one two
+
+statement ok
+COMMENT ON VIEW {branch}.v_{branch} IS '{text}'
+
+statement ok
+COMMENT ON COLUMN {branch}.v_{branch}.x IS '{text}'
+
+endloop
+
+statement ok
+CREATE SCHEMA {branch}.t_{branch}
+
+endloop
+
+# the branch kept gives up a last commit
+statement ok
+CREATE VIEW kept.undone AS SELECT 3 AS z
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch merged rebased kept
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kept', version => 16)
+
+statement ok
+CREATE VIEW dl.beside AS SELECT 4 AS a
+
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebased')
+
+# the commits of the branch raised the version of main, the merge itself and the rebase leave it
+query II
+SELECT changes_made, schema_version - lag(schema_version) OVER (ORDER BY snapshot_id) FROM meta.ducklake_snapshot
+JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id) WHERE branch_id = 0
+ORDER BY snapshot_id DESC LIMIT 2
+----
+created_branch:"rebased",dropped_branch:"rebased"	0
+merged_branch:"merged"	0
+
+include test/template/branch_write_invariants.test_template
+
+# what an attach of the rebased branch holds beside the commits of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS now (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebased')
+
+query TTTTT
+SELECT (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'now'),
+       (SELECT list(view_name ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'now'),
+       (SELECT list(function_name ORDER BY function_name) FROM duckdb_functions() WHERE database_name = 'now'),
+       (SELECT list((view_name, comment) ORDER BY view_name) FROM duckdb_views()
+        WHERE database_name = 'now' AND comment IS NOT NULL),
+       (SELECT list((table_name, comment) ORDER BY table_name) FROM duckdb_columns()
+        WHERE database_name = 'now' AND comment IS NOT NULL)
+----
+[main, t_merged, t_rebased]	[beside, v_kept, v_merged, v_rebased]	NULL	[(v_merged, two), (v_rebased, two)]	[(v_merged, two), (v_rebased, two)]
+
+statement ok
+DETACH now
+
+foreach branch rebased kept
+
+statement ok
+CALL ducklake_merge_branch('dl', '{branch}')
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query TTTTT
+SELECT (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'dl'),
+       (SELECT list(view_name ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'dl'),
+       (SELECT list(function_name ORDER BY function_name) FROM duckdb_functions() WHERE database_name = 'dl'),
+       (SELECT list((view_name, comment) ORDER BY view_name) FROM duckdb_views()
+        WHERE database_name = 'dl' AND comment IS NOT NULL),
+       (SELECT list((table_name, comment) ORDER BY table_name) FROM duckdb_columns()
+        WHERE database_name = 'dl' AND comment IS NOT NULL)
+----
+[main, t_kept, t_merged, t_rebased]	[beside, v_kept, v_merged, v_rebased]	NULL	[(v_kept, two), (v_merged, two), (v_rebased, two)]	[(v_kept, two), (v_merged, two), (v_rebased, two)]
+
+include test/template/branch_catalog_row_ends.test_template
+
+# an end in main names a row that stands there, so every row but the live ones has one
+query TII
+SELECT kind, count(*), count(end_snapshot) FROM catalog_row_ends WHERE branch_id = 0 AND kind <> 'view'
+GROUP BY kind ORDER BY kind
+----
+comment	6	3
+comment on x	6	3
+macro	6	6
+schema	7	3

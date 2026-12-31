@@ -1,0 +1,45 @@
+# name: test/sql/transaction/drop_view_beside_comment.test
+# description: a drop of a view commits beside comments another transaction wrote on it meanwhile and ends them
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dl.v
+
+statement ok con1
+COMMENT ON VIEW dl.v IS 'late'
+
+statement ok con1
+COMMENT ON COLUMN dl.v.x IS 'late x'
+
+# the drop passes and ends both comments
+statement ok con2
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_view_visibility), (SELECT count(*) FROM meta.ducklake_tag_visibility),
+       (SELECT count(*) FROM meta.ducklake_view_column_tag_visibility)
+----
+1	1	1
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'dl'
+----
+0

@@ -1,0 +1,279 @@
+# name: test/sql/rest/rest_branch_ddl.test
+# description: a REST client at a branch lists and reads each schema change of the branch as a direct attach does
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+# the snapshots 1 to 11 of main, dev forks in front of the last two, t holds two inlined rows and three in a file
+statement ok
+SET VARIABLE changes = ['CREATE SCHEMA dl.s', 'CREATE TABLE dl.s.n (a STRUCT(b INTEGER))',
+    'CREATE TABLE dl.t (i INTEGER, s VARCHAR)', 'INSERT INTO dl.t VALUES (1, ''a''), (2, ''b'')',
+    'INSERT INTO dl.t VALUES (3, ''c''), (4, ''d''), (5, ''e'')', 'CREATE TABLE dl.gone (x INTEGER)',
+    'CREATE VIEW dl.v AS SELECT i FROM dl.t', 'CREATE MACRO dl.f(x) AS x + 1', 'COMMENT ON TABLE dl.t IS ''main''',
+    'DROP VIEW dl.v', 'ALTER TABLE dl.t RENAME COLUMN i TO behind']
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+# the snapshots 10 to 17 of dev and the snapshots 18 and 19 of kid
+statement ok
+SET VARIABLE dev_changes = [
+    'CREATE SCHEMA dev.d; CREATE TABLE dev.d.c (k INTEGER DEFAULT 5); CREATE MACRO dev.d.g(x) AS TABLE SELECT x AS y',
+    'ALTER TABLE dev.t ADD COLUMN j INTEGER DEFAULT 3; ALTER TABLE dev.s.n ADD COLUMN a.c INTEGER',
+    'INSERT INTO dev.t VALUES (6, ''f'', 7)',
+    'ALTER TABLE dev.t RENAME COLUMN s TO u; ALTER TABLE dev.s.n RENAME TO n2; COMMENT ON VIEW dev.v IS ''dev''',
+    'ALTER TABLE dev.t ALTER i SET TYPE BIGINT; DROP TABLE dev.gone',
+    'ALTER TABLE dev.t DROP COLUMN j; CREATE OR REPLACE MACRO dev.f(x) AS x + 2',
+    'COMMENT ON TABLE dev.t IS ''dev''; CREATE OR REPLACE VIEW dev.v AS SELECT u FROM dev.t',
+    'COMMENT ON COLUMN dev.t.u IS ''column''; COMMENT ON COLUMN dev.v.u IS ''view''; DROP SCHEMA dev.s CASCADE']
+
+statement ok
+SET VARIABLE kid_changes = ['CREATE TABLE kid.gone (w VARCHAR); DROP VIEW kid.v',
+    'ALTER TABLE kid.d.c RENAME TO c2; DROP MACRO kid.f']
+
+# what an attached lake lists, one line for each entry
+statement ok
+CREATE TEMP MACRO listing(lake) AS TABLE
+SELECT 'schema ' || schema_name AS entry FROM duckdb_schemas() WHERE database_name = lake
+UNION ALL SELECT concat_ws(' ', 'table', schema_name || '.' || table_name, '-- ' || comment)
+FROM duckdb_tables() WHERE database_name = lake
+UNION ALL SELECT concat_ws(' ', 'column', schema_name || '.' || table_name || '.' || column_name, data_type,
+    'default ' || column_default, '-- ' || comment) FROM duckdb_columns() WHERE database_name = lake
+UNION ALL SELECT concat_ws(' ', 'view', sql, '-- ' || comment) FROM duckdb_views() WHERE database_name = lake
+UNION ALL SELECT concat_ws(' ', 'macro', schema_name || '.' || function_name, macro_definition)
+FROM duckdb_functions() WHERE database_name = lake
+
+statement ok
+CREATE TEMP TABLE answers (version INTEGER, attached VARCHAR, entry VARCHAR)
+
+statement ok
+SET VARIABLE rest_address_value = (SELECT regexp_extract(listen_uri, '^(.*://[^/]+)', 1) FROM ducklake_rest_serve('dl'))
+
+set variable rest_address <variable:rest_address_value>
+
+# dev continues from a snapshot of main and kid from one of dev, the server serves each beside main under its name
+foreach branch,parent,fork dev,main,9 kid,dev,17
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => {fork}, from_branch => '{parent}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+SELECT listen_uri FROM ducklake_rest_serve('{branch}',
+    port := regexp_extract(getvariable('rest_address_value'), ':([0-9]+)$', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_address}/{branch}' AS {branch}_client (BRANCH '{branch}')
+
+statement ok
+SET VARIABLE changes = getvariable('{branch}_changes')
+
+foreach change <variable:changes>
+
+statement ok
+BEGIN; {change}; COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# a client that stays attached answers for each commit in its next transaction
+statement ok
+INSERT INTO answers SELECT id, '{branch}_client', entry FROM ducklake_current_snapshot('{branch}_client'),
+    (FROM listing('{branch}_client') UNION ALL SELECT 'row ' || t::VARCHAR FROM {branch}_client.t)
+
+endloop
+
+endloop
+
+# a transaction of a client keeps its snapshot beside two commits of dev, the next one reads both
+statement ok reader
+BEGIN
+
+query IT reader
+SELECT count(*), max(t) FROM dev_client.t
+----
+6	{'i': 6, 'u': f}
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (7, 'g', 8)
+
+include test/template/branch_write_invariants.test_template
+
+query IT reader
+SELECT count(*), max(t) FROM dev_client.t
+----
+6	{'i': 6, 'u': f}
+
+statement ok reader
+COMMIT
+
+query IT reader
+SELECT count(*), max(t) FROM dev_client.t
+----
+7	{'i': 7, 'u': g, 'w': 8}
+
+# kid reads main up to 9, dev up to 17 and itself, a direct attach and a client of it answer for each of these versions
+loop version 9 20
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS direct (METADATA_CATALOG 'meta', BRANCH 'kid',
+    SNAPSHOT_VERSION {version})
+
+statement ok
+ATTACH 'ducklake:rest:{rest_address}/kid' AS client (BRANCH 'kid', SNAPSHOT_VERSION {version})
+
+foreach lake direct client
+
+statement ok
+INSERT INTO answers SELECT {version}, '{lake}', entry
+FROM (FROM listing('{lake}') UNION ALL SELECT 'row ' || t::VARCHAR FROM {lake}.t)
+
+statement ok
+DETACH {lake}
+
+endloop
+
+endloop
+
+# each entry of a version is one of every attach that answered for it, while it was the head and behind later commits
+query ITT
+SELECT version, entry, string_agg(attached, ' ') FROM answers a GROUP BY ALL
+HAVING count(*) <> (SELECT count(DISTINCT attached) FROM answers b WHERE b.version = a.version) ORDER BY ALL
+----
+
+# what the client lists at 9 and what each later version adds and takes
+query IT
+SELECT version, string_agg(change, ', ' ORDER BY change)
+FROM (SELECT version, '+' || entry AS change, entry, attached FROM answers
+      QUALIFY lag(version) OVER (PARTITION BY attached, entry ORDER BY version) IS DISTINCT FROM version - 1
+      UNION ALL SELECT version + 1, '-' || entry, entry, attached FROM answers
+      QUALIFY lead(version) OVER (PARTITION BY attached, entry ORDER BY version) IS DISTINCT FROM version + 1)
+WHERE attached = 'client' AND entry NOT LIKE 'row %' AND version < 20 GROUP BY version ORDER BY version
+----
+9	+column main.gone.x INTEGER, +column main.t.i INTEGER, +column main.t.s VARCHAR, +column main.v.i INTEGER, +column s.n.a STRUCT(b INTEGER), +macro main.f (x + 1), +schema main, +schema s, +table main.gone, +table main.t -- main, +table s.n, +view CREATE VIEW v AS SELECT i FROM t;
+10	+column d.c.k INTEGER default 5, +macro d.g SELECT x AS y, +schema d, +table d.c
+11	+column main.t.j INTEGER default 3, +column s.n.a STRUCT(b INTEGER, c INTEGER), -column s.n.a STRUCT(b INTEGER)
+13	+column main.t.u VARCHAR, +column s.n2.a STRUCT(b INTEGER, c INTEGER), +table s.n2, +view CREATE VIEW v AS SELECT i FROM t; -- dev, -column main.t.s VARCHAR, -column s.n.a STRUCT(b INTEGER, c INTEGER), -table s.n, -view CREATE VIEW v AS SELECT i FROM t;
+14	+column main.t.i BIGINT, +column main.v.i BIGINT, -column main.gone.x INTEGER, -column main.t.i INTEGER, -column main.v.i INTEGER, -table main.gone
+15	+macro main.f (x + 2), -column main.t.j INTEGER default 3, -macro main.f (x + 1)
+16	+column main.v.u VARCHAR, +table main.t -- dev, +view CREATE VIEW v AS SELECT u FROM t;, -column main.v.i BIGINT, -table main.t -- main, -view CREATE VIEW v AS SELECT i FROM t; -- dev
+17	+column main.t.u VARCHAR -- column, +column main.v.u VARCHAR -- view, -column main.t.u VARCHAR, -column main.v.u VARCHAR, -column s.n2.a STRUCT(b INTEGER, c INTEGER), -schema s, -table s.n2
+18	+column main.gone.w VARCHAR, +table main.gone, -column main.v.u VARCHAR -- view, -view CREATE VIEW v AS SELECT u FROM t;
+19	+column d.c2.k INTEGER default 5, +table d.c2, -column d.c.k INTEGER default 5, -macro main.f (x + 2), -table d.c
+
+# the rows of t at the fork of dev, with the column and the row that dev added and without the column again
+query IT
+SELECT 9, list(r ORDER BY i)::VARCHAR FROM (FROM dev_client.t AT (VERSION => 9)) r
+UNION ALL SELECT 12, list(r ORDER BY i)::VARCHAR FROM (FROM dev_client.t AT (VERSION => 12)) r
+UNION ALL SELECT 17, list(r ORDER BY i)::VARCHAR FROM (FROM dev_client.t AT (VERSION => 17)) r ORDER BY ALL
+----
+9	[{'i': 1, 's': a}, {'i': 2, 's': b}, {'i': 3, 's': c}, {'i': 4, 's': d}, {'i': 5, 's': e}]
+12	[{'i': 1, 's': a, 'j': 3}, {'i': 2, 's': b, 'j': 3}, {'i': 3, 's': c, 'j': 3}, {'i': 4, 's': d, 'j': 3}, {'i': 5, 's': e, 'j': 3}, {'i': 6, 's': f, 'j': 7}]
+17	[{'i': 1, 'u': a}, {'i': 2, 'u': b}, {'i': 3, 'u': c}, {'i': 4, 'u': d}, {'i': 5, 'u': e}, {'i': 6, 'u': f}]
+
+# the view and the macros of dev, the view of main in front of it, and the table that kid created under a dropped name
+query TIIII
+SELECT (SELECT max(u) FROM dev_client.v), (SELECT max(i) FROM dev_client.v AT (VERSION => 13)), dev_client.f(1),
+    (SELECT y FROM dev_client.d.g(5)), (SELECT count(w) FROM kid_client.gone)
+----
+g	6	3	5	0
+
+# the snapshots, the table sizes and the feed of t
+statement ok
+CREATE TEMP MACRO history(lake) AS TABLE
+SELECT s::VARCHAR AS entry FROM ducklake_snapshots(lake) s
+UNION ALL SELECT i::VARCHAR FROM ducklake_table_info(lake) i
+UNION ALL SELECT c::VARCHAR FROM ducklake_table_changes(lake, 'main', 't', 4, 17) c
+
+# dev has 21 snapshots and 2 tables, kid 20 snapshots and 3 tables, and each six inserted rows
+foreach branch dev kid
+
+query II
+SELECT (SELECT count(*) FROM history('{branch}_client')),
+    (SELECT count(*) FROM (FROM history('{branch}') EXCEPT ALL FROM history('{branch}_client')))
+----
+29	0
+
+endloop
+
+# a client at a branch changes no schema
+statement ok
+SET VARIABLE changes = ['CREATE SCHEMA dev_client.x', 'DROP SCHEMA dev_client.d CASCADE',
+    'CREATE TABLE dev_client.x (i INTEGER)', 'CREATE TABLE dev_client.x AS SELECT 1 AS i',
+    'ALTER TABLE dev_client.t ADD COLUMN x INTEGER', 'COMMENT ON TABLE dev_client.t IS ''client''',
+    'DROP TABLE dev_client.t', 'CREATE VIEW dev_client.x AS SELECT 1 AS i', 'DROP VIEW dev_client.v',
+    'CREATE MACRO dev_client.x(i) AS i', 'DROP MACRO dev_client.f']
+
+foreach change <variable:changes>
+
+statement error
+{change}
+----
+does not support schema changes yet: run the statement on a direct attach of the branch
+
+endloop
+
+# it writes rows into the tables that dev altered and created, as the snapshots 20 to 22
+statement ok
+INSERT INTO dev_client.t VALUES (8, 'h', 9), (9, 'i', 10)
+
+statement ok
+UPDATE dev_client.t SET w = 11 WHERE i = 8
+
+statement ok
+INSERT INTO dev_client.d.c DEFAULT VALUES
+
+foreach lake dev dev_client
+
+query TI
+SELECT (SELECT list(t ORDER BY i) FROM {lake}.t WHERE i > 6), (SELECT k FROM {lake}.d.c)
+----
+[{'i': 7, 'u': g, 'w': 8}, {'i': 8, 'u': h, 'w': 11}, {'i': 9, 'u': i, 'w': 10}]	5
+
+endloop
+
+# a transaction of the client that wrote into t fails once dev has altered the table
+statement ok reader
+BEGIN
+
+statement ok reader
+INSERT INTO dev_client.t VALUES (10, 'j', 12)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN w
+
+statement error reader
+COMMIT
+----
+another transaction has altered it
+
+query I
+SELECT list(t ORDER BY i) FROM dev_client.t WHERE i > 7
+----
+[{'i': 8, 'u': h}, {'i': 9, 'u': i}]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev_client
+
+statement ok
+DETACH kid_client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(getvariable('rest_address_value'))

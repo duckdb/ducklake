@@ -194,11 +194,11 @@ SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_999),
 ----
 1	1	1
 
-# a row without a branch column stays behind the table of the branch it belonged to
+# the partition column of the spec that only the dropped branch named goes with the spec
 query I
 SELECT COUNT(*) FROM meta.ducklake_partition_column WHERE partition_id = 1002
 ----
-1
+0
 
 query I
 SELECT i FROM dl.t ORDER BY i

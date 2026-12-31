@@ -1,0 +1,81 @@
+# First inlined rows of a writer of a branch that another writer of it overtakes with a view, the wrapper attaches dl
+
+# the tables 1 and 2 inline small inserts of every attach
+foreach name plain altered
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+endloop
+
+# dev forks from main at 2 and changes one of them at 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.altered ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# con2 plans the first inlined row of each table and con1 commits a view meanwhile, at 4 and 6
+foreach name plain altered
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.{name} (i) VALUES (1)
+
+statement ok con1
+CREATE VIEW dev.v_{name} AS SELECT 1 AS x
+
+statement ok con2
+COMMIT
+
+endloop
+
+# an insert raises the version of the view, plain registers its table under the raised one and altered under its change
+query IIT
+SELECT s.snapshot_id, s.schema_version, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE branch_id = 1 ORDER BY s.snapshot_id
+----
+3	3	altered_table:2
+4	4	created_view:"main"."v_plain"
+5	5	inlined_insert:1
+6	6	created_view:"main"."v_altered"
+7	7	inlined_insert:2
+
+query TII
+SELECT table_name, schema_version, begin_snapshot FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY begin_snapshot
+----
+ducklake_inlined_data_1_5_1	5	5
+ducklake_inlined_data_2_3_1	3	7
+
+statement ok
+CREATE TEMP TABLE reads (version INTEGER, plain VARCHAR, altered VARCHAR)
+
+foreach version 4 5 6 7
+
+statement ok
+INSERT INTO reads SELECT {version}, (SELECT list(plain) FROM dev.plain AT (VERSION => {version})),
+                         (SELECT list(altered) FROM dev.altered AT (VERSION => {version}))
+
+endloop
+
+query ITT
+SELECT version, plain, altered FROM reads ORDER BY version
+----
+4	NULL	NULL
+5	[{'i': 1}]	NULL
+6	[{'i': 1}]	NULL
+7	[{'i': 1}]	[{'i': 1, 'j': 5}]

@@ -244,7 +244,9 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 
-DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
+DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot,
+                                                               optional_ptr<const DuckLakeBranchChain> read_chain) {
+	D_ASSERT(!read_chain);
 	auto &client = GetClient();
 	{
 		lock_guard<mutex> guard(cache_lock);
@@ -1106,8 +1108,7 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 		request.dropped_files = GetDroppedFiles(entry.first);
 	}
 	for (auto &table_id : transaction.GetTablesDeleteAttempted()) {
-		// deletes from tables created by the transaction cannot conflict with other transactions
-		if (dropped_tables.find(table_id) != dropped_tables.end() || IsTransactionLocal(table_id)) {
+		if (dropped_tables.find(table_id) != dropped_tables.end()) {
 			continue;
 		}
 		auto &request = AddRequest<RESTDeleteDataRequest>(requests);

@@ -346,11 +346,43 @@ SELECT unnamed_files()
 ----
 0
 
-# an attach of a branch changes no schema, so no commit of tgt adds a column beside a range
-statement error
-ALTER TABLE tgt.t2 ADD COLUMN c INTEGER
+# tgt adds a column to the table the range inserts into, the commit ends
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
 ----
-<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\n
+main	t2	2	0	0
+
+statement ok
+ALTER TABLE tgt.t2 ADD COLUMN c INTEGER
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to insert into table with index "2" - but another transaction has altered it\n
+
+query II
+SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT count(*) FROM tgt.t2)
+----
+17	12
+
+foreach rows data_file delete_file files_scheduled_for_deletion
+
+statement ok
+SET VARIABLE {rows} = (SELECT count(*) FROM meta.ducklake_{rows})
+
+endloop
+
+query I
+SELECT unnamed_files()
+----
+0
+
+# without that column the table has the columns of dev again
+statement ok
+ALTER TABLE tgt.t2 DROP COLUMN c
 
 # tgt holds its own commits and the ranges that landed, a range that ended left no snapshot
 query IT
@@ -369,6 +401,8 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 3
 14	{tables_inserted_into=[2]}
 15	{tables_inserted_into=[2]}
 16	{tables_deleted_from=[2]}
+17	{tables_altered=[2]}
+18	{tables_altered=[2]}
 
 # tgt is reset to its fork behind the call of a range onto it, the commit ends with the text of a reset
 statement ok con1

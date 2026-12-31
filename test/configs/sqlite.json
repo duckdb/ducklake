@@ -171,6 +171,7 @@
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
         "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
+        "test/sql/data_inlining/open_transaction_dropped_inlined_table_read_committed_postgres.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/retry/postgres_commit_error_query_text.test",
@@ -191,6 +192,7 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/compaction/postgres_compaction_beside_alter_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/branches/postgres_branch_create_beside_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_create_from_branch_beside_expiry_read_committed.test",
@@ -307,7 +309,8 @@
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
+        "test/sql/branches/postgres_branch_ddl_read_committed.test"
       ]
     },
     {
@@ -399,6 +402,7 @@
       "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
       "paths": [
         "test/sql/branches/branch_checkpoint_open_writer.test",
+        "test/sql/data_inlining/data_inlining_alter_beside_open_transaction.test",
         "test/sql/branches/branch_create_beside_flush.test",
         "test/sql/branches/branch_create_beside_merge.test",
         "test/sql/branches/branch_create_from_branch_beside_maintenance.test",
@@ -478,6 +482,7 @@
         "test/sql/retry/retry_conflict_read_shapes.test",
         "test/sql/transaction/commit_lists_inlined_deletion_tables_once.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
+        "test/sql/transaction/drop_view_beside_comment.test",
         "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
         "test/sql/branches/branch_merge_reset_concurrent_branch.test",
@@ -504,6 +509,16 @@
         "test/sql/branches/branch_write_orphans_other_connection.test",
         "test/sql/branches/branch_write_inlined_attach_replace_beside.test",
         "test/sql/branches/branch_write_inlined_attach_replace_written.test",
+        "test/sql/branches/branch_born_rows_reset_writer.test",
+        "test/sql/branches/branch_ddl_conflict.test",
+        "test/sql/branches/branch_ddl_beside_main.test",
+        "test/sql/branches/branch_ddl_table_conflict.test",
+        "test/sql/branches/branch_drop_ddl_writer.test",
+        "test/sql/branches/branch_ddl_retried_insert.test",
+        "test/sql/branches/branch_ddl_two_lineages.test",
+        "test/sql/branches/branch_ddl_column_counter.test",
+        "test/sql/branches/branch_ddl_child_beside_parent.test",
+        "test/sql/branches/branch_ddl_main_maintenance_frame.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
         "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
         "test/sql/branches/branch_merge_inlined_open_attach.test",

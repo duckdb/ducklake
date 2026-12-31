@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_ddl_name_maps.test
+# description: the name maps of a table a branch created go with its reset or its drop and stay with its merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a')
+
+statement ok
+COPY (SELECT 2 AS i, 'b' AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main.parquet'
+
+# main adds a file to its table, the map of that file has a header and a name for each of the two columns
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main.parquet')
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
+----
+1	2
+
+foreach way reset drop merge
+
+# the branch that the first way resets is the one that the second drops
+skipif way=drop
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev creates a table, adds a file with both columns to it and one without the second column to the table of main
+statement ok
+CREATE TABLE dev.born_{way} (i INTEGER, j VARCHAR)
+
+statement ok
+COPY (SELECT 10 AS i, 'x' AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/born_{way}.parquet'
+
+statement ok
+COPY (SELECT 20 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/t_{way}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dev', 'born_{way}', '{DATA_PATH}/{BASE_TEST_NAME}_files/born_{way}.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/t_{way}.parquet', allow_missing => true)
+
+query TT
+SELECT (SELECT list((i, j)) FROM dev.born_{way}), (SELECT list((i, j) ORDER BY i) FROM dev.t)
+----
+[(10, x)]	[(1, a), (2, b), (20, NULL)]
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping) -- {way}
+----
+3	5
+
+# dev also holds a row of the table of main behind a rename
+skipif way=merge
+statement ok
+ALTER TABLE dev.t RENAME TO t_dev
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+onlyif way=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+onlyif way=drop
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif way=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the maps of the table of main stay in each way, also the one that dev wrote
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping WHERE table_id = 1 -- {way}
+----
+2
+
+skipif way=merge
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping) -- {way}
+----
+2	3
+
+onlyif way=merge
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_column_mapping), (SELECT count(*) FROM meta.ducklake_name_mapping)
+----
+3	5
+
+skipif way=merge
+query T
+SELECT list((i, j) ORDER BY i) FROM dl.t -- {way}
+----
+[(1, a), (2, b)]
+
+endloop
+
+query TT
+SELECT (SELECT list((i, j)) FROM dl.born_merge), (SELECT list((i, j) ORDER BY i) FROM dl.t)
+----
+[(10, x)]	[(1, a), (2, b), (20, NULL)]

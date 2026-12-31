@@ -773,13 +773,13 @@ onlyif threadid=0
 statement ok
 ROLLBACK
 
-# the tag call lists behind its head read and its tags, twice in each selection and once behind the two of them
+# the tag call lists behind its head, the catalog it loads and its tags, twice in each selection and once behind the two
 onlyif threadid=0
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'tag_{event}_reader'
     AND query LIKE '%parent_branch_snapshot%ducklake_branch;%'
 ----
-7
+8
 
 # the transaction that is held reads its head by a scan and holds the expiry
 onlyif threadid=0

@@ -19,6 +19,13 @@ DuckLakeBranchChain DuckLakeBranchChain::OfBranch(idx_t branch_id) {
 	return DuckLakeBranchChain(std::move(segments));
 }
 
+DuckLakeBranchChain DuckLakeBranchChain::ForkOfMain(idx_t branch_id, idx_t snapshot_id) {
+	vector<DuckLakeBranchSegment> segments;
+	segments.push_back({0, snapshot_id});
+	segments.push_back({branch_id, optional_idx()});
+	return DuckLakeBranchChain(std::move(segments));
+}
+
 optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vector<DuckLakeBranchInfo> &branches,
                                                                        idx_t branch_id) {
 	for (auto &branch : branches) {

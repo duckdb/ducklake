@@ -73,3 +73,5 @@ query III
 SELECT table_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility
 ----
 2	7	8
+
+include test/template/branch_write_invariants.test_template

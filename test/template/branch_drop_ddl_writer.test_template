@@ -1,0 +1,421 @@
+# A drop of a branch against schema changes of that branch, each order leaves nothing of the branch but its changes rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_writer
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_drop
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# main bears the table 1, the view 2 and the macro 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+# order A, the drop lands while a commit with changes of each kind is open, the branches take the ids 1 to 8 in order
+statement ok
+CALL ducklake_create_branch('dl', 'a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'a', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE VIEW a.own AS SELECT 1 AS x
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CREATE TABLE a.n WITH (parquet_compression = 'zstd') AS SELECT 1 AS i
+
+statement ok con_writer
+ALTER TABLE a.t ADD COLUMN k INTEGER
+
+statement ok con_writer
+CREATE SCHEMA a.s
+
+statement ok con_writer
+DROP VIEW a.own
+
+statement ok con_writer
+ALTER VIEW a.v RENAME TO v2
+
+statement ok con_writer
+DROP MACRO a.f
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'a')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "a" that DuckLake "a" is attached at was dropped.*
+
+# the refused commit removed its file
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+statement error
+CREATE TABLE a.n (i INTEGER)
+----
+The branch "a" that DuckLake "a" is attached at was dropped
+
+statement ok
+DETACH a
+
+# order B, a commit of the branch lands while the drop is open, the table 5 has the keys 6 and 7
+statement ok
+CALL ducklake_create_branch('dl', 'b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'b', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE b.n (i INTEGER) PARTITIONED BY (i) SORTED BY (i) WITH (parquet_compression = 'zstd')
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'b')
+
+# it bears the table 8 with a file and the keys 9 and 10 and the macro 11
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE b.m (i INTEGER) PARTITIONED BY (i) SORTED BY (i) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO b.m VALUES (1)
+
+statement ok
+CREATE MACRO b.g(x) AS x
+
+statement ok
+COMMIT
+
+# an attempt that fails on the key of that commit lists the ids again
+statement ok con_drop
+COMMIT
+
+statement error
+CREATE TABLE b.o (i INTEGER)
+----
+The branch "b" that DuckLake "b" is attached at was dropped
+
+statement ok
+DETACH b
+
+# order B for a branch without a snapshot, its first commit bears the table 12 with the key 13
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_drop
+BEGIN
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'first')
+
+statement ok
+CREATE TABLE first.n (i INTEGER) PARTITIONED BY (i)
+
+# the drop removes the table created while its transaction was open
+statement ok con_drop
+COMMIT
+
+statement ok
+DETACH first
+
+# order C, a writer read its head, a commit of the branch and the drop land, the writer commits
+statement ok
+CALL ducklake_create_branch('dl', 'c')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'c', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+ALTER TABLE c.t ADD COLUMN k INTEGER
+
+statement ok con_writer
+INSERT INTO c.t VALUES (4, 4)
+
+statement ok
+CREATE TABLE c.n (i INTEGER)
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'c')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the two do not conflict, the writer with the older head learns that the branch was dropped
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "c" that DuckLake "c" is attached at was dropped.*
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+statement ok
+DETACH c
+
+# order C with a writer that alters the table the other commit altered
+statement ok
+CALL ducklake_create_branch('dl', 'd')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'd', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+ALTER TABLE d.t RENAME COLUMN i TO j
+
+statement ok
+COMMENT ON TABLE d.t IS 'first'
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'd')
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot its retry reads the kept changes row of the comment, a conflict of its lineage
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*attempting to alter table with index "1" - but another transaction has altered it.*
+
+# on Quack its first attempt lists the branches and finds the row gone
+onlyif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "d" that DuckLake "d" is attached at was dropped.*
+
+endloop
+
+statement ok
+DETACH d
+
+# a rename beside a rename conflicts by a row of the table, which the drop removed
+statement ok
+CALL ducklake_create_branch('dl', 'e')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS e (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'e', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+ALTER TABLE e.t RENAME TO second
+
+statement ok
+ALTER TABLE e.t RENAME TO first
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'e')
+
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "e" that DuckLake "e" is attached at was dropped.*
+
+statement ok
+DETACH e
+
+# transactions that read a table of the branch, the 15, stay open across the drop of that branch
+statement ok
+CALL ducklake_create_branch('dl', 'r')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS r (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'r', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE r.n AS SELECT 1 AS i
+
+statement ok con_reader
+BEGIN
+
+query I con_reader
+SELECT i FROM r.n
+----
+1
+
+statement ok con_writer
+BEGIN
+
+query I con_writer
+SELECT i FROM r.n
+----
+1
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'r')
+
+foreach catalog <variable:catalog_type>
+
+# where a transaction keeps one snapshot the table reads on and is altered, the commit loop refuses the change
+skipif catalog=quack
+query I con_reader
+SELECT i FROM r.n
+----
+1
+
+skipif catalog=quack
+statement ok con_writer
+ALTER TABLE r.n ADD COLUMN k INTEGER
+
+skipif catalog=quack
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "r" that DuckLake "r" is attached at was dropped.*
+
+# where reads show concurrent commits both statements are refused as the next transaction is
+onlyif catalog=quack
+statement error con_reader
+SELECT i FROM r.n
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+onlyif catalog=quack
+statement error con_writer
+ALTER TABLE r.n ADD COLUMN k INTEGER
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+onlyif catalog=quack
+statement ok con_writer
+COMMIT
+
+endloop
+
+statement ok con_reader
+COMMIT
+
+statement error con_reader
+SELECT i FROM r.n
+----
+The branch "r" that DuckLake "r" is attached at was dropped
+
+statement ok
+DETACH r
+
+# order A for a writer with no retry left on a branch without a snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'once')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS once (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'once', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con_writer
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con_writer
+BEGIN
+
+statement ok con_writer
+CREATE TABLE once.n AS SELECT 1 AS i
+
+statement ok con_drop
+CALL ducklake_drop_branch('dl', 'once')
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# its one attempt ends with the drop alone and no advice to raise the count
+statement error con_writer
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "once" that DuckLake "once" is attached at was dropped\s*
+
+query I
+SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+1
+
+statement ok
+DETACH once
+
+# no branch is left, the two files that landed on one are scheduled
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_branch WHERE branch_id <> 0),
+       (SELECT count(*) FROM meta.ducklake_data_file),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+0	1	2
+
+# the changes rows of each branch stay, one for a commit that landed and one for the key of the drop
+query II
+SELECT branch_id, count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id <> 0
+GROUP BY branch_id ORDER BY branch_id
+----
+1	2
+2	3
+3	2
+4	2
+5	2
+6	2
+7	2
+8	1
+
+# main reads its objects, its next table takes the id 16 and its table t the column number the refused changes read
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT v.x FROM dl.v), dl.f(1)
+----
+[1, 2, 3]	1	2
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+query II
+SELECT (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'z'),
+       (SELECT column_id FROM meta.ducklake_column WHERE table_id = 1 AND column_name = 'k')
+----
+16	2

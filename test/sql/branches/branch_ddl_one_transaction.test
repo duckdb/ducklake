@@ -1,0 +1,343 @@
+# name: test/sql/branches/branch_ddl_one_transaction.test
+# description: one transaction of a branch creates, alters, writes, replaces and drops a table or sets two keys on one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the file 0
+statement ok
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1)
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# a table that is created, written and dropped again commits nothing
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.gone (i INTEGER)
+
+statement ok
+INSERT INTO dev.gone SELECT range FROM range(20)
+
+query I
+SELECT count(*) FROM dev.gone
+----
+20
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+COMMIT
+
+include test/template/branch_lake_state.test_template
+
+# and so does one whose transaction is rolled back
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.gone AS SELECT range AS i FROM range(20)
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+query III
+SELECT count(*), count(DISTINCT meta), max(files) FROM lake_state
+----
+3	1	1
+
+# a table that is created, written, altered and commented on is one commit, the snapshot 3 of dev
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.y (i INTEGER)
+
+statement ok
+INSERT INTO dev.y VALUES (1)
+
+statement ok
+ALTER TABLE dev.y ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dev.y ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.y VALUES (2, 6, 7)
+
+statement ok
+ALTER TABLE dev.y DROP COLUMN k
+
+statement ok
+COMMENT ON TABLE dev.y IS 'table'
+
+statement ok
+COMMENT ON COLUMN dev.y.j IS 'column'
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# the table 2 has one row and one version row, the column that was added and dropped is born and ended by the commit
+query IIIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE branch_id = 1
+----
+3	2	3	3	created_table:"main"."y",inserted_into_table:2,altered_table:2
+
+query IIII
+SELECT t.table_id, t.begin_snapshot, v.schema_version, c.next_column_id FROM meta.ducklake_table t
+JOIN meta.ducklake_schema_versions v USING (table_id, branch_id) JOIN meta.ducklake_column_id_counter c USING (table_id)
+WHERE t.branch_id = 1
+----
+2	3	2	4
+
+query ITIII
+SELECT c.column_id, c.column_name, c.begin_snapshot, v.row_branch_id, v.end_snapshot
+FROM meta.ducklake_column c LEFT JOIN meta.ducklake_column_visibility v
+    ON v.table_id = c.table_id AND v.column_id = c.column_id AND v.branch_id = 1 AND v.row_snapshot = c.begin_snapshot
+WHERE c.branch_id = 1 ORDER BY c.column_id
+----
+1	i	3	NULL	NULL
+2	j	3	NULL	NULL
+3	k	3	1	3
+
+query III
+SELECT record_count, next_row_id, file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+0	2	0
+
+query II
+SELECT i, j FROM dev.y ORDER BY i
+----
+1	5
+2	6
+
+query TT
+SELECT 'table', comment FROM duckdb_tables() WHERE database_name = 'dev' AND table_name = 'y'
+UNION ALL SELECT column_name, comment FROM duckdb_columns() WHERE database_name = 'dev' AND table_name = 'y'
+ORDER BY ALL
+----
+i	NULL
+j	column
+table	table
+
+# a table created under the name of one the transaction dropped takes the one id and leaves the one file
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.r (i INTEGER)
+
+statement ok
+INSERT INTO dev.r VALUES (1), (2)
+
+statement ok
+DROP TABLE dev.r
+
+statement ok
+CREATE TABLE dev.r (j VARCHAR)
+
+statement ok
+INSERT INTO dev.r VALUES ('x')
+
+statement ok
+COMMIT
+
+query IIT
+SELECT s.snapshot_id, s.next_catalog_id, c.changes_made FROM meta.ducklake_snapshot s
+JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id) WHERE branch_id = 1 AND snapshot_id = 4
+----
+4	4	created_table:"main"."r",inserted_into_table:3
+
+query T
+SELECT list(j) FROM dev.r
+----
+[x]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/r/*')
+----
+1
+
+# two partition keys in one transaction, each with an insert, for the table of main at 5 and for one of dev at 7
+foreach table t o
+
+onlyif table=o
+statement ok
+CREATE TABLE dev.o (a INTEGER, b INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.{table} SET PARTITIONED BY (a)
+
+statement ok
+INSERT INTO dev.{table} VALUES (1, 10)
+
+statement ok
+ALTER TABLE dev.{table} SET PARTITIONED BY (b)
+
+statement ok
+INSERT INTO dev.{table} VALUES (2, 20)
+
+statement ok
+COMMIT
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the first key is born and ended by the commit, its end names the branch as the one that ends it and that bore it
+query IIIII
+SELECT i.table_id, i.partition_id, i.branch_id, i.begin_snapshot, c.column_id
+FROM meta.ducklake_partition_info i JOIN meta.ducklake_partition_column c USING (partition_id) ORDER BY i.partition_id
+----
+1	4	1	5	1
+1	5	1	5	2
+6	7	1	7	1
+6	8	1	7	2
+
+query IIIII
+SELECT branch_id, partition_id, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_partition_visibility
+ORDER BY partition_id
+----
+1	4	1	5	5
+1	7	1	7	7
+
+# the next insert of dev names the second key with one value, the insert of main none
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok
+INSERT INTO dev.o VALUES (3, 30)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40)
+
+include test/template/branch_write_invariants.test_template
+
+query IIIIIT
+SELECT f.table_id, v.branch_id, v.snapshot_id, f.partition_id, count(p.partition_value), max(p.partition_value)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+LEFT JOIN meta.ducklake_file_partition_value p ON p.data_file_id = f.data_file_id
+WHERE f.table_id IN (1, 6) GROUP BY ALL ORDER BY ALL
+----
+1	0	2	NULL	0	NULL
+1	0	4	NULL	0	NULL
+1	1	5	4	1	1
+1	1	5	5	1	20
+1	1	8	5	1	30
+6	1	7	7	1	1
+6	1	7	8	1	20
+6	1	9	8	1	30
+
+query TT
+SELECT (SELECT list(b ORDER BY b) FROM dev.t), (SELECT list(b ORDER BY b) FROM dev.o)
+----
+[1, 10, 20, 30]	[10, 20, 30]
+
+query T
+SELECT list(b ORDER BY b) FROM dl.t
+----
+[1, 40]
+
+# a query over an inherited table replaces it, the snapshot 10 of dev ends the table 1 and bears the table 9
+statement ok
+CREATE OR REPLACE TABLE dev.t AS SELECT a + b AS c FROM dev.t
+
+include test/template/branch_write_invariants.test_template
+
+# a table of dev is replaced twice in one transaction, the first replacement leaves no id and no file
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TABLE dev.o AS SELECT 1 AS x
+
+statement ok
+CREATE OR REPLACE TABLE dev.o AS SELECT 2 AS y
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	dropped_table:1,created_table:"main"."t",inserted_into_table:9
+11	dropped_table:6,created_table:"main"."o",inserted_into_table:10
+
+# each ends the files of the view of dev, the later file of main is none of them
+query III
+SELECT table_id, snapshot_id, list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_file_visibility
+WHERE is_delete GROUP BY table_id, snapshot_id ORDER BY table_id
+----
+1	10	[0, 4, 5, 8]
+6	11	[6, 7, 9]
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/o/*')
+----
+1
+
+query TT
+SELECT (SELECT list(c ORDER BY c) FROM dev.t), (SELECT list(y) FROM dev.o)
+----
+[2, 11, 22, 33]	[2]
+
+# dev reads the replaced tables at the version in front of the replacement, main keeps its table
+query TT
+SELECT (SELECT list(b ORDER BY b) FROM dev.t AT (VERSION => 9)),
+       (SELECT list(b ORDER BY b) FROM dev.o AT (VERSION => 10))
+----
+[1, 10, 20, 30]	[10, 20, 30]
+
+query T
+SELECT list(b ORDER BY b) FROM dl.t
+----
+[1, 40]
+
+# dev holds the raises of its seven schema changes and the ids its commits took, main moved nothing but its own file
+query IIII
+SELECT snapshot_id, schema_version, next_catalog_id, next_file_id FROM meta.ducklake_snapshot
+WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	2	3	3
+4	3	4	4
+5	4	6	6
+6	5	7	6
+7	6	9	8
+8	6	9	9
+9	6	9	10
+10	7	10	12
+11	8	11	13

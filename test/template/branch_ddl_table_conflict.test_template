@@ -1,0 +1,792 @@
+# Table commits of two writers of a branch beside each other and beside main, the wrapper attaches dl
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the schemas take the ids 2 and 3, the tables 4 to 20, small inserts into the last two are inlined
+foreach schema s_lost s_table
+
+statement ok
+CREATE SCHEMA dl.{schema}
+
+endloop
+
+foreach name moves_first named add_add column_comment rename_comment rename_rename insert_column delete_drop
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+foreach name null_insert default_rename renamed_late grown filed behind_insert gone
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+foreach name inlined_comment kept
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER) WITH (data_inlining_row_limit = 10)
+
+endloop
+
+foreach name delete_drop gone
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1)
+
+endloop
+
+# dev forks from main at 22
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# main commits up to 67, the head dev reaches at the end of these cases
+loop i 0 44
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# above it one commit of main drops, renames and creates the objects and the names of the cases in another way
+statement ok
+BEGIN
+
+foreach name add_add column_comment rename_comment rename_rename insert_column delete_drop null_insert
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+foreach name default_rename grown filed behind_insert inlined_comment kept
+
+statement ok
+DROP TABLE dl.{name}
+
+endloop
+
+statement ok
+ALTER TABLE dl.renamed_late RENAME TO renamed_main
+
+foreach name twice n_table moved taken s_lost.t
+
+statement ok
+CREATE VIEW dl.{name} AS SELECT 1 AS x
+
+endloop
+
+statement ok
+CREATE TABLE dl.n_view (i INTEGER)
+
+statement ok
+DROP SCHEMA dl.s_table
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 23 AND NOT starts_with(changes_made, 'inserted_into_table')
+----
+1	68
+
+# in each case con2 plans its change first and con1 commits another one meanwhile, here one name is created twice
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dev.twice (j INTEGER)
+
+statement ok con1
+CREATE TABLE dev.twice (i INTEGER)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "twice" in schema "main" - but this table has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dev.n_view (i INTEGER)
+
+statement ok con1
+CREATE VIEW dev.n_view AS SELECT 1 AS x
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "n_view" in schema "main" - but this view has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE VIEW dev.n_table AS SELECT 1 AS x
+
+statement ok con1
+CREATE TABLE dev.n_table (i INTEGER)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create view "n_table" in schema "main" - but this table has been created by another transaction already
+
+# a renamed table counts as a created one on both sides
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dev.moved (i INTEGER)
+
+statement ok con1
+ALTER TABLE dev.moves_first RENAME TO moved
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "moved" in schema "main" - but this table has been created by another transaction already
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.named RENAME TO taken
+
+statement ok con1
+CREATE TABLE dev.taken (i INTEGER)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "taken" in schema "main" - but this table has been created by another transaction already
+
+# a schema dropped beside a table created in it, in both orders
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE dev.s_lost.t (i INTEGER)
+
+statement ok con1
+DROP SCHEMA dev.s_lost
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to create table "t" in schema "s_lost" with index "2" - but another transaction has dropped this schema
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP SCHEMA dev.s_table
+
+statement ok con1
+CREATE TABLE dev.s_table.t (i INTEGER)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop schema with name "s_table" - but another transaction has created an entry in this schema
+
+# two changes of one table
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.add_add ADD COLUMN l INTEGER
+
+statement ok con1
+ALTER TABLE dev.add_add ADD COLUMN k INTEGER
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "6" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.column_comment RENAME COLUMN j TO l
+
+statement ok con1
+COMMENT ON TABLE dev.column_comment IS 'first'
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "7" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.rename_comment RENAME TO second
+
+statement ok con1
+COMMENT ON COLUMN dev.rename_comment.i IS 'first'
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename table with index "8" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.rename_rename RENAME TO second
+
+statement ok con1
+ALTER TABLE dev.rename_rename RENAME TO first
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename table with index "9" - but another transaction has renamed it
+
+# rows written beside a change of their table
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.insert_column VALUES (1, 1)
+
+statement ok con1
+ALTER TABLE dev.insert_column RENAME COLUMN j TO l
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "10" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.inlined_comment VALUES (1, 1)
+
+statement ok con1
+COMMENT ON TABLE dev.inlined_comment IS 'first'
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "19" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dev.delete_drop WHERE i = 1
+
+statement ok con1
+ALTER TABLE dev.delete_drop DROP COLUMN j
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "11" - but another transaction has altered it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.null_insert ALTER COLUMN i SET NOT NULL
+
+statement ok con1
+INSERT INTO dev.null_insert VALUES (NULL, 1)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to set not null on table with index "12" - but another transaction has inserted into it
+
+# where no rule meets the later commit lands on top of the earlier one, as on main
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.default_rename ALTER COLUMN i SET DEFAULT 5
+
+statement ok con1
+ALTER TABLE dev.default_rename RENAME TO renamed
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.behind_insert RENAME COLUMN j TO l
+
+statement ok con1
+INSERT INTO dev.behind_insert VALUES (1, 1)
+
+statement ok con2
+COMMIT
+
+# a rename that main made too lands on its second attempt, whose two conflict reads name dev alone
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.renamed_late RENAME TO renamed_dev
+
+statement ok con1
+CREATE VIEW dev.v1 AS SELECT 1 AS x
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_changes c%WHERE c.snapshot_id > 41 AND c.branch_id = 1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_table t WHERE t.branch_id = 1 AND t.begin_snapshot > 41 AND %'),
+       count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	1	2
+
+# a column that is numbered when it is added keeps its number and that of the file across a second attempt
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.grown ADD COLUMN k INTEGER
+
+statement ok con2
+INSERT INTO dev.grown VALUES (1, 2, 3)
+
+statement ok con1
+CREATE VIEW dev.v2 AS SELECT 1 AS x
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# both attempts read the counter row, on SQLite in WAL mode the first one ends in front of its batch
+query IT
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_column_id FROM %ducklake_column_id_counter WHERE ' ||
+                                         'table_id IN (15);%'),
+       string_agg(DISTINCT replace(regexp_extract(query, 'next_column_id = \d+ THEN ''+\d+'), '''', ''), ', ')
+           FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+2	next_column_id = 3 THEN 4
+
+query II
+SELECT next_column_id, (SELECT column_id FROM meta.ducklake_column WHERE table_id = 15 AND column_name = 'k')
+FROM meta.ducklake_column_id_counter WHERE table_id = 15
+----
+4	3
+
+statement ok
+SET VARIABLE grown_file = (SELECT data_file FROM ducklake_list_files('dev', 'grown'))
+
+query TI
+SELECT name, field_id FROM parquet_schema(getvariable('grown_file')) WHERE field_id IS NOT NULL ORDER BY field_id
+----
+i	1
+j	2
+k	3
+
+# an insert planned under the old name of its table lands behind the rename and a view
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.filed VALUES (1, 1)
+
+statement ok con1
+ALTER TABLE dev.filed RENAME TO filed_dev
+
+statement ok con1
+CREATE VIEW dev.v3 AS SELECT 1 AS x
+
+statement ok con2
+COMMIT
+
+# the first inlined row of a renamed table takes a table of the version of the rename, the next one lands in that table
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.kept VALUES (1, 1)
+
+statement ok con1
+ALTER TABLE dev.kept RENAME TO kept_dev
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.kept_dev VALUES (2, 2)
+
+statement ok con1
+CREATE VIEW dev.v4 AS SELECT 1 AS x
+
+statement ok con2
+COMMIT
+
+query TIII
+SELECT table_name, branch_id, begin_snapshot, schema_version FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+ducklake_inlined_data_20_44_1	1	50	44
+
+# a drop that landed first meets each change of its table, the replacement leaves neither its id nor its file
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE OR REPLACE TABLE dev.named AS SELECT 2 AS k
+
+statement ok con1
+DROP TABLE dev.named
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop table with index "5" - but another transaction has dropped it already
+
+# a column is added to a table of main and to one of dev
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.moved ADD COLUMN k INTEGER
+
+statement ok con1
+DROP TABLE dev.moved
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "4" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.taken ADD COLUMN k INTEGER
+
+statement ok con1
+DROP TABLE dev.taken
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "30" - but another transaction has dropped it
+
+# a rename beside a drop in both orders
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.n_table RENAME TO third
+
+statement ok con1
+DROP TABLE dev.n_table
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to rename table with index "29" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP TABLE dev.renamed
+
+statement ok con1
+ALTER TABLE dev.renamed RENAME TO renamed_again
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop table with index "13" - but another transaction has renamed it
+
+# an insert, the delete of a row in a file, that of an inlined row and a flush of the rows
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dev.twice (i) VALUES (1)
+
+statement ok con1
+DROP TABLE dev.twice
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "27" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dev.delete_drop WHERE i = 1
+
+statement ok con1
+DROP TABLE dev.delete_drop
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "11" - but another transaction has dropped it
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dev.kept_dev WHERE i = 1
+
+statement ok con3
+BEGIN
+
+query TTI con3
+CALL ducklake_flush_inlined_data('dev', table_name => 'kept_dev')
+----
+main	kept_dev	2
+
+statement ok con1
+DROP TABLE dev.kept_dev
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "20" - but another transaction has dropped it
+
+statement error con3
+COMMIT
+----
+Transaction conflict - attempting to flush inline data with index "20" - but another transaction has dropped it
+
+# the drop of a schema names the table in it
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP TABLE dev.s_table.t
+
+statement ok con1
+DROP SCHEMA dev.s_table CASCADE
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to drop table with index "31" - but another transaction has dropped it already
+
+# a drop lands behind an insert, a delete and a new column of a table that main renamed above the head of dev
+statement ok con1
+INSERT INTO dev.renamed_dev VALUES (1, 1), (2, 2)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP TABLE dev.renamed_dev
+
+statement ok con1
+BEGIN
+
+foreach row 3 4
+
+statement ok con1
+INSERT INTO dev.renamed_dev VALUES ({row}, {row})
+
+endloop
+
+statement ok con1
+COMMIT
+
+statement ok con1
+DELETE FROM dev.renamed_dev WHERE i = 1
+
+statement ok con1
+ALTER TABLE dev.renamed_dev ADD COLUMN k INTEGER
+
+# in front of it one writer merges the two files without a delete and another one rewrites the file that has one
+statement ok con3
+BEGIN
+
+query TII con3
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'renamed_dev')
+----
+renamed_dev	2	1
+
+statement ok con4
+BEGIN
+
+query TII con4
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('dev', 'renamed_dev', delete_threshold => 0)
+----
+renamed_dev	1	1
+
+statement ok con2
+COMMIT
+
+statement error con3
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "14" - but another transaction has dropped it
+
+statement error con4
+COMMIT
+----
+Transaction conflict - attempting to compact table with index "14" - but another transaction has dropped it
+
+# the drop ends the three data files, the delete file and the three columns at 66
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE table_id = 14 AND is_delete AND snapshot_id = 66),
+       (SELECT count(*) FROM meta.ducklake_delete_file_visibility
+        WHERE table_id = 14 AND is_delete AND snapshot_id = 66),
+       (SELECT count(*) FROM meta.ducklake_column_visibility WHERE table_id = 14 AND end_snapshot = 66)
+----
+3	1	3
+
+query T
+SELECT list([i, j, k] ORDER BY i) FROM dev.renamed_dev AT (VERSION => 65)
+----
+[[2, 2, NULL], [3, 3, NULL], [4, 4, NULL]]
+
+foreach catalog <variable:catalog_type>
+
+# a commit of dev meets no commit of main that takes no snapshot of dev, on SQLite it waits for the lock alone
+skipif catalog=sqlite
+statement ok con2
+SET SESSION ducklake_max_retry_count = 0
+
+endloop
+
+# main drops a table and removes what no lineage reads while a change of dev on that table is open
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev.gone ADD COLUMN k INTEGER
+
+statement ok
+DROP TABLE dl.gone
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+statement ok con2
+COMMIT
+
+query III
+SELECT i, j, k FROM dev.gone
+----
+1	1	NULL
+
+# the commits that landed behind one of con1, no other commit of con2 is there
+query IIIT
+SELECT s.snapshot_id, s.schema_version, s.next_catalog_id, c.changes_made
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+WHERE branch_id = 1 AND snapshot_id IN (39, 41, 43, 45, 48, 50, 52, 66, 67) ORDER BY snapshot_id
+----
+39	36	32	altered_table:13
+41	37	32	altered_table:17
+43	39	33	created_table:"main"."renamed_dev"
+45	41	34	inserted_into_table:15,altered_table:15
+48	43	35	inserted_into_table:16
+50	45	35	inlined_insert:20
+52	46	36	inlined_insert:20
+66	57	36	dropped_table:14
+67	58	36	altered_table:18
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
+----
+45
+
+query TTT
+SELECT schema_name, table_name,
+       string_agg(column_name || coalesce(' ' || column_default, '') || CASE WHEN is_nullable THEN '' ELSE ' !' END,
+                  ', ' ORDER BY column_index)
+FROM duckdb_columns() WHERE database_name = 'dev' GROUP BY schema_name, table_name ORDER BY schema_name, table_name
+----
+main	add_add	i, j, k
+main	behind_insert	i, l
+main	column_comment	i, j
+main	filed_dev	i, j
+main	first	i, j
+main	gone	i, j, k
+main	grown	i, j, k
+main	inlined_comment	i, j
+main	insert_column	i, l
+main	n_view	x
+main	null_insert	i, j
+main	rename_comment	i, j
+main	renamed_again	i 5, j
+main	t	i
+main	v1	x
+main	v2	x
+main	v3	x
+main	v4	x
+
+query IIIII
+SELECT (SELECT list([i, l]) FROM dev.behind_insert), (SELECT list([i, j, k]) FROM dev.grown),
+       (SELECT list([i, j]) FROM dev.filed_dev), (SELECT list([i, j] ORDER BY i) FROM dev.kept_dev AT (VERSION => 59)),
+       (SELECT list([i, j]) FROM dev.null_insert)
+----
+[[1, 1]]	[[1, 2, 3]]	[[1, 1]]	[[1, 1], [2, 2]]	[[NULL, 1]]
+
+# no commit that ended with a conflict took an id or left a file
+query II
+SELECT next_catalog_id, (SELECT view_id FROM meta.ducklake_view WHERE view_name = 'v4')
+FROM meta.ducklake_id_counter
+----
+36	35
+
+statement ok
+SET VARIABLE lake_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+query I
+SELECT getvariable('lake_files') - count(*) FROM (
+    SELECT data_file_id FROM meta.ducklake_data_file UNION ALL SELECT delete_file_id FROM meta.ducklake_delete_file)
+----
+0

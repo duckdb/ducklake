@@ -1,0 +1,16 @@
+# Fills file_spans with the branch and snapshot that added each data and delete file of a table and those that ended it
+
+statement ok
+CREATE OR REPLACE TEMP TABLE file_spans AS
+WITH events AS (
+    SELECT 'data' AS kind, data_file_id AS file_id, table_id, is_delete, snapshot_id,
+           coalesce(branch_name, branch_id::VARCHAR) || ' ' || snapshot_id AS place
+    FROM meta.ducklake_file_visibility JOIN meta.ducklake_branch USING (branch_id)
+    UNION ALL SELECT 'delete', delete_file_id, table_id, is_delete, snapshot_id,
+           coalesce(branch_name, branch_id::VARCHAR) || ' ' || snapshot_id
+    FROM meta.ducklake_delete_file_visibility JOIN meta.ducklake_branch USING (branch_id)
+)
+SELECT kind, table_id, string_agg(b.place || ' to ' || coalesce(e.place, 'now'), ', '
+                                  ORDER BY b.snapshot_id, e.snapshot_id, b.place, e.place) AS spans
+FROM (FROM events WHERE NOT is_delete) b LEFT JOIN (FROM events WHERE is_delete) e USING (kind, file_id, table_id)
+GROUP BY kind, table_id

@@ -522,6 +522,28 @@ static Identifier SortKeyCallsFunctionIn(const DuckLakeSort &sort_data, const id
 	return Identifier();
 }
 
+string DuckLakeSchemaEntry::DescribeMacroCall(const DuckLakeTableEntry &table, const identifier_set_t &macro_names) {
+	for (auto &column : table.GetColumns().Logical()) {
+		if (!column.HasDefaultValue()) {
+			continue;
+		}
+		auto called = CalledFunctionIn(column.DefaultValue(), macro_names);
+		if (!called.empty()) {
+			return StringUtil::Format("Cannot drop macro %s because the default of column %s of table %s calls it",
+			                          called, column.Name(), table.name);
+		}
+	}
+	auto sort_data = table.GetSortData();
+	if (!sort_data) {
+		return string();
+	}
+	auto called = SortKeyCallsFunctionIn(*sort_data, macro_names);
+	if (called.empty()) {
+		return string();
+	}
+	return StringUtil::Format("Cannot drop macro %s because the sort key of table %s calls it", called, table.name);
+}
+
 //! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
 static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
                                    const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
@@ -533,26 +555,9 @@ static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, con
 			if (entry.type != CatalogType::TABLE_ENTRY) {
 				return;
 			}
-			auto &table = entry.Cast<DuckLakeTableEntry>();
-			for (auto &column : table.GetColumns().Logical()) {
-				if (!column.HasDefaultValue()) {
-					continue;
-				}
-				auto called = CalledFunctionIn(column.DefaultValue(), macro_names);
-				if (!called.empty()) {
-					throw DependencyException(
-					    "Cannot drop macro %s because the default of column %s of table %s calls it", called,
-					    column.Name(), entry.name);
-				}
-			}
-			auto sort_data = table.GetSortData();
-			if (!sort_data) {
-				return;
-			}
-			auto called = SortKeyCallsFunctionIn(*sort_data, macro_names);
-			if (!called.empty()) {
-				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
-				                          entry.name);
+			auto macro_call = DuckLakeSchemaEntry::DescribeMacroCall(entry.Cast<DuckLakeTableEntry>(), macro_names);
+			if (!macro_call.empty()) {
+				throw DependencyException(macro_call);
 			}
 		});
 	});

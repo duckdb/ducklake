@@ -1,0 +1,333 @@
+# Schema changes of dev beside each maintenance call of main, which con1 holds open or the same transaction makes
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+# each call has a table for the case held open and one for each kind of change in one transaction with it
+statement ok
+BEGIN
+
+foreach call flush merge rewrite expire cleanup orphans checkpoint
+
+foreach kind held drop add rename
+
+statement ok
+CREATE TABLE dl.{kind}_{call} AS SELECT range AS i, 0 AS j FROM range(1, 21)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# below the fork main inlines rows for a flush and writes a delete file for a rewrite
+statement ok
+BEGIN
+
+foreach kind held drop add rename
+
+statement ok
+INSERT INTO dl.{kind}_flush VALUES (51, 0), (52, 0)
+
+statement ok
+INSERT INTO dl.{kind}_checkpoint VALUES (51, 0), (52, 0)
+
+statement ok
+DELETE FROM dl.{kind}_rewrite WHERE i <= 12
+
+endloop
+
+statement ok
+COMMIT
+
+# dev forks from main at 2, behind it main adds two files for a merge
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+foreach call merge checkpoint
+
+foreach kind held drop add rename
+
+statement ok
+INSERT INTO dl.{kind}_{call} SELECT range, 0 FROM range(201, 221)
+
+statement ok
+INSERT INTO dl.{kind}_{call} SELECT range, 0 FROM range(301, 321)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# the rows main reads behind each case and dev in front of its last change
+statement ok
+CREATE TEMP TABLE reads (call VARCHAR, lineage VARCHAR, value VARCHAR)
+
+foreach catalog <variable:catalog_type>
+
+# only on a SQLite catalog a commit is sent again, on the lock of the file
+skipif catalog=sqlite
+statement ok
+SET ducklake_max_retry_count = 0
+
+# con1 holds a call of main open across three commits of dev on the same table
+foreach call flush merge rewrite expire cleanup orphans
+
+statement ok con1
+BEGIN
+
+onlyif call=flush
+query I con1
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'held_flush')
+----
+2
+
+# a merge takes the two files behind the fork, never the one below it
+onlyif call=merge
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'held_merge')
+----
+2	1
+
+# a rewrite planned in front of the drop takes the file of the fork
+onlyif call=rewrite
+query II con1
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'held_rewrite', delete_threshold => 0)
+----
+1	1
+
+onlyif call=orphans
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl')
+----
+0
+
+# an expiry and a cleanup write inside their statement, on SQLite they would lock dev out, there con1 reads first
+skipif catalog=sqlite
+onlyif call=expire
+statement ok con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+skipif catalog=sqlite
+onlyif call=cleanup
+statement ok con1
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif catalog=sqlite
+statement ok con1
+SELECT count(*) FROM dl.held_{call}
+
+statement ok
+ALTER TABLE dev.held_{call} ADD COLUMN x INTEGER
+
+statement ok
+ALTER TABLE dev.held_{call} RENAME COLUMN j TO y
+
+statement ok
+DROP TABLE dev.held_{call}
+
+# behind the commits of dev the statement of con1 meets the lock and lands in the next transaction
+onlyif catalog=sqlite
+onlyif call=expire
+statement error con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+----
+Failed to delete snapshots in DuckLake: database is locked
+
+onlyif catalog=sqlite
+onlyif call=cleanup
+statement error con1
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+Failed to delete scheduled cleanup files in DuckLake: database is locked
+
+onlyif catalog=sqlite
+onlyif call=expire
+statement ok con1
+ROLLBACK
+
+onlyif catalog=sqlite
+onlyif call=expire
+statement ok con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif catalog=sqlite
+onlyif call=cleanup
+statement ok con1
+ROLLBACK
+
+onlyif catalog=sqlite
+onlyif call=cleanup
+statement ok con1
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+skipif catalog=sqlite
+statement ok con1
+COMMIT
+
+onlyif catalog=sqlite
+skipif call=expire
+skipif call=cleanup
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO reads SELECT '{call}', 'main', (count(*), sum(i))::VARCHAR FROM dl.held_{call} WHERE j = 0
+
+statement ok
+SET VARIABLE dev_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+INSERT INTO reads SELECT '{call}', 'dev', (count(*), sum(i))::VARCHAR
+FROM dev.held_{call} AT (VERSION => getvariable('dev_head') - 1) WHERE y = 0 AND x IS NULL
+
+endloop
+
+# a rewrite planned behind the drop takes no file that dev ended
+statement ok
+DELETE FROM dl.held_checkpoint WHERE i <= 12
+
+statement ok
+DROP TABLE dev.held_checkpoint
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'held_checkpoint', delete_threshold => 0)
+----
+0
+
+# dev changes a table and main makes a call in one transaction, whose part on main commits first
+foreach call flush merge rewrite expire cleanup orphans checkpoint
+
+foreach kind drop add rename
+
+statement ok
+BEGIN
+
+onlyif kind=drop
+statement ok
+DROP TABLE dev.drop_{call}
+
+onlyif kind=add
+statement ok
+ALTER TABLE dev.add_{call} ADD COLUMN x INTEGER
+
+onlyif kind=rename
+statement ok
+ALTER TABLE dev.rename_{call} RENAME COLUMN j TO y
+
+onlyif call=flush
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => '{kind}_flush')
+----
+2
+
+onlyif call=merge
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '{kind}_merge')
+----
+2	1
+
+onlyif call=rewrite
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{kind}_rewrite', delete_threshold => 0)
+----
+1	1
+
+onlyif call=expire
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif call=cleanup
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+onlyif call=orphans
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl')
+----
+0
+
+onlyif call=checkpoint
+statement ok
+CHECKPOINT dl
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO reads SELECT '{call}', 'main', (count(*), sum(i))::VARCHAR FROM dl.{kind}_{call} WHERE j = 0
+
+statement ok
+SET VARIABLE dev_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+INSERT INTO reads SELECT '{call}', 'dev', (count(*), sum(i))::VARCHAR
+FROM dev.{kind}_{call} AT (VERSION => getvariable('dev_head') - 1) WHERE j = 0
+
+endloop
+
+# dev reads the tables it did not drop at its head
+statement ok
+INSERT INTO reads SELECT '{call}', 'dev', (count(*), sum(i))::VARCHAR FROM dev.add_{call} WHERE j = 0 AND x IS NULL
+
+statement ok
+INSERT INTO reads SELECT '{call}', 'dev', (count(*), sum(i))::VARCHAR FROM dev.rename_{call} WHERE y = 0
+
+endloop
+
+endloop
+
+statement ok
+RESET ducklake_max_retry_count
+
+# main reads the files behind the fork as well, each lineage the same rows in each case of a call
+query TTTI
+SELECT lineage, value, list(DISTINCT call ORDER BY call), count(*) FROM reads GROUP BY lineage, value
+ORDER BY lineage, value
+----
+dev	(20, 210)	[cleanup, expire, merge, orphans]	24
+dev	(22, 313)	[checkpoint, flush]	11
+dev	(8, 132)	[rewrite]	6
+main	(20, 210)	[cleanup, expire, orphans]	12
+main	(22, 313)	[flush]	4
+main	(60, 10630)	[merge]	4
+main	(62, 10733)	[checkpoint]	3
+main	(8, 132)	[rewrite]	4
+
+# the forty commits of dev follow its fork without a hole
+query III
+SELECT count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+40	3	42
+
+# main has every table with its two columns, dev the changed ones and none it dropped
+query TTTI
+SELECT lineage, kind, column_names, count(*)
+FROM (SELECT database_name AS lineage, CASE WHEN database_name = 'dev' THEN split_part(table_name, '_', 1) END AS kind,
+             list(column_name ORDER BY column_index) AS column_names
+      FROM duckdb_columns() WHERE database_name IN ('dl', 'dev') GROUP BY database_name, table_name)
+GROUP BY ALL ORDER BY ALL
+----
+dev	add	[i, j, x]	7
+dev	rename	[i, y]	7
+dl	NULL	[i, j]	28
+
+# each of the fourteen drops ended the file of the fork, whatever main made of it
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f USING (data_file_id)
+WHERE v.branch_id = 1 AND v.is_delete AND f.record_count = 20
+----
+14

@@ -1119,13 +1119,13 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 
 PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
                                                      LogicalCreateTable &op, PhysicalOperator &plan) {
-	// the copy of the rows would write files before the table is created
-	if (OnBranch() && !GetAttached().IsReadOnly()) {
-		ThrowUnsupportedOnBranch("schema changes");
-	}
 	auto &create_info = op.info->Base();
 	auto &columns = create_info.columns;
 	auto &duck_transaction = DuckLakeTransaction::Get(context, *this);
+	if (!GetAttached().IsReadOnly()) {
+		// the copy of the rows would write files before the table is created
+		duck_transaction.VerifySchemaChange();
+	}
 	auto &duck_schema = op.schema.Cast<DuckLakeSchemaEntry>();
 
 	// The table entry doesn't exist yet; build field/partition/sort specs now so the physical write can use them.

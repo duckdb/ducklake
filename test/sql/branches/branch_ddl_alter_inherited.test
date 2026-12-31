@@ -1,0 +1,319 @@
+# name: test/sql/branches/branch_ddl_alter_inherited.test
+# description: a branch and main alter one table in their own ways, dev reads every version behind each call on main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER, k INTEGER)
+
+# one commit writes a file of three rows and one of a single row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)
+
+statement ok
+INSERT INTO dl.t VALUES (7, 70, 700)
+
+statement ok
+COMMIT
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_lake_state.test_template
+
+# dev adds a column, writes a file with it, drops, renames and retypes one and sets a constraint for a while, at 3 to 9
+statement ok
+ALTER TABLE dev.t ADD COLUMN d INTEGER DEFAULT 7
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40, 400, 4)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN k
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN j TO jj
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN i TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN jj SET NOT NULL
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN jj DROP NOT NULL
+
+# it updates a row and deletes one of the first file at 10 and 11 and writes under a partition and a sort key up to 15
+statement ok
+UPDATE dev.t SET d = 70 WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+ALTER TABLE dev.t SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dev.t VALUES (5, 50, 5)
+
+statement ok
+ALTER TABLE dev.t SET SORTED BY (jj DESC)
+
+statement ok
+INSERT INTO dev.t VALUES (6, 60, 6), (6, 61, 6)
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+# main adds, renames and retypes a column, deletes a row of the first file and that of the second and inserts, at 4 to 9
+statement ok
+ALTER TABLE dl.t ADD COLUMN m INTEGER DEFAULT 1
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN j TYPE BIGINT
+
+statement ok
+DELETE FROM dl.t WHERE i IN (3, 7)
+
+statement ok
+INSERT INTO dl.t VALUES (8, 80, 800, 8)
+
+statement ok
+INSERT INTO dl.t VALUES (9, 90, 900, 9)
+
+include test/template/branch_table_row_ends.test_template
+
+# each side ended the rows of the columns it changed, those of k and j have an end of each
+query ITIIII
+SELECT part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends WHERE kind = 'column'
+ORDER BY part, branch_id, begin_snapshot, ended_by
+----
+1	i	0	1	1	7
+1	i	1	7	NULL	NULL
+2	j	0	1	0	6
+2	j	0	1	1	6
+2	j	0	6	NULL	NULL
+2	jj	1	6	1	8
+2	jj	1	8	1	9
+2	jj	1	9	NULL	NULL
+3	k	0	1	0	5
+3	k	0	1	1	5
+3	kk	0	5	NULL	NULL
+4	d	1	3	NULL	NULL
+5	m	0	4	NULL	NULL
+
+# the attaches that wrote and fresh ones read every version of their side
+statement ok
+CREATE TEMP TABLE reads (attach VARCHAR, lake VARCHAR, version BIGINT, value VARCHAR, row_ids VARCHAR)
+
+foreach attach open fresh
+
+foreach lake dev dl
+
+loop version 3 10
+
+statement ok
+INSERT INTO reads SELECT '{attach}', '{lake}', {version}, list(t ORDER BY i, rowid), list(rowid ORDER BY i, rowid)
+FROM {lake}.t AT (VERSION => {version})
+
+endloop
+
+endloop
+
+loop version 10 16
+
+statement ok
+INSERT INTO reads SELECT '{attach}', 'dev', {version}, list(t ORDER BY i, rowid), list(rowid ORDER BY i, rowid)
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+foreach lake dev dl
+
+statement ok
+DETACH {lake}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT (lake, version, value, row_ids)) FROM reads
+----
+40	20
+
+query TTTT
+SELECT lake, list(version ORDER BY version), row_ids, value FROM reads WHERE attach = 'open'
+GROUP BY lake, row_ids, value ORDER BY 1, 2
+----
+dev	[3]	[0, 1, 2, 3]	[{'i': 1, 'j': 10, 'k': 100, 'd': 7}, {'i': 2, 'j': 20, 'k': 200, 'd': 7}, {'i': 3, 'j': 30, 'k': 300, 'd': 7}, {'i': 7, 'j': 70, 'k': 700, 'd': 7}]
+dev	[4]	[0, 1, 2, 4, 3]	[{'i': 1, 'j': 10, 'k': 100, 'd': 7}, {'i': 2, 'j': 20, 'k': 200, 'd': 7}, {'i': 3, 'j': 30, 'k': 300, 'd': 7}, {'i': 4, 'j': 40, 'k': 400, 'd': 4}, {'i': 7, 'j': 70, 'k': 700, 'd': 7}]
+dev	[5]	[0, 1, 2, 4, 3]	[{'i': 1, 'j': 10, 'd': 7}, {'i': 2, 'j': 20, 'd': 7}, {'i': 3, 'j': 30, 'd': 7}, {'i': 4, 'j': 40, 'd': 4}, {'i': 7, 'j': 70, 'd': 7}]
+dev	[6, 7, 8, 9]	[0, 1, 2, 4, 3]	[{'i': 1, 'jj': 10, 'd': 7}, {'i': 2, 'jj': 20, 'd': 7}, {'i': 3, 'jj': 30, 'd': 7}, {'i': 4, 'jj': 40, 'd': 4}, {'i': 7, 'jj': 70, 'd': 7}]
+dev	[10]	[0, 1, 2, 4, 3]	[{'i': 1, 'jj': 10, 'd': 70}, {'i': 2, 'jj': 20, 'd': 7}, {'i': 3, 'jj': 30, 'd': 7}, {'i': 4, 'jj': 40, 'd': 4}, {'i': 7, 'jj': 70, 'd': 7}]
+dev	[11, 12]	[0, 2, 4, 3]	[{'i': 1, 'jj': 10, 'd': 70}, {'i': 3, 'jj': 30, 'd': 7}, {'i': 4, 'jj': 40, 'd': 4}, {'i': 7, 'jj': 70, 'd': 7}]
+dev	[13, 14]	[0, 2, 4, 6, 3]	[{'i': 1, 'jj': 10, 'd': 70}, {'i': 3, 'jj': 30, 'd': 7}, {'i': 4, 'jj': 40, 'd': 4}, {'i': 5, 'jj': 50, 'd': 5}, {'i': 7, 'jj': 70, 'd': 7}]
+dev	[15]	[0, 2, 4, 6, 7, 8, 3]	[{'i': 1, 'jj': 10, 'd': 70}, {'i': 3, 'jj': 30, 'd': 7}, {'i': 4, 'jj': 40, 'd': 4}, {'i': 5, 'jj': 50, 'd': 5}, {'i': 6, 'jj': 61, 'd': 6}, {'i': 6, 'jj': 60, 'd': 6}, {'i': 7, 'jj': 70, 'd': 7}]
+dl	[3]	[0, 1, 2, 3]	[{'i': 1, 'j': 10, 'k': 100}, {'i': 2, 'j': 20, 'k': 200}, {'i': 3, 'j': 30, 'k': 300}, {'i': 7, 'j': 70, 'k': 700}]
+dl	[4]	[0, 1, 2, 3]	[{'i': 1, 'j': 10, 'k': 100, 'm': 1}, {'i': 2, 'j': 20, 'k': 200, 'm': 1}, {'i': 3, 'j': 30, 'k': 300, 'm': 1}, {'i': 7, 'j': 70, 'k': 700, 'm': 1}]
+dl	[5, 6]	[0, 1, 2, 3]	[{'i': 1, 'j': 10, 'kk': 100, 'm': 1}, {'i': 2, 'j': 20, 'kk': 200, 'm': 1}, {'i': 3, 'j': 30, 'kk': 300, 'm': 1}, {'i': 7, 'j': 70, 'kk': 700, 'm': 1}]
+dl	[7]	[0, 1]	[{'i': 1, 'j': 10, 'kk': 100, 'm': 1}, {'i': 2, 'j': 20, 'kk': 200, 'm': 1}]
+dl	[8]	[0, 1, 9]	[{'i': 1, 'j': 10, 'kk': 100, 'm': 1}, {'i': 2, 'j': 20, 'kk': 200, 'm': 1}, {'i': 8, 'j': 80, 'kk': 800, 'm': 8}]
+dl	[9]	[0, 1, 9, 10]	[{'i': 1, 'j': 10, 'kk': 100, 'm': 1}, {'i': 2, 'j': 20, 'kk': 200, 'm': 1}, {'i': 8, 'j': 80, 'kk': 800, 'm': 8}, {'i': 9, 'j': 90, 'kk': 900, 'm': 9}]
+
+# the feed of dev from the insert of main on, in the last layout
+query IITIII
+SELECT snapshot_id, rowid, change_type, i, jj, d FROM dev.table_changes('t', 2, 15) ORDER BY ALL
+----
+2	0	insert	1	10	7
+2	1	insert	2	20	7
+2	2	insert	3	30	7
+2	3	insert	7	70	7
+4	4	insert	4	40	4
+10	0	update_postimage	1	10	70
+10	0	update_preimage	1	10	7
+11	1	delete	2	20	7
+13	6	insert	5	50	5
+15	7	insert	6	61	6
+15	8	insert	6	60	6
+
+# filters on inherited, added, renamed and retyped columns over the files of both layouts
+query IIIIII
+SELECT (SELECT count(*) FROM dev.t WHERE i = 1), (SELECT count(*) FROM dev.t WHERE i > 3),
+       (SELECT count(*) FROM dev.t WHERE jj < 40), (SELECT count(*) FROM dev.t WHERE jj = 60),
+       (SELECT count(*) FROM dev.t WHERE d = 7), (SELECT count(*) FROM dev.t WHERE i = 6 AND d = 6)
+----
+1	5	2	1	2	2
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t WHERE i > 3), (SELECT count(*) FROM dl.t WHERE j < 40),
+       (SELECT count(*) FROM dl.t WHERE kk = 800), (SELECT count(*) FROM dl.t WHERE m = 1)
+----
+2	2	1	2
+
+# each file holds the fields of the layout it was written in, that of the update its row ids as well
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('dev', 't'))
+
+query T
+SELECT list(field_id ORDER BY field_id) FILTER (WHERE field_id > 0) AS fields
+FROM parquet_schema(getvariable('files')) GROUP BY file_name ORDER BY fields
+----
+[1, 2, 3]
+[1, 2, 3]
+[1, 2, 3, 4]
+[1, 2, 4]
+[1, 2, 4]
+[1, 2, 4, 2147483540]
+
+# the calls of main one behind the other, dev and main read the same behind each of them
+foreach step none merge rewrite expire cleanup orphans checkpoint
+
+onlyif step=merge
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+t	2	1
+
+onlyif step=rewrite
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+t	1	1
+
+onlyif step=expire
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the two merged files and the delete file of dev that a later one replaced, dev keeps the file that main emptied
+onlyif step=cleanup
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+3
+
+onlyif step=orphans
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+onlyif step=checkpoint
+statement ok
+CHECKPOINT dl
+
+foreach version 4 9 11 15
+
+statement ok
+INSERT INTO reads SELECT '{step}', 'dev', {version}, list(t ORDER BY i, rowid), list(rowid ORDER BY i, rowid)
+FROM dev.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+INSERT INTO reads SELECT '{step}', 'dl', 9, list(t ORDER BY i, rowid), list(rowid ORDER BY i, rowid) FROM dl.t
+
+endloop
+
+query TIII
+SELECT lake, version, count(*), count(DISTINCT (value, row_ids)) FROM reads
+WHERE (lake, version) IN (('dev', 4), ('dev', 9), ('dev', 11), ('dev', 15), ('dl', 9)) GROUP BY ALL ORDER BY ALL
+----
+dev	4	9	1
+dev	9	9	1
+dev	11	9	1
+dev	15	9	1
+dl	9	9	1
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_named_files.test_template
+
+# dev goes on writing the table
+statement ok
+UPDATE dev.t SET jj = 41 WHERE i = 4
+
+query T
+SELECT list((i, jj, d) ORDER BY i, jj) FROM dev.t
+----
+[(1, 10, 70), (3, 30, 7), (4, 41, 4), (5, 50, 5), (6, 60, 6), (6, 61, 6), (7, 70, 7)]
+
+include test/template/branch_write_invariants.test_template

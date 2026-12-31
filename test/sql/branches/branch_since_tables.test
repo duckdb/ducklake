@@ -701,6 +701,8 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (10, 11) OR ta
 statement ok
 ROLLBACK
 
+include test/template/branch_write_invariants.test_template
+
 # by hand, the row of the dropped schema p is gone, its table is named without a schema
 statement ok
 DELETE FROM meta.ducklake_schema WHERE schema_name = 'p'
@@ -723,5 +725,3 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (12, 25)
 ----
 12	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	0
 25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
-
-include test/template/branch_write_invariants.test_template

@@ -1,0 +1,34 @@
+# name: test/sql/branches/sqlite_wal_branch_ddl_column_counter.test
+# description: on a SQLite catalog in WAL mode the later of two commits that number a column of one table conflicts
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# the first attempt meets the lock behind its read of the row, the look behind it reads the row again
+set variable attempt_reads 2
+
+# that look reads the changes of the branch in front of the row
+statement ok
+SET VARIABLE double_case = 'dropped it'
+
+set variable double_case <variable:double_case>
+
+include test/template/branch_ddl_column_counter.test_template
+
+include test/template/branch_write_invariants.test_template

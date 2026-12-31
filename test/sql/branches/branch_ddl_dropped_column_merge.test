@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_ddl_dropped_column_merge.test
+# description: a branch merges files behind its own DROP COLUMN, its older snapshots go on reading the dropped column
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds three tables with a file each
+foreach name t k f
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s STRUCT(a INTEGER))
+
+endloop
+
+foreach name t k f
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, {'a': 1})
+
+endloop
+
+# dev forks from main at 6, main creates a table at 8 behind it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev adds a column to two of them and a field to the third, at 7 to 9
+foreach name t k
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN c INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dev.f ADD COLUMN s.b INTEGER
+
+# it writes two files into each at 10 to 15 and drops what it added at 16 to 18
+foreach name t k
+
+loop i 10 12
+
+statement ok
+INSERT INTO dev.{name} VALUES ({i}, {'a': {i}}, 100 + {i})
+
+endloop
+
+endloop
+
+loop i 10 12
+
+statement ok
+INSERT INTO dev.f VALUES ({i}, {'a': {i}, 'b': 100 + {i}})
+
+endloop
+
+foreach name t k
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN c
+
+endloop
+
+statement ok
+ALTER TABLE dev.f DROP COLUMN s.b
+
+include test/template/branch_write_invariants.test_template
+
+# the files of two tables are merged by the function at 19 and 20, those of the third by CHECKPOINT at 21
+statement ok
+CREATE TEMP TABLE reads (step VARCHAR, t VARCHAR, k VARCHAR, f VARCHAR, feed VARCHAR, head VARCHAR)
+
+foreach step written merged checkpointed
+
+onlyif step=merged
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 't')
+----
+t	2	1
+
+onlyif step=merged
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'f')
+----
+f	2	1
+
+onlyif step=checkpointed
+statement ok
+CHECKPOINT dev
+
+# dev reads each table at the second insert into it, the feed of both inserts and the head
+statement ok
+INSERT INTO reads
+SELECT '{step}', (SELECT list(c ORDER BY i) FROM dev.t AT (VERSION => 11)),
+       (SELECT list(c ORDER BY i) FROM dev.k AT (VERSION => 13)),
+       (SELECT list(s.b ORDER BY i) FROM dev.f AT (VERSION => 15)),
+       (SELECT list((snapshot_id, i, c) ORDER BY i) FROM dev.table_changes('t', 7, 11)),
+       (SELECT list(t ORDER BY i) FROM dev.t)
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query TTTTTT
+SELECT list(step ORDER BY step), t, k, f, feed, head FROM reads GROUP BY ALL
+----
+[checkpointed, merged, written]	[NULL, 110, 111]	[NULL, 110, 111]	[NULL, 110, 111]	[(10, 10, 110), (11, 11, 111)]	[{'i': 1, 's': {'a': 1}}, {'i': 10, 's': {'a': 10}}, {'i': 11, 's': {'a': 11}}]
+
+# each table of dev holds one file of two rows in the place of its two
+query TIII
+SELECT t.table_name, f.record_count, v.snapshot_id, f.partial_max
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_table t ON t.table_id = f.table_id WHERE v.branch_id = 1 ORDER BY ALL
+----
+f	2	14	15
+k	2	12	13
+t	2	10	11
+
+# main takes the commits of dev behind its table u, from 9 on, and reads the dropped column at the same places
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TTTT
+SELECT (SELECT list(c ORDER BY i) FROM dl.t AT (VERSION => 13)),
+       (SELECT list(c ORDER BY i) FROM dl.k AT (VERSION => 15)),
+       (SELECT list(s.b ORDER BY i) FROM dl.f AT (VERSION => 17)),
+       (SELECT list((snapshot_id, i, c) ORDER BY i) FROM dl.table_changes('t', 9, 13))
+----
+[NULL, 110, 111]	[NULL, 110, 111]	[NULL, 110, 111]	[(12, 10, 110), (13, 11, 111)]
+
+query T
+SELECT list(t ORDER BY i) FROM dl.t
+----
+[{'i': 1, 's': {'a': 1}}, {'i': 10, 's': {'a': 10}}, {'i': 11, 's': {'a': 11}}]
+
+include test/template/branch_write_invariants.test_template

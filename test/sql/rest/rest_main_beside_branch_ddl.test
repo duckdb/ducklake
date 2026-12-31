@@ -1,0 +1,230 @@
+# name: test/sql/rest/rest_main_beside_branch_ddl.test
+# description: a REST server serves the catalog of main alone beside the schema changes that a branch commits
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the lake stores the limit, so a client of the server writes every row to a file as well
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+# t is table 1 with the columns 1 and 2, u is table 2
+statement ok
+CREATE TABLE dl.t (k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+COMMENT ON TABLE dl.t IS 'main'
+
+# dev continues from 4 and is written through an attach of the server database, its creation is snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main goes on to 13, so each snapshot of dev has the number of one of main
+loop k 2 10
+
+statement ok
+INSERT INTO dl.t VALUES ({k}, 10 * {k})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the snapshots 5 to 12 of dev take the ids 3 to 6 and the file 9, rename a column of t and drop u
+statement ok
+SET VARIABLE changes = ['CREATE SCHEMA dev.s',
+    'CREATE TABLE dev.born (k INTEGER, l INTEGER) WITH (parquet_compression = ''zstd'')',
+    'INSERT INTO dev.born VALUES (1, 1), (2, 2)', 'CREATE VIEW dev.v AS SELECT 1 AS x',
+    'CREATE MACRO dev.m(x) AS x * 10', 'COMMENT ON TABLE dev.t IS ''dev''',
+    'ALTER TABLE dev.t RENAME COLUMN v TO renamed', 'DROP TABLE dev.u']
+
+include test/template/branch_lake_state.test_template
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+include test/template/branch_write_invariants.test_template
+
+# the server sends the head of main with its schema version and its record of the ids
+query IIII
+SELECT response->'$.snapshot.snapshot_id', response->'$.snapshot.schema_version',
+    response->'$.snapshot.next_catalog_id', response->'$.snapshot.next_file_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '') -- {change}
+----
+13	3	3	9
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# every row of main in the metadata catalog is the one in front of the changes
+query II
+SELECT count(DISTINCT main), count(DISTINCT branch_1) FROM lake_state
+----
+1	2
+
+# the client lists and reads the catalog of main
+query TTTII
+SELECT (SELECT list(schema_name) FROM duckdb_schemas() WHERE database_name = 'client'),
+    (SELECT list(concat_ws(' ', table_name, comment) ORDER BY table_name) FROM duckdb_tables()
+     WHERE database_name = 'client'),
+    (SELECT list(table_name || '.' || column_name ORDER BY table_name, column_index) FROM duckdb_columns()
+     WHERE database_name = 'client'),
+    (SELECT count(*) FROM duckdb_views() WHERE database_name = 'client'),
+    (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'client')
+----
+[main]	[t main, u]	[t.k, t.v, u.i]	0	0
+
+query II
+SELECT count(*), sum(v) FROM client.t
+----
+9	450
+
+# an id of dev is not found
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/4/scan', '{}')
+----
+404	Table with id 4 does not exist at snapshot 13
+
+foreach kind,id schema,3 table,4 view,5 scalar_macro,6
+
+query II
+SELECT status, response->>'$.error.message' LIKE '% with id {id} does not exist'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [{"drop": {"entry_type": "{kind}", "entry_id": {id}}}]}')
+----
+404	true
+
+endloop
+
+# the entry of the table of dev rides along in the statistics, with the row counter and no rows
+query TTT
+SELECT response->>'$.stats[*].table_id', response->>'$.stats[*].next_row_id', response->>'$.stats[*].record_count'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_stats=true', '')
+----
+[1, 4]	[9, 2]	[9, 0]
+
+# its option is listed without the name of the table
+query TTT
+SELECT option_name, value, scope_entry FROM client.options() WHERE scope = 'TABLE'
+----
+parquet_compression	zstd	NULL
+
+# the client changes main under the names that dev uses, its table takes the id behind those of dev
+statement ok
+SET VARIABLE changes = ['CREATE TABLE client.born (j INTEGER)', 'INSERT INTO client.born VALUES (7)',
+    'CREATE VIEW client.v AS SELECT j FROM client.born', 'INSERT INTO client.t VALUES (10, 100)',
+    'DELETE FROM client.t WHERE k < 10', 'DROP TABLE client.u']
+
+foreach change <variable:changes>
+
+statement ok
+{change}
+
+endloop
+
+query II
+SELECT (SELECT list(j) FROM dl.v), (SELECT list(t) FROM dl.t)
+----
+[7]	[{'k': 10, 'v': 100}]
+
+query IIT
+SELECT table_id, begin_snapshot, table_name FROM meta.ducklake_table WHERE branch_id = 0 ORDER BY table_id
+----
+1	1	t
+2	3	u
+7	14	born
+
+include test/template/branch_lake_state.test_template
+
+# every row of dev is the one in front of the client
+query II
+SELECT count(DISTINCT main), count(DISTINCT branch_1) FROM lake_state
+----
+2	2
+
+query TTT
+SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dev'),
+    (SELECT list(b ORDER BY k) FROM dev.born b), (SELECT list(t) FROM dev.t)
+----
+[born, t]	[{'k': 1, 'l': 1}, {'k': 2, 'l': 2}]	[{'k': 1, 'renamed': 10}]
+
+# dev numbers a column of t in front of the transaction of the client, which holds the catalog of the head of main
+statement ok
+ALTER TABLE dev.t ADD COLUMN y INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE client.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO client.t VALUES (11, 110, 33)
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+foreach lake client dl
+
+query III
+SELECT k, v, w FROM {lake}.t ORDER BY k
+----
+10	100	NULL
+11	110	33
+
+endloop
+
+# the server and the file of the client hold one number for the column, the one behind the number of dev
+query IIT
+SELECT column_id, branch_id, column_name FROM meta.ducklake_column WHERE table_id = 1 ORDER BY ALL
+----
+1	0	k
+2	0	v
+2	1	renamed
+3	1	y
+4	0	w
+
+query IT
+SELECT DISTINCT field_id, name FROM parquet_schema('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/*.parquet')
+WHERE field_id IS NOT NULL ORDER BY ALL
+----
+1	k
+2	v
+4	w
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(getvariable('rest_listen_uri'))

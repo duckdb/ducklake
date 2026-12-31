@@ -1,0 +1,145 @@
+# name: test/sql/quack/quack_flush_between_count_reads.test
+# description: A count, a change feed and a REST scan fail when a flush drops their inlined table between their reads
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+foreach tbl counted fed served served_fed
+
+statement ok
+CREATE TABLE lake.{tbl} (i INTEGER)
+
+# two rows in a file and one inlined row
+statement ok
+INSERT INTO lake.{tbl} VALUES (2), (3)
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (1)
+
+endloop
+
+statement ok
+CREATE VIEW read_counted AS SELECT count(*) AS c FROM lake.counted
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest
+
+statement ok
+CREATE VIEW read_served AS SELECT count(DISTINCT i) AS c FROM rest.served
+
+statement ok
+CREATE VIEW read_fed AS SELECT count(*) AS c FROM ducklake_table_insertions('lake', 'main', 'fed', 0, 6)
+
+statement ok
+CREATE VIEW read_served_fed AS SELECT count(*) AS c FROM ducklake_table_insertions('rest', 'main', 'served_fed', 0, 12)
+
+include test/template/gate_wait.test_template
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+foreach tbl counted fed served served_fed
+
+concurrentloop threadid 0 2
+
+# the first connection reads in a transaction that is older than the new column
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+SELECT i FROM lake.{tbl} WHERE i = 1
+----
+1
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/{BASE_TEST_NAME}_{tbl}_open.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{tbl}_altered.csv', 1, {wait})
+
+endloop
+
+# this waits where it reads the data files
+onlyif threadid=0
+statement error
+SELECT CASE WHEN c = 3 THEN true ELSE error('the read missed the row') END FROM read_{tbl}
+----
+Table with name ducklake_inlined_data_
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_{tbl}_open.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+ALTER TABLE other.{tbl} ADD COLUMN n INTEGER
+
+onlyif threadid=1
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+FROM on_server(arm_read(1))
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/{BASE_TEST_NAME}_{tbl}_altered.csv'
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('other', table_name => '{tbl}')
+----
+1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT c FROM read_{tbl}
+----
+3
+
+endloop

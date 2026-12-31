@@ -1,0 +1,208 @@
+# name: test/sql/branches/branch_ddl_column_ids.test
+# description: the columns of a table are numbered in one series over main, a branch and a child of the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1)
+
+# dev forks from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev adds a column, a struct, a field and one more field by a type, each with a file, main adds a column behind each
+statement ok
+ALTER TABLE dev.t ADD COLUMN a INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (10, 10, 10)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m1 INTEGER
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN s STRUCT(x INTEGER, y INTEGER)
+
+statement ok
+INSERT INTO dev.t VALUES (11, 11, 11, {'x': 11, 'y': 11})
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m2 INTEGER
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN s.z INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (12, 12, 12, {'x': 12, 'y': 12, 'z': 12})
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m3 INTEGER
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN s TYPE STRUCT(x BIGINT, y INTEGER, z INTEGER, w INTEGER)
+
+statement ok
+INSERT INTO dev.t VALUES (13, 13, 13, {'x': 13, 'y': 13, 'z': 13, 'w': 13})
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN m4 INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (2, 2, 4, 8, 10, 12)
+
+include test/template/branch_write_invariants.test_template
+
+# each side took the number behind that of the other, the retyped field x keeps its own
+query IITII
+SELECT column_id, branch_id, column_name, begin_snapshot, parent_column FROM meta.ducklake_column WHERE table_id = 1
+ORDER BY column_id, begin_snapshot
+----
+1	0	i	1	NULL
+2	0	j	1	NULL
+3	1	a	3	NULL
+4	0	m1	4	NULL
+5	1	s	5	NULL
+6	1	x	5	5
+6	1	x	9	5
+7	1	y	5	5
+8	0	m2	5	NULL
+9	1	z	7	5
+10	0	m3	6	NULL
+11	1	w	9	5
+12	0	m4	7	NULL
+
+# dev creates a table at 11, one with a column added by the same transaction at 12, and adds one to the first at 13
+statement ok
+CREATE TABLE dev.b (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.c (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dev.c ADD COLUMN k INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.b ADD COLUMN k INTEGER
+
+# kid forks from dev at 13, which holds its creation at 14, both add a column of one name to that table
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+foreach attach kid dev
+
+statement ok
+ALTER TABLE {attach}.b ADD COLUMN l INTEGER
+
+statement ok
+INSERT INTO {attach}.b VALUES (1, 2, 3, 4)
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+query IIITI
+SELECT table_id, column_id, branch_id, column_name, begin_snapshot FROM meta.ducklake_column WHERE table_id > 1
+ORDER BY table_id, column_id
+----
+2	1	1	i	11
+2	2	1	j	11
+2	3	1	k	13
+2	4	2	l	14
+2	5	1	l	15
+3	1	1	i	12
+3	2	1	j	12
+3	3	1	k	12
+
+query II
+SELECT table_id, next_column_id FROM meta.ducklake_column_id_counter ORDER BY table_id
+----
+1	13
+2	6
+3	4
+
+# the fields of the files each side wrote have the numbers of its columns
+foreach attach dl dev kid
+
+statement ok
+SET VARIABLE {attach}_t = (SELECT list(data_file) FROM ducklake_list_files('{attach}', 't'))
+
+endloop
+
+foreach attach dev kid
+
+statement ok
+SET VARIABLE {attach}_b = (SELECT list(data_file) FROM ducklake_list_files('{attach}', 'b'))
+
+endloop
+
+query TT
+SELECT 'dl', list(field_id ORDER BY field_id) FILTER (WHERE field_id > 0) AS fields
+FROM parquet_schema(getvariable('dl_t')) GROUP BY file_name
+UNION ALL SELECT 'dev', list(field_id ORDER BY field_id) FILTER (WHERE field_id > 0)
+FROM parquet_schema(getvariable('dev_t')) GROUP BY file_name
+UNION ALL SELECT 'dev b', list(field_id ORDER BY field_id) FILTER (WHERE field_id > 0)
+FROM parquet_schema(getvariable('dev_b')) GROUP BY file_name
+UNION ALL SELECT 'kid b', list(field_id ORDER BY field_id) FILTER (WHERE field_id > 0)
+FROM parquet_schema(getvariable('kid_b')) GROUP BY file_name ORDER BY ALL
+----
+dev	[1, 2]
+dev	[1, 2, 3]
+dev	[1, 2, 3, 5, 6, 7]
+dev	[1, 2, 3, 5, 6, 7, 9]
+dev	[1, 2, 3, 5, 6, 7, 9, 11]
+dev b	[1, 2, 3, 5]
+dl	[1, 2]
+dl	[1, 2, 4, 8, 10, 12]
+kid b	[1, 2, 3, 4]
+
+foreach attach dev kid
+
+query III
+SELECT i, a, s FROM {attach}.t ORDER BY i
+----
+1	NULL	NULL
+10	10	NULL
+11	11	{'x': 11, 'y': 11, 'z': NULL, 'w': NULL}
+12	12	{'x': 12, 'y': 12, 'z': 12, 'w': NULL}
+13	13	{'x': 13, 'y': 13, 'z': 13, 'w': 13}
+
+query IIII
+SELECT i, j, k, l FROM {attach}.b
+----
+1	2	3	4
+
+endloop
+
+query IIIIII
+SELECT i, j, m1, m2, m3, m4 FROM dl.t ORDER BY i
+----
+1	1	NULL	NULL	NULL	NULL
+2	2	4	8	10	12

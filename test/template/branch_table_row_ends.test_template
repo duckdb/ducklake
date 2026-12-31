@@ -1,0 +1,28 @@
+# Fills table_row_ends with the rows of tables, columns, keys and table comments and the branches that ended each
+
+statement ok
+CREATE OR REPLACE TEMP TABLE table_row_ends AS
+SELECT r.kind, r.id, r.part, r.name, r.branch_id, r.begin_snapshot, e.branch_id AS ended_by, e.end_snapshot
+FROM (SELECT 'table' AS kind, table_id AS id, 0 AS part, table_name AS name, branch_id, begin_snapshot
+          FROM meta.ducklake_table
+      UNION ALL SELECT 'column', table_id, column_id, column_name, branch_id, begin_snapshot FROM meta.ducklake_column
+      UNION ALL SELECT 'comment', object_id, 0, value, branch_id, begin_snapshot FROM meta.ducklake_tag
+      UNION ALL SELECT 'comment on column', table_id, column_id, value, branch_id, begin_snapshot
+          FROM meta.ducklake_column_tag
+      UNION ALL SELECT 'partition key', table_id, partition_id, NULL, branch_id, begin_snapshot
+          FROM meta.ducklake_partition_info
+      UNION ALL SELECT 'sort key', table_id, sort_id, NULL, branch_id, begin_snapshot FROM meta.ducklake_sort_info) r
+LEFT JOIN (SELECT 'table' AS kind, table_id AS id, 0 AS part, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_table_visibility
+           UNION ALL SELECT 'column', table_id, column_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_column_visibility
+           UNION ALL SELECT 'comment', object_id, 0, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_tag_visibility
+           UNION ALL SELECT 'comment on column', table_id, column_id, row_branch_id, row_snapshot, branch_id,
+               end_snapshot FROM meta.ducklake_column_tag_visibility
+           UNION ALL SELECT 'partition key', NULL, partition_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_partition_visibility
+           UNION ALL SELECT 'sort key', NULL, sort_id, row_branch_id, row_snapshot, branch_id, end_snapshot
+               FROM meta.ducklake_sort_visibility) e
+    ON e.kind = r.kind AND coalesce(e.id, r.id) = r.id AND e.part = r.part AND e.row_branch_id = r.branch_id
+    AND e.row_snapshot = r.begin_snapshot

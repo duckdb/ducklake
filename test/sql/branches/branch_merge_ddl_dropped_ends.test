@@ -1,0 +1,170 @@
+# name: test/sql/branches/branch_merge_ddl_dropped_ends.test
+# description: a replayed drop of a table leaves the ends that the branch and main wrote at other places
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# each of two branches has two tables that it drops and one that it keeps, a file for each of three rows at 2 to 4
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name gone kept written
+
+statement ok
+CREATE TABLE dl.{branch}_{name} (i INTEGER)
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+foreach row 1 2 3
+
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+foreach name gone kept written
+
+statement ok
+INSERT INTO dl.{branch}_{name} VALUES ({row})
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+# both fork from main at 4
+foreach branch merged rebased
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# each branch drops a table one file of which ended before and one that the same commit wrote
+foreach branch merged rebased
+
+statement ok
+INSERT INTO {branch}.{branch}_kept VALUES (4)
+
+statement ok
+DELETE FROM {branch}.{branch}_gone WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM {branch}.{branch}_kept WHERE i = 1
+
+statement ok
+DROP TABLE {branch}.{branch}_gone
+
+statement ok
+INSERT INTO {branch}.{branch}_written VALUES (4)
+
+statement ok
+DROP TABLE {branch}.{branch}_written
+
+statement ok
+COMMIT
+
+endloop
+
+# main ends the third file of the first dropped table of each branch at 7
+statement ok
+BEGIN
+
+foreach branch merged rebased
+
+statement ok
+DELETE FROM dl.{branch}_gone WHERE i = 3
+
+endloop
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+foreach branch merged rebased
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the commits of merged land at 8 to 10 and those of rebased behind them at 12 to 14
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'merged')
+----
+5	8	NULL
+6	9	NULL
+7	10	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'rebased')
+----
+5	12	NULL
+6	13	NULL
+7	14	NULL
+
+# each file keeps the end that the branch or main gave it, a drop ends the others and the one its commit wrote
+query TT
+SELECT t.table_name, string_agg(b.snapshot_id || ' to ' || coalesce(e.snapshot_id || ' on ' || e.branch_id, 'now'),
+    ', ' ORDER BY b.snapshot_id, e.snapshot_id)
+FROM meta.ducklake_table t JOIN (FROM meta.ducklake_file_visibility WHERE NOT is_delete) b USING (table_id)
+LEFT JOIN (FROM meta.ducklake_file_visibility WHERE is_delete) e USING (data_file_id)
+GROUP BY t.table_name ORDER BY ALL
+----
+merged_gone	2 to 9 on 0, 3 to 10 on 0, 4 to 7 on 0
+merged_kept	2 to 10 on 0, 3 to now, 4 to now, 8 to now
+merged_written	2 to 10 on 0, 3 to 10 on 0, 4 to 10 on 0, 10 to 10 on 0
+rebased_gone	2 to 13 on 3, 3 to 14 on 3, 4 to 7 on 0
+rebased_kept	2 to 14 on 3, 3 to now, 4 to now, 12 to now
+rebased_written	2 to 14 on 3, 3 to 14 on 3, 4 to 14 on 3, 14 to 14 on 3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebased', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.merged_gone AT (VERSION => 7)),
+       (SELECT list(i ORDER BY i) FROM dl.merged_gone AT (VERSION => 8)),
+       (SELECT list(i ORDER BY i) FROM dl.merged_gone AT (VERSION => 9)),
+       (SELECT list(i ORDER BY i) FROM dl.merged_kept)
+----
+[1, 2]	[1, 2]	[2]	[2, 3, 4]
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM rebased.rebased_gone AT (VERSION => 7)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_gone AT (VERSION => 12)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_gone AT (VERSION => 13)),
+       (SELECT list(i ORDER BY i) FROM rebased.rebased_kept)
+----
+[1, 2]	[1, 2]	[2]	[2, 3, 4]
+
+include test/template/branch_write_invariants.test_template

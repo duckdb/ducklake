@@ -1,0 +1,153 @@
+# A reset of a branch that created a table and a macro beside a commit and an open writer of it, on dl and meta
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_w
+SET ducklake_retry_wait_ms = 0
+
+statement ok con_reset
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev creates the table 2 with the keys 3 and 4 and an option and the macro 5, its commits 3 and 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+CREATE MACRO dev.m(a) AS a + 2
+
+# a commit of the branch lands while a reset to the commit 3 is open
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+INSERT INTO dev.born VALUES (5)
+
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 5 on it
+
+foreach rows partition_column sort_expression macro_impl macro_parameters
+
+query I
+SELECT count(*) FROM meta.ducklake_{rows}
+----
+1
+
+endloop
+
+# the reset lands while a transaction of the branch with a table and a changed table is open
+statement ok con_w
+BEGIN
+
+statement ok con_w
+CREATE TABLE dev.late AS SELECT 1 AS i
+
+statement ok con_w
+ALTER TABLE dev.born ADD COLUMN v INTEGER
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement error con_w
+COMMIT
+----
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
+
+statement error
+SELECT count(*) FROM dev.born
+----
+is attached at was reset: detach and attach it again
+
+statement ok
+DETACH dev
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	2
+2	dev	1	4
+
+foreach rows partition_column sort_expression macro_impl macro_parameters
+
+query I
+SELECT count(*) FROM meta.ducklake_{rows}
+----
+1
+
+endloop
+
+# a new attach reads and writes the table with its key, its option and the macro
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.born VALUES (7)
+
+query TIT
+SELECT (SELECT list(k) FROM dev.born), dev.m(1),
+       (SELECT scope_entry || ' ' || value FROM ducklake_options('dev') WHERE scope = 'TABLE')
+----
+[7]	3	main.born zstd
+
+query I
+SELECT partition_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+NULL
+3
+3
+
+statement ok
+DETACH dev
+
+# the drop of the name takes the old row along, no file and no row of either is left
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+foreach rows partition_column sort_expression macro_impl macro_parameters
+
+query I
+SELECT count(*) FROM meta.ducklake_{rows}
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_metadata WHERE scope = 'table'
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file
+----
+1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query T
+SELECT list(i) FROM dl.t
+----
+[1]

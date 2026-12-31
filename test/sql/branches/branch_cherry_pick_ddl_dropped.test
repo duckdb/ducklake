@@ -1,0 +1,204 @@
+# name: test/sql/branches/branch_cherry_pick_ddl_dropped.test
+# description: a cherry pick refuses a commit that drops or replaces a table and rows of a table the other side lacks
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main creates the tables 1 to 3 and the schema 4 with the table 5
+foreach name t r o
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.x (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev forks from main at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes the first table at 7 and 8, drops it at 9 and creates the table 6 under its name at 10
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DROP TABLE dev.t
+
+statement ok
+CREATE TABLE dev.t (i INTEGER)
+
+statement ok
+INSERT INTO dev.t VALUES (5)
+
+# it replaces the second at 12 and 14 by the tables 7 and 8, drops the schema at 15 and writes the third at 16
+statement ok
+CREATE OR REPLACE TABLE dev.r (i INTEGER)
+
+statement ok
+INSERT INTO dev.r VALUES (6)
+
+statement ok
+CREATE OR REPLACE TABLE dev.r AS SELECT 7 AS i
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+statement ok
+INSERT INTO dev.o VALUES (8)
+
+# at 17 a row of the third table comes with a drop and at 18 with a row of the new first table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.o VALUES (9)
+
+statement ok
+DROP TABLE dev.r
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.o VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# main takes no drop and no replacement, also not beside a row
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it holds the change dropped_table:1, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 12)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change dropped_table:2, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 14)
+----
+Cannot cherry pick snapshot 14 of branch "dev": it holds the change dropped_table:7, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 15)
+----
+Cannot cherry pick snapshot 15 of branch "dev": it holds the change dropped_schema:4, only inserts, updates and deletes of rows are picked
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 17)
+----
+Cannot cherry pick snapshot 17 of branch "dev": it holds the change dropped_table:8, only inserts, updates and deletes of rows are picked
+
+# it takes no row of a table it lacks, its own table of the name is another one
+foreach snapshot 11 18
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+----
+of branch "dev": table 6 does not exist on the attached branch
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 13)
+----
+Cannot cherry pick snapshot 13 of branch "dev": table 7 does not exist on the attached branch
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+7
+
+# the rows dev wrote in front of its drop and those of the third table land at 8 to 10
+foreach snapshot 7 8 16
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	created_branch:"dev"
+8	inserted_into_table:1
+9	deleted_from_table:1
+10	inserted_into_table:3
+
+statement ok
+CREATE TEMP TABLE reads (version BIGINT, t VARCHAR, o VARCHAR, others BIGINT)
+
+loop version 7 11
+
+statement ok
+INSERT INTO reads SELECT {version}, (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => {version})),
+    (SELECT list(i ORDER BY i) FROM dl.o AT (VERSION => {version})),
+    (SELECT count(*) FROM dl.r AT (VERSION => {version})) + (SELECT count(*) FROM dl.s.x AT (VERSION => {version}))
+
+endloop
+
+query ITTI
+SELECT version, t, o, others FROM reads ORDER BY version
+----
+7	[1, 2, 3]	NULL	0
+8	[1, 2, 3, 4]	NULL	0
+9	[2, 3, 4]	NULL	0
+10	[2, 3, 4]	[8]	0
+
+# dev takes no row of the table it dropped and the row of the third one
+statement ok
+INSERT INTO dl.t VALUES (12)
+
+statement ok
+INSERT INTO dl.o VALUES (13)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11)
+----
+Cannot cherry pick snapshot 11 of branch "main": table 1 does not exist on the attached branch
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'main', 12)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.o)
+----
+[5, 11]	[8, 9, 10, 13]
+
+include test/template/branch_write_invariants.test_template

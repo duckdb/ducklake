@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_merge_created_table_options.test
+# description: A merge or a rebase that writes the files of a created table again keeps the options of the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dev.compacted (i INTEGER) WITH (parquet_compression = 'zstd', parquet_version = 2,
+    parquet_row_group_size = 2048)
+
+loop i 0 2
+
+statement ok
+INSERT INTO dev.compacted SELECT range FROM range(3000)
+
+endloop
+
+# a compaction and a flush write files that hold the snapshots of their rows
+statement ok
+CALL ducklake_merge_adjacent_files('dev', 'compacted')
+
+statement ok
+DETACH dev
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev')
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the file that the rebase wrote
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('dev', 'compacted'))
+
+query TII
+SELECT DISTINCT compression, row_group_id, row_group_num_rows FROM parquet_metadata(getvariable('files')) ORDER BY ALL
+----
+ZSTD	0	2048
+ZSTD	1	2048
+ZSTD	2	1904
+
+query I
+SELECT format_version FROM parquet_file_metadata(getvariable('files'))
+----
+2
+
+statement ok
+CREATE TABLE dev.flushed (i INTEGER) WITH (parquet_compression = 'gzip')
+
+statement ok
+INSERT INTO dev.flushed VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev', keep_branch => true)
+----
+2
+
+# the files that the merge wrote
+statement ok
+SET VARIABLE files = (SELECT list(data_file)
+    FROM (FROM ducklake_list_files('dl', 'flushed') UNION ALL FROM ducklake_list_files('dl', 'compacted')))
+
+query TTII
+SELECT DISTINCT parse_path(file_name)[-2] AS t, compression, row_group_id, row_group_num_rows
+FROM parquet_metadata(getvariable('files')) ORDER BY ALL
+----
+compacted	ZSTD	0	2048
+compacted	ZSTD	1	2048
+compacted	ZSTD	2	1904
+flushed	GZIP	0	1
+
+query TI
+SELECT parse_path(file_name)[-2] AS t, format_version FROM parquet_file_metadata(getvariable('files')) ORDER BY t
+----
+compacted	2
+flushed	1
+
+# the attach that merges learns the options of a table too where main stands still and no file is written again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dev.later (i INTEGER) WITH (parquet_compression = 'gzip', data_inlining_row_limit = 0)
+
+statement ok
+DETACH dev
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+statement ok
+INSERT INTO dl.later VALUES (1)
+
+query I
+SELECT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}/**/later/*.parquet')
+----
+GZIP

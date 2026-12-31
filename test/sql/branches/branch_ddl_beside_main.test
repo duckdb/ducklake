@@ -1,0 +1,129 @@
+# name: test/sql/branches/branch_ddl_beside_main.test
+# description: a transaction of main lands beside the changes a branch made on the same schemas, views and macros
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.s_gone
+
+statement ok
+CREATE SCHEMA dl.s_view
+
+statement ok
+CREATE VIEW dl.v_drop AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.v_comment AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW dl.v_rename AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.m(x) AS x
+
+statement ok
+CREATE MACRO dl.tm(x) AS TABLE SELECT x AS x
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# main plans a change of each kind at 8, dev then commits another one on the same objects at 9 to 18
+statement ok
+CREATE SCHEMA dev.first
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DROP VIEW dl.v_drop
+
+statement ok con2
+COMMENT ON VIEW dl.v_comment IS 'main'
+
+statement ok con2
+ALTER VIEW dl.v_rename RENAME TO v_main
+
+statement ok con2
+DROP MACRO dl.m
+
+statement ok con2
+DROP MACRO TABLE dl.tm
+
+statement ok con2
+DROP SCHEMA dl.s_gone
+
+statement ok con2
+CREATE VIEW dl.s_view.v AS SELECT 1 AS x
+
+statement ok con2
+CREATE MACRO dl.m_new(x) AS x
+
+statement ok con2
+CREATE MACRO dl.t_new(x) AS TABLE SELECT x AS x
+
+statement ok con2
+CREATE SCHEMA dl.s_new
+
+statement ok
+ALTER VIEW dev.v_drop RENAME TO v_dev
+
+statement ok
+DROP VIEW dev.v_comment
+
+statement ok
+DROP VIEW dev.v_rename
+
+statement ok
+DROP MACRO dev.m
+
+statement ok
+DROP MACRO TABLE dev.tm
+
+statement ok
+CREATE VIEW dev.s_gone.v AS SELECT 1 AS x
+
+statement ok
+DROP SCHEMA dev.s_view
+
+statement ok
+CREATE MACRO dev.m_new(x) AS x
+
+statement ok
+CREATE MACRO dev.t_new(x) AS TABLE SELECT x AS x
+
+statement ok
+CREATE SCHEMA dev.s_new
+
+statement ok
+CREATE VIEW dl.other AS SELECT 1 AS x
+
+# the second attempt of main reads no change of dev
+statement ok con2
+COMMIT
+
+query IT
+SELECT snapshot_id, array_to_string(list_sort(string_split(changes_made, ',')), ' ')
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8 ORDER BY snapshot_id
+----
+9	created_view:"main"."other"
+10	altered_view:4 created_scalar_macro:"main"."m_new" created_schema:"s_new" created_table_macro:"main"."t_new" created_view:"main"."v_main" created_view:"s_view"."v" dropped_scalar_macro:6 dropped_schema:1 dropped_table_macro:7 dropped_view:3
+
+include test/template/branch_write_invariants.test_template

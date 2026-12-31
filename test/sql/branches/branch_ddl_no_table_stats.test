@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_ddl_no_table_stats.test
+# description: a branch adds a column and sets NOT NULL without the table statistics, which count the rows of main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a column holds a NULL in the file that dev inherits, one in a file of dev, one in a later file of main and one in none
+statement ok
+CREATE TABLE dl.t (i INTEGER, inherited INTEGER, own INTEGER, later INTEGER, no_null INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, NULL, 1, 1, 1), (2, 2, 2, 2, 2)
+
+# dev forks from main at 2, main writes its later NULL at 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3, 3, NULL, 3)
+
+# how many statements of an attach in the log write each of the two statistics tables
+statement ok
+CREATE MACRO stats_writes(lake) AS TABLE
+SELECT len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_table_column_stats')) AS column_stats,
+       len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_table_stats')) AS table_stats
+FROM (SELECT string_agg(query, chr(10)) AS texts FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake)
+
+include test/template/branch_lake_state.test_template
+
+# each side adds a column with a default, dev the column 6 and main the column 7
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN y INTEGER DEFAULT 5
+
+statement ok
+CALL disable_logging()
+
+# main writes the statistics of its column, dev writes none
+query TII
+SELECT 'dev', column_stats, table_stats FROM stats_writes('dev')
+UNION ALL SELECT 'dl', column_stats, table_stats FROM stats_writes('dl') ORDER BY 1
+----
+dev	0	0
+dl	1	0
+
+query III
+SELECT count(*), count(DISTINCT table_stats), count(DISTINCT main) FROM lake_state
+----
+2	1	1
+
+query IIII
+SELECT column_id, contains_null::BOOLEAN, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY column_id
+----
+1	false	1	3
+2	true	2	3
+3	false	1	3
+4	true	1	2
+5	false	1	3
+7	false	5	5
+
+query II
+SELECT i, x FROM dev.t ORDER BY i
+----
+1	5
+2	5
+
+# a NULL in a file of main that dev reads refuses the constraint
+statement error
+ALTER TABLE dev.t ALTER COLUMN inherited SET NOT NULL
+----
+Cannot SET NOT NULL on column "inherited" - the column has NULL values
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN no_null SET NOT NULL
+
+# so does a NULL that dev wrote at 5 where the statistics of main count none
+statement ok
+INSERT INTO dev.t (i, inherited, later, no_null) VALUES (10, 10, 10, 10)
+
+statement error
+ALTER TABLE dev.t ALTER COLUMN own SET NOT NULL
+----
+Cannot SET NOT NULL on column "own" - the column has NULL values
+
+# the NULL that main wrote behind the fork is none of dev, which stands above it
+statement ok
+ALTER TABLE dev.t ALTER COLUMN later SET NOT NULL
+
+include test/template/branch_write_invariants.test_template
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	altered_table:1
+4	altered_table:1
+5	inserted_into_table:1
+6	altered_table:1
+
+# dev holds the two constraints and main none
+statement error
+INSERT INTO dev.t (i, later, no_null) VALUES (11, 11, NULL)
+----
+NOT NULL constraint failed: t.no_null
+
+statement error
+INSERT INTO dev.t (i, later, no_null) VALUES (11, NULL, 11)
+----
+NOT NULL constraint failed: t.later
+
+statement ok
+INSERT INTO dl.t (i) VALUES (11)
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 10]
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 11]

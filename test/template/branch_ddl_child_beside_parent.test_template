@@ -1,0 +1,367 @@
+# Commits of dev beside commits of its child kc in both orders, needs {unshared_retry_count} and {own_key_text}
+
+# main holds eight tables for each side that commits last, each change of dev and each change of kc, the ids 1 to 8
+statement ok
+BEGIN
+
+foreach later dev kc
+
+foreach dev_change drop rename
+
+foreach kc_change default insert
+
+statement ok
+CREATE TABLE dl.{later}_main_{dev_change}_{kc_change} AS FROM (VALUES (1, 11), (2, 12)) v(i, j)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+# dev forks from main at 1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev creates such tables of its own at 2, the ids 9 to 16, and the tables 17 to 19 at 3 to 5
+statement ok
+BEGIN
+
+foreach later dev kc
+
+foreach dev_change drop rename
+
+foreach kc_change default insert
+
+statement ok
+CREATE TABLE dev.{later}_dev_{dev_change}_{kc_change} AS FROM (VALUES (1, 11), (2, 12)) v(i, j)
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dev.numbered (i INTEGER)
+
+statement ok
+CREATE TABLE dev.renamed (i INTEGER)
+
+statement ok
+CREATE TABLE dev.gone AS SELECT i FROM range(1, 4) r(i)
+
+# the delete file 17 of dev, behind it kc forks from dev at 6
+statement ok
+DELETE FROM dev.gone WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'kc', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kc', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+SET SESSION ducklake_retry_wait_ms = 0
+
+statement ok con2
+SET SESSION ducklake_retry_wait_ms = 0
+
+# a commit of dev that takes no id and one of kc share no row
+statement ok con1
+SET SESSION ducklake_max_retry_count = {unshared_retry_count}
+
+statement ok con2
+SET SESSION ducklake_max_retry_count = {unshared_retry_count}
+
+foreach later dev kc
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+foreach origin main dev
+
+foreach kc_change default insert
+
+statement ok con1
+DROP TABLE dev.{later}_{origin}_drop_{kc_change}
+
+statement ok con1
+ALTER TABLE dev.{later}_{origin}_rename_{kc_change} RENAME COLUMN j TO dev_j
+
+endloop
+
+foreach dev_change drop rename
+
+statement ok con2
+ALTER TABLE kc.{later}_{origin}_{dev_change}_default ALTER COLUMN j SET DEFAULT 7
+
+statement ok con2
+INSERT INTO kc.{later}_{origin}_{dev_change}_insert VALUES (3, 13)
+
+endloop
+
+endloop
+
+onlyif later=kc
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+onlyif later=dev
+statement ok con1
+COMMIT
+
+endloop
+
+# the first commit of kc raised the schema version of dev at the fork, dev raised its own beside it
+query III
+SELECT branch_id, snapshot_id, schema_version FROM meta.ducklake_snapshot
+WHERE (branch_id = 1 AND snapshot_id > 5) OR branch_id = 2 ORDER BY ALL
+----
+1	6	5
+1	7	5
+1	8	6
+1	9	7
+2	7	6
+2	8	7
+
+# kc keeps each table with its own columns and rows, dev has its change alone and main none
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, change VARCHAR, content VARCHAR)
+
+foreach later dev kc
+
+foreach dev_change drop rename
+
+foreach kc_change default insert
+
+statement ok
+INSERT INTO reads SELECT 'dl', 'none', list(t ORDER BY i)::VARCHAR FROM dl.{later}_main_{dev_change}_{kc_change} t
+
+foreach origin main dev
+
+statement ok
+INSERT INTO reads SELECT 'kc', '{kc_change}', list(t ORDER BY i)::VARCHAR
+FROM kc.{later}_{origin}_{dev_change}_{kc_change} t
+
+onlyif kc_change=default
+statement ok
+INSERT INTO reads SELECT 'kc', 'default of j', "default"
+FROM (DESCRIBE kc.{later}_{origin}_{dev_change}_{kc_change}) WHERE column_name = 'j'
+
+onlyif dev_change=drop
+statement error
+SELECT i FROM dev.{later}_{origin}_{dev_change}_{kc_change}
+----
+does not exist
+
+onlyif dev_change=rename
+statement ok
+INSERT INTO reads SELECT 'dev', '{dev_change}', list(t ORDER BY i)::VARCHAR
+FROM dev.{later}_{origin}_{dev_change}_{kc_change} t
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+query TTTI
+SELECT lake, change, content, count(*) FROM reads GROUP BY ALL ORDER BY ALL
+----
+dev	rename	[{'i': 1, 'dev_j': 11}, {'i': 2, 'dev_j': 12}]	8
+dl	none	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}]	8
+kc	default	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}]	8
+kc	default of j	7	8
+kc	insert	[{'i': 1, 'j': 11}, {'i': 2, 'j': 12}, {'i': 3, 'j': 13}]	8
+
+# both number a column of a table that dev created, the later one conflicts at every retry count and runs again
+foreach later,earlier,count dev,kc,10 kc,dev,0
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = {count}
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE {later}.numbered ADD COLUMN {later}_later INTEGER
+
+statement ok con2
+ALTER TABLE {earlier}.numbered ADD COLUMN {earlier}_earlier INTEGER
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to alter table with index "17" - but another transaction has altered it
+
+statement ok con1
+ALTER TABLE {later}.numbered ADD COLUMN {later}_later INTEGER
+
+endloop
+
+query IIT
+SELECT column_id, branch_id, column_name FROM meta.ducklake_column WHERE table_id = 17 ORDER BY column_id
+----
+1	1	i
+2	2	kc_earlier
+3	1	dev_later
+4	1	dev_earlier
+5	2	kc_later
+
+query I
+SELECT next_column_id FROM meta.ducklake_column_id_counter WHERE table_id = 17
+----
+6
+
+# dev renames and drops the table 19 at 12 and 13, above the head of kc at 10
+statement ok
+ALTER TABLE dev.gone RENAME TO moved
+
+statement ok
+DROP TABLE dev.moved
+
+statement ok con1
+SET SESSION ducklake_max_retry_count = 1
+
+# two writers of kc rename one table that dev did not rename
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE kc.renamed RENAME TO second
+
+statement ok con2
+ALTER TABLE kc.renamed RENAME TO first
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to rename table with index "18" - but another transaction has renamed it
+
+# one writer of kc drops the table 19 while the other one commits 12 to it, without a retry it fails on the key of kc
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP TABLE kc.gone
+
+statement ok con2
+INSERT INTO kc.gone VALUES (4)
+
+statement error con1
+COMMIT
+----
+{own_key_text}
+
+# with one retry the drop lands behind the file 27 of the other writer and a deletion that wrote the file 28
+statement ok con1
+SET SESSION ducklake_max_retry_count = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP TABLE kc.gone
+
+statement ok con2
+INSERT INTO kc.gone VALUES (5)
+
+statement ok con2
+DELETE FROM kc.gone WHERE i = 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the retry asks for the changes and the renames of kc alone
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%c.snapshot_id > 12 AND c.branch_id = 2%'),
+       count(*) FILTER (WHERE query LIKE '%t.branch_id = 2 AND t.begin_snapshot > 12 AND t.table_id IN (19)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'kc'
+----
+1	1
+
+# the last batch ends six kinds of rows and the data files over the chain of kc and the delete files over kc alone
+query IIII
+SELECT len(string_split(q, '((t.branch_id = 0 AND t.begin_snapshot <= 1) OR (t.branch_id = 1 AND ' ||
+           't.begin_snapshot <= 6) OR t.branch_id = 2)')) - 1,
+       len(string_split(q, '((vis.branch_id = 0 AND vis.end_snapshot <= 1) OR (vis.branch_id = 1 AND ' ||
+           'vis.end_snapshot <= 6) OR vis.branch_id = 2)')) - 1,
+       len(string_split(q, '((v.branch_id = 0 AND v.snapshot_id <= 1) OR (v.branch_id = 1 AND ' ||
+           'v.snapshot_id <= 6) OR v.branch_id = 2) AND v.is_delete = FALSE')) - 1,
+       len(string_split(q, 'WHERE v.branch_id = 2 AND v.is_delete = FALSE')) - 1
+FROM (SELECT arg_max(regexp_replace(query, '\s+', ' ', 'g'), timestamp) AS q
+      FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'kc' AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+----
+6	6	1	1
+
+# each drop ends the data files its branch reads and the delete file its branch wrote, that of dev at 13 and of kc at 15
+query ITII
+SELECT branch_id, 'data' AS kind, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE table_id = 19 AND is_delete
+UNION ALL SELECT branch_id, 'delete', delete_file_id, snapshot_id FROM meta.ducklake_delete_file_visibility
+WHERE table_id = 19 AND is_delete ORDER BY ALL
+----
+1	data	16	13
+1	delete	17	13
+2	data	16	15
+2	data	26	15
+2	data	27	15
+2	delete	28	15
+
+query T
+SELECT list(i ORDER BY i) FROM kc.gone AT (VERSION => 14)
+----
+[3, 4, 5]
+
+statement error
+SELECT i FROM kc.gone
+----
+Table with name gone does not exist
+
+query T
+SELECT list(i ORDER BY i) FROM dev.gone AT (VERSION => 11)
+----
+[2, 3]
+
+# kc took the file ids 18 to 28 and no commit behind the tables of dev took a catalog id
+query II
+SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
+----
+20	29
+
+query IIII
+SELECT branch_id, count(*), min(snapshot_id), max(snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+----
+0	4	0	3
+1	12	2	13
+2	9	7	15

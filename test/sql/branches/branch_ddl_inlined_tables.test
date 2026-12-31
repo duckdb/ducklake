@@ -1,0 +1,364 @@
+# name: test/sql/branches/branch_ddl_inlined_tables.test
+# description: a schema change of a branch touches no inlined data table, the first small insert behind it creates one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main holds a table for each kind of change, 1 to 9, the last one with the partition key 10
+foreach name moved added field dropped renamed typed nulls keyed unkeyed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER NOT NULL, k INTEGER, s STRUCT(a INTEGER))
+
+endloop
+
+statement ok
+ALTER TABLE dl.unkeyed SET PARTITIONED BY (k)
+
+# its rows are flushed, the inlined data table of each stays without a row
+foreach name moved added field dropped renamed typed nulls keyed unkeyed
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 1, {'a': 1})
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# dev forks from main at 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_lake_state.test_template
+
+# what the statements of dev in the log do with inlined data tables and with the table that lists them
+statement ok
+CREATE MACRO inlined_statements() AS TABLE
+SELECT len(regexp_extract_all(texts, '(INTO|UPDATE|DELETE FROM) \S*ducklake_inlined_data_tables')) AS lists,
+       len(regexp_extract_all(texts, 'CREATE TABLE [^;(]*ducklake_inlined_data_\d')) AS creations,
+       len(regexp_extract_all(texts, 'DROP TABLE [^;]*ducklake_inlined_data_\d')) AS drops,
+       len(regexp_extract_all(texts, '(FROM|JOIN) \S*ducklake_inlined_data_\d')) AS reads
+FROM (SELECT string_agg(query, chr(10)) AS texts FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev creates a table and changes each table of main in the way its name says, at 21 to 30
+statement ok
+CREATE TABLE dev.created (i INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dev.moved RENAME TO moved_dev
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dev.field ADD COLUMN s.b INTEGER
+
+statement ok
+ALTER TABLE dev.dropped DROP COLUMN k
+
+statement ok
+ALTER TABLE dev.renamed RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dev.typed ALTER COLUMN k TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.nulls ALTER COLUMN i DROP NOT NULL
+
+statement ok
+ALTER TABLE dev.keyed SET PARTITIONED BY (k)
+
+statement ok
+ALTER TABLE dev.unkeyed RESET PARTITIONED BY
+
+statement ok
+CALL disable_logging()
+
+# none of these commits registers, creates, reads or drops an inlined data table
+query IIII
+FROM inlined_statements()
+----
+0	0	0	0
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT main) FROM lake_state
+----
+2	1
+
+# main goes on inlining into its own tables behind each change
+foreach name moved added field dropped renamed typed nulls keyed unkeyed
+
+statement ok
+INSERT INTO dl.{name} VALUES (2, 2, {'a': 2})
+
+query II
+SELECT i, s.a FROM dl.{name} ORDER BY i
+----
+1	1
+2	2
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a small insert of dev behind each change, at 31 to 40
+statement ok
+INSERT INTO dev.created VALUES (10, 10)
+
+statement ok
+INSERT INTO dev.moved_dev VALUES (10, 10, {'a': 10})
+
+statement ok
+INSERT INTO dev.added VALUES (10, 10, {'a': 10}, 50)
+
+statement ok
+INSERT INTO dev.field VALUES (10, 10, {'a': 10, 'b': 11})
+
+statement ok
+INSERT INTO dev.dropped VALUES (10, {'a': 10})
+
+statement ok
+INSERT INTO dev.renamed VALUES (10, 10, {'a': 10})
+
+statement ok
+INSERT INTO dev.typed VALUES (10, 10000000000, {'a': 10})
+
+statement ok
+INSERT INTO dev.nulls VALUES (NULL, 10, {'a': 10})
+
+statement ok
+INSERT INTO dev.keyed VALUES (10, 10, {'a': 10})
+
+statement ok
+INSERT INTO dev.unkeyed VALUES (10, 10, {'a': 10})
+
+statement ok
+CALL disable_logging()
+
+query IIII
+SELECT lists, creations, drops, reads FROM inlined_statements()
+----
+10	10	0	0
+
+include test/template/branch_write_invariants.test_template
+
+# the created table takes the version its insert raises, an altered one that of its change, dev wrote no data file
+query IIIT
+SELECT table_id, begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+ORDER BY begin_snapshot
+----
+11	31	21	ducklake_inlined_data_11_21_1
+1	32	12	ducklake_inlined_data_1_12_1
+2	33	13	ducklake_inlined_data_2_13_1
+3	34	14	ducklake_inlined_data_3_14_1
+4	35	15	ducklake_inlined_data_4_15_1
+5	36	16	ducklake_inlined_data_5_16_1
+6	37	17	ducklake_inlined_data_6_17_1
+7	38	18	ducklake_inlined_data_7_18_1
+8	39	19	ducklake_inlined_data_8_19_1
+9	40	20	ducklake_inlined_data_9_20_1
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1
+----
+0
+
+# dev and a fresh attach read the rows of each table behind its change and at the head
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, name VARCHAR, version BIGINT, value VARCHAR)
+
+foreach lake dev fresh
+
+foreach name created moved_dev added field dropped renamed typed nulls keyed unkeyed
+
+foreach version 30 40
+
+statement ok
+INSERT INTO reads SELECT '{lake}', '{name}', {version}, list({name} ORDER BY i)::VARCHAR
+FROM {lake}.{name} AT (VERSION => {version})
+
+endloop
+
+endloop
+
+endloop
+
+query ITT
+SELECT count(*), name, value FROM reads WHERE version = 40 GROUP BY name, value ORDER BY name
+----
+2	added	[{'i': 1, 'k': 1, 's': {'a': 1}, 'x': 5}, {'i': 10, 'k': 10, 's': {'a': 10}, 'x': 50}]
+2	created	[{'i': 10, 'k': 10}]
+2	dropped	[{'i': 1, 's': {'a': 1}}, {'i': 10, 's': {'a': 10}}]
+2	field	[{'i': 1, 'k': 1, 's': {'a': 1, 'b': NULL}}, {'i': 10, 'k': 10, 's': {'a': 10, 'b': 11}}]
+2	keyed	[{'i': 1, 'k': 1, 's': {'a': 1}}, {'i': 10, 'k': 10, 's': {'a': 10}}]
+2	moved_dev	[{'i': 1, 'k': 1, 's': {'a': 1}}, {'i': 10, 'k': 10, 's': {'a': 10}}]
+2	nulls	[{'i': 1, 'k': 1, 's': {'a': 1}}, {'i': NULL, 'k': 10, 's': {'a': 10}}]
+2	renamed	[{'i': 1, 'kk': 1, 's': {'a': 1}}, {'i': 10, 'kk': 10, 's': {'a': 10}}]
+2	typed	[{'i': 1, 'k': 1, 's': {'a': 1}}, {'i': 10, 'k': 10000000000, 's': {'a': 10}}]
+2	unkeyed	[{'i': 1, 'k': 1, 's': {'a': 1}}, {'i': 10, 'k': 10, 's': {'a': 10}}]
+
+query ITT
+SELECT count(*), name, value FROM reads WHERE version = 30 GROUP BY name, value ORDER BY name
+----
+2	added	[{'i': 1, 'k': 1, 's': {'a': 1}, 'x': 5}]
+2	created	NULL
+2	dropped	[{'i': 1, 's': {'a': 1}}]
+2	field	[{'i': 1, 'k': 1, 's': {'a': 1, 'b': NULL}}]
+2	keyed	[{'i': 1, 'k': 1, 's': {'a': 1}}]
+2	moved_dev	[{'i': 1, 'k': 1, 's': {'a': 1}}]
+2	nulls	[{'i': 1, 'k': 1, 's': {'a': 1}}]
+2	renamed	[{'i': 1, 'kk': 1, 's': {'a': 1}}]
+2	typed	[{'i': 1, 'k': 1, 's': {'a': 1}}]
+2	unkeyed	[{'i': 1, 'k': 1, 's': {'a': 1}}]
+
+# dev changes its own table and inlines into it again, thrice at 41 to 46
+statement ok
+ALTER TABLE dev.created ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.created VALUES (11, 11, 11)
+
+statement ok
+ALTER TABLE dev.created RENAME COLUMN k TO kk
+
+statement ok
+INSERT INTO dev.created VALUES (12, 12, 12)
+
+statement ok
+ALTER TABLE dev.created DROP COLUMN x
+
+statement ok
+INSERT INTO dev.created VALUES (13, 13)
+
+# its last table stays current for an insert and behind a comment, which raises the version and writes no row of it
+statement ok
+INSERT INTO dev.created VALUES (14, 14)
+
+statement ok
+COMMENT ON TABLE dev.created IS 'comment'
+
+statement ok
+INSERT INTO dev.created VALUES (15, 15)
+
+include test/template/branch_write_invariants.test_template
+
+query IIT
+SELECT begin_snapshot, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND table_id = 11 ORDER BY begin_snapshot
+----
+31	21	ducklake_inlined_data_11_21_1
+42	31	ducklake_inlined_data_11_31_1
+44	33	ducklake_inlined_data_11_33_1
+46	35	ducklake_inlined_data_11_35_1
+
+query T
+SELECT list(schema_version ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id > 40
+----
+[31, 32, 33, 34, 35, 36, 36, 37, 37]
+
+statement ok
+DELETE FROM reads
+
+foreach lake dev fresh
+
+loop version 41 50
+
+statement ok
+INSERT INTO reads SELECT '{lake}', 'created', {version}, list(created ORDER BY i)::VARCHAR
+FROM {lake}.created AT (VERSION => {version})
+
+endloop
+
+endloop
+
+query IIT
+SELECT count(*), version, value FROM reads GROUP BY version, value HAVING version IN (41, 42, 43, 44, 45, 46)
+ORDER BY version
+----
+2	41	[{'i': 10, 'k': 10, 'x': 5}]
+2	42	[{'i': 10, 'k': 10, 'x': 5}, {'i': 11, 'k': 11, 'x': 11}]
+2	43	[{'i': 10, 'kk': 10, 'x': 5}, {'i': 11, 'kk': 11, 'x': 11}]
+2	44	[{'i': 10, 'kk': 10, 'x': 5}, {'i': 11, 'kk': 11, 'x': 11}, {'i': 12, 'kk': 12, 'x': 12}]
+2	45	[{'i': 10, 'kk': 10}, {'i': 11, 'kk': 11}, {'i': 12, 'kk': 12}]
+2	46	[{'i': 10, 'kk': 10}, {'i': 11, 'kk': 11}, {'i': 12, 'kk': 12}, {'i': 13, 'kk': 13}]
+
+query II
+SELECT count(*), count(DISTINCT value) FROM reads WHERE version >= 47
+----
+6	2
+
+query T
+SELECT list(i ORDER BY i) FROM fresh.created
+----
+[10, 11, 12, 13, 14, 15]
+
+# one commit inlines the first rows of two tables, it raises the version by one for each and numbers each table with one
+foreach name one two
+
+statement ok
+CREATE TABLE dev.{name} (i INTEGER)
+
+endloop
+
+statement ok
+BEGIN
+
+foreach name one two
+
+statement ok
+INSERT INTO dev.{name} VALUES (1)
+
+endloop
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+query IIIT
+SELECT s.snapshot_id, s.schema_version, count(*), list(r.schema_version ORDER BY r.schema_version)
+FROM meta.ducklake_snapshot s JOIN meta.ducklake_inlined_data_tables r
+    ON r.branch_id = s.branch_id AND r.begin_snapshot = s.snapshot_id
+WHERE s.branch_id <> 0 AND s.snapshot_id > 49 GROUP BY s.snapshot_id, s.schema_version
+----
+52	41	2	[40, 41]
+
+query II
+SELECT (SELECT count(*) FROM fresh.one), (SELECT count(*) FROM fresh.two)
+----
+1	1

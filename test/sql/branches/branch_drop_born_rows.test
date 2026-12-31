@@ -1,0 +1,313 @@
+# name: test/sql/branches/branch_drop_born_rows.test
+# description: a commit that deletes rows of branches removes the child rows and options that only these branches hold
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the keys 2 and 3, an option and the file 0, and the macro 4
+statement ok
+CREATE TABLE dl.t (i INTEGER) PARTITIONED BY (i) SORTED BY (i) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE MACRO dl.f(a) AS a + 1
+
+# dev forks from main at 3 and creates the table 5 with the keys 6 and 7, an option and a file, and the macro 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO dev.born VALUES (5)
+
+statement ok
+CREATE MACRO dev.m(a) AS a + 2
+
+# its commits 7 to 9 rename the table of main, give it the key 9 and take its sort key
+statement ok
+ALTER TABLE dev.t RENAME TO renamed
+
+statement ok
+ALTER TABLE dev.renamed SET PARTITIONED BY (bucket(4, i))
+
+statement ok
+ALTER TABLE dev.renamed RESET SORTED BY
+
+# kc continues from dev, renames the table 5 and gives it the key 10, and creates the table 11 and the macro 12
+statement ok
+CALL ducklake_create_branch('dl', 'kc', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kc', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE kc.born RENAME TO born_kc
+
+statement ok
+ALTER TABLE kc.born_kc SET PARTITIONED BY (bucket(4, k))
+
+statement ok
+CREATE TABLE kc.z (x INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+CREATE MACRO kc.n(a) AS a + 3
+
+statement ok
+DETACH kc
+
+statement ok
+DETACH dev
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2, 6, 9, 10]	[3, 7]	[4, 8, 12]	[4, 8, 12]	[1, 5, 11]
+
+# the drop of kc leaves the option of the table 5, of which dev holds a row
+statement ok
+CALL ducklake_drop_branch('dl', 'kc')
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2, 6, 9]	[3, 7]	[4, 8]	[4, 8]	[1, 5]
+
+include test/template/branch_write_invariants.test_template
+
+# kid continues from dev, so a reset of dev to its commit 5 keeps the old row and what it holds
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	NULL	0	3
+3	kid	1	10
+4	dev	1	5
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2, 6, 9]	[3, 7]	[4, 8]	[4, 8]	[1, 5]
+
+# dev reads the table with its key and its option, and not the macro behind the commit 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.born VALUES (6)
+
+query TT
+SELECT (SELECT list(k ORDER BY k) FROM dev.born), (SELECT list(i) FROM dev.t)
+----
+[5, 6]	[1]
+
+query II
+SELECT data_file_id, partition_id FROM meta.ducklake_data_file ORDER BY data_file_id
+----
+0	2
+1	6
+2	6
+
+query TT
+SELECT value, scope_entry FROM ducklake_options('dev') WHERE scope = 'TABLE' ORDER BY ALL
+----
+zstd	main.born
+zstd	main.t
+
+statement error
+SELECT dev.m(1)
+----
+m does not exist
+
+statement ok
+DETACH dev
+
+# a second reset, to the commit 4, deletes the row with the file 2 and nothing the old row holds
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+query TT
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+       (SELECT list(data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[0, 1, 3, 5]	[2]
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2, 6, 9]	[3, 7]	[4, 8]	[4, 8]	[1, 5]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the row of dev holds no commit, its drop lists no file and no id
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
+       count(*) FILTER (WHERE regexp_matches(
+           query, 'SELECT 0, table_id FROM \S+ducklake_table WHERE branch_id IN'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	0
+
+# kid reads what the old row holds
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query TTI
+SELECT (SELECT list(k) FROM kid.born), (SELECT list(i) FROM kid.renamed), kid.m(1)
+----
+[5]	[1]	3
+
+statement ok
+DETACH kid
+
+# kid holds no commit either, but its drop takes the old row along, from which no branch continues any more
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+query TT
+SELECT (SELECT list(branch_id) FROM meta.ducklake_branch),
+       (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+[0]	[1, 2]
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2]	[3]	[4]	[4]	[1]
+
+include test/template/branch_write_invariants.test_template
+
+# one transaction drops two branches, each holds a row of the table that the first created
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE kid.born RENAME TO born_kid
+
+statement ok
+DETACH kid
+
+statement ok
+DETACH dev
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+COMMIT
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2]	[3]	[4]	[4]	[1]
+
+include test/template/branch_write_invariants.test_template
+
+# a row without a name that no branch continues from
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dev.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'dev'
+
+# the creation of a branch takes it along
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[2]	[3]	[4]	[4]	[1]
+
+include test/template/branch_write_invariants.test_template
+
+# main reads and its cleanup leaves its own file
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query III
+SELECT i, dl.f(i), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet')) FROM dl.t
+----
+1	2	1

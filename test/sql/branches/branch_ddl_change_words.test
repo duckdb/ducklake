@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_ddl_change_words.test
+# description: the change words that raise the schema version are those the invariants of branch writes list
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the entries of the catalog
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.gone (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 1 AS x
+
+statement ok
+CREATE MACRO dl.f(x) AS x
+
+statement ok
+CREATE MACRO dl.g(x) AS TABLE SELECT x AS x
+
+statement ok
+COMMENT ON VIEW dl.v IS 'c'
+
+statement ok
+DROP VIEW dl.v
+
+statement ok
+DROP MACRO dl.f
+
+statement ok
+DROP MACRO TABLE dl.g
+
+statement ok
+DROP TABLE dl.s.gone
+
+statement ok
+DROP SCHEMA dl.s
+
+# files of a table, their deletes and compactions
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i <= 2
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# inlined rows of a table
+statement ok
+CREATE TABLE dl.w (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.w VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.w VALUES (3)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+query I
+SELECT table_name FROM ducklake_flush_inlined_data('dl')
+----
+w
+
+# snapshot tags, branches and an expiry
+statement ok
+CALL ducklake_create_tag('dl', 'tag')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'tag')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a delete that matched no row is recorded on a branch alone
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+INSERT INTO dev.t VALUES (6, 6)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE VIEW dev.v AS SELECT 1 AS x
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the expired snapshot 14 is the second insert, which left the schema version as it was
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [14])
+
+# each word a commit of a lake can write, by the least raise of the schema version at its snapshots
+query IIT
+WITH commits AS (
+    SELECT c.changes_made, s.schema_version - lag(s.schema_version) OVER (ORDER BY s.snapshot_id) AS raised
+    FROM meta.ducklake_snapshot s JOIN meta.ducklake_snapshot_changes c USING (branch_id, snapshot_id)
+), words AS (
+    SELECT unnest(regexp_extract_all(changes_made, '(?:^|,)([a-z_]+):', 1)) AS word, raised FROM commits
+    WHERE raised IS NOT NULL
+)
+SELECT raised, count(*), string_agg(word, ' ' ORDER BY word)
+FROM (SELECT word, min(raised) AS raised FROM words GROUP BY word) GROUP BY raised ORDER BY raised
+----
+0	14	created_branch created_tag delete_attempted_on_table deleted_from_table dropped_branch dropped_tag expired_snapshot inline_flush inlined_delete inlined_insert inserted_into_table merge_adjacent merged_branch rewrite_delete
+1	12	altered_table altered_view created_scalar_macro created_schema created_table created_table_macro created_view dropped_scalar_macro dropped_schema dropped_table dropped_table_macro dropped_view
+
+# the template lists the words that raise it and no other
+query I
+SELECT string_agg(DISTINCT word, ' ' ORDER BY word)
+FROM (SELECT unnest(regexp_extract_all(content, '(?:created|dropped|altered)_[a-z_]+')) AS word
+      FROM read_text('test/template/branch_write_invariants.test_template'))
+----
+altered_table altered_view created_scalar_macro created_schema created_table created_table_macro created_view dropped_scalar_macro dropped_schema dropped_table dropped_table_macro dropped_view

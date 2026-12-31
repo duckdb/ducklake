@@ -1,0 +1,411 @@
+# name: test/sql/branches/branch_ddl_inlined_one_transaction.test
+# description: small inserts of a branch beside a schema change in one transaction, the table each commit writes them to
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main holds the tables 1 to 20 without a row, each created at the snapshot and the schema version of its number
+foreach name added dropped typed renamed nulls moved
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER NOT NULL, k INTEGER DEFAULT 5)
+
+endloop
+
+foreach change strict preset unset noted described sorted
+
+foreach state held none
+
+statement ok
+CREATE TABLE dl.{change}_{state} (i INTEGER, k INTEGER DEFAULT 5)
+
+endloop
+
+endloop
+
+statement ok
+CREATE TABLE dl.plain (i INTEGER, k INTEGER DEFAULT 5)
+
+statement ok
+CREATE TABLE dl.refused (i INTEGER, k INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+# dev forks from main at 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach attach dev fresh
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# dev creates a table with an option and inserts two rows into it at 21, the log holds the commit alone
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.born (i INTEGER, j INTEGER) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO dev.born VALUES (1, 10), (2, 20)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+include test/template/branch_write_invariants.test_template
+
+# each statement that names a table of the catalog, quotes undoubled, but the insert of the rows, whose place varies
+statement ok
+CREATE TEMP TABLE statements AS
+SELECT row_number() OVER (ORDER BY position, place) AS place, statement
+FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
+             generate_subscripts(string_split(query, ';'), 1) AS place
+      FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
+                   regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS query
+            FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'))
+WHERE statement LIKE '%ducklake_%' AND NOT regexp_matches(statement, 'INSERT INTO \S*ducklake_inlined_data_\d')
+
+# the commit looks for no inlined data table of the created table, its batch registers and creates the one it writes to
+query T
+SELECT string_agg(regexp_extract(statement, '\b(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b', 1) || ' ' ||
+                  regexp_extract(statement, 'ducklake_(\w+)', 1), ', ' ORDER BY place) FROM statements
+----
+SELECT branch, SELECT id_counter, SELECT schema, SELECT table_stats, INSERT snapshot, UPDATE id_counter, INSERT table, INSERT column, INSERT column_id_counter, INSERT metadata, INSERT table_stats, INSERT inlined_data_tables, CREATE inlined_data_21_21_1, INSERT schema_versions, INSERT snapshot_changes
+
+# what each statement of the batch writes, every row of a branch ends with branch 1
+query T
+SELECT regexp_replace(regexp_replace(regexp_replace(replace(regexp_extract(statement,
+           '(VALUES|SET next_|_ducklake_row_id).*$'), '"', ''), '''[-0-9a-f]{36}''', 'UUID'),
+           '^VALUES \(21, .*, 21, 22', 'VALUES (21, TIME, 21, 22'), 'FROM \S*ducklake_', 'FROM ducklake_') AS written
+FROM statements WHERE place > 4 ORDER BY place
+----
+VALUES (21, TIME, 21, 22, 1, 1)
+SET next_catalog_id = CAST(CASE WHEN next_catalog_id = 21 AND next_file_id = 0 THEN '22' ELSE 'Transaction conflict - another commit moved the id counter' END AS BIGINT), next_file_id = 1
+VALUES (21, UUID, 21, 0, 'born', 'born/', true, 1)
+VALUES (1, 21, 21, 1, 'i', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1), (2, 21, 21, 2, 'j', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
+VALUES (21, 3)
+VALUES ('parquet_compression', 'zstd', 'table', 21)
+VALUES (21, 0, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ducklake_table_stats WHERE table_id = 21) THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 21' END AS BIGINT), 0)
+VALUES (21, 'ducklake_inlined_data_21_21_1', 21, 21, 1)
+_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, i INTEGER, j INTEGER, _ducklake_branch_id BIGINT DEFAULT 0)
+VALUES (21,21,21, 1)
+VALUES (21, 'created_table:main.born,inlined_insert:21', NULL, NULL, NULL, 1)
+
+query IIIII
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, j, _ducklake_branch_id
+FROM meta.ducklake_inlined_data_21_21_1 ORDER BY i
+----
+0	21	1	10	1
+1	21	2	20	1
+
+# changes that no commit creates an inlined data table for, dev inlines a row into the held ones at 22 to 27
+foreach change strict preset unset noted described sorted
+
+statement ok
+INSERT INTO dev.{change}_held (i) VALUES (1)
+
+endloop
+
+# an insert and each of these changes in one transaction, on the held tables at 28 to 33 and on the others at 34 to 39
+foreach state held none
+
+statement ok
+SET VARIABLE changes = ['strict,ALTER TABLE dev.strict_{state} ALTER COLUMN k SET NOT NULL',
+    'preset,ALTER TABLE dev.preset_{state} ALTER COLUMN k SET DEFAULT 7',
+    'unset,ALTER TABLE dev.unset_{state} ALTER COLUMN k DROP DEFAULT',
+    'noted,COMMENT ON TABLE dev.noted_{state} IS ''dev''',
+    'described,COMMENT ON COLUMN dev.described_{state}.k IS ''dev''']
+
+foreach table,change <variable:changes>
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.{table}_{state} (i) VALUES (2)
+
+statement ok
+{change}
+
+statement ok
+COMMIT
+
+endloop
+
+# a sort key goes in front of the insert
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.sorted_{state} SET SORTED BY (k)
+
+statement ok
+INSERT INTO dev.sorted_{state} (i) VALUES (2)
+
+statement ok
+COMMIT
+
+endloop
+
+# the SET NOT NULL at 28 left the first inlined data table of its table behind, an insert with a comment follows at 40
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.strict_held (i) VALUES (3)
+
+statement ok
+COMMENT ON TABLE dev.strict_held IS 'dev'
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+# a held table takes the rows, the others get one of the version they were created at, the last one that of the change
+query IIIT
+SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND begin_snapshot > 21 ORDER BY begin_snapshot
+----
+22	7	22	ducklake_inlined_data_7_22_1
+23	9	23	ducklake_inlined_data_9_23_1
+24	11	24	ducklake_inlined_data_11_24_1
+25	13	25	ducklake_inlined_data_13_25_1
+26	15	26	ducklake_inlined_data_15_26_1
+27	17	27	ducklake_inlined_data_17_27_1
+34	8	8	ducklake_inlined_data_8_8_1
+35	10	10	ducklake_inlined_data_10_10_1
+36	12	12	ducklake_inlined_data_12_12_1
+37	14	14	ducklake_inlined_data_14_14_1
+38	16	16	ducklake_inlined_data_16_16_1
+39	18	18	ducklake_inlined_data_18_18_1
+40	7	28	ducklake_inlined_data_7_28_1
+
+foreach table,behind 7_22_1,28 9_23_1,29 11_24_1,30 13_25_1,31 15_26_1,32 17_27_1,33
+
+query II
+SELECT count(*), max(_ducklake_begin_snapshot) = {behind} FROM meta.ducklake_inlined_data_{table}
+----
+2	true
+
+endloop
+
+# the changes that follow the inlined rows into a table of their commit, at 41 to 46
+statement ok
+SET VARIABLE changes = ['added,ALTER TABLE dev.added ADD COLUMN x INTEGER DEFAULT 7',
+    'dropped,ALTER TABLE dev.dropped DROP COLUMN k', 'typed,ALTER TABLE dev.typed ALTER COLUMN k TYPE BIGINT',
+    'renamed,ALTER TABLE dev.renamed RENAME COLUMN k TO kk',
+    'nulls,ALTER TABLE dev.nulls ALTER COLUMN i DROP NOT NULL', 'moved,ALTER TABLE dev.moved RENAME TO moved_dev']
+
+foreach table,change <variable:changes>
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.{table} (i) VALUES (2)
+
+statement ok
+{change}
+
+statement ok
+COMMIT
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# the table of the commit is current, the next rows go into it in the altered columns at 47 to 52
+statement ok
+INSERT INTO dev.added VALUES (3, 3, 3)
+
+statement ok
+INSERT INTO dev.dropped VALUES (3)
+
+statement ok
+INSERT INTO dev.typed VALUES (3, 10000000000)
+
+statement ok
+INSERT INTO dev.renamed VALUES (3, 3)
+
+statement ok
+INSERT INTO dev.nulls VALUES (NULL, 3)
+
+statement ok
+INSERT INTO dev.moved_dev VALUES (3, 3)
+
+# a new view beside the first inlined row of a table that the transaction does not change, at 53
+statement ok
+BEGIN
+
+statement ok
+CREATE VIEW dev.v AS SELECT 1 AS x
+
+statement ok
+INSERT INTO dev.plain (i) VALUES (2)
+
+statement ok
+COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+query IIIT
+SELECT begin_snapshot, table_id, schema_version, table_name FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 AND begin_snapshot > 40 ORDER BY begin_snapshot
+----
+41	1	41	ducklake_inlined_data_1_41_1
+42	2	42	ducklake_inlined_data_2_42_1
+43	3	43	ducklake_inlined_data_3_43_1
+44	4	44	ducklake_inlined_data_4_44_1
+45	5	45	ducklake_inlined_data_5_45_1
+46	6	46	ducklake_inlined_data_6_46_1
+53	19	19	ducklake_inlined_data_19_19_1
+
+# no commit of dev wrote a data file
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility
+----
+0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 AND snapshot_id IN (28, 40, 41, 46, 53) ORDER BY snapshot_id
+----
+28	altered_table:7,inlined_insert:7
+40	altered_table:7,inlined_insert:7
+41	altered_table:1,inlined_insert:1
+46	created_table:"main"."moved_dev",inlined_insert:6
+53	created_view:"main"."v",inlined_insert:19
+
+# dev and an attach that was open before its commits read each table
+statement ok
+CREATE TEMP TABLE reads (lake VARCHAR, name VARCHAR, value VARCHAR)
+
+foreach lake dev fresh
+
+foreach name born added dropped typed renamed nulls moved_dev plain
+
+statement ok
+INSERT INTO reads SELECT '{lake}', '{name}', list({name} ORDER BY i)::VARCHAR FROM {lake}.{name}
+
+endloop
+
+foreach change strict preset unset noted described sorted
+
+foreach state held none
+
+statement ok
+INSERT INTO reads SELECT '{lake}', '{change}_{state}', list({change}_{state} ORDER BY i)::VARCHAR
+FROM {lake}.{change}_{state}
+
+endloop
+
+endloop
+
+endloop
+
+query ITT
+SELECT count(*), string_agg(DISTINCT name, ' ' ORDER BY name), value FROM reads GROUP BY value ORDER BY ALL
+----
+2	added	[{'i': 2, 'k': 5, 'x': 7}, {'i': 3, 'k': 3, 'x': 3}]
+2	born	[{'i': 1, 'j': 10}, {'i': 2, 'j': 20}]
+2	dropped	[{'i': 2}, {'i': 3}]
+2	moved_dev	[{'i': 2, 'k': 5}, {'i': 3, 'k': 3}]
+2	nulls	[{'i': 2, 'k': 5}, {'i': NULL, 'k': 3}]
+2	renamed	[{'i': 2, 'kk': 5}, {'i': 3, 'kk': 3}]
+2	strict_held	[{'i': 1, 'k': 5}, {'i': 2, 'k': 5}, {'i': 3, 'k': 5}]
+2	typed	[{'i': 2, 'k': 5}, {'i': 3, 'k': 10000000000}]
+10	described_held noted_held preset_held sorted_held unset_held	[{'i': 1, 'k': 5}, {'i': 2, 'k': 5}]
+14	described_none noted_none plain preset_none sorted_none strict_none unset_none	[{'i': 2, 'k': 5}]
+
+include test/template/branch_lake_state.test_template
+
+# the kinds that main refuses behind inlined rows of the transaction, dev refuses them with the same texts
+foreach change partition no_partition sort no_sort added dropped renamed geometry
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.refused VALUES (1, 1, {'a': 1, 'b': 1})
+
+onlyif change=partition
+statement error
+ALTER TABLE dev.refused SET PARTITIONED BY (k)
+----
+ALTER on a table with transaction-local inlined data is not supported SET_PARTITIONED_BY
+
+onlyif change=no_partition
+statement error
+ALTER TABLE dev.refused RESET PARTITIONED BY
+----
+ALTER on a table with transaction-local inlined data is not supported SET_PARTITIONED_BY
+
+onlyif change=sort
+statement error
+ALTER TABLE dev.refused SET SORTED BY (k)
+----
+ALTER on a table with transaction-local inlined data is not supported SET_SORTED_BY
+
+onlyif change=no_sort
+statement error
+ALTER TABLE dev.refused RESET SORTED BY
+----
+ALTER on a table with transaction-local inlined data is not supported SET_SORTED_BY
+
+onlyif change=added
+statement error
+ALTER TABLE dev.refused ADD COLUMN s.c INTEGER
+----
+ALTER on a table with transaction-local inlined data is not supported ADD_FIELD
+
+onlyif change=dropped
+statement error
+ALTER TABLE dev.refused DROP COLUMN s.a
+----
+ALTER on a table with transaction-local inlined data is not supported REMOVE_FIELD
+
+onlyif change=renamed
+statement error
+ALTER TABLE dev.refused RENAME COLUMN s.a TO aa
+----
+ALTER on a table with transaction-local inlined data is not supported RENAME_FIELD
+
+onlyif change=geometry
+statement error
+ALTER TABLE dev.refused ADD COLUMN g GEOMETRY
+----
+ALTER on a table with transaction-local inlined data is not supported when column "g" has type GEOMETRY, which cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+endloop
+
+# none of them left a row in the catalog or a file, and no commit of dev changed a row of main
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(DISTINCT main), count(DISTINCT (meta, files)) FROM lake_state
+----
+1	2

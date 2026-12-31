@@ -558,6 +558,8 @@ struct DuckLakeBranchMerge {
 	DuckLakeBranchInfo branch;
 	//! The name of the target
 	string target_name;
+	//! The rows the target reads, its own and those of the branches it continues from
+	DuckLakeBranchChain target_chain = DuckLakeBranchChain::Main();
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
@@ -573,6 +575,8 @@ struct DuckLakeBranchMerge {
 	idx_t schema_version_offset = 0;
 	//! The schema version of the snapshot the branch continues from, the versions the branch raised lie above it
 	idx_t fork_schema_version = 0;
+	//! The rows the branch reads, with those of the branches it continues from
+	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move

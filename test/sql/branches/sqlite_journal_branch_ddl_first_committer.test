@@ -1,0 +1,106 @@
+# name: test/sql/branches/sqlite_journal_branch_ddl_first_committer.test
+# description: on SQLite in its rollback journal mode the first of two commits that number a column fails at the lock
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog runs in the rollback journal mode, the default of SQLite
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT journal_mode FROM sqlite_query('meta', 'PRAGMA journal_mode')
+----
+delete
+
+# main holds the table 1 with the file 0, dev forks from it at 1 and dev2 at 2
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+foreach branch dev dev2
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', META_BUSY_TIMEOUT 100, DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# both number a column of t from one row of the column id counter
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dev.t ADD COLUMN a INTEGER
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE dev2.t ADD COLUMN b INTEGER
+
+statement ok con2
+INSERT INTO dev2.t VALUES (2, 3)
+
+# no commit lands beside the open reader, the first one fails at its lock and its transaction is gone with its file
+statement error con2
+COMMIT
+----
+database is locked
+
+statement error con2
+COMMIT
+----
+no transaction is active
+
+# the transaction that stayed open lands with the number both read
+statement ok con1
+COMMIT
+
+# run again the statement of dev2 takes the next number
+statement ok con2
+ALTER TABLE dev2.t ADD COLUMN b INTEGER
+
+query IIIT
+SELECT column_id, branch_id, begin_snapshot, column_name FROM meta.ducklake_column ORDER BY column_id
+----
+1	0	1	i
+2	1	2	a
+3	2	3	b
+
+query III
+SELECT (SELECT next_column_id FROM meta.ducklake_column_id_counter), next_catalog_id, next_file_id
+FROM meta.ducklake_id_counter
+----
+4	2	1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+query II
+SELECT i, a FROM dev.t
+----
+1	NULL
+
+query II
+SELECT i, b FROM dev2.t
+----
+1	NULL
+
+include test/template/branch_write_invariants.test_template

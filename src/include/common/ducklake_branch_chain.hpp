@@ -35,6 +35,8 @@ public:
 	static DuckLakeBranchChain Main();
 	//! The chain of one branch alone, one segment without a cap
 	static DuckLakeBranchChain OfBranch(idx_t branch_id);
+	//! The chain of a branch that continues from a snapshot of main
+	static DuckLakeBranchChain ForkOfMain(idx_t branch_id, idx_t snapshot_id);
 	//! Walks the parents of the branch to the root, fails on a cycle or a missing parent
 	static DuckLakeBranchChain Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id);
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root

@@ -1,0 +1,237 @@
+# name: test/sql/branches/branch_ddl_drop_table_main_first.test
+# description: a branch and a child of it drop a table main renamed, dropped, expired and cleaned up in front of them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the table 1 holds the files 0 and 1 and the delete file 2 on file 0
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1), (2, 2), (3, 3)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# dev forks from main at 4 and adds the file 3 at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10, 10)
+
+# kid forks from dev at 5, its creation is the snapshot 6 of main and of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# main renames the table, adds the file 4, drops a column, the table and creates the table 2 as t at 7 to 11
+statement ok
+ALTER TABLE dl.t RENAME TO u
+
+statement ok
+INSERT INTO dl.u VALUES (5, 5)
+
+statement ok
+ALTER TABLE dl.u DROP COLUMN j
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CREATE TABLE dl.t (z INTEGER)
+
+# the expiry keeps the fork, the head of main and its own snapshot, the cleanup removes the file 4
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query T
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+[4, 11, 12]
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+# dev and kid still have the table with its first name and both columns
+query TTI
+SELECT database_name, table_name, column_count FROM duckdb_tables() WHERE database_name IN ('dl', 'dev', 'kid')
+ORDER BY database_name
+----
+dev	t	2
+dl	t	1
+kid	t	2
+
+# dev deletes from file 0 and adds four files at 7 to 11, so its drop at 12 stands above every write of main
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+loop i 11 15
+
+statement ok
+INSERT INTO dev.t VALUES ({i}, {i})
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+DROP TABLE dev.t
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# kid deletes from file 0 and adds five files at 6 to 11 and drops the table at 12 as well
+statement ok
+DELETE FROM kid.t WHERE i = 3
+
+loop i 21 26
+
+statement ok
+INSERT INTO kid.t VALUES ({i}, {i})
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+DROP TABLE kid.t
+
+include test/template/branch_lake_state.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# neither drop changed a row of main, a counter or a file, and the one of kid no row of dev
+query IIIIIII
+SELECT rowid // 2 AS drops, count(DISTINCT meta), count(DISTINCT branch_1), count(DISTINCT main),
+       count(DISTINCT id_counter), count(DISTINCT row_counters), count(DISTINCT files)
+FROM lake_state GROUP BY drops ORDER BY drops
+----
+0	2	2	1	1	1	1
+1	2	1	1	1	1	1
+
+# the expiry left the changes of the drop of main, both branches name the table 1 as well
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE changes_made LIKE '%dropped_table%' ORDER BY branch_id
+----
+0	10	dropped_table:1
+1	12	dropped_table:1
+2	12	dropped_table:1
+
+# each drop ends the row t that main renamed and both columns, not the row u and not the new table t
+include test/template/branch_table_row_ends.test_template
+
+query ITITIIII
+SELECT id, kind, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+ORDER BY id, kind, part, begin_snapshot, ended_by
+----
+1	column	1	i	0	1	0	10
+1	column	1	i	0	1	1	12
+1	column	1	i	0	1	2	12
+1	column	2	j	0	1	0	9
+1	column	2	j	0	1	1	12
+1	column	2	j	0	1	2	12
+1	table	0	t	0	1	0	7
+1	table	0	t	0	1	1	12
+1	table	0	t	0	1	2	12
+1	table	0	u	0	7	0	10
+2	column	1	z	0	11	NULL	NULL
+2	table	0	t	0	11	NULL	NULL
+
+# the files 0 and 1 that main ended at 10 end on both branches, the file 3 of dev on kid as well
+query IT
+SELECT data_file_id, list((branch_id, snapshot_id) ORDER BY branch_id) FROM meta.ducklake_file_visibility
+WHERE is_delete AND data_file_id < 5 GROUP BY data_file_id ORDER BY data_file_id
+----
+0	[(0, 10), (1, 12), (2, 12)]
+1	[(0, 10), (1, 12), (2, 12)]
+3	[(1, 12), (2, 12)]
+
+# every file a branch added ends on that branch alone, each delete file on the lineage that wrote it
+query IIII
+SELECT a.branch_id, count(*), min(e.branch_id), max(e.branch_id)
+FROM meta.ducklake_file_visibility a JOIN meta.ducklake_file_visibility e USING (data_file_id)
+WHERE NOT a.is_delete AND e.is_delete AND data_file_id > 5 GROUP BY a.branch_id ORDER BY a.branch_id
+----
+1	4	1	1
+2	5	2	2
+
+query III
+SELECT delete_file_id, branch_id, snapshot_id FROM meta.ducklake_delete_file_visibility WHERE is_delete
+ORDER BY delete_file_id
+----
+2	0	10
+5	1	12
+10	2	12
+
+# each lineage reads both columns at its versions in front of its drop
+statement ok
+CREATE TEMP TABLE reads (lineage VARCHAR, version BIGINT, value VARCHAR)
+
+statement ok
+INSERT INTO reads SELECT 'main', 4, list((i, j) ORDER BY i)::VARCHAR FROM dl.t AT (VERSION => 4)
+
+foreach version 4 5 6 7 11
+
+statement ok
+INSERT INTO reads SELECT 'dev', {version}, list((i, j) ORDER BY i)::VARCHAR FROM dev.t AT (VERSION => {version})
+
+endloop
+
+foreach version 5 6 11
+
+statement ok
+INSERT INTO reads SELECT 'kid', {version}, list((i, j) ORDER BY i)::VARCHAR FROM kid.t AT (VERSION => {version})
+
+endloop
+
+query TIT
+SELECT lineage, version, value FROM reads ORDER BY lineage, version
+----
+dev	4	[(2, 2), (3, 3), (4, 4)]
+dev	5	[(2, 2), (3, 3), (4, 4), (10, 10)]
+dev	6	[(2, 2), (3, 3), (4, 4), (10, 10)]
+dev	7	[(3, 3), (4, 4), (10, 10)]
+dev	11	[(3, 3), (4, 4), (10, 10), (11, 11), (12, 12), (13, 13), (14, 14)]
+kid	5	[(2, 2), (3, 3), (4, 4), (10, 10)]
+kid	6	[(2, 2), (4, 4), (10, 10)]
+kid	11	[(2, 2), (4, 4), (10, 10), (21, 21), (22, 22), (23, 23), (24, 24), (25, 25)]
+main	4	[(2, 2), (3, 3), (4, 4)]
+
+foreach attach dev kid
+
+statement error
+SELECT i FROM {attach}.t
+----
+Table with name t does not exist
+
+endloop
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_stored_files.test_template

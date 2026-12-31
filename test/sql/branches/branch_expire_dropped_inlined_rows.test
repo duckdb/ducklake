@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_expire_dropped_inlined_rows.test
+# description: an expiry on a branch deletes its inlined rows of an inherited table that it dropped, so it can be merged
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# dev and other fork from main at 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (0)
+
+foreach branch dev other
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# other inlines a row at 3 and drops the table at a later id than dev
+statement ok
+INSERT INTO other.t VALUES (99)
+
+loop i 0 10
+
+statement ok
+CREATE OR REPLACE VIEW other.v AS SELECT {i} AS i
+
+endloop
+
+statement ok
+DROP TABLE other.t
+
+# dev inlines a row under a new column at 4 and another at 5, then it renames the table at 6
+statement ok
+ALTER TABLE dev.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (1, 1)
+
+statement ok
+INSERT INTO dev.t VALUES (2, 2)
+
+statement ok
+ALTER TABLE dev.t RENAME TO u
+
+# the second row stays in the living table although no snapshot between it and the rename is left
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [3, 5])
+
+query II
+FROM dev.u ORDER BY ALL
+----
+0	NULL
+1	1
+2	2
+
+# behind the drop at 8 the snapshot 7 of that expiry reads both rows, the snapshot 4 reads the first one alone
+statement ok
+DROP TABLE dev.u
+
+# a later drop of another table says nothing about the rows of this one
+statement ok
+CREATE TABLE dev.w (i INTEGER)
+
+statement ok
+DROP TABLE dev.w
+
+foreach version,last_row 6,2 7,1
+
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [{version}])
+
+query I
+SELECT max(i) = {last_row} FROM meta.ducklake_inlined_data_1_2_1
+----
+true
+
+endloop
+
+query II
+FROM dev.t AT (VERSION => 4) ORDER BY ALL
+----
+0	NULL
+1	1
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+its inlined rows of table 1 do not have the columns main reads the table with
+
+# without that snapshot no row of dev is left, the rows of main and of other stay and the merge drops the table in main
+statement ok
+CALL ducklake_expire_snapshots('dev', versions => [4])
+
+query I
+FROM dl.t
+----
+0
+
+query I
+FROM other.t AT (VERSION => 3) ORDER BY i
+----
+0
+99
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_table_info('dl')
+----
+0

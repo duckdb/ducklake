@@ -484,7 +484,12 @@ static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLak
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
 	// an entry loaded behind a flush or an ALTER of another transaction lacks the inlined data tables it dropped
-	auto missing_tables = transaction.GetMetadataManager().GetInlinedTableNames(table.GetTableId());
+	auto registered_tables =
+	    transaction.GetMetadataManager().GetRegisteredInlinedTables(table.GetTableId(), transaction.GetSnapshot());
+	identifier_set_t missing_tables;
+	for (auto &inlined_table : registered_tables) {
+		missing_tables.insert(inlined_table.table_name);
+	}
 	for (auto &inlined_table : table.GetInlinedDataTables()) {
 		missing_tables.erase(inlined_table.table_name);
 	}

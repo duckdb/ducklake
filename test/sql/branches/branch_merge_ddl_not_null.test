@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_ddl_not_null.test
+# description: a merge compares a NOT NULL column of the branch with the version its commit replaced and no other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.strict (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.loose (i INTEGER, j INTEGER)
+
+# strict.i takes its NOT NULL at 3 beside a new version of loose.i, which stays nullable
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.strict ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE dl.loose RENAME i TO h
+
+statement ok
+COMMIT
+
+# old holds nullable versions of strict.i from 3 and from 4 on
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'old')
+
+statement ok
+ALTER TABLE old.strict RENAME i TO o
+
+statement ok
+ALTER TABLE old.strict RENAME o TO p
+
+# dev renames strict.i beside nullable columns at 4, at 5 it adds a column with a NOT NULL that it renames at 6
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.strict RENAME i TO k
+
+statement ok
+ALTER TABLE dev.strict RENAME j TO l
+
+statement ok
+ALTER TABLE dev.loose RENAME h TO k
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.loose ADD COLUMN m INTEGER
+
+statement ok
+ALTER TABLE dev.loose ALTER COLUMN m SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.loose RENAME m TO n
+
+# main inserts into both at 6 and 7, the row of the second table has no value for the new column
+statement ok
+INSERT INTO dl.strict VALUES (1, 1)
+
+statement ok
+INSERT INTO dl.loose VALUES (1, 1)
+
+foreach way merge rebase
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_{way}_branch('dl', 'dev', dry_run => true)
+----
+4	8	NULL
+5	9	snapshot 7 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it
+6	10	NULL
+
+endloop

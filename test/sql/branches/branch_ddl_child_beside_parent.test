@@ -1,0 +1,28 @@
+# name: test/sql/branches/branch_ddl_child_beside_parent.test
+# description: schema changes of a branch and of a child of it land beside each other and conflict on a new column alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the later of two commits of one branch meets the key of its own snapshot
+statement ok
+SET VARIABLE own_key_text = (SELECT CASE WHEN type = 'postgres' THEN 'ducklake_snapshot_pkey'
+    ELSE 'Duplicate key "branch_id: 2, snapshot_id: 12"' END FROM duckdb_databases() WHERE database_name = 'meta')
+
+set variable own_key_text <variable:own_key_text>
+
+set variable unshared_retry_count 0
+
+include test/template/branch_ddl_child_beside_parent.test_template
+
+include test/template/branch_write_invariants.test_template

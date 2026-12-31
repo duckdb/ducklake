@@ -17,6 +17,9 @@ namespace duckdb {
 struct DuckLakeAddedFields;
 class MacroCatalogEntry;
 
+//! Says why a drop of the named macros is refused for a table of the branch or of main, empty if it calls none of them
+using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &, bool of_branch)>;
+
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
 	Identifier column_name;
@@ -43,6 +46,8 @@ struct DuckLakeCommitContext {
 	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
+	//! Deletes the child rows, options and name maps under the ids that only the given branches name
+	std::function<string(const vector<idx_t> &, const map<idx_t, idx_t> &)> drop_branch_child_rows;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
@@ -385,8 +390,8 @@ public:
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
-	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot
-	string WriteDroppedBranchFiles(const DuckLakeCommitContext &context) const;
+	//! The statements that remove the files and child rows only the deleted branches name, when one can hold a snapshot
+	string WriteDroppedBranchContents(const DuckLakeCommitContext &context) const;
 	//! The statements that delete the rows of the listed files and schedule each under its path in the data path
 	string DropBranchFilesSql(const DuckLakeBranchFiles &files, const DuckLakeCommitContext &context) const;
 	//! The statements that take what a merged branch wrote for the tables that take main out of the catalog
@@ -403,7 +408,8 @@ public:
 	//! Reads the snapshots a merge or a rebase replays, how far they move and the conflict each meets on its target
 	static void PlanBranchMerge(DuckLakeBranchMerge &merge, const DuckLakeSnapshot &target_head,
 	                            const std::function<DuckLakeInlinedTables()> &list_inlined_tables,
-	                            const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                            const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                            const describe_macro_call_t &describe_macro_call = nullptr);
 	//! Reads the inlined data tables a replayed branch registered and refuses the rows its merge or rebase leaves
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
@@ -459,6 +465,8 @@ public:
 	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
 	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
 	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
+	//! Publishes the options of the tables that the merged branch created, a file is written again under them
+	void PublishMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
@@ -597,6 +605,7 @@ public:
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
 	//! The tables where a flush found inlined deletions of data files that left the catalog
 	set<TableIndex> unlisted_file_deletions;
+	//! The options of the tables this commit creates or merges
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;

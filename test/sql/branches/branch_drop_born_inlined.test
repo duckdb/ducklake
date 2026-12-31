@@ -1,0 +1,162 @@
+# name: test/sql/branches/branch_drop_born_inlined.test
+# description: a drop and a reset of a branch drop the inlined data tables of the tables that only the branch holds
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main holds the table 1 with two inlined rows
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev, back and keep have the ids 1 to 3, fork from main at 2 and create the tables 2, 6 and 10 with keys and an option
+foreach branch dev back keep
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO {branch}.t VALUES (10)
+
+statement ok
+CREATE TABLE {branch}.born (k INTEGER) PARTITIONED BY (k) SORTED BY (k) WITH (parquet_compression = 'zstd')
+
+statement ok
+INSERT INTO {branch}.born VALUES (5)
+
+statement ok
+CREATE MACRO {branch}.m(a) AS a + 2
+
+statement ok
+DETACH {branch}
+
+endloop
+
+query TTT
+SELECT list(table_name ORDER BY table_name) FILTER (WHERE branch_id = 1),
+       list(table_name ORDER BY table_name) FILTER (WHERE branch_id = 2),
+       list(table_name ORDER BY table_name) FILTER (WHERE branch_id = 3)
+FROM meta.ducklake_inlined_data_tables
+----
+[ducklake_inlined_data_1_2_1, ducklake_inlined_data_2_4_1]	[ducklake_inlined_data_1_2_2, ducklake_inlined_data_6_4_2]	[ducklake_inlined_data_10_4_3, ducklake_inlined_data_1_2_3]
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[3, 7, 11]	[4, 8, 12]	[5, 9, 13]	[5, 9, 13]	[2, 6, 10]
+
+# a reset of dev to its commit 5 keeps the old row, the new row has the id 4 and inlines into tables of its own
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.born VALUES (6)
+
+query TT
+SELECT (SELECT list(i ORDER BY rowid) FROM dev.t), (SELECT list(k ORDER BY rowid) FROM dev.born)
+----
+[1, 2, 10, 11]	[5, 6]
+
+query T
+SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id IN (1, 4)
+----
+[ducklake_inlined_data_1_2_1, ducklake_inlined_data_1_5_4, ducklake_inlined_data_2_4_1, ducklake_inlined_data_2_6_4]
+
+statement ok
+DETACH dev
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[3, 7, 11]	[4, 8, 12]	[5, 9, 13]	[5, 9, 13]	[2, 6, 10]
+
+include test/template/branch_write_invariants.test_template
+
+# the drop of dev takes the old row along, the reset of back to its fork deletes its row
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'back', version => 2)
+
+query TT
+SELECT (SELECT list(branch_id ORDER BY branch_id) FROM meta.ducklake_branch),
+       (SELECT list(table_name ORDER BY table_name) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0)
+----
+[0, 3, 5]	[ducklake_inlined_data_10_4_3, ducklake_inlined_data_1_2_3]
+
+include test/template/branch_child_ids.test_template
+
+query TTTTT
+FROM child_ids
+----
+[11]	[12]	[13]	[13]	[10]
+
+include test/template/table_count_by_name.test_template
+
+foreach table 1_2_1 2_4_1 1_5_4 2_6_4 1_2_2 6_4_2
+
+query I
+{table_count_begin}ducklake_inlined_data_{table}{table_count_end}
+----
+0
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+# back holds what main has at the fork, keep reads its own rows and main those of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS back (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'back', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM back.t
+----
+[1, 2]
+
+statement error
+SELECT k FROM back.born
+----
+Table with name born does not exist
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'keep', DATA_INLINING_ROW_LIMIT 10)
+
+query TTI
+SELECT (SELECT list(i ORDER BY i) FROM keep.t), (SELECT list(k) FROM keep.born), keep.m(1)
+----
+[1, 2, 10]	[5]	3
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2]

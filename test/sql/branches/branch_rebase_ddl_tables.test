@@ -1,0 +1,313 @@
+# name: test/sql/branches/branch_rebase_ddl_tables.test
+# description: a rebase replays the tables a branch created, wrote and commented on, one of a name on main meets it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the table 1 with the file 0
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev and one fork from main at 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'one', version => 2)
+
+foreach branch dev one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# one creates the table 2 under a name that main takes later
+statement ok
+CREATE TABLE one.both (i INTEGER)
+
+# the commits of dev at 3 to 11, those of main between them at 5 to 8
+statement ok
+CREATE TABLE dev.a (i INTEGER, j VARCHAR)
+
+statement ok
+INSERT INTO dev.a VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+COMMENT ON TABLE dev.a IS 'first'
+
+statement ok
+CREATE TABLE dl.both (i INTEGER)
+
+statement ok
+COMMENT ON TABLE dl.both IS 'of main'
+
+statement ok
+ALTER TABLE dev.a RENAME COLUMN j TO jj
+
+statement ok
+DELETE FROM dev.a WHERE i = 1
+
+statement ok
+CREATE TABLE dev.p (k INTEGER, v VARCHAR) PARTITIONED BY (k) SORTED BY (v)
+
+statement ok
+INSERT INTO dev.p VALUES (1, 'y'), (2, 'z'), (1, 'x')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+COMMENT ON TABLE dev.a IS 'second'
+
+statement ok
+ALTER TABLE dev.p RESET SORTED BY
+
+include test/template/branch_write_invariants.test_template
+
+# what dev reads of its tables at each version and in the feed, behind the rebase it reads the same six versions above
+set variable lineage dev
+
+loop version 3 12
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query ITTT
+SELECT version, name, value, row_ids FROM table_reads WHERE version IN (4, 11) AND name <> 't' ORDER BY ALL
+----
+4	a	[{'i': 1, 'j': a}, {'i': 2, 'j': b}, {'i': 3, 'j': c}]	[0, 1, 2]
+11	a	[{'i': 2, 'jj': b}, {'i': 3, 'jj': c}]	[1, 2]
+11	p	[{'k': 1, 'v': x}, {'k': 1, 'v': y}, {'k': 2, 'v': z}]	[0, 1, 2]
+
+statement ok
+ALTER TABLE table_reads RENAME TO reads_before
+
+statement ok
+CREATE TEMP TABLE changes AS
+SELECT snapshot_id + 6 AS snapshot_id, rowid, change_type, i, jj FROM dev.table_changes('a', 3, 11)
+
+foreach branch dev one
+
+statement ok
+DETACH {branch}
+
+endloop
+
+include test/template/branch_lake_state.test_template
+
+# the table of one meets the table of main, the call writes nothing
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'one', dry_run => true)
+----
+3	9	snapshot 6 of main - attempting to create table "both" in schema "main" - but this table has been created by another transaction already
+
+statement error
+CALL ducklake_rebase_branch('dl', 'one')
+----
+Transaction conflict - attempting to rebase branch "one" - but its snapshot 3 meets snapshot 6 of main - attempting to create table "both" in schema "main" - but this table has been created by another transaction already
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# each commit of dev moves six snapshots up, nothing of main meets it
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+9	6	6	0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'dev')
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl')
+----
+0	main	NULL	NULL
+2	one	0	2
+3	dev	0	8
+
+query IIT
+SELECT snapshot_id, schema_version, changes_made
+FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
+WHERE branch_id = 3 ORDER BY snapshot_id
+----
+9	4	created_table:"main"."a"
+10	4	inserted_into_table:3
+11	5	altered_table:3
+12	6	altered_table:3
+13	6	deleted_from_table:3
+14	7	created_table:"main"."p"
+15	7	inserted_into_table:5
+16	8	altered_table:3
+17	9	altered_table:5
+
+# the rows and the ends of dev stand under its new id, main and one hold their own rows as before
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends ORDER BY ALL
+----
+column	1	1	i	0	1	NULL	NULL
+column	2	1	i	2	3	NULL	NULL
+column	3	1	i	3	9	NULL	NULL
+column	3	2	j	3	9	3	12
+column	3	2	jj	3	12	NULL	NULL
+column	4	1	i	0	6	NULL	NULL
+column	5	1	k	3	14	NULL	NULL
+column	5	2	v	3	14	NULL	NULL
+comment	3	0	first	3	11	3	16
+comment	3	0	second	3	16	NULL	NULL
+comment	4	0	of main	0	7	NULL	NULL
+partition key	5	6	NULL	3	14	NULL	NULL
+sort key	5	7	NULL	3	14	3	17
+table	1	0	t	0	1	NULL	NULL
+table	2	0	both	2	3	NULL	NULL
+table	3	0	a	3	9	NULL	NULL
+table	4	0	both	0	6	NULL	NULL
+table	5	0	p	3	14	NULL	NULL
+
+query IIII
+SELECT table_id, begin_snapshot, schema_version, branch_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1	0
+2	3	2	2
+3	9	4	3
+3	12	6	3
+4	6	2	0
+5	14	7	3
+
+# main counts no row of dev
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	3	3
+3	0	3
+5	0	3
+
+# dev reads at each of these versions what it read before, beside the rows and the table of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop version 9 18
+
+include test/template/branch_table_reads.test_template
+
+endloop
+
+query III
+SELECT count(*), count(a.name), count(*) FILTER (
+    WHERE (a.columns, a.value, a.row_ids) IS NOT DISTINCT FROM (b.columns, b.value, b.row_ids))
+FROM (FROM reads_before WHERE name <> 't') b LEFT JOIN table_reads a ON a.name = b.name AND a.version = b.version + 6
+----
+13	13	13
+
+query II
+SELECT (SELECT count(*) FROM dev.table_changes('a', 9, 17)), count(*) FROM (
+    FROM changes INTERSECT SELECT snapshot_id, rowid, change_type, i, jj FROM dev.table_changes('a', 9, 17))
+----
+4	4
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.both)
+----
+[1, 2, 3]	0
+
+# dev goes on at 18 to 21 with the next row and column id of its table and a comment on the table main made
+statement ok
+INSERT INTO dev.a VALUES (4, 'd')
+
+statement ok
+ALTER TABLE dev.a ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.p VALUES (3, 'n'), (3, 'm')
+
+statement ok
+COMMENT ON TABLE dev.both IS 'of dev'
+
+# main commits once more at 10
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+include test/template/branch_write_invariants.test_template
+
+query TTT
+SELECT (SELECT list(rowid ORDER BY rowid) FROM dev.a), (SELECT list(x) FROM dev.a),
+       (SELECT string_agg(v, '' ORDER BY file_row_number) FROM dev.p WHERE k = 3)
+----
+[1, 2, 3]	[5, 5, 5]	nm
+
+query II
+SELECT column_id, branch_id FROM meta.ducklake_column WHERE column_name = 'x'
+----
+3	3
+
+statement ok
+DETACH dev
+
+# the thirteen commits of dev land two above, main holds its tables then
+query IIII
+SELECT count(*), min(snapshot - source_snapshot), max(snapshot - source_snapshot), count(conflict)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+13	2	2	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+a	second
+both	of dev
+p	NULL
+t	NULL
+
+query TTT
+SELECT (SELECT list(a ORDER BY i) FROM dl.a), (SELECT list(v ORDER BY v) FROM dl.p),
+       (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[{'i': 2, 'jj': b, 'x': 5}, {'i': 3, 'jj': c, 'x': 5}, {'i': 4, 'jj': d, 'x': 5}]	[m, n, x, y, z]	[1, 2, 3, 4]
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITIIII
+SELECT kind, id, part, name, branch_id, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE kind NOT IN ('column', 'partition key') ORDER BY ALL
+----
+comment	3	0	first	0	13	0	18
+comment	3	0	second	0	18	NULL	NULL
+comment	4	0	of dev	0	23	NULL	NULL
+comment	4	0	of main	0	7	0	23
+sort key	5	7	NULL	0	16	0	19
+table	1	0	t	0	1	NULL	NULL
+table	2	0	both	2	3	NULL	NULL
+table	3	0	a	0	11	NULL	NULL
+table	4	0	both	0	6	NULL	NULL
+table	5	0	p	0	16	NULL	NULL
+
+include test/template/branch_write_invariants.test_template

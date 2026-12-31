@@ -1,0 +1,33 @@
+# name: test/sql/branches/sqlite_wal_branch_ddl_child_beside_parent.test
+# description: on a SQLite catalog in WAL mode a commit of a branch and one of its child that share no row need a retry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which this test expects
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the catalog file keeps the journal mode of the attach that creates it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_JOURNAL_MODE 'wal', DATA_INLINING_ROW_LIMIT 0)
+
+# the lock answers the first write of a transaction that read before another commit, whatever it writes
+statement ok
+SET VARIABLE own_key_text = 'database is locked'
+
+set variable own_key_text <variable:own_key_text>
+
+set variable unshared_retry_count 1
+
+include test/template/branch_ddl_child_beside_parent.test_template
+
+include test/template/branch_write_invariants.test_template

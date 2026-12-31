@@ -374,10 +374,10 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 //! version of the table are turned into rows of that schema. The rows have the row id, the begin and end snapshot and
 //! the columns of the table. Returns nothing if the table has no inlined rows.
 static unique_ptr<RESTInlinedRows>
-ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table,
+                const vector<DuckLakeInlinedTableInfo> &inlined_tables,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
                 const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot) {
-	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
 	}
@@ -650,6 +650,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 			return result;
 		}
 	}
+	// a flush moves rows from an inlined data table to a file, so the tables are listed ahead of the files
+	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (parameters.extended) {
 		result.extended_files = metadata_manager.GetExtendedFilesForTable(table, snapshot, filters.get());
 	} else {
@@ -664,7 +666,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	    GetColumnMappings(request, result.files, result.extended_files, parameters.known_column_mappings);
 	// the scan of a branch reads the rows without their end
 	result.inlined_data = ReadInlinedRows(
-	    request, table, snapshot,
+	    request, table, inlined_tables,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
@@ -727,6 +729,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
+	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (deletions) {
 		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
@@ -740,7 +743,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
 	// the insertions of a branch are read without their end
 	result.inlined_data = ReadInlinedRows(
-	    request, table, snapshot,
+	    request, table, inlined_tables,
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    if (deletions) {
 			    return metadata_manager.ReadInlinedDataDeletions(start_snapshot, snapshot, inlined_table_name, columns);
