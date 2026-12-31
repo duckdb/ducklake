@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/in_list_pruning_ended_files.benchmark
-# description: Look up ten lists of 11 integers in the stats of 4 files beside 200000 files that only older snapshots hold
+# description: Look up ten lists of 21 integers in the stats of 4 files beside 200000 files that only older snapshots hold
 # group: [read]
 
 name In List Pruning Ended Files
@@ -31,7 +31,6 @@ INSERT INTO __ducklake_metadata_lake.ducklake_file_visibility
 SELECT v.* REPLACE (1000 + n AS data_file_id) FROM visibility v, range(199999) r(n);
 INSERT INTO __ducklake_metadata_lake.ducklake_file_column_stats
 SELECT s.* REPLACE (1000 + n AS data_file_id) FROM column_stats s, range(199999) r(n);
-UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 200999;
 DROP TABLE files;
 DROP TABLE visibility;
 DROP TABLE column_stats;
@@ -51,7 +50,7 @@ SELECT count(*), sum(id) FROM (
 SELECT id FROM lake.t WHERE false
 @for b in range(10)
 UNION ALL SELECT id FROM lake.t WHERE id IN (@{b * 90}
-@for k in range(1, 11)
+@for k in range(1, 21)
 , @{b * 90 + k * 7}
 @end
 )
@@ -59,4 +58,4 @@ UNION ALL SELECT id FROM lake.t WHERE id IN (@{b * 90}
 );
 
 result II
-110	48400
+210	99750

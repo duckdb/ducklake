@@ -141,7 +141,7 @@ statement ok
 SET VARIABLE list_query = (
     SELECT 'SELECT id FROM dl.tz WHERE v IN (''2024-01-01 00:00:00.000000600+00'', ' ||
         string_agg(format('''{}-01-01 00:00:00+00''', y), ', ') || ')'
-    FROM range(2025, 2035) r(y))
+    FROM range(2025, 2045) r(y))
 
 query I
 FROM query(getvariable('list_query'))
