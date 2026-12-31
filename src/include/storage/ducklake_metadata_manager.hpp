@@ -1509,14 +1509,12 @@ protected:
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
 	string AttachedSnapshotFilter() const;
-	//! The snapshot whose columns the rows of an inlined data table have, the given one of its schema version or that
-	//! of the last change before its first row. DuckDB 1.5 can register an inlined data table below the version row of
-	//! the commit that creates it, and can write rows into it by position after later changes
-	DuckLakeSnapshot GetInlinedColumnsSnapshot(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
-	                                           DuckLakeSnapshot version_snapshot);
+	//! The snapshot whose columns the rows of an inlined data table have, that of its schema version or of the last
+	//! change before its first row. DuckDB 1.5 can register an inlined data table below the version row of the commit
+	//! that creates it, and can write rows into it by position after later changes
+	DuckLakeSnapshot GetInlinedColumnsSnapshot(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table);
 	//! Finds them in the metadata catalog, an inlined data table without rows has only NULL columns
-	DuckLakeInlinedColumns ReadInlinedColumns(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
-	                                          DuckLakeSnapshot version_snapshot);
+	DuckLakeInlinedColumns ReadInlinedColumns(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table);
 	//! The rows of an inlined data table under the columns of the table by position
 	string InlinedRowsByPosition(const Identifier &inlined_table_name, const DuckLakeTableEntry &table, bool has_rows);
 	//! The conjunct that keeps the files that began on the attached branch, empty on main
