@@ -1,0 +1,334 @@
+# name: test/sql/branches/branch_merge_resolve_main.test
+# description: a merge with the answer main for a table leaves out what the branch did to it and commits the rest
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the table t has the id 1, snapshot 2 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+DETACH dev
+
+# main inserts into the table the branch deleted from
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to merge branch "dev" - but its snapshot 3 meets snapshot 4 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the merge commits with the answer and returns the row of its dry run
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+3	5	{}	NULL	0	{main=[1]}
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+3	5	{}	NULL	0	{main=[1]}
+
+# the table reads as main had it, at the replayed snapshot and at the snapshot of the merge
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
+    (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 9]	[1, 2, 3, 9]	[1, 2, 3, 9]
+
+# the feed holds the insert of main alone
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 3, 6) ORDER BY ALL
+----
+4	3	insert	9
+
+# the copied list of the replayed snapshot is NULL, the list under the id of the branch keeps its entry
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id >= 3
+ORDER BY branch_id, snapshot_id
+----
+0	3	created_branch:"dev"
+0	4	inserted_into_table:1
+0	5	NULL
+0	6	merged_branch:"dev",resolved_main:1
+1	3	deleted_from_table:1
+1	4	NULL
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 5 ORDER BY snapshot_id
+----
+5	{}
+6	{branches_merged=[dev], tables_resolved_main=[1]}
+
+query IIIII
+SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
+----
+0	6	1	3	5
+
+# nothing of the branch for the table is left in the catalog, its delete file is scheduled against the data path
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file_visibility
+----
+0
+
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility ORDER BY data_file_id
+----
+0	0	2
+0	2	4
+
+query IT
+SELECT data_file_id, regexp_matches(replace(path, '\', '/'), '(^|/)main/t/ducklake-[^/]+-delete\.[^/]+$')
+FROM meta.ducklake_files_scheduled_for_deletion
+----
+1	true
+
+# the stats are those of main: four rows inserted, the next row id behind them
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats
+----
+1	4	4
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+# a branch whose snapshots build on their own writes: s and o have the ids 2 and 3, snapshot 9 is the fork
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.s VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+# an insert, a delete of one of its rows, a count of the table into another table, an update of the other row
+statement ok
+INSERT INTO own.s VALUES (4), (5)
+
+statement ok
+DELETE FROM own.s WHERE i = 4
+
+statement ok
+INSERT INTO own.o SELECT count(*) FROM own.s
+
+statement ok
+UPDATE own.s SET i = i + 100 WHERE i = 5
+
+statement ok
+DETACH own
+
+statement ok
+DELETE FROM dl.s WHERE i = 2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+10	inserted_into_table:2
+11	deleted_from_table:2
+12	inserted_into_table:3
+13	inserted_into_table:2,deleted_from_table:2
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 2
+
+# every snapshot that changed s is replayed without it, the snapshot that counted s into o lands
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'own', resolve_tables => MAP {2: 'main'})
+----
+10	12	{}	NULL	0	{main=[2]}
+11	13	{}	NULL	0	{main=[2]}
+12	14	{tables_inserted_into=[3]}	NULL	0	{}
+13	15	{}	NULL	0	{main=[2]}
+
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 11)),
+    (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 12)),
+    (SELECT list(i ORDER BY i) FROM dl.s AT (VERSION => 15)), (SELECT list(i ORDER BY i) FROM dl.s)
+----
+[1, 3]	[1, 3]	[1, 3]	[1, 3]
+
+# the count the branch took of its own rows lands with its snapshot
+query TTT
+SELECT (SELECT list(i) FROM dl.o AT (VERSION => 13)), (SELECT list(i) FROM dl.o AT (VERSION => 14)),
+    (SELECT list(i) FROM dl.o)
+----
+NULL	[4]	[4]
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('s', 10, 16) ORDER BY ALL
+----
+11	1	delete	2
+
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('o', 10, 16) ORDER BY ALL
+----
+14	0	insert	4
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= 12
+ORDER BY snapshot_id
+----
+12	NULL
+13	NULL
+14	inserted_into_table:3
+15	NULL
+16	merged_branch:"own",resolved_main:2
+
+# the lists under the id of the branch are what the branch wrote
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+10	inserted_into_table:2
+11	deleted_from_table:2
+12	inserted_into_table:3
+13	inserted_into_table:2,deleted_from_table:2
+14	NULL
+
+# the stats of s stay as main had them, o takes the row of the branch
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2 EXCEPT SELECT * FROM stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 2
+    EXCEPT SELECT * FROM column_stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM column_stats_before
+    EXCEPT SELECT * FROM meta.ducklake_table_column_stats WHERE table_id = 2)
+----
+0
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id IN (2, 3) ORDER BY table_id
+----
+2	3	6
+3	1	1
+
+# the two data files and the delete file of the branch on s are scheduled, its file of o is a file of main
+query IT
+SELECT count(*), list(DISTINCT regexp_extract(replace(path, '\', '/'), '(^|/)(main/\w+)/[^/]+$', 2))
+FROM meta.ducklake_files_scheduled_for_deletion WHERE data_file_id > 1
+----
+3	[main/s]
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_file_visibility WHERE table_id IN (2, 3) GROUP BY ALL ORDER BY ALL
+----
+2	1
+3	1
+
+# the row ids the branch gave stay taken: the next row of main gets an id above them
+statement ok
+INSERT INTO dl.s VALUES (7)
+
+query II
+SELECT rowid, i FROM dl.s ORDER BY rowid
+----
+0	1
+2	3
+6	7
+
+# a snapshot that inserted into k, table 4, and tried to delete from it beside an insert of main
+statement ok
+CREATE TABLE dl.k (i INTEGER)
+
+statement ok
+INSERT INTO dl.k VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'try')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS try (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'try', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM try.k WHERE i = 9
+
+statement ok
+INSERT INTO try.k VALUES (9)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH try
+
+statement ok
+INSERT INTO dl.k VALUES (5)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'try', dry_run => true)
+----
+20	22	snapshot 21 of main - attempting to delete from table with index "4" - but another transaction has inserted into it
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'try', resolve_tables => MAP {4: 'main'})
+----
+20	22	{}	NULL	0	{main=[4]}
+
+# the copied list loses the insert and the attempted delete, the list of the branch keeps both
+query IT
+SELECT branch_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE (branch_id = 0 AND snapshot_id = 22) OR (branch_id = 3 AND snapshot_id = 20) ORDER BY branch_id
+----
+0	NULL
+3	inserted_into_table:4,delete_attempted_on_table:4
+
+query T
+SELECT list(i ORDER BY i) FROM dl.k
+----
+[1, 5]
+
+statement ok
+DETACH dl

@@ -35,6 +35,10 @@ SET VARIABLE refused = 'Branch "dev" is at snapshot 14 already'
 
 set variable refused <variable:refused>
 
+include test/template/branch_reset_held_listing_setup.test_template
+
+include test/template/branch_listing_gate.test_template
+
 include test/template/branch_reset_held_listing.test_template
 
 statement ok
@@ -51,5 +55,9 @@ statement ok
 SET VARIABLE refused = 'attempting to reset branch with name dev - but another transaction has reset it already'
 
 set variable refused <variable:refused>
+
+include test/template/branch_reset_held_listing_setup.test_template
+
+include test/template/branch_listing_gate.test_template
 
 include test/template/branch_reset_held_listing.test_template

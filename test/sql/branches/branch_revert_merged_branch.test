@@ -57,12 +57,12 @@ statement ok
 DETACH dev
 
 # the merge gives main a snapshot for each commit of dev with the list of that commit and one that records the merge
-query IITTI
+query IITTIT
 CALL ducklake_merge_branch('lake', 'dev')
 ----
-4	5	{tables_inserted_into=[1]}	NULL	0
-5	6	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	0
-6	7	{tables_inserted_into=[2], tables_delete_attempted=[1]}	NULL	0
+4	5	{tables_inserted_into=[1]}	NULL	0	{}
+5	6	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	0	{}
+6	7	{tables_inserted_into=[2], tables_delete_attempted=[1]}	NULL	0	{}
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4

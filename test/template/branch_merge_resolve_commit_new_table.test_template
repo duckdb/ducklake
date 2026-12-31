@@ -1,0 +1,371 @@
+# What a merge with answers does at its commit when main committed between its call and its commit
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t, u and w have the ids 1 to 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+# the creation is snapshot 6 of main, dev continues from 5: its snapshot 6 inserts into t, its snapshot 7 into u
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.u VALUES (20)
+
+# main deletes from t as its snapshot 7
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the call resolves the one conflict it finds, on t
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+6	8	{}	NULL	0	{main=[1]}
+7	9	{tables_inserted_into=[2]}	NULL	0	{}
+
+# main deletes from u behind the call: u had no answer, so the commit is refused and names the table
+statement ok con2
+DELETE FROM dl.u WHERE i = 1
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" - but its snapshot 7 meets snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
+
+query II
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot())
+----
+2	8
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+# main drops t behind a call that answers both tables: the conflict of t turns into another rule and keeps its answer
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+6	9	{}	NULL	0	{main=[1]}
+7	10	{}	NULL	0	{main=[2]}
+
+statement ok con2
+DROP TABLE dl.t
+
+statement ok con1
+COMMIT
+
+# the merge did what its call returned, one snapshot higher
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY ALL
+----
+6	10
+7	11
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	dropped_table:1
+10	NULL
+11	NULL
+12	merged_branch:"dev",resolved_main:1,resolved_main:2
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+[2]	1
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+statement ok
+DETACH dev
+
+# dev2 continues from snapshot 13: its snapshot 14 inserts into w, its snapshot 15 into u, main deletes from w
+statement ok
+INSERT INTO dl.w VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev2.w VALUES (50)
+
+statement ok
+INSERT INTO dev2.u VALUES (21)
+
+statement ok
+DELETE FROM dl.w WHERE i = 1
+
+# main inserts into u behind the call, which conflicts with nothing: the merge commits behind it
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {3: 'main'})
+----
+14	16	{}	NULL	0	{main=[3]}
+15	17	{tables_inserted_into=[2]}	NULL	0	{}
+
+statement ok con2
+INSERT INTO dl.u VALUES (30)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 13 ORDER BY ALL
+----
+14	17
+15	18
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 15
+ORDER BY snapshot_id
+----
+16	inserted_into_table:2
+17	NULL
+18	inserted_into_table:2
+19	merged_branch:"dev2",resolved_main:3
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.u), (SELECT list(i ORDER BY i) FROM dl.w)
+----
+[2, 21, 30]	[2]
+
+statement ok
+DETACH dev2
+
+# d has the id 4 and no row on main, dev3 inserts into it and main adds a column
+statement ok
+CREATE TABLE dl.d (i INTEGER, j VARCHAR)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev3.d VALUES (1, 'a'), (2, 'b')
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN k INTEGER
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {4: 'main'})
+----
+21	23	{}	NULL	0	{main=[4]}
+
+# main drops the empty table behind the call: the merge writes no column stats row for it
+statement ok con2
+DROP TABLE dl.d
+
+statement ok con1
+COMMIT
+
+query II
+SELECT table_id, column_id FROM meta.ducklake_table_column_stats WHERE table_id = 4 ORDER BY ALL
+----
+4	3
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 22
+ORDER BY snapshot_id
+----
+23	dropped_table:4
+24	NULL
+25	merged_branch:"dev3",resolved_main:4
+
+statement ok
+DETACH dev3
+
+# dev4 inserts into w and main deletes from it
+statement ok
+CALL ducklake_create_branch('dl', 'dev4')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev4', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev4.w VALUES (60)
+
+statement ok
+DELETE FROM dl.w WHERE i = 2
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev4', resolve_tables => MAP {3: 'main'})
+----
+26	28	{}	NULL	0	{main=[3]}
+
+# the list that showed the conflict is emptied by hand and main commits to another table
+statement ok con2
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 27
+
+statement ok con2
+INSERT INTO dl.u VALUES (31)
+
+# the answer the call applied leaves w out, whether or not the commit still finds its conflict
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 26
+ORDER BY snapshot_id
+----
+27	NULL
+28	inserted_into_table:2
+29	NULL
+30	merged_branch:"dev4",resolved_main:3
+
+query ITI
+SELECT (SELECT count(*) FROM dl.w), (SELECT list(i ORDER BY i) FROM dl.u),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+0	[2, 21, 30, 31]	1
+
+statement ok
+DETACH dev4
+
+# dev5 has the id 5: its snapshot 31 inserts into u, the list of its snapshot 32 is turned into an alter of w by hand
+statement ok
+CALL ducklake_create_branch('dl', 'dev5')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev5 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev5', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev5.u VALUES (70)
+
+statement ok
+INSERT INTO dev5.w VALUES (71)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE branch_id = 5 AND snapshot_id = 32
+
+statement ok
+DELETE FROM dl.u WHERE i = 2
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev5', resolve_tables => MAP {2: 'main'})
+----
+31	33	{}	NULL	0	{main=[2]}
+32	34	{tables_altered=[3]}	NULL	0	{}
+
+# main alters w behind the call, which meets a rule that takes no answer: the refusal names no table
+statement ok con2
+ALTER TABLE dl.w ADD COLUMN z INTEGER
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev5" - but its snapshot 32 meets snapshot 33 of main - attempting to alter table with index "3" - but another transaction has altered it. Run the dry run again, in a new transaction
+
+query IIT
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot()),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+2	33	[21, 30, 31]
+
+statement ok
+DETACH dev5
+
+# dev6 inserts into w and deletes a row of u, main alters w
+statement ok
+CALL ducklake_create_branch('dl', 'dev6')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev6 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev6', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev6.w VALUES (80, 81)
+
+statement ok
+DELETE FROM dev6.u WHERE i = 21
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN y INTEGER
+
+statement ok con1
+BEGIN
+
+query IITTIT con1
+SELECT * FROM ducklake_merge_branch('dl', 'dev6', resolve_tables => MAP {3: 'main'})
+----
+34	36	{}	NULL	0	{main=[3]}
+35	37	{tables_deleted_from=[2]}	NULL	0	{}
+
+# main deletes the same row behind the call: the file rule meets a table without an answer and the refusal names it
+statement ok con2
+DELETE FROM dl.u WHERE i = 21
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev6" - but its snapshot 35 meets snapshot 36 of main - attempting to delete from file with index "9" - but another transaction has deleted from it. Table 2 had no conflict at the call. Run the dry run again, in a new transaction
+
+# the refused commit published nothing
+query IIT
+SELECT (SELECT count(*) FROM ducklake_branches('dl')), (SELECT id FROM dl.current_snapshot()),
+    (SELECT list(i ORDER BY i) FROM dl.u)
+----
+3	36	[30, 31]
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot_remap WHERE old_snapshot_id > 33
+----
+0
+
+statement ok
+DETACH dev6
+
+statement ok
+DETACH dl

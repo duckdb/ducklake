@@ -1,0 +1,175 @@
+# name: test/sql/branches/branch_merge_resolve_stats_ended_file.test
+# description: a merge with answers takes the rows of a file it ends from a record count main kept above its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the first file of the table lacks the stats of a column its second file has
+statement ok
+CREATE TABLE dl.t (c INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN d INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (10, 1), (20, 2), (100, 3)
+
+statement ok
+DELETE FROM dl.t WHERE c = 100
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+# the rewrite removed the deleted row and kept its count and its bound
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+6
+
+query I
+SELECT max_value FROM meta.ducklake_table_column_stats WHERE column_id = 1
+----
+100
+
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'second')
+
+foreach name first second
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the first file of main whole
+statement ok
+DELETE FROM {name}.t WHERE c <= 3
+
+statement ok
+DETACH {name}
+
+endloop
+
+# main inserts into t, which sets it against the deletes of both branches
+statement ok
+INSERT INTO dl.t VALUES (30, 6)
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE bounds_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+statement error
+CALL ducklake_merge_branch('dl', 'first')
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# main for t leaves the end of the file out: the count and the bounds of t stay as main has them
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats EXCEPT SELECT * FROM stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_column_stats EXCEPT SELECT * FROM bounds_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM bounds_before EXCEPT SELECT * FROM meta.ducklake_table_column_stats)
+----
+0
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+7
+
+query I
+SELECT max(c) FROM dl.t
+----
+30
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+30
+
+query I
+SELECT list(c ORDER BY c) FROM dl.t
+----
+[1, 2, 3, 10, 20, 30]
+
+# both for t ends the file beside the insert of main: its three rows leave the count and the bounds go
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'both'})
+----
+{tables_deleted_from=[1]}	{both=[1]}
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+4
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+query I
+SELECT max(c) FROM dl.t
+----
+30
+
+query I
+SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
+----
+30
+
+query I
+SELECT list(c ORDER BY c) FROM dl.t
+----
+[10, 20, 30]
+
+# main drops the file of its insert and then the rewritten one
+statement ok
+DELETE FROM dl.t WHERE c = 30
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (7, 7)
+
+query I
+SELECT list(c ORDER BY c) FROM dl.t
+----
+[7]
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats
+----
+1

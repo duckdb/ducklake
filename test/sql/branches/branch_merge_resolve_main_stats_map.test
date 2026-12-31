@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_merge_resolve_main_stats_map.test
+# description: an empty table that takes main gets column stats rows for the key and the value of a map alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the map m has the id 2 and its key and value 3 and 4
+statement ok
+CREATE TABLE dl.d (i INTEGER, m MAP(INTEGER, VARCHAR))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.d VALUES (1, MAP {1: 'a'})
+
+statement ok
+DETACH dev
+
+# main adds a column, which writes the stats row of that column
+statement ok
+ALTER TABLE dl.d ADD COLUMN k INTEGER
+
+query II
+SELECT table_id, column_id FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	5
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+# the map holds no value itself, its key and its value do
+query IITT
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	NULL	NULL
+1	3	NULL	NULL
+1	4	NULL	NULL
+1	5	NULL	NULL
+
+statement ok
+INSERT INTO dl.d VALUES (5, MAP {3: 'x'}, 9)
+
+query IITT
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	5	5
+1	3	3	3
+1	4	x	x
+1	5	9	9
+
+query ITI
+SELECT i, m::VARCHAR, k FROM dl.d WHERE i = 5 AND k = 9
+----
+5	{3=x}	9
+
+statement ok
+DETACH dl

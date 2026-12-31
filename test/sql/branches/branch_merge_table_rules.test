@@ -1,0 +1,284 @@
+# name: test/sql/branches/branch_merge_table_rules.test
+# description: each rule for a table a snapshot of a branch inserted into, deleted from or tried to delete from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# one table per rule, named by what the branch and then main do to it, with the ids 1 to 10 and a data file each
+foreach name ins_drop ins_alter ins_del ins_inl_del del_drop del_alter del_ins del_inl_ins try_ins try_inl_ins
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# the tables 11 to 14 meet two rules at one commit of main
+foreach name two_first two_second ins_alter_del del_alter_ins
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3)
+
+endloop
+
+# main inlines what it writes to three of them
+foreach name ins_inl_del del_inl_ins try_inl_ins
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+# the creation is snapshot 29 of main, the branch continues from 28
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name ins_inl_del del_inl_ins try_inl_ins
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name ins_drop ins_alter ins_del ins_inl_del
+
+statement ok
+INSERT INTO dev.{name} VALUES (4)
+
+endloop
+
+foreach name del_drop del_alter del_ins del_inl_ins
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+# a delete that matches no row beside the insert of its key
+foreach name try_ins try_inl_ins
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 9
+
+statement ok
+INSERT INTO dev.{name} VALUES (9)
+
+statement ok
+COMMIT
+
+endloop
+
+# one snapshot inserts into two tables
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.two_first VALUES (4)
+
+statement ok
+INSERT INTO dev.two_second VALUES (4)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dev.ins_alter_del VALUES (4)
+
+statement ok
+DELETE FROM dev.del_alter_ins WHERE i = 1
+
+statement ok
+DETACH dev
+
+foreach name ins_inl_del del_inl_ins try_inl_ins
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+statement ok
+DROP TABLE dl.ins_drop
+
+statement ok
+ALTER TABLE dl.ins_alter ADD COLUMN j INTEGER
+
+statement ok
+DELETE FROM dl.ins_del WHERE i = 2
+
+statement ok
+DELETE FROM dl.ins_inl_del WHERE i = 2
+
+statement ok
+DROP TABLE dl.del_drop
+
+statement ok
+ALTER TABLE dl.del_alter ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.del_ins VALUES (5)
+
+statement ok
+INSERT INTO dl.del_inl_ins VALUES (5)
+
+statement ok
+INSERT INTO dl.try_ins VALUES (9)
+
+statement ok
+INSERT INTO dl.try_inl_ins VALUES (9)
+
+# one commit of main alters the first of the two tables and drops the second
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.two_first ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.two_second
+
+statement ok
+COMMIT
+
+# one commit of main alters a table and deletes from it, the next alters a table and inserts into it
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.ins_alter_del ADD COLUMN j INTEGER
+
+statement ok
+DELETE FROM dl.ins_alter_del WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.del_alter_ins ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.del_alter_ins VALUES (5, 5)
+
+statement ok
+COMMIT
+
+# what each snapshot of the branch changed
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+29	inserted_into_table:1
+30	inserted_into_table:2
+31	inserted_into_table:3
+32	inserted_into_table:4
+33	deleted_from_table:5
+34	deleted_from_table:6
+35	deleted_from_table:7
+36	deleted_from_table:8
+37	inserted_into_table:9,delete_attempted_on_table:9
+38	inserted_into_table:10,delete_attempted_on_table:10
+39	inserted_into_table:11,inserted_into_table:12
+40	inserted_into_table:13
+41	deleted_from_table:14
+
+# what main changed since the fork
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 29
+ORDER BY snapshot_id
+----
+30	dropped_table:1
+31	altered_table:2
+32	deleted_from_table:3
+33	inlined_delete:4
+34	dropped_table:5
+35	altered_table:6
+36	inserted_into_table:7
+37	inlined_insert:8
+38	inserted_into_table:9
+39	inlined_insert:10
+40	dropped_table:12,altered_table:11
+41	deleted_from_table:13,altered_table:13
+42	inserted_into_table:14,altered_table:14
+
+# each of the first ten snapshots of the branch meets the commit of main to its table by one rule
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE source_snapshot < 39
+----
+29	snapshot 30 of main - attempting to insert into table with index "1" - but another transaction has dropped it
+30	snapshot 31 of main - attempting to insert into table with index "2" - but another transaction has altered it
+31	snapshot 32 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
+32	snapshot 33 of main - attempting to insert into table with index "4" - but another transaction has deleted inlined data from it
+33	snapshot 34 of main - attempting to delete from table with index "5" - but another transaction has dropped it
+34	snapshot 35 of main - attempting to delete from table with index "6" - but another transaction has altered it
+35	snapshot 36 of main - attempting to delete from table with index "7" - but another transaction has inserted into it
+36	snapshot 37 of main - attempting to delete from table with index "8" - but another transaction has inserted into it
+37	snapshot 38 of main - attempting to delete from table with index "9" - but another transaction has inserted into it
+38	snapshot 39 of main - attempting to delete from table with index "10" - but another transaction has inserted into it
+
+# two rules at one commit of main: the first table by its id is the one named, and for one table the first rule
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE source_snapshot >= 39
+----
+39	snapshot 40 of main - attempting to insert into table with index "11" - but another transaction has altered it
+40	snapshot 41 of main - attempting to insert into table with index "13" - but another transaction has altered it
+41	snapshot 42 of main - attempting to delete from table with index "14" - but another transaction has altered it
+
+# a drop goes before an alter and a delete of a file before an inlined delete: lists of main written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:2,altered_table:2'
+WHERE branch_id = 0 AND snapshot_id = 31
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3,inlined_delete:3'
+WHERE branch_id = 0 AND snapshot_id = 32
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:6,altered_table:6'
+WHERE branch_id = 0 AND snapshot_id = 35
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+WHERE source_snapshot IN (30, 31, 34)
+----
+30	snapshot 31 of main - attempting to insert into table with index "2" - but another transaction has dropped it
+31	snapshot 32 of main - attempting to insert into table with index "3" - but another transaction has deleted from it
+34	snapshot 35 of main - attempting to delete from table with index "6" - but another transaction has dropped it
+
+# an attempted delete meets no drop and no alter of main: a list of the branch written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made =
+    'inserted_into_table:9,delete_attempted_on_table:5,delete_attempted_on_table:6,delete_attempted_on_table:9'
+WHERE branch_id = 1 AND snapshot_id = 37
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE source_snapshot = 37
+----
+37	snapshot 38 of main - attempting to delete from table with index "9" - but another transaction has inserted into it
+
+statement ok
+DETACH dl

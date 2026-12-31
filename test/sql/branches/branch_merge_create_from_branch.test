@@ -222,3 +222,48 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 20
 22	{tables_inserted_into=[1]}
 23	{}
 24	{branches_merged=[side]}
+
+# answered continues from snapshot 24 of main, deletes a row at its 25 and holds the creation of child at its 26
+statement ok
+CALL ducklake_create_branch('dl', 'answered')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_answered (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'answered')
+
+statement ok
+DELETE FROM at_answered.t WHERE i = 1
+
+statement ok
+DETACH at_answered
+
+statement ok
+CALL ducklake_create_branch('dl', 'child', from_branch => 'answered')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'child')
+
+# main inserts at its 28 beside the deletion, the merge meets that conflict and t takes main
+statement ok
+INSERT INTO dl.t VALUES (40)
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'answered', resolve_tables => MAP {1: 'main'})
+----
+25	29	{}	NULL	{main=[1]}
+26	30	{branches_created=[child]}	NULL	{}
+
+# main lists neither the deletion nor the creation of child, the merge names the table that took main
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 27 ORDER BY snapshot_id
+----
+28	{tables_inserted_into=[1]}
+29	{}
+30	{}
+31	{branches_merged=[answered], tables_resolved_main=[1]}
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 30, 32, 40]

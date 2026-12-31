@@ -187,6 +187,12 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok
 DETACH at_dev
 
+# dev lands on main although its row names the commits its own reset kept, main holds no conflict with it
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
 # dev merges into main with the commit its own reset kept, its commits and those of kid
 query IIT
 SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')

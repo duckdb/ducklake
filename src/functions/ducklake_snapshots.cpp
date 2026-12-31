@@ -169,11 +169,23 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushNameChangeList(change_keys, change_values, other_changes.created_branches, "branches_created");
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_main, "tables_resolved_main");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_both, "tables_resolved_both");
 	PushSnapshotChangeList(change_keys, change_values, other_changes.expired_snapshots, "snapshots_expired");
 	PushSnapshotChangeList(change_keys, change_values, other_changes.reverted_snapshots, "snapshots_reverted");
 
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(change_keys),
 	                  std::move(change_values));
+}
+
+Value DuckLakeSnapshotsFunction::ResolvedTablesToValue(const set<TableIndex> &main_tables,
+                                                       const set<TableIndex> &both_tables) {
+	vector<Value> answers;
+	vector<Value> tables;
+	PushIDChangeList(answers, tables, main_tables, "main");
+	PushIDChangeList(answers, tables, both_tables, "both");
+	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(answers),
+	                  std::move(tables));
 }
 
 vector<Value> DuckLakeSnapshotsFunction::GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot) {

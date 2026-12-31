@@ -1,0 +1,464 @@
+# A call of a merge with answers whose branch leaves behind its listing, inside a loop level, needs the listing gate
+
+# t has the id 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3), (4), (5)
+
+# dev has the id 1 and inserts as its snapshot 3, main deletes from t as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+DETACH at_dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+# the call of a merge of dev with an answer lists dev, then a drop of dev lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot plans the branch it listed, its commit is told the drop
+onlyif threadid=0&&level=rr
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+onlyif threadid=0&&level=rr
+statement error
+COMMIT
+----
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+# without the row of the id 1 the plan is empty, the call is not told that its answer names no conflict
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=0&&level=rc
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+
+# far has the id 2 and inserts as its snapshot 6, main deletes from t as its snapshot 7
+statement ok
+CALL ducklake_create_branch('dl', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_far (METADATA_SCHEMA '{schema}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_far.t VALUES (20)
+
+statement ok
+DETACH at_far
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+# the dry run of a merge of far with an answer lists far, then a reset of far to its fork lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot plans the branch as it listed it
+onlyif threadid=0&&level=rr
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'far', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+{tables_inserted_into=[1]}	{both=[1]}
+
+# a statement that reads the rows of the moment is told that the row it listed left
+onlyif threadid=0&&level=rc
+statement error
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'far', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+attempting to merge branch with name far - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'far', version => 5)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+
+# near has the id 4 and inserts as its snapshot 9, main deletes from t as its snapshot 10
+statement ok
+CALL ducklake_create_branch('dl', 'near')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_near (METADATA_SCHEMA '{schema}', BRANCH 'near', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_near.t VALUES (30)
+
+statement ok
+DETACH at_near
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+# the list of the conflicts of a merge of near lists near, then a drop of near lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&level=rr
+query IT
+SELECT table_id, answers FROM ducklake_merge_conflicts('dl', 'near')
+----
+1	[main, both]
+
+# the list does not answer with no row for a branch that left
+onlyif threadid=0&&level=rc
+statement error
+SELECT table_id, answers FROM ducklake_merge_conflicts('dl', 'near')
+----
+attempting to merge branch with name near - but another transaction has dropped, merged, rebased or reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'near')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# last has the id 5 and inserts as its snapshot 12, main deletes from t as its snapshot 13
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_last (METADATA_SCHEMA '{schema}', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_last.t VALUES (40)
+
+statement ok
+DETACH at_last
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+# a dry run without answers lists last, then a drop of last lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# it plans what it reads: the snapshot of the branch it kept
+onlyif threadid=0&&level=rr
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'last', dry_run => true)
+----
+1
+
+# behind the drop it reads a branch without a commit, which has no snapshot to give
+onlyif threadid=0&&level=rc
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'last', dry_run => true)
+----
+0
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'last')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+
+# own has the id 6 and inserts as its snapshot 15, main leaves t as it is
+statement ok
+CALL ducklake_create_branch('dl', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_own (METADATA_SCHEMA '{schema}', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_own.t VALUES (50)
+
+# the call of a merge of own with an answer for a table without a conflict lists own, then own commits and is reset
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot blames the answer
+onlyif threadid=0&&level=rr
+statement error
+CALL ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "own", resolve_tables names table 1, which has no conflict in this merge
+
+# the row of the id 6 keeps its snapshots and lost its name, the call is told the reset before its answer is blamed
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'own', resolve_tables => MAP {1: 'main'})
+----
+attempting to merge branch with name own - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+INSERT INTO at_own.t VALUES (51)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'own', version => 15)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+DETACH at_own
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+6	NULL	0	14
+7	own	6	15
+
+# lone has the id 8 and inserts as its snapshots 17 and 18, main leaves t as it is
+statement ok
+CALL ducklake_create_branch('dl', 'lone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_lone (METADATA_SCHEMA '{schema}', BRANCH 'lone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_lone.t VALUES (60)
+
+statement ok
+INSERT INTO at_lone.t VALUES (61)
+
+statement ok
+DETACH at_lone
+
+# the list of the conflicts of a merge of lone lists lone, then a reset of lone to its first snapshot lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# a transaction that keeps its snapshot finds no conflict of the branch it listed
+onlyif threadid=0&&level=rr
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'lone')
+----
+0
+
+# the row of the id 8 keeps its snapshots and lost its name, the list does not answer with no row for it
+onlyif threadid=0&&level=rc
+statement error
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'lone')
+----
+attempting to merge branch with name lone - but another transaction has reset it already
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'lone', version => 17)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+6	NULL	0	14
+7	own	6	15
+8	NULL	0	16
+9	lone	8	17
+
+# main inserts the data file 13 as its snapshot 19 and deletes from another file as its snapshot 21
+statement ok
+INSERT INTO dl.t VALUES (6), (7), (8)
+
+# late has the id 10, inserts as its snapshot 20 and deletes from the data file 13 as its snapshot 21
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (METADATA_SCHEMA '{schema}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_late.t VALUES (70)
+
+statement ok
+DELETE FROM at_late.t WHERE i = 7
+
+statement ok
+DETACH at_late
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'late', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+{tables_inserted_into=[1]}	{both=[1]}
+{tables_deleted_from=[1]}	{both=[1]}
+
+# the data file is without its row, moved to another id by hand
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.ducklake_data_file SET data_file_id = 4000 WHERE data_file_id = 13')
+
+# the call of a merge of late with the answer both lists late, then a reset of late to its first snapshot lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# a transaction that keeps its snapshot blames the data file
+onlyif threadid=0&&level=rr
+statement error
+CALL ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "late" yet, table 1 cannot take both: main holds no row of data file 13 any more, which snapshot 21 of the branch deleted from
+
+# the row of the id 10 keeps its snapshots and lost its name, the call is told the reset before the file is blamed
+onlyif threadid=0&&level=rc
+statement error
+CALL ducklake_merge_branch('dl', 'late', resolve_tables => MAP {1: 'both'})
+----
+attempting to merge branch with name late - but another transaction has reset it already
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('dl', 'late', version => 20)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'UPDATE {schema}.ducklake_data_file SET data_file_id = 13 WHERE data_file_id = 4000')
+
+query IIII
+{branch_rows}
+----
+0	main	NULL	NULL
+3	far	0	5
+6	NULL	0	14
+7	own	6	15
+8	NULL	0	16
+9	lone	8	17
+10	NULL	0	19
+11	late	10	20
+
+# no call left anything on main
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[6, 7, 8]
+
+statement ok
+DETACH dl
