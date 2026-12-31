@@ -54,11 +54,11 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', d
 ----
 2	1
 
-# a cleanup removes the three files that the merge read
+# a cleanup removes none of the three files that the merge ended
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
-3
+0
 
 # a row of snapshot 3 is gone from the rewritten file, so the revert of that snapshot is refused
 statement error

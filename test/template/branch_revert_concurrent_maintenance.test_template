@@ -174,7 +174,7 @@ COMMIT
 ----
 <REGEX>:.*revert snapshot 15 of branch main - but another transaction has removed the snapshot before it\n
 
-# 21 deletes a row of t, its revert deletes from no file and lands beside a merge of the files and their cleanup
+# 21 deletes a row of t, its revert deletes from no file and lands beside a merge of the files and a cleanup
 statement ok
 DELETE FROM lake.t WHERE id = 1
 
@@ -191,11 +191,11 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake',
 ----
 4	1
 
-# the four files that the merge replaced and a delete file that the last flush replaced are removed
+# a delete file that the last flush replaced is removed, the merge keeps the four files it ended
 query I con2
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
-5
+1
 
 statement ok con1
 COMMIT

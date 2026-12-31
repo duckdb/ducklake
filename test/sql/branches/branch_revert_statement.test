@@ -244,7 +244,7 @@ SELECT r.table_name FROM ducklake_revert('lake', 2) r, ducklake_rewrite_data_fil
 ----
 
 query T
-SELECT r.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_revert('lake', 2) r
+SELECT r.table_name FROM ducklake_merge_adjacent_files('lake', max_file_size => 1) m, ducklake_revert('lake', 2) r
 ----
 
 # a statement runs the call once, below the recursive term of a recursive CTE the call ends the statement as it starts
