@@ -4347,6 +4347,18 @@ DuckLakeCatalogInfo DuckLakeMetadataManager::BuildCatalogForSnapshot(
 	return std::move(reader.catalog);
 }
 
+DuckLakeCatalogInfo DuckLakeMetadataManager::BuildTableKeysForSnapshot(DuckLakeSnapshot snapshot,
+                                                                       const SnapshotQueryExecutor &query_executor,
+                                                                       bool row_visibility,
+                                                                       const DuckLakeBranchChain &chain) {
+	// keys have no paths and are the same in every catalog version
+	const string no_path;
+	CatalogReader reader(snapshot, query_executor, no_path, no_path, false, row_visibility, chain);
+	reader.ReadPartitions();
+	reader.ReadSorts();
+	return std::move(reader.catalog);
+}
+
 void DuckLakeMetadataManager::CatalogReader::ReadSchemas() {
 	string parent_schema_select = supports_v1_1_metadata ? ", parent_schema_id" : "";
 	auto result = query_executor(snapshot, StringUtil::Format(R"(

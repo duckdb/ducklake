@@ -599,6 +599,10 @@ public:
 	                                                   const string &base_data_path, const string &separator,
 	                                                   bool supports_v1_1_metadata, bool row_visibility,
 	                                                   const DuckLakeBranchChain &chain);
+	//! The partition and sort keys of the tables of the snapshot, without the rest of the catalog
+	static DuckLakeCatalogInfo BuildTableKeysForSnapshot(DuckLakeSnapshot snapshot,
+	                                                     const SnapshotQueryExecutor &query_executor,
+	                                                     bool row_visibility, const DuckLakeBranchChain &chain);
 	//! The global stats of every table of the snapshot, or of the given tables
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});
@@ -723,7 +727,7 @@ public:
 	static string WriteNewViews(const vector<DuckLakeViewInfo> &new_views, bool row_visibility,
 	                            const DuckLakeBranchChain &chain);
 	//! Emits the partition-key diff SQL. Caller supplies the existing partition state (fetched
-	//! via GetCatalogForSnapshot) since the diff is computed against it.
+	//! via BuildTableKeysForSnapshot) since the diff is computed against it.
 	static string WriteNewPartitionKeys(const vector<DuckLakePartitionInfo> &existing_partitions,
 	                                    const vector<DuckLakePartitionInfo> &new_partitions, bool row_visibility,
 	                                    const DuckLakeBranchChain &chain);
@@ -732,7 +736,7 @@ public:
 	GetUnchangedPartitionIds(const vector<DuckLakePartitionInfo> &existing_partitions,
 	                         const vector<DuckLakePartitionInfo> &new_partitions);
 	//! Emits the sort-key diff SQL. Caller supplies the existing sort state (fetched via
-	//! GetCatalogForSnapshot) since the diff is computed against it.
+	//! BuildTableKeysForSnapshot) since the diff is computed against it.
 	static string WriteNewSortKeys(const vector<DuckLakeSortInfo> &existing_sorts,
 	                               const vector<DuckLakeSortInfo> &new_sorts, bool row_visibility,
 	                               const DuckLakeBranchChain &chain);

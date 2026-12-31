@@ -5741,18 +5741,17 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		                                                         context.SupportsRowVisibility(), context.commit_chain);
 		batch_queries += DuckLakeMetadataManager::WriteNewTableOptions(result.new_table_options);
 		committed_table_options = result.new_table_options;
-		DuckLakeCatalogInfo existing_catalog;
+		DuckLakeCatalogInfo existing_keys;
 		if (!result.new_partition_keys.empty() || !result.new_sort_keys.empty()) {
 			// only a commit that changes a partition or sort spec compares it with the committed ones
-			existing_catalog = DuckLakeMetadataManager::BuildCatalogForSnapshot(
-			    commit_snapshot, context.query_metadata_with_snapshot, data_path, separator,
-			    context.SupportsV1_1Metadata(), context.SupportsRowVisibility(), context.commit_chain);
+			existing_keys = DuckLakeMetadataManager::BuildTableKeysForSnapshot(
+			    commit_snapshot, context.query_metadata_with_snapshot, context.SupportsRowVisibility(),
+			    context.commit_chain);
 		}
-		batch_queries +=
-		    DuckLakeMetadataManager::WriteNewPartitionKeys(existing_catalog.partitions, result.new_partition_keys,
-		                                                   context.SupportsRowVisibility(), context.commit_chain);
+		batch_queries += DuckLakeMetadataManager::WriteNewPartitionKeys(
+		    existing_keys.partitions, result.new_partition_keys, context.SupportsRowVisibility(), context.commit_chain);
 		auto unchanged_partition_ids =
-		    DuckLakeMetadataManager::GetUnchangedPartitionIds(existing_catalog.partitions, result.new_partition_keys);
+		    DuckLakeMetadataManager::GetUnchangedPartitionIds(existing_keys.partitions, result.new_partition_keys);
 		for (auto &partition_id : commit_state.committed_partition_ids) {
 			// files of a spec that equals the committed one keep the committed spec
 			auto unchanged = unchanged_partition_ids.find(partition_id.second);
@@ -5799,7 +5798,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += context.write_inlined_tables(commit_snapshot, result.new_inlined_data_tables,
 		                                              commit_state.replaced_inlined_tables);
 		batch_queries += DuckLakeMetadataManager::WriteNewSortKeys(
-		    existing_catalog.sorts, result.new_sort_keys, context.SupportsRowVisibility(), context.commit_chain);
+		    existing_keys.sorts, result.new_sort_keys, context.SupportsRowVisibility(), context.commit_chain);
 		new_tables_result = result.new_tables;
 		new_inlined_data_tables_result = result.new_inlined_data_tables;
 	}
