@@ -421,8 +421,8 @@ static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_lev
 	}
 }
 
-map<FieldIndex, DuckLakeColumnStats> DuckLakeFieldData::GetAddedFieldStats(const set<FieldIndex> &added_fields,
-                                                                           idx_t count) const {
+map<FieldIndex, DuckLakeColumnStats> DuckLakeFieldData::GetMissingFieldStats(const set<FieldIndex> &added_fields,
+                                                                             idx_t count) const {
 	map<FieldIndex, DuckLakeColumnStats> result;
 	for (auto &field_id : field_ids) {
 		CollectAddedFieldStats(*field_id, true, false, added_fields, count, result);

@@ -1745,7 +1745,7 @@ void DuckLakeTableEntry::ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &
 
 map<FieldIndex, DuckLakeColumnStats> DuckLakeTableEntry::GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
                                                                             idx_t count) const {
-	auto result = field_data->GetAddedFieldStats(added_fields, count);
+	auto result = field_data->GetMissingFieldStats(added_fields, count);
 	auto skipped_fields = GetSkippedStatsFields();
 	for (auto &entry : result) {
 		if (skipped_fields.count(entry.first.index)) {

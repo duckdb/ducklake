@@ -165,7 +165,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		entry++;
 	}
 	// only an added column gets bounds here, and no option skipped its statistics when it was added
-	auto added_stats = new_fields->GetAddedFieldStats(new_fields->GetNewFields(*fields), data->Count());
+	auto added_stats = new_fields->GetMissingFieldStats(new_fields->GetNewFields(*fields), data->Count());
 	column_stats.insert(added_stats.begin(), added_stats.end());
 	data = std::move(new_data);
 	fields = std::move(new_fields);
