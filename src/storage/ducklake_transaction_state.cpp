@@ -2194,6 +2194,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		    .files.emplace(DataFileIndex(row.GetValue<idx_t>(0)), TableIndex(row.GetValue<idx_t>(2)));
 	}
 	map<idx_t, idx_t> other_files;
+	// the newest delete file of main on each of them
+	map<idx_t, idx_t> other_delete_files;
 	auto other_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(target_rows, fork, fork_next_file_id),
 	                            "the data files " + merge.Target() + " deleted from");
 	for (auto &row : *other_file_rows) {
@@ -2203,7 +2205,45 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		if (snapshot_id > fork && (entry->second <= fork || snapshot_id < entry->second)) {
 			entry->second = snapshot_id;
 		}
+		if (!row.IsNull(3)) {
+			auto &delete_file = other_delete_files[row.GetValue<idx_t>(0)];
+			delete_file = MaxValue(delete_file, row.GetValue<idx_t>(3));
+		}
 	}
+	// the next file id each snapshot of main above the fork recorded, read for a delete file that was dated back
+	vector<pair<idx_t, idx_t>> other_file_ids;
+	bool other_file_ids_read = false;
+	// the oldest commit of main that lists a deletion from the table, up to the snapshot that bounds a delete file
+	auto first_listed_deletion = [&](TableIndex table_id, idx_t delete_file_id) {
+		if (!other_file_ids_read) {
+			auto records = read(DuckLakeMetadataManager::SnapshotFileIdsQuery(target, fork), "the snapshots of main");
+			for (auto &row : *records) {
+				other_file_ids.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+			}
+			other_file_ids_read = true;
+		}
+		// the bound is the first snapshot main keeps whose record lies above the id of the delete file
+		idx_t written = target_head.snapshot_id;
+		for (const auto &record : other_file_ids) {
+			if (record.second > delete_file_id) {
+				written = record.first;
+				break;
+			}
+		}
+		for (const auto &other : others) {
+			if (other.snapshot_id > written) {
+				break;
+			}
+			const auto &inlined = other.changes.tables_deleted_inlined;
+			bool deleted = inlined.find(table_id) != inlined.end();
+			bool compacted = false;
+			GetOtherFileChanges(table_id, other.changes, deleted, compacted);
+			if (deleted) {
+				return optional_idx(other.snapshot_id);
+			}
+		}
+		return optional_idx();
+	};
 	map<idx_t, idx_t> other_inlined_files;
 	// the inlined deletions each side made since the fork on the data files of a table, read once
 	set<TableIndex> own_inlined_tables;
@@ -2406,9 +2446,17 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			deleted |= all_others.tables_deleted_inlined.find(table_id) != all_others.tables_deleted_inlined.end();
 			string conflict_action;
 			idx_t other_snapshot = target_head.snapshot_id;
+			optional_idx other_change;
 			if (other_file != other_files.end() && (deleted || compacted)) {
+				other_change = other_file->second;
+				if (other_file->second <= fork) {
+					// a delete file that was dated back holds a deletion behind the fork only where main listed one
+					other_change = first_listed_deletion(table_id, other_delete_files[file.index]);
+				}
+			}
+			if (other_change.IsValid()) {
 				conflict_action = deleted ? "deleted from it" : "compacted it";
-				other_snapshot = other_file->second;
+				other_snapshot = other_change.GetIndex();
 			} else if (compacted_files.find(file) != compacted_files.end()) {
 				conflict_action = "compacted it";
 			} else if (other_inlined_file != other_inlined_files.end()) {
@@ -2417,8 +2465,6 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			} else {
 				continue;
 			}
-			// a delete file that was dated back names no snapshot above the fork
-			other_snapshot = other_snapshot > fork ? other_snapshot : target_head.snapshot_id;
 			if (other_inlined_file != other_inlined_files.end() && other_inlined_file->second < other_snapshot) {
 				// an inlined deletion of the target on the file is the older of the two
 				conflict_action = "deleted from it";

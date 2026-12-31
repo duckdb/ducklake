@@ -1210,6 +1210,8 @@ public:
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
+	//! The statement that reads the next file id of each snapshot of a branch above a snapshot, oldest first
+	static string SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot);
 	//! The statement that reads the data files a branch added that hold the snapshot of each of their rows
 	static string MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows);
 	static vector<DuckLakeMergedDataFile> ReadMergedDatedDataFiles(QueryResult &result);
@@ -1231,9 +1233,9 @@ public:
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
-	//! The statement that reads the data files a branch deleted from or ended, each with its table and dating snapshots
+	//! The statement that reads the data files a branch deleted from or ended, with table, dates and delete file
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
-	//! The statement that reads the data files a branch ended above a snapshot, each with its table
+	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
 	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);

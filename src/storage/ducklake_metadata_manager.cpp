@@ -2095,6 +2095,12 @@ string DuckLakeMetadataManager::SnapshotRecordQuery(idx_t branch_id, idx_t snaps
 	                          branch_id, snapshot_id);
 }
 
+string DuckLakeMetadataManager::SnapshotFileIdsQuery(idx_t branch_id, idx_t after_snapshot) {
+	return StringUtil::Format("SELECT snapshot_id, next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE "
+	                          "branch_id = %llu AND snapshot_id > %llu ORDER BY snapshot_id ASC;",
+	                          branch_id, after_snapshot);
+}
+
 string DuckLakeMetadataManager::MergedDatedDataFilesQuery(const DuckLakeBranchChain &rows) {
 	return StringUtil::Format(R"(
 SELECT file.data_file_id, file.table_id, file.path, file.path_is_relative, event.snapshot_id, file.file_size_bytes,
@@ -2232,13 +2238,13 @@ string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
 	// a delete file that replaced an older one keeps the add event of the first and names its newest deletion
 	return StringUtil::Format(R"(
-SELECT file.data_file_id, event.snapshot_id, file.table_id
+SELECT file.data_file_id, event.snapshot_id, file.table_id, file.delete_file_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE
   AND (event.snapshot_id > %llu OR file.delete_file_id >= %llu OR COALESCE(file.partial_max, 0) > %llu)
 UNION ALL
-SELECT file.data_file_id, file.partial_max, file.table_id
+SELECT file.data_file_id, file.partial_max, file.table_id, file.delete_file_id
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
 WHERE %s AND event.is_delete = FALSE AND file.partial_max > event.snapshot_id
@@ -2250,7 +2256,7 @@ UNION ALL)",
 
 string DuckLakeMetadataManager::EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
 	return StringUtil::Format(R"(
-SELECT data_file_id, snapshot_id, table_id
+SELECT data_file_id, snapshot_id, table_id, NULL
 FROM {METADATA_CATALOG}.ducklake_file_visibility
 WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
 	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);

@@ -205,14 +205,14 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_br
 6	12
 7	13
 
-# with the newest date of the file lowered to the fork of late by hand its id finds it alone and names the head of dev
+# with the newest date of the file lowered to the fork of late by hand its id finds the deletion of dev behind the fork
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 7 WHERE data_file_id = 0 AND partial_max = 9
 
 query IT
 SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
-11	snapshot 10 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+11	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 9 WHERE data_file_id = 0 AND partial_max = 7
