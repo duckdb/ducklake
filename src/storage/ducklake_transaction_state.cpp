@@ -3435,8 +3435,9 @@ string DuckLakeTransactionState::WriteDroppedBranchContents(const DuckLakeCommit
 		return string();
 	}
 	// every attempt lists again, a commit of a dropped branch since the last listing takes the key of the drop
-	return DropBranchFilesSql(context.list_branch_files(branch_ids, merged_kept_commits), context) +
-	       context.drop_branch_child_rows(branch_ids, merged_kept_commits);
+	auto result = DropBranchFilesSql(context.list_branch_files(branch_ids, merged_kept_commits), context);
+	result += context.drop_branch_child_rows(branch_ids, merged_kept_commits);
+	return result;
 }
 
 string DuckLakeTransactionState::DropBranchFilesSql(const DuckLakeBranchFiles &files,
