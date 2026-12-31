@@ -4948,6 +4948,9 @@ string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, 
 
 string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
                                                     const string &stats_alias) {
+	if (lookups.type.id() == LogicalTypeId::BLOB) {
+		return string();
+	}
 	// numbers and infinity only have a common type as text
 	vector<string> constants;
 	for (auto &value : values) {
@@ -4956,7 +4959,7 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 	// DuckDB can repeat a list in several filters, with its values in another order
 	std::sort(constants.begin(), constants.end());
 	auto list = StringUtil::Join(constants, ", ");
-	if (lookups.type.id() == LogicalTypeId::BLOB || list.find('\0') != string::npos) {
+	if (list.find('\0') != string::npos) {
 		return string();
 	}
 	auto &lists = lookups.lists;
