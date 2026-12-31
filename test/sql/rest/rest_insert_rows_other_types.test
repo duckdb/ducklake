@@ -127,6 +127,19 @@ SELECT count(*) FROM dl.precisions WHERE s.ts = TIMESTAMP_NS '2020-01-01 00:00:0
 ----
 1
 
+# the rows come before a type change that drops a field and one that adds it back
+query II
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 5}},
+    {"alter": {"entry_id": 5, "alter": {"change_column_type": {"column_path": ["s"], "column_type": {"id": "struct", "children": [{"name": "tz", "type": {"id": "timestamptz"}}]}, "expression": "CAST(s AS STRUCT(tz TIMESTAMPTZ))"}}}},
+    {"alter": {"entry_id": 5, "alter": {"change_column_type": {"column_path": ["s"], "column_type": {"id": "struct", "children": [{"name": "tz", "type": {"id": "timestamptz"}}, {"name": "ts", "type": {"id": "int32"}}]}, "expression": "CAST(s AS STRUCT(tz TIMESTAMPTZ, ts INTEGER))"}}}}')
+----
+200	NULL
+
+query II
+SELECT count(*), count(s.ts) FROM dl.precisions WHERE s.tz = TIMESTAMPTZ '2020-01-01 00:00:00+00'
+----
+2	0
+
 statement ok
 CREATE TABLE dl.instants(s STRUCT(ts TIMESTAMPTZ, tz TIMESTAMPTZ))
 
@@ -143,12 +156,22 @@ FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 
 ----
 400	The cast of column "s" from STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS) to STRUCT(ts TIMESTAMP, tz TIME WITH TIME ZONE) depends on the time zone, send the rows with the new type
 
+# the rows come before the type change
+statement ok
+CREATE TABLE dl.local_times(s STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ))
+
+query II
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 8}},
+    {"alter": {"entry_id": 8, "alter": {"change_column_type": {"column_path": ["s"], "column_type": {"id": "struct", "children": [{"name": "ts", "type": {"id": "timestamptz"}}, {"name": "tz", "type": {"id": "timestamptz"}}]}, "expression": "CAST(s AS STRUCT(ts TIMESTAMPTZ, tz TIMESTAMPTZ))"}}}}')
+----
+400	The cast of column "s" from STRUCT(ts TIMESTAMP, tz TIMESTAMP WITH TIME ZONE) to STRUCT(ts TIMESTAMP WITH TIME ZONE, tz TIMESTAMP WITH TIME ZONE) depends on the time zone, send the rows with the new type
+
 # a struct without a field of the column
 statement ok
 CREATE TABLE dl.other_fields(s STRUCT(x INTEGER))
 
 query II
-FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 8}}')
+FROM commit_rows([getvariable('timestamps_row')], '{"insert_rows": {"table_id": 9}}')
 ----
 400	STRUCT to STRUCT cast must have at least one matching member, inputs are (STRUCT(ts TIMESTAMP, tz TIMESTAMPTZ_NS)) and (STRUCT(x INTEGER))
 
@@ -157,7 +180,7 @@ statement ok
 CREATE TABLE dl.nulls(v TIMESTAMPTZ)
 
 query II
-FROM commit_rows([from_hex('FFFFFFFF680000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000010000000000001010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFF58000000140000000000000000000A000E000C000B0004000A000000140000000000000304000A0014000C00080004000A00000010000000100000000100000000000000000000000100000001000000000000000100000000000000FFFFFFFF00000000')], '{"insert_rows": {"table_id": 9}}')
+FROM commit_rows([from_hex('FFFFFFFF680000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C00000010000000000001010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFF58000000140000000000000000000A000E000C000B0004000A000000140000000000000304000A0014000C00080004000A00000010000000100000000100000000000000000000000100000001000000000000000100000000000000FFFFFFFF00000000')], '{"insert_rows": {"table_id": 10}}')
 ----
 200	NULL
 
@@ -165,6 +188,12 @@ query I
 FROM dl.nulls
 ----
 NULL
+
+# a row id for each of the rows
+query II
+FROM commit_rows([getvariable('integers_row')], '{"insert_rows": {"table_id": 3, "row_ids": [5, 6]}}')
+----
+400	insert_rows requires no row ids or one for each of the 1 rows, but has 2
 
 statement ok
 DETACH dl

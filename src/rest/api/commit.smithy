@@ -247,8 +247,8 @@ structure InsertRowsRequest {
     table_id: Long
 
     /// The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`.
-    /// The server casts them to the types of the columns, and rejects a cast that can depend on the time zone, as it
-    /// does not know the time zone of the client.
+    /// The server casts them to the types of the columns, also when a later request changes a type, and rejects a cast
+    /// that can depend on the time zone, as it does not know the time zone of the client.
     @required
     @arrowOnly("rows.<n>")
     rows: Rows

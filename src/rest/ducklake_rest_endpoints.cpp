@@ -1160,6 +1160,38 @@ static Value GetAddedInitialDefault(ClientContext &context, const RESTAlteration
 	}
 }
 
+//! Whether a cast can depend on the time zone of the session, the fields of structs are cast by name
+static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
+	if (source == target || source.id() == LogicalTypeId::SQLNULL) {
+		return false;
+	}
+	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
+		for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
+			for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+				if (source_child.first == target_child.first &&
+				    CastDependsOnTimeZone(source_child.second, target_child.second)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	if (StatsBoundsRequireOffset(source) && StatsBoundsRequireOffset(target)) {
+		// a TIMESTAMPTZ is the same instant in another precision
+		return false;
+	}
+	return DuckLakeUtil::DependsOnTimeZone(source) || DuckLakeUtil::DependsOnTimeZone(target);
+}
+
+//! Refuses to cast inserted rows in the time zone of the server
+static void VerifyCastOfRows(const Identifier &column, const LogicalType &source, const LogicalType &target) {
+	if (CastDependsOnTimeZone(source, target)) {
+		throw InvalidInputException("The cast of column %s from %s to %s depends on the time zone, send the rows with "
+		                            "the new type",
+		                            column, source, target);
+	}
+}
+
 void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	auto &name = GetEntryName(parameters.entry_id);
 	if (name.type != CatalogType::TABLE_ENTRY && name.type != CatalogType::VIEW_ENTRY) {
@@ -1173,6 +1205,16 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 		auto table_id = GetTableId(parameters.entry_id);
 		if (transaction.ReadNextColumnId(table_id) != parameters.next_column_id.GetIndex()) {
 			DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "alter table", "altered it");
+		}
+	}
+	if (parameters.alter->type == RESTAlterationType::CHANGE_COLUMN_TYPE && name.type == CatalogType::TABLE_ENTRY) {
+		auto &change = info->Cast<ChangeColumnTypeInfo>();
+		auto table_id = GetTableId(parameters.entry_id);
+		if (change.column_path.size() == 1 && transaction.HasTransactionInlinedData(table_id)) {
+			// the rows of the requests before this one are cast to the new type
+			auto &column =
+			    transaction.GetLatestEntryById(table_id)->Cast<DuckLakeTableEntry>().GetColumn(change.column_path[0]);
+			VerifyCastOfRows(column.Name(), column.Type(), change.target_type);
 		}
 	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
@@ -1409,40 +1451,12 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
-//! Whether a cast can depend on the time zone of the session, the fields of structs are cast by name
-static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
-	if (source == target || source.id() == LogicalTypeId::SQLNULL) {
-		return false;
-	}
-	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
-		for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
-			for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
-				if (source_child.first == target_child.first &&
-				    CastDependsOnTimeZone(source_child.second, target_child.second)) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-	if (StatsBoundsRequireOffset(source) && StatsBoundsRequireOffset(target)) {
-		// a TIMESTAMPTZ is the same instant in another precision
-		return false;
-	}
-	return DuckLakeUtil::DependsOnTimeZone(source) || DuckLakeUtil::DependsOnTimeZone(target);
-}
-
 //! Casts the rows of a client that sends them with the types from before it altered the table
 static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const ColumnDataCollection &rows,
                                                  const DuckLakeTableEntry &table) {
 	auto types = table.GetTypes();
 	for (idx_t c = 0; c < types.size(); c++) {
-		auto &row_type = rows.Types()[c];
-		if (CastDependsOnTimeZone(row_type, types[c])) {
-			throw InvalidInputException("The cast of column %s from %s to %s depends on the time zone, send the rows "
-			                            "with the new type",
-			                            table.GetFieldId(PhysicalIndex(c)).Name(), row_type, types[c]);
-		}
+		VerifyCastOfRows(table.GetFieldId(PhysicalIndex(c)).Name(), rows.Types()[c], types[c]);
 	}
 	auto result = DuckLakeInlinedData::CreateCollection(context, types);
 	DataChunk result_chunk;
@@ -1484,6 +1498,10 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	if (new_data->data->ColumnCount() != types.size()) {
 		throw InvalidInputException("insert_rows requires the %llu columns of table %s, but the rows have %llu",
 		                            types.size(), table.name, new_data->data->ColumnCount());
+	}
+	if (!parameters.row_ids.empty() && parameters.row_ids.size() != new_data->data->Count()) {
+		throw InvalidInputException("insert_rows requires no row ids or one for each of the %llu rows, but has %llu",
+		                            new_data->data->Count(), parameters.row_ids.size());
 	}
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
