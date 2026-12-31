@@ -152,6 +152,7 @@
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/stats/table_stats_statements_postgres.test",
+        "test/sql/retry/dropped_file_commit_read_committed_postgres.test",
         "test/sql/stats/file_list_read_committed_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",

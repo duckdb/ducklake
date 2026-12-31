@@ -59,3 +59,23 @@ JOIN dropped_file_retry_meta.ducklake_table t ON t.table_id = s.table_id
 WHERE t.table_name = 't'
 ----
 100
+
+# con2 drops the last file first, so the commit of con1 finds that its rows are gone
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM ducklake.t
+
+statement ok con2
+DELETE FROM ducklake.t
+
+query I con2
+SELECT count(*) FROM ducklake.t WHERE i = 150
+----
+0
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict - attempting to delete from file with index .* another transaction has deleted from it.*
