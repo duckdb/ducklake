@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_rebase_create_from_branch_concurrent.test
-# description: on a SQLite catalog in WAL mode a rebase beside a creation from its branch
+# description: on a SQLite catalog in WAL mode a rebase beside a creation from its branch and a merge into its branch
 # group: [branches]
 
 require ducklake

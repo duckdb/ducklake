@@ -1,0 +1,116 @@
+# name: test/sql/quack/branch_revert_expiry_held_call.test
+# description: on Quack a revert behind an expiry of the head is refused where another commit lands ahead of its end
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# 1 creates t with two rows, 2 creates w, 3 inserts a row into t and is the head
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) r(i, v)
+
+statement ok
+CREATE TABLE lake.w (n INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (3, 'c')
+
+# one thread runs the pipelines of the statement of the call in one order
+statement ok
+SET threads = 1
+
+# the log carries the signals of both connections
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+# an expiry of the head selects nothing
+onlyif threadid=0
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+
+# the call is bound when the gate opens, the head is no head any more when it ends and the expiry selects it
+onlyif threadid=0
+statement error
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT write_log('call entered', return_value := false), 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'other committed'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 3000
+)
+SELECT r.rows_deleted FROM ducklake_revert('lake', 3) r, (SELECT count(*) FROM gate WHERE done) g
+----
+Invalid Input Error: Cannot revert snapshot 3 of branch "main": the snapshot is expired by this transaction
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'call entered'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 3000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+INSERT INTO lake.w VALUES (1)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('other committed')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the commit of the other connection stands alone, no snapshot is expired
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 1 ORDER BY snapshot_id
+----
+2	created_table:"main"."w"
+3	inserted_into_table:1
+4	inserted_into_table:2
+
+query IT
+SELECT (SELECT count(*) FROM ducklake_snapshots('lake')), (SELECT string_agg(v, '' ORDER BY rowid) FROM lake.t)
+----
+5	abc
+
+# a call of its own reverts the snapshot
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	1
+
+statement ok
+RESET threads
+
+statement ok
+DETACH lake

@@ -128,9 +128,11 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid
+	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
-	static bool FindChangeNotPicked(const string &changes_made, string &entry);
+	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
+	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
 	//! The change list without created branches and without the expired snapshots above the given one
 	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables

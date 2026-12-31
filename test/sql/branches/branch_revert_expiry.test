@@ -1,0 +1,286 @@
+# name: test/sql/branches/branch_revert_expiry.test
+# description: a revert is refused behind an expiry of one of its two snapshots, a tag or the revert itself keeps one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table, 2 inserts four rows, 3 updates one of them and deletes the three others
+statement ok
+CREATE TABLE lake.e (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.e SELECT i, i * 10 FROM range(1, 5) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.e SET a = 100 WHERE id = 1
+
+statement ok
+DELETE FROM lake.e WHERE id IN (2, 3, 4)
+
+statement ok
+COMMIT
+
+# snapshot 4 creates a second table, 5 and 6 insert into it, 7 inserts into the first
+statement ok
+CREATE TABLE lake.f (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.f SELECT i, i * 10 FROM range(1, 5) r(i)
+
+statement ok
+INSERT INTO lake.f VALUES (11, 110)
+
+statement ok
+INSERT INTO lake.e VALUES (21, 210)
+
+# the feed of snapshot 3 holds both versions of the row it updated and the three rows it deleted
+query ITII
+SELECT rowid, change_type, id, a FROM lake.table_changes('e', 3, 3) ORDER BY rowid, change_type
+----
+0	update_postimage	1	100
+0	update_preimage	1	10
+1	delete	2	20
+2	delete	3	30
+3	delete	4	40
+
+# snapshot 8 expires the snapshot before it
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2])
+----
+2
+
+# the file that snapshot 3 emptied is listed no more, its feed is short and names the new version as an insert
+query ITII
+SELECT rowid, change_type, id, a FROM lake.table_changes('e', 3, 3) ORDER BY rowid, change_type
+----
+0	insert	1	100
+
+# so the revert of snapshot 3 is refused, an inverse of that feed would delete the row and bring none back
+statement error
+CALL ducklake_revert('lake', 3)
+----
+snapshot 2, the snapshot before it, was expired
+
+# snapshot 9 tags snapshot 6, snapshot 10 expires the snapshot before it alone, the tag keeps its own
+statement ok
+CALL ducklake_create_tag('lake', 'keep', version => 6)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [5, 6])
+----
+5
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	expired_snapshot:2
+9	created_tag:"keep"
+10	expired_snapshot:5
+
+# the tagged snapshot is read as before and not reverted
+query II
+SELECT id, a FROM lake.f AT (VERSION => 'keep') ORDER BY id
+----
+1	10
+2	20
+3	30
+4	40
+11	110
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+snapshot 5, the snapshot before it, was expired
+
+# snapshot 11 expires snapshot 7, whose revert names its own snapshot
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [7])
+----
+7
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+the snapshot was expired
+
+# snapshot 12 inserts a row and is the head, snapshot 13 expires every older snapshot but the tagged one
+statement ok
+INSERT INTO lake.f VALUES (12, 120)
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', older_than => now()) ORDER BY snapshot_id
+----
+0
+1
+3
+4
+8
+9
+10
+11
+
+# the head of that moment stands without the snapshot before it, its revert is refused
+query I
+SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id
+----
+6
+12
+13
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+snapshot 11, the snapshot before it, was expired
+
+# none of the four refused calls wrote a row
+query II
+SELECT id, a FROM lake.e ORDER BY id
+----
+1	100
+21	210
+
+query I
+SELECT count(*) FROM lake.f
+----
+6
+
+# snapshot 14 inserts a row behind the expiries, its revert lands
+statement ok
+INSERT INTO lake.e VALUES (22, 220)
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	e	0	0	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 13 ORDER BY snapshot_id
+----
+14	inserted_into_table:1
+15	deleted_from_table:1,reverted_snapshot:14
+
+# snapshot 16 tags snapshot 14, which an expiry then names and does not select
+statement ok
+CALL ducklake_create_tag('lake', 'held', version => 14)
+
+# a drop of the tag behind that expiry releases the snapshot to it, so the revert of snapshot 15 behind it is refused
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+statement ok
+CALL ducklake_drop_tag('lake', 'held')
+
+statement error
+CALL ducklake_revert('lake', 15)
+----
+Cannot revert snapshot 15 of branch "main": snapshot 14, the snapshot before it, is expired by this transaction
+
+statement ok
+COMMIT
+
+# a drop of the tag behind the call releases nothing, the revert keeps the snapshot that the tag kept until then
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+query TTIII
+CALL ducklake_revert('lake', 15)
+----
+main	e	1	0	0
+
+statement ok
+CALL ducklake_drop_tag('lake', 'held')
+
+statement ok
+COMMIT
+
+# snapshot 17 holds the revert and the drop and no expiry, its feed is the inverse of the feed of snapshot 15
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 15 ORDER BY snapshot_id
+----
+16	created_tag:"held"
+17	inserted_into_table:1,dropped_tag:"held",reverted_snapshot:15
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots('lake') ORDER BY snapshot_id
+----
+6
+12
+13
+14
+15
+16
+17
+
+query TII
+SELECT change_type, id, a FROM lake.table_changes('e', 17, 17)
+----
+insert	22	220
+
+# dev continues from snapshot 14 of main, its snapshots 15 and 16 insert a row each
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 14)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop k 15 17
+
+statement ok
+INSERT INTO dev.e VALUES ({k}, 0)
+
+endloop
+
+statement ok
+DETACH dev
+
+# a pick of snapshot 16 of dev keeps no snapshot of main, an expiry behind it removes the snapshots 15 and 16 of main
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	e	1	0	0
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [15, 16]) ORDER BY snapshot_id
+----
+15
+16
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
+ORDER BY snapshot_id
+----
+18	created_branch:"dev"
+19	inserted_into_table:1,expired_snapshot:15,expired_snapshot:16
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

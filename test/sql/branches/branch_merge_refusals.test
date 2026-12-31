@@ -65,9 +65,9 @@ CALL ducklake_merge_branch('dl', 'dev')
 Cannot merge branch "dev", branch "kid" continues from it
 
 statement error
-CALL ducklake_merge_branch('dl', 'kid')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
-Cannot merge branch "kid" yet, a branch is merged into main
+Corrupt DuckLake - branch "kid" continues from snapshot 4, which branch "dev" does not hold
 
 statement ok
 DELETE FROM meta.ducklake_branch WHERE branch_id = 8

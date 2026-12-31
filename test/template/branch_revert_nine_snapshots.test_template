@@ -1,0 +1,42 @@
+# Nine snapshots of main on a table and what a revert leaves of them, needs lake with inlining 0
+
+# snapshot 1 creates a table, 2 inserts four rows, 3 deletes a row
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# snapshot 4 inserts a row, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# the snapshots 5 to 9 insert a row each
+foreach i,v 5,e 6,f 7,g 8,h 9,i
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, '{v}')
+
+endloop
+
+# the snapshots of main, the values of t by row id and the files under the data path that no row of the catalog names
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+    (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')) AS snapshots,
+    (SELECT string_agg(v, '' ORDER BY rowid) FROM lake.t) AS t_values,
+    (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)) AS unnamed

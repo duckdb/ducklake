@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_revert_unknown_publication.test
+# description: a revert whose commit was sent and failed without a rejection keeps its files and is sent once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# 1 creates a table with five rows, 2 updates a row and deletes another, 3 deletes a third, 4 creates another table
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)) v(id, a)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 200 WHERE id = 2
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE id = 4
+
+statement ok
+CREATE TABLE lake.u (id INTEGER)
+
+# a revert that brings a row back, updates another and is open while another connection commits to the other table
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	1	0
+
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+# the commit skips the WAL, the checkpoint that carries it writes its header and fails behind it
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 0
+
+# a commit checkpoints once the WAL of the metadata holds an entry written behind the attach
+statement ok
+SET wal_autocheckpoint_entries = 1
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error con1
+COMMIT
+----
+its commit was sent and failed without a rejection: Failed to commit: Checkpoint failed for database "meta"
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+SET wal_autocheckpoint_entries = 0
+
+# both attempts read the rows of the two snapshots, the one behind the other commit sent a batch and none came behind it
+query II
+SELECT count(*) FILTER (WHERE contains(query,
+        'ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id = 2) OR (branch_id = 0 AND snapshot_id = 1)')),
+    count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	1
+
+# the attach is made again on the metadata as the disk holds it
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the revert is snapshot 6 of main, behind the commit to the other table
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	inserted_into_table:2
+6	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:2
+
+query III
+SELECT rowid, id, a FROM lake.t ORDER BY rowid
+----
+0	1	10
+1	2	20
+4	5	50
+7	3	30
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

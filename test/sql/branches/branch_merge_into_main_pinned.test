@@ -1,0 +1,494 @@
+# name: test/sql/branches/branch_merge_into_main_pinned.test
+# description: the statements of merges into main beside their batch are pinned, a hash and a count per statement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# an expired snapshot, a data file dated per row, a schema change of a branch and new column stats are not pinned
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a logged statement masked in its catalog prefix, times, file names and file sizes
+statement ok
+CREATE MACRO masked(statement) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+    trim(regexp_replace(statement, '\s+', ' ', 'g')),
+    '\S+\.("?ducklake)', '\1', 'g'),
+    '''[^'']*''::TIMESTAMP WITH TIME ZONE', '<time>', 'g'),
+    'ducklake-[0-9a-f-]{36}', 'ducklake-<uuid>', 'g'),
+    '(''parquet'', \d+), \d+, \d+,', '\1, <size>, <footer>,', 'g'),
+    'file_size_bytes=\d+', 'file_size_bytes=N')
+
+# the logged batch of a merge by position
+statement ok
+CREATE MACRO merge_batch() AS TABLE
+SELECT ordinality AS position, left(md5(masked(statement)), 16) AS hash, masked(statement) AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# every other logged statement with the number of times it was sent
+statement ok
+CREATE MACRO merge_reads() AS TABLE
+SELECT left(md5(masked(query)), 16) AS hash, count(*) AS sent, masked(query) AS statement
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query NOT LIKE '%merged_branch%' GROUP BY ALL
+
+# main deletes from a data file before the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch inserts and deletes from the data file main had deleted from
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (4), (5), (6)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+# two deletes from its own data file, so the merge writes that delete file again at its own date plus the offset
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+DETACH dev
+
+# main inserts and adds a column beside the branch, which raises the schema versions of the moved rows by one
+statement ok
+INSERT INTO dl.o VALUES (10)
+
+statement ok
+ALTER TABLE dl.o ADD COLUMN w INTEGER
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the dry run plans the merge above three snapshots of main and counts the two delete files to write again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+5	8	0
+6	9	1
+7	10	1
+8	11	0
+
+statement ok
+CALL disable_logging()
+
+# a dry run sends no batch
+query I
+SELECT count(*) FROM merge_batch()
+----
+0
+
+statement ok
+CREATE TEMP TABLE reads_planned AS SELECT * FROM (VALUES
+    ('24dbdcdb5b204628', 1), ('2adf2de237cb497b', 1), ('2b347710fe78c482', 1), ('2d4b9ef3dccfdb83', 1),
+    ('34b9dbc9f941addb', 1), ('3acb080399864df8', 1), ('4324b8b3ee09bdcd', 1), ('5fa0acea32655c4f', 1),
+    ('6995406b309a8876', 1), ('76b65d82289e52eb', 1), ('802583430acf0549', 1), ('8362432f6219b7c1', 1),
+    ('897ad896505b6b00', 1), ('94bf556d69058e41', 1), ('9d7e2b82db8b29d0', 1), ('c7909693285750c3', 1),
+    ('c7d93a08a3835df1', 1)) pinned(hash, sent)
+
+# every other statement that is new, gone or sent another number of times, with the hash to pin and its text
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_planned p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+17	17
+
+# the dry run wrote no file under the data path
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+# main reads the table behind its new column, so the merge finds the catalog of main loaded
+query II
+SELECT * FROM dl.o
+----
+10	NULL
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge of the written branch moves its four snapshots and writes the two delete files again
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+5	8	0
+6	9	1
+7	10	1
+8	11	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE reads_moved AS SELECT * FROM (VALUES
+    ('24dbdcdb5b204628', 2), ('2adf2de237cb497b', 2), ('2b347710fe78c482', 2), ('2d4b9ef3dccfdb83', 2),
+    ('34b9dbc9f941addb', 2), ('3acb080399864df8', 2), ('417d362f1fa8829a', 1), ('4324b8b3ee09bdcd', 1),
+    ('5a6a3db89814905a', 1), ('5fa0acea32655c4f', 2), ('6995406b309a8876', 2), ('76b65d82289e52eb', 2),
+    ('802583430acf0549', 2), ('8362432f6219b7c1', 2), ('861a85a2251c6fd3', 1), ('8771308372aae7a3', 1),
+    ('897ad896505b6b00', 2), ('94bf556d69058e41', 2), ('9d7e2b82db8b29d0', 2), ('c7909693285750c3', 2),
+    ('c7d93a08a3835df1', 2), ('c8814dafdd90afdc', 1), ('de86388491fae716', 1)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_moved p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+23	39
+
+# the two new files are the delete files the merge wrote again, none is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+2	0
+
+# a branch without a commit of its own, main commits once beside it
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.o VALUES (12, 13)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
+----
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE reads_empty AS SELECT * FROM (VALUES
+    ('4324b8b3ee09bdcd', 1), ('475e427811f95ccf', 2), ('4ddcc5c8b7440f52', 2), ('76b65d82289e52eb', 2),
+    ('831800ad5c532294', 2), ('8d9f6742007c1de3', 1), ('9a44f7e8d422e7c4', 2), ('b76abead9b9f7908', 1),
+    ('bac643a26196bd29', 2), ('c22270005ec577ac', 2), ('c3f85fcb334d4f2b', 2), ('c7d93a08a3835df1', 2),
+    ('de86388491fae716', 1)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_empty p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+13	22
+
+# a branch whose fork is the head of main, which a row by hand alone reaches
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (9, 'still', 0, 15)
+
+# the branch inserts and deletes the last row of a data file of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS still (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'still', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO still.t VALUES (6)
+
+statement ok
+DELETE FROM still.t WHERE i = 3
+
+statement ok
+DETACH still
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'still')
+----
+16	16	0
+17	17	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE reads_unmoved AS SELECT * FROM (VALUES
+    ('0a6163fbae9f1261', 1), ('1eb454c18a77ea74', 1), ('34c09a3fcf5b71fa', 2), ('3f7ef19cb21e8f22', 1),
+    ('4324b8b3ee09bdcd', 1), ('43894e3ba8b1b1de', 2), ('5a6a3db89814905a', 1), ('6d8182fa0d6aedfd', 1),
+    ('76b65d82289e52eb', 2), ('9cb153514b3716f4', 1), ('b18dd7cd52db2a05', 2),
+    ('de86388491fae716', 1)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_unmoved p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+12	16
+
+# main attaches again, a delete of one row is inlined from here on and a larger one writes a file
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+# main deletes a row of a new data file inlined and two more rows with a delete file
+statement ok
+INSERT INTO dl.t VALUES (7), (8), (9), (10), (11)
+
+statement ok
+DELETE FROM dl.t WHERE i = 7
+
+statement ok
+DELETE FROM dl.t WHERE i IN (8, 9)
+
+# a branch at the head of main deletes from that data file, its delete file holds the deletions of main too
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (10, 'fold', 0, 21)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fold (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fold', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM fold.t WHERE i = 10
+
+statement ok
+DETACH fold
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge dates the delete file back and deletes the inlined deletion and the delete file of main it holds
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'fold')
+----
+22	22	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE reads_folded AS SELECT * FROM (VALUES
+    ('0e5527ed57e76760', 2), ('18cf39cf9e7a9a89', 1), ('2b4d20b9dfd27855', 2), ('4324b8b3ee09bdcd', 1),
+    ('481d60713bc1046a', 2), ('4f2574837b8ce01c', 1), ('76b65d82289e52eb', 2), ('92a619cff13b8c20', 1),
+    ('d4528cb3d7f2b060', 1), ('de86388491fae716', 1)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_folded p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+10	14
+
+# a statement that is not pinned answers with the hash to pin and its text, here a read of inlined deletions of main
+statement ok
+DELETE FROM reads_folded WHERE hash = '4f2574837b8ce01c'
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_folded p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+4f2574837b8ce01c	1	SELECT file_id, MIN(begin_snapshot) FROM "ducklake_inlined_delete_1" WHERE branch_id = 0 AND begin_snapshot <= 21 AND file_id IN (13) GROUP BY file_id;
+
+# main makes the same changes on a new data file
+statement ok
+INSERT INTO dl.t VALUES (12), (13), (14), (15), (16)
+
+statement ok
+DELETE FROM dl.t WHERE i = 12
+
+statement ok
+DELETE FROM dl.t WHERE i IN (13, 14)
+
+# main inlines a row, so the end of a branch deletes from an inlined data table too
+statement ok
+INSERT INTO dl.o VALUES (20, 21)
+
+# a branch made by the function forks below its creation, so its merge moves it by one snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'dated')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dated (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dated', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dated.t WHERE i = 15
+
+statement ok
+DETACH dated
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge writes the delete file again dated at the inlined deletion and raises the dates of the deletion table
+query III
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dated')
+----
+28	29	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE reads_dated AS SELECT * FROM (VALUES
+    ('27b9cd716ee40155', 2), ('2bd53412b3918084', 2), ('4324b8b3ee09bdcd', 1), ('45e5459b9b25bb88', 2),
+    ('4f6f4a37e7731dd4', 2), ('52e66f4a338a6a32', 2), ('577fa25c005f9000', 2), ('62c82b606ea4f31d', 2),
+    ('64a433101999003c', 2), ('65a2968f03917888', 2), ('6a0898f30817063e', 2), ('6d58aaf4fdf23dd6', 2),
+    ('76b65d82289e52eb', 2), ('7a3a969fa89d72ad', 1), ('8197c44d1ec2bf5e', 2), ('8456a7f042aaad13', 1),
+    ('92e90db2ba6272fc', 2), ('9edc061f2552d56c', 2), ('c0f03ac0164dff08', 2), ('c7d93a08a3835df1', 2),
+    ('de86388491fae716', 1), ('e145af89b8a3faea', 2), ('f8b44ce696bfcfa1', 2)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_dated p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+23	42
+
+# the one new file under the data path is the delete file the merge wrote again
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+# a branch and main both delete from a new data file, main with an inlined deletion
+statement ok
+INSERT INTO dl.t VALUES (17), (18), (19)
+
+statement ok
+CALL ducklake_create_branch('dl', 'clash')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS clash (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'clash', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM clash.t WHERE i = 17
+
+statement ok
+DETACH clash
+
+statement ok
+DELETE FROM dl.t WHERE i = 18
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the merge ends with the conflict of its plan
+statement error
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'clash')
+----
+Transaction conflict - attempting to merge branch "clash" - but its snapshot 32 meets snapshot 33 of main - attempting to delete from file with index "22" - but another transaction has deleted from it
+
+statement ok
+CALL disable_logging()
+
+# a refused merge sends no batch
+query I
+SELECT count(*) FROM merge_batch()
+----
+0
+
+statement ok
+CREATE TEMP TABLE reads_refused AS SELECT * FROM (VALUES
+    ('1643ff012ed8d495', 1), ('272181d3ea362aa4', 1), ('3f74909cc1a99da6', 1), ('4324b8b3ee09bdcd', 1),
+    ('4660398e3ded6f50', 1), ('4b3743650aa925b7', 1), ('51a17ed670d666cc', 1), ('6bd06af356925b37', 1),
+    ('74b63950150254d1', 1), ('76b65d82289e52eb', 2), ('b0386f75a76323e6', 1), ('b660748be888569b', 1),
+    ('c306e2e4741b8202', 1), ('c7d93a08a3835df1', 1), ('d8418f69b7d2a6c8', 1), ('d94b044cad2b7148', 1),
+    ('daff261b7a5a43ed', 1), ('dc418c44d754b89b', 1), ('ddbdade9abce0026', 1), ('ddd454d5d067335c', 1),
+    ('ea5ff4747fbefa5f', 1)) pinned(hash, sent)
+
+query TIT
+SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_refused p USING (hash)
+WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
+----
+
+query II
+SELECT count(*), sum(sent) FROM merge_reads()
+----
+21	22
+
+# every file an event of main names has its row and stands on disk behind the merges
+include test/template/branch_merge_named_files.test_template
+
+# every file the refused branch names has its row and stands on disk too
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

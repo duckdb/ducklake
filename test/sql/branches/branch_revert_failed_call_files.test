@@ -1,0 +1,378 @@
+# name: test/sql/branches/branch_revert_failed_call_files.test
+# description: a transaction cannot commit behind a revert of data files that an error ended between two tables
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# 6 and 9 update a row of t and insert a row into s, 7 and 10 insert a row into s alone, 8 and 11 a row into t alone
+foreach i 7 8
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'upd' WHERE i = {i}
+
+statement ok
+INSERT INTO lake.far.s VALUES (10{i}, 'new')
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.far.s VALUES (20{i}, 'alone')
+
+statement ok
+INSERT INTO lake.t VALUES (20{i}, 'alone')
+
+endloop
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY ALL
+----
+6	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+7	inserted_into_table:3
+8	inserted_into_table:1
+9	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1
+10	inserted_into_table:3
+11	inserted_into_table:1
+
+# while the session opens every file the call for 6 lands whole, and so do the calls for 7 and 8 in one transaction
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	1	0
+far	s	0	0	1
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+far	s	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+# the two commits of main undo the three, row 7 of t reads its first value under its row id
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 11 ORDER BY ALL
+----
+12	inserted_into_table:1,deleted_from_table:1,deleted_from_table:3,reverted_snapshot:6
+13	deleted_from_table:1,deleted_from_table:3,reverted_snapshot:7,reverted_snapshot:8
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i IN (7, 8) OR i > 29 ORDER BY rowid
+----
+7	7	a7
+8	8	upd
+33	208	alone
+
+query IT
+SELECT i, v FROM lake.far.s WHERE i > 29 ORDER BY i
+----
+108	new
+208	alone
+
+include test/template/branch_failed_call_state.test_template
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# a cached file is read without being opened, so the cache is off and the read of a closed file is refused
+statement ok
+SET enable_external_file_cache = false
+
+# from here the session opens the files of the schema main alone, a read of a file of s ends with a permission error
+statement ok
+SET allowed_directories = ['{DATA_PATH}/{BASE_TEST_NAME}_files/main/']
+
+statement ok
+SET enable_external_access = false
+
+# the steps of t run ahead of the step of s, whose read of a file of s ends the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# under the policy of the engine the error ends the transaction and the commit behind it is a rollback
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# the engine counts a permission error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+# the transaction holds what the steps of t wrote, the old version of the row in a data file
+query IITI
+SELECT rowid, i, v, new_files() FROM lake.t WHERE i = 8
+----
+8	8	a8	1
+
+# the commit is refused with this message and takes back what the call wrote
+statement error
+COMMIT
+----
+<REGEX>:.*commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back\n
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# the call for s alone ends in the read of its one step, the transaction holds no change of t and no file of main
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query II
+SELECT rows_changed(), new_files()
+----
+0	0
+
+# the commit of a transaction that holds this call and nothing else is refused as well
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# the call for t alone lands whole behind the same failed call, it ends the file of its row and writes none
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	t	0	0	1
+
+query II
+SELECT rows_changed(), new_files()
+----
+1	0
+
+# the commit is refused all the same and takes the call that landed with it
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# the refused commit takes the other statements of its transaction with it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (500, 'own')
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+query IIII
+FROM main_state()
+----
+13	0	0	0
+
+# a call that is explained runs no step and a call that lands is recorded, their transaction commits
+statement ok
+BEGIN
+
+statement ok
+EXPLAIN CALL ducklake_revert('lake', 11)
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds that one revert behind the calls that failed, no file under the data path is without a row
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+----
+14	deleted_from_table:1,reverted_snapshot:11
+
+query III
+SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()
+----
+14	1	0
+
+# side continues from snapshot 14 of main and holds no commit, its creation is snapshot 15
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a merge behind a call that ended in its one step is no change beside one, the commit is refused for the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+# so is the commit behind a merge and a call that ended behind the steps of t, which wrote a file
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+1
+
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_revert ended with an error in this transaction, which was rolled back
+
+# a merge behind a call that wrote a file before it ended is refused when it is called, as behind any change
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+<REGEX>:Permission Error: Cannot access file ".*_files.far.s.ducklake-[^"]*" - file system operations.*
+
+query I
+SELECT new_files()
+----
+1
+
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+# that refusal ends the transaction under this policy as well, the commit behind it is a rollback without an error
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds no merge and no file of the three calls, side stands
+query IIII
+SELECT snapshot, changed_rows, new_files - new_file_rows,
+    (SELECT count(*) FROM ducklake_branches('lake') WHERE branch_name = 'side') FROM main_state()
+----
+15	1	0	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

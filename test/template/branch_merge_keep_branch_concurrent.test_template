@@ -135,3 +135,78 @@ SELECT branch_name FROM ducklake_branches('dl') ORDER BY branch_id
 ----
 main
 dev
+
+# dev commits between the call and the commit of a merge into it, kid continues from the snapshot that lands on dev
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok merge
+BEGIN
+
+statement ok merge
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok merge
+COMMIT
+
+query TII
+SELECT k.branch_name, k.parent_id - d.branch_id, k.parent_branch_snapshot - (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+FROM ducklake_branches('dl') k, ducklake_branches('dl') d WHERE k.branch_name = 'kid' AND d.branch_name = 'dev'
+----
+kid	0	-1
+
+# a compaction of dev that planned before the merge does not take away a file in which the kept kid deleted since
+statement ok
+INSERT INTO dev.t VALUES (15)
+
+statement ok
+INSERT INTO dev.t VALUES (16)
+
+statement ok compact
+BEGIN
+
+query I compact
+SELECT files_created FROM ducklake_merge_adjacent_files('dev')
+----
+1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+
+statement ok
+DETACH kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 15
+
+statement maybe compact
+COMMIT
+----
+<REGEX>:.*attempting to compact table.*but another transaction has created a branch.*
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t WHERE i > 12
+----
+[13, 14, 15, 16, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t WHERE i > 12
+----
+[13, 14, 16, 20]

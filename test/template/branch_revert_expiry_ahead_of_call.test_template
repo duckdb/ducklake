@@ -1,0 +1,90 @@
+# A revert in a transaction that read its snapshot ahead of an expiry of another connection, needs lake with inlining 0
+
+# a cached file is read without being opened, so the cache is off and the open of a removed file fails
+statement ok
+SET enable_external_file_cache = false
+
+# 1 creates a table, 2 inserts four rows into it, 3 deletes them, 4 inserts four rows, 5 deletes them
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+loop k 1 3
+
+statement ok
+INSERT INTO lake.t SELECT i, i * 10 FROM range(4) r(i)
+
+statement ok
+DELETE FROM lake.t
+
+endloop
+
+# a transaction reads its snapshot, another connection expires the snapshot that wrote the file
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+0
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2])
+----
+2
+
+# the call reads the lake as its transaction does and returns the four rows, the commit misses the snapshot
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	4	0	0
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 3 of branch main - but another transaction has removed the snapshot before it\n
+
+# behind an expiry and a cleanup the call misses the file that its transaction still lists
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+0
+
+query I con2
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+statement error con1
+CALL ducklake_revert('lake', 5)
+----
+<REGEX>:(IO Error: Cannot open file|HTTP Error: HTTP GET error reading) .*\.parquet.*
+
+statement ok con1
+COMMIT
+
+# a call in a transaction of its own names the snapshot
+statement error con1
+CALL ducklake_revert('lake', 5)
+----
+Cannot revert snapshot 5 of branch "main": snapshot 4, the snapshot before it, was expired
+
+# no call left a row, a snapshot or a file
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	expired_snapshot:2
+7	expired_snapshot:4
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+FROM lake.t
+----
+0	0
