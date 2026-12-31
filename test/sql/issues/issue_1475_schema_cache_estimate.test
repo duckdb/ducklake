@@ -216,6 +216,43 @@ SELECT memory_usage_bytes > getvariable('cache_before_comment') FROM duckdb_memo
 ----
 true
 
+statement ok
+SET VARIABLE cache_before_comment = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+statement ok
+COMMENT ON TABLE variants.v IS 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'variants' AND table_name = 'v'
+----
+500
+
+query I
+SELECT memory_usage_bytes > getvariable('cache_before_comment') FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
+# a tag of a column that is not its comment, a table comment of the same size makes the next read load it
+statement ok
+INSERT INTO __ducklake_metadata_variants.ducklake_column_tag
+SELECT * REPLACE ('owner' AS key) FROM __ducklake_metadata_variants.ducklake_column_tag
+
+statement ok
+SET VARIABLE cache_before_tag = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+statement ok
+COMMENT ON TABLE variants.v IS 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'variants' AND table_name = 'v' AND cardinality(tags) = 1
+----
+1
+
+query I
+SELECT memory_usage_bytes > getvariable('cache_before_tag') FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
 # two lakes whose default expressions differ in the length of their argument names
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/issue_1475_short_names.db' AS short_names (DATA_PATH '{DATA_PATH}/issue_1475_short_names')

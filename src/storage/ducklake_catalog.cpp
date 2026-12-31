@@ -166,22 +166,22 @@ idx_t EstimateFieldIdMemory(const DuckLakeFieldId &field_id) {
 	return estimate;
 }
 
-idx_t EstimateColumnMemory(const ColumnDefinition &column) {
-	auto &name = column.Name().GetIdentifierName();
-	idx_t estimate = sizeof(ColumnDefinition) + name.size() + sizeof(idx_t);
-	estimate += EstimateStringMemory(name) + sizeof(column_t) + MAP_NODE_OVERHEAD;
-	estimate += EstimateValueMemory(column.Comment());
-	if (column.HasDefaultValue()) {
-		estimate += EstimateExpressionMemory(column.DefaultValue());
+idx_t EstimateTagMemory(const Value &comment, const InsertionOrderPreservingMap<string> &tags) {
+	idx_t estimate = EstimateValueMemory(comment);
+	for (auto &tag : tags) {
+		estimate += EstimateStringMemory(tag.first);
+		estimate += EstimateStringMemory(tag.second);
 	}
 	return estimate;
 }
 
-idx_t EstimateTagMemory(const CatalogEntry &entry) {
-	idx_t estimate = 0;
-	for (auto &tag : entry.tags) {
-		estimate += EstimateStringMemory(tag.first);
-		estimate += EstimateStringMemory(tag.second);
+idx_t EstimateColumnMemory(const ColumnDefinition &column) {
+	auto &name = column.Name().GetIdentifierName();
+	idx_t estimate = sizeof(ColumnDefinition) + name.size() + sizeof(idx_t);
+	estimate += EstimateStringMemory(name) + sizeof(column_t) + MAP_NODE_OVERHEAD;
+	estimate += EstimateTagMemory(column.Comment(), column.Tags());
+	if (column.HasDefaultValue()) {
+		estimate += EstimateExpressionMemory(column.DefaultValue());
 	}
 	return estimate;
 }
@@ -191,7 +191,7 @@ idx_t EstimateTableEntryMemory(const DuckLakeTableEntry &table) {
 	estimate += table.GetTableUUID().size();
 	estimate += table.DataPath().size();
 
-	estimate += EstimateTagMemory(table);
+	estimate += EstimateTagMemory(table.comment, table.tags);
 	for (const auto &column : table.GetColumns().Logical()) {
 		estimate += EstimateColumnMemory(column);
 	}
@@ -224,16 +224,24 @@ idx_t EstimateViewEntryMemory(const DuckLakeViewEntry &view) {
 	estimate += view.GetViewUUID().size();
 	estimate += view.GetQuerySQL().size();
 
-	estimate += EstimateTagMemory(view);
+	estimate += EstimateTagMemory(view.comment, view.tags);
 	estimate += view.aliases.size() * sizeof(string);
 	for (const auto &alias : view.aliases) {
 		estimate += EstimateStringMemory(alias.GetIdentifierName());
+	}
+	if (view.HasColumnComments()) {
+		// the info of the base class does not parse the query
+		auto info = view.ViewCatalogEntry::GetInfo();
+		for (const auto &comment : info->Cast<CreateViewInfo>().column_comments_map) {
+			estimate += EstimateStringMemory(comment.first.GetIdentifierName()) + MAP_NODE_OVERHEAD;
+			estimate += sizeof(Value) + EstimateValueMemory(comment.second);
+		}
 	}
 	return estimate;
 }
 
 idx_t EstimateMacroEntryMemory(const MacroCatalogEntry &macro_entry) {
-	idx_t estimate = EstimateTagMemory(macro_entry);
+	idx_t estimate = EstimateTagMemory(macro_entry.comment, macro_entry.tags);
 	estimate += macro_entry.macros.size() * sizeof(MacroFunction);
 	for (const auto &macro : macro_entry.macros) {
 		estimate += macro->ToSQL().size();
@@ -253,7 +261,7 @@ idx_t EstimateCatalogEntryMemory(const CatalogEntry &entry) {
 	case CatalogType::TABLE_MACRO_ENTRY:
 		return EstimateMacroEntryMemory(entry.Cast<MacroCatalogEntry>());
 	default:
-		return EstimateTagMemory(entry);
+		return EstimateTagMemory(entry.comment, entry.tags);
 	}
 }
 
