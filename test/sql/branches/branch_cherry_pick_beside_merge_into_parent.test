@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_cherry_pick_beside_merge_into_parent.test
+# description: cherry picks onto main beside a merge of their branch into its parent, ahead of that merge and behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2), (3)
+
+# ins continues from snapshot 4 of of_ins and del from snapshot 4 of of_del, which both continue from snapshot 3 of main
+foreach kid ins del
+
+statement ok
+CALL ducklake_create_branch('lake', 'of_{kid}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS of_{kid} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'of_{kid}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO of_{kid}.t VALUES (10)
+
+statement ok
+DETACH of_{kid}
+
+statement ok
+CALL ducklake_create_branch('lake', '{kid}', from_branch => 'of_{kid}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {kid} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{kid}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshot 5 of ins inserts a row, the snapshots 5 and 6 of del delete a row each from the data file of u
+statement ok
+INSERT INTO ins.t VALUES (20)
+
+statement ok
+DELETE FROM del.u WHERE i = 2
+
+statement ok
+DELETE FROM del.u WHERE i = 3
+
+statement ok
+DETACH ins
+
+statement ok
+DETACH del
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# a pick is a change also once its row is deleted again, a merge into a parent behind it is refused
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 5)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 20
+
+statement error
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'of_ins')
+----
+Cannot merge branch "ins", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a merge into a parent ahead of such a pick is refused at the commit
+statement ok
+BEGIN
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'of_ins')
+----
+5	6	NULL
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 5)
+----
+main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 20
+
+statement error
+COMMIT
+----
+Cannot merge branch "ins", a branch is merged in a transaction of its own
+
+# beside a dry run a pick lands in either order of the two, as the snapshots 8 and 9 of main
+query TIIIT
+SELECT p.table_name, p.rows_inserted, m.source_snapshot, m.snapshot, m.conflict
+FROM ducklake_cherry_pick('lake', 'ins', 5) p,
+    ducklake_merge_branch('lake', 'ins', into_branch => 'of_ins', dry_run => true) m
+----
+t	1	5	6	NULL
+
+query TIIIT
+SELECT p.table_name, p.rows_deleted, m.source_snapshot, m.snapshot, m.conflict
+FROM ducklake_merge_branch('lake', 'del', into_branch => 'of_del', dry_run => true) m,
+    ducklake_cherry_pick('lake', 'del', 5) p ORDER BY ALL
+----
+u	1	5	6	NULL
+u	1	6	7	NULL
+
+# the picks moved neither parent, both branches land on the snapshots of the dry runs
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', into_branch => 'of_ins')
+----
+5	6	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('lake', 'del', into_branch => 'of_del') ORDER BY ALL
+----
+5	6	NULL
+6	7	NULL
+
+# snapshot 6 of del is snapshot 7 of of_del now, main picks it there and deletes its one row
+query TTIII
+CALL ducklake_cherry_pick('lake', 'of_del', 7)
+----
+main	u	0	0	1
+
+# nothing records a pick, the merge of of_ins lands the picked insert a second time
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'of_ins') ORDER BY ALL
+----
+4	13	NULL
+5	14	NULL
+6	15	NULL
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+10
+20
+20
+
+# the first delete of del meets its own pick on main, the merge of of_del is refused
+statement error
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'of_del')
+----
+<REGEX>:.*merge branch "of_del" - but its snapshot 6 meets snapshot 9 of main - attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+# main holds three picks, two merges into a parent and the merge of of_ins, what was refused left no snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
+----
+8	inserted_into_table:1
+9	deleted_from_table:2
+10	merged_branch:"ins"
+11	merged_branch:"del"
+12	deleted_from_table:2
+13	inserted_into_table:1
+14	NULL
+15	inserted_into_table:1
+16	merged_branch:"of_ins"
+
+# the new files are those of the three picks and the delete file the merge of del wrote again, no older file is gone
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+4	0
+
+include test/template/branch_merge_named_files.test_template
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

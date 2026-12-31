@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_create_from_branch_concurrent.test
-# description: a rebase beside a creation from its branch, the commits in both orders
+# description: a rebase beside a creation from its branch and beside a merge into its branch, the commits in both orders
 # group: [branches]
 
 require ducklake
