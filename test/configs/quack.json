@@ -154,6 +154,7 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/retry/dropped_file_commit_read_committed_postgres.test",
         "test/sql/stats/file_list_read_committed_postgres.test",
+        "test/sql/data_inlining/renamed_column_read_committed_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
