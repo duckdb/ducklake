@@ -44,3 +44,16 @@ CHECKPOINT lake
 
 statement ok
 SET GLOBAL errors_as_json = false
+
+# a table that ran out of memory in the first step is reported before the later step
+statement ok
+CREATE TABLE lake.long_rows WITH (data_inlining_row_limit = 1000) AS
+SELECT rpad(i::VARCHAR, 40000, 'x') AS body FROM range(1000) t(i)
+
+statement ok
+SET memory_limit = '32MB'
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Out of Memory Error: Failed to perform CHECKPOINT; in DuckLake:  Failed to flush table main.long_rows: [^{]*

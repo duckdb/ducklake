@@ -15,7 +15,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_
 
 statement ok
 CREATE VIEW long_rows AS
-SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested FROM range(40000) t(i)
+SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested, nested::VARIANT AS variant
+FROM range(40000) t(i)
 
 statement ok
 CREATE TABLE lake.updated AS FROM long_rows
@@ -26,8 +27,20 @@ CREATE TABLE lake.merged AS FROM long_rows LIMIT 20000
 statement ok
 SET threads = 2
 
+# the rows count against the memory limit
+statement ok
+SET max_temp_directory_size = '0B'
+
 statement ok
 SET memory_limit = '32MB'
+
+statement error
+SELECT count(*), sum(i), max(length(body)) FROM lake.updated
+----
+<REGEX>:Out of Memory Error.*
+
+statement ok
+RESET max_temp_directory_size
 
 query III
 SELECT count(*), sum(i), max(length(body)) FROM lake.updated
@@ -45,8 +58,8 @@ endloop
 statement ok
 CREATE VIEW wrong_rows AS
 SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.updated)
-WHERE i <> position - 1 OR body <> CASE WHEN i % 4 = 0 THEN 'uu' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
-OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]}
+WHERE i <> position - 1 OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]} OR variant.id::BIGINT IS DISTINCT FROM i
+OR body IS DISTINCT FROM CASE WHEN i % 4 = 0 THEN 'uu' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
 
 query I
 SELECT count(*) FROM wrong_rows
@@ -108,6 +121,51 @@ SELECT count(*), sum(i), max(length(body)) FROM lake.merged
 40000	399980000	1024
 
 query I
-SELECT max(row_group_num_rows) >= 6000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
+SELECT max(row_group_num_rows) >= 6000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/main/merged/*.parquet')
 ----
 true
+
+# a catalog can store the rows and their versions in any order
+statement ok
+CREATE TABLE lake.reversed AS SELECT i, 0 AS version FROM range(5000) t(i)
+
+loop version 1 3
+
+statement ok
+UPDATE lake.reversed SET version = {version} WHERE i % 2 = 0
+
+endloop
+
+statement ok
+CREATE TABLE stored AS FROM __ducklake_metadata_lake.ducklake_inlined_data_3_3
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_3_3
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_3_3 FROM stored ORDER BY ALL DESC
+
+loop flushed 0 2
+
+query III
+SELECT count(*), sum(version), count(*) FILTER (WHERE i <> position - 1)
+FROM (SELECT *, row_number() OVER () AS position FROM lake.reversed)
+----
+5000	5000	0
+
+query II
+SELECT count(*), sum(version) FROM lake.reversed AT (VERSION => 10)
+----
+5000	2500
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE position <> version_position)
+FROM (SELECT row_number() OVER () AS position, row_number() OVER (ORDER BY i, version) AS version_position
+      FROM ducklake_table_insertions('lake', 'main', 'reversed', 0, 11))
+----
+10000	0

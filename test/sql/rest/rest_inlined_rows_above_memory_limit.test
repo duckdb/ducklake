@@ -20,13 +20,27 @@ CREATE TABLE lake.long_rows AS SELECT rpad(i::VARCHAR, 40000, 'x') AS body FROM 
 statement ok rest_db:rest_server_con
 SET memory_limit = '32MB'
 
+# the rows count against the memory limit of the client too
+statement ok
+SET max_temp_directory_size = '0B'
+
 statement ok
 SET memory_limit = '32MB'
 
+statement error
+SELECT count(*), max(length(body)) FROM lake.t
+----
+<REGEX>:Out of Memory Error.*
+
+statement ok
+RESET max_temp_directory_size
+
+statement ok
+CREATE VIEW wrong_rows AS SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.t)
+WHERE i <> position - 1 OR body IS DISTINCT FROM CASE WHEN i % 4 = 0 THEN 'u' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
+
 query II
-SELECT count(*), count(*) FILTER (WHERE i <> position - 1 OR
-    body <> CASE WHEN i % 4 = 0 THEN 'u' ELSE '' END || lpad(i::VARCHAR, 1024, '0'))
-FROM (SELECT *, row_number() OVER () AS position FROM lake.t)
+SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.t
 ----
 40000	0
 
@@ -40,5 +54,10 @@ SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY table_na
 ----
 long_rows	0
 t	1
+
+query II
+SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.t
+----
+40000	0
 
 include test/template/rest_teardown.test_template
