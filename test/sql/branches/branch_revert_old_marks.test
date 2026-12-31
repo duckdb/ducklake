@@ -61,9 +61,10 @@ ROLLBACK
 
 endloop
 
-# a table can have the name of one
+# the name of a table can hold these words
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."created_branch"' WHERE snapshot_id = 1
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."created_branch_inlined_insert"'
+WHERE snapshot_id = 1
 
 statement error
 CALL ducklake_revert('lake', 2)
