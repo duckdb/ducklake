@@ -1,5 +1,5 @@
 # name: test/sql/branches/sqlite_wal_branch_create_beside_merge.test
-# description: on a SQLite catalog in WAL mode a merge of main is refused when a branch was created in its window
+# description: on a SQLite catalog in WAL mode a merge of main commits beside a branch created in its window
 # group: [branches]
 
 require ducklake

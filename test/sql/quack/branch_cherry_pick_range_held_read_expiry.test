@@ -1,0 +1,261 @@
+# name: test/sql/quack/branch_cherry_pick_range_held_read_expiry.test
+# description: on Quack a call beside an expiry of the snapshot ahead of its range ends at its counts or at its commit
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.m AS SELECT * FROM (VALUES (1, 1), (2, 2), (3, 3), (4, 4)) v(id, a)
+
+# tgt continues from snapshot 1 of main
+statement ok
+CALL ducklake_create_branch('lake', 'tgt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'tgt_meta', BRANCH 'tgt', DATA_INLINING_ROW_LIMIT 0)
+
+# 3 of main and 2 of tgt update row 3 alike, 4 of main updates it again and ends the file that 3 wrote, 5 inserts a row
+foreach source lake tgt
+
+statement ok
+UPDATE {source}.m SET a = 30 WHERE id = 3
+
+endloop
+
+statement ok
+UPDATE lake.m SET a = 31 WHERE id = 3
+
+statement ok
+INSERT INTO lake.m VALUES (10, 10)
+
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# the server keeps a copy of the tables of the catalog that an expiry writes, and puts the rows of a copy back
+statement ok
+CREATE MACRO expiry_tables() AS ['snapshot', 'snapshot_changes', 'data_file', 'file_visibility', 'file_column_stats',
+    'files_scheduled_for_deletion']
+
+statement ok
+CREATE MACRO keep_tables(copy) AS array_to_string(list_transform(expiry_tables(), lambda tbl: format(
+    'CREATE TABLE main.{0}_{1} AS SELECT * FROM main.ducklake_{1};', copy, tbl)), ' ')
+
+statement ok
+CREATE MACRO put_tables(copy) AS array_to_string(list_transform(expiry_tables(), lambda tbl: format(
+    'DELETE FROM main.ducklake_{1}; INSERT INTO main.ducklake_{1} SELECT * FROM main.{0}_{1};', copy, tbl)), ' ')
+
+# main expires 3, the snapshot ahead of the range 4 to 5, and the file that 4 ended goes with it
+statement ok
+FROM on_server(keep_tables('ahead'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS seed (METADATA_CATALOG 'seed_meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('seed', versions => [3])
+----
+[3]
+
+statement ok
+DETACH seed
+
+statement ok
+FROM on_server(keep_tables('behind'))
+
+query II
+SELECT (SELECT count(*) FROM on_server('FROM main.ahead_data_file EXCEPT FROM main.behind_data_file')),
+    (SELECT count(*) FROM on_server('FROM main.behind_snapshot EXCEPT FROM main.ahead_snapshot'))
+----
+1	1
+
+# an expiry by this client would end the read that waits, so the rows it wrote are taken back and written again by hand
+statement ok
+FROM on_server(put_tables('ahead'))
+
+statement ok
+SET VARIABLE head = (SELECT id FROM tgt.current_snapshot())
+
+# what the range returns where nothing disturbs it
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5)
+----
+main	m	1	1	0
+
+statement ok
+ROLLBACK
+
+# the listing ahead of that of the delete waits, the check holds the removed row, the delete none and the counts differ
+foreach form call transaction
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(5))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0&&form=transaction
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5)
+----
+<REGEX>:.*the rows it removes from table "m" changed while the call ran, call it again in a statement of its own\n
+
+onlyif threadid=0&&form=transaction
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+FROM on_server(put_tables('behind'))
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.m), (SELECT id FROM tgt.current_snapshot()) - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 30), (4, 4)]	0
+
+statement ok
+FROM on_server(put_tables('ahead'))
+
+endloop
+
+# the listing behind that of the delete waits, the update of row 3 folds to a delete and an insert, the commit ends it
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(8))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5)
+----
+main	m	2	0	1
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+FROM on_server(put_tables('behind'))
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.m), (SELECT id FROM tgt.current_snapshot()) - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 30), (4, 4)]	0
+
+statement ok
+FROM on_server(put_tables('ahead'))
+
+# a listing of the scan of the updated rows waits, row 3 is updated and inserted as well, the commit ends it
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(12))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 5)
+----
+main	m	2	1	0
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 4 of branch main - but another transaction has removed the snapshot before it\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+statement ok
+FROM on_server(put_tables('behind'))
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT (SELECT list((id, a) ORDER BY id) FROM tgt.m), (SELECT id FROM tgt.current_snapshot()) - getvariable('head')
+----
+[(1, 1), (2, 2), (3, 30), (4, 4)]	0
+
+statement ok
+FROM on_server(put_tables('ahead'))
+
+statement ok
+RESET default_transaction_invalidation_policy

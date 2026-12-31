@@ -35,10 +35,10 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 example	20	1
 
 # We create max one file, since we use the default size limits, one file should fit all
-query II
-SELECT max(data_file_id), min (data_file_id) FROM __ducklake_metadata_ducklake.ducklake_data_file
+query I
+SELECT sum(file_count) FROM ducklake_table_info('ducklake')
 ----
-20	20
+1
 
 statement ok
 DROP TABLE example;
@@ -61,7 +61,7 @@ INSERT INTO example VALUES ({i});
 endloop
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT sum(file_count) FROM ducklake_table_info('ducklake')
 ----
 20
 
@@ -81,7 +81,7 @@ CALL ducklake_merge_adjacent_files('ducklake', 'example', max_compacted_files=>0
 The max_compacted_files option must be greater than zero.
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT sum(file_count) FROM ducklake_table_info('ducklake')
 ----
 20
 
@@ -95,7 +95,7 @@ FROM ducklake_merge_adjacent_files('ducklake', 'example', max_compacted_files=>2
 
 # File count should have decreased
 query I
-SELECT count(*) < 20 FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT sum(file_count) BETWEEN 1 AND 19 FROM ducklake_table_info('ducklake')
 ----
 true
 
@@ -159,7 +159,7 @@ INSERT INTO table2 VALUES ({i});
 endloop
 
 query I
-SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT sum(file_count) FROM ducklake_table_info('ducklake')
 ----
 20
 
@@ -173,7 +173,7 @@ FROM ducklake_merge_adjacent_files('ducklake', max_compacted_files=>1)
 
 # Both tables got compacted (1 operation each), file count decreased
 query I
-SELECT count(*) < 20 FROM __ducklake_metadata_ducklake.ducklake_data_file
+SELECT sum(file_count) BETWEEN 1 AND 19 FROM ducklake_table_info('ducklake')
 ----
 true
 

@@ -1,5 +1,5 @@
 # name: test/sql/compaction/merge_adjacent_beside_branches.test
-# description: a merge of main leaves the files that began at or below the youngest fork on main
+# description: a merge of main takes the files a branch inherits, the branch keeps reading the sources
 # group: [compaction]
 
 require ducklake
@@ -17,17 +17,36 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-# five files that begin at the snapshots 2 to 6
+# five files of two rows that begin at the snapshots 2 to 6
 loop i 1 6
 
 statement ok
-INSERT INTO dl.t VALUES ({i})
+INSERT INTO dl.t VALUES ({i}), ({i} + 10)
 
 endloop
 
-# dev forks from main at 3
+# dev forks from main at 3 and inherits the first two files
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev writes a delete file on the first and ends the second
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 12)
+
+# the snapshot each file of main begins at, by its id
+statement ok
+CREATE TEMP TABLE source_begins AS SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = FALSE
+
+statement ok
+SET VARIABLE merge_snapshot = (SELECT max(snapshot_id) + 1 FROM meta.ducklake_snapshot WHERE branch_id = 0)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -35,168 +54,310 @@ CALL truncate_duckdb_logs()
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
+# the merge takes the five files
 query II
 SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
 ----
-3	1
+5	1
 
 statement ok
 CALL disable_logging()
 
-# the files dev inherits at its fork stay, the three later files are one file that begins at 4
+# its listing reads no branch
 query II
-SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f
-    ON f.data_file_id = v.data_file_id ORDER BY ALL
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_branch b%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%snapshot_ranges AS%'
 ----
-2	1
-3	1
-4	3
+1	0
 
-# the listing names no fork and bounds the begin of no file, one read of the forks follows
+# the sources end at the merge, where the merged file begins
 query IIII
-SELECT listings, bounded, fork_reads, listed < forks_read
-FROM (SELECT count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
-                              AND query NOT LIKE '%parent_branch_snapshot%') AS listings,
-             count(*) FILTER (WHERE query LIKE '%snapshot_ranges AS%'
-                              AND regexp_matches(query, 'data\.begin_snapshot\s*[<>]')) AS bounded,
-             count(*) FILTER (WHERE query LIKE '%parent_branch_snapshot%') AS fork_reads,
-             max(timestamp) FILTER (WHERE query LIKE '%snapshot_ranges AS%') AS listed,
-             min(timestamp) FILTER (WHERE query LIKE '%parent_branch_snapshot%') AS forks_read
-      FROM duckdb_logs_parsed('DuckLakeMetadata'))
+SELECT f.record_count, f.partial_max, b.snapshot_id, e.snapshot_id - getvariable('merge_snapshot')
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility b ON b.data_file_id = f.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0
+    AND e.is_delete = TRUE
+WHERE b.snapshot_id < getvariable('merge_snapshot')
+ORDER BY b.snapshot_id
 ----
-1	0	1	true
+2	NULL	2	0
+2	NULL	3	0
+2	NULL	4	0
+2	NULL	5	0
+2	NULL	6	0
 
-# the files dev inherited merge once its row is gone, and a merge without a branch row reads no fork
-statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 1
-
-statement ok
-CALL truncate_duckdb_logs()
-
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-query II
-SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+query III
+SELECT f.record_count, f.partial_max, e.snapshot_id
+FROM meta.ducklake_data_file f
+JOIN meta.ducklake_file_visibility b ON b.data_file_id = f.data_file_id AND b.branch_id = 0 AND b.is_delete = FALSE
+LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0
+    AND e.is_delete = TRUE
+WHERE b.snapshot_id = getvariable('merge_snapshot')
 ----
-3	1
-
-statement ok
-CALL disable_logging()
+10	6	NULL
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%parent_branch_snapshot%'
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 0
 
-query II
-SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f
-    ON f.data_file_id = v.data_file_id ORDER BY ALL
+# main reads the merged file, dev its sources with its own deletes
+query I
+SELECT list(i ORDER BY i) FROM dl.t
 ----
-2	5
+[1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
 
-# a branch without a parent places no cap on main, so the files that begin at 9 and 10 merge with the first
-loop i 6 8
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[11]
+
+# dev writes on beside the ended sources
+statement ok
+INSERT INTO dev.t VALUES (100)
 
 statement ok
-INSERT INTO dl.t VALUES ({i})
+DELETE FROM dev.t WHERE i = 11
 
-endloop
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[100]
+
+# a branch created at an older snapshot reads the sources, one created at the head the merged file
+statement ok
+CALL ducklake_create_branch('dl', 'old', version => 4)
 
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (2, 'island', NULL, NULL)
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM old.t
+----
+[1, 2, 3, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
+
+# an expiry of main takes the two sources that neither a snapshot nor a branch reads
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
 
 query II
-SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = TRUE),
+       (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-3	1
+3	2
 
-# three files that begin at the snapshots 12 to 14
-loop i 8 11
-
-statement ok
-INSERT INTO dl.t VALUES ({i})
-
-endloop
-
-# feature forks from main at 12 and holds the snapshot 13, nested forks from feature at 13 and old from main at 2
-statement ok
-CALL ducklake_create_branch('dl', 'feature', version => 12)
-
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (4, 'nested', 3, 13)
-
-statement ok
-CALL ducklake_create_branch('dl', 'old', version => 2)
-
-statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
-    branch_id) SELECT 13, NOW(), schema_version, next_catalog_id, next_file_id, 3 FROM meta.ducklake_snapshot
-    WHERE snapshot_id = 12 AND branch_id = 0
-
-statement ok
-INSERT INTO meta.ducklake_snapshot_changes VALUES (13, NULL, NULL, NULL, NULL, 3)
-
-query II
-SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+# the two are the files that began behind the fork of old
+query T
+SELECT list(b.snapshot_id ORDER BY b.snapshot_id) FROM meta.ducklake_files_scheduled_for_deletion s
+JOIN source_begins b USING (data_file_id)
 ----
-2	1
+[5, 6]
 
-# the youngest fork on main is the 12 of feature, the fork of nested is a snapshot of feature and no cap of main
-query II
-SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f
-    ON f.data_file_id = v.data_file_id ORDER BY ALL
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-2	7
-12	1
-13	2
+[100]
+
+query I
+SELECT list(i ORDER BY i) FROM old.t
+----
+[1, 2, 3, 11, 12, 13]
+
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
+
+# without the two branches the next expiry takes the other three
+statement ok
+DETACH dev
+
+statement ok
+DETACH old
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'old')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = TRUE
+----
+0
+
+# the three the branches protected are scheduled with them, the cleanup takes no file late reads
+query T
+SELECT list(b.snapshot_id ORDER BY b.snapshot_id) FROM meta.ducklake_files_scheduled_for_deletion s
+JOIN source_begins b USING (data_file_id)
+----
+[2, 3, 4, 5, 6]
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+[1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
 
-# a row whose parent row is missing forks nothing from main, the youngest fork stays the 12 of feature
+query I
+SELECT list(i ORDER BY i) FROM late.t
+----
+[1, 2, 3, 4, 5, 11, 12, 13, 14, 15]
+
+# a branch numbers its snapshots from its fork on, so one of them carries the number of a snapshot of main
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (6, 'orphan', 7, 13)
-
-loop i 11 13
+CREATE TABLE dl.u (i INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES ({i})
+INSERT INTO dl.u VALUES (1)
 
-endloop
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+INSERT INTO dl.u VALUES (3), (4)
+
+statement ok
+DELETE FROM dl.u WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.u VALUES (100)
+
+statement ok
+INSERT INTO side.u VALUES (101)
+
+# main merges and rewrites u in one snapshot, then merges the two new files
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE mixed = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('mixed') AND branch_id <> 0
+----
+1
 
 query II
-SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'u')
+----
+2	1
+
+# that snapshot of main is expired, the snapshot of side with its number stands and is not read for it
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('mixed')])
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id <> 0) FROM meta.ducklake_snapshot
+WHERE snapshot_id = getvariable('mixed')
+----
+0	1
+
+query IIII
+SELECT snapshot_id - getvariable('mixed'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'u',
+    getvariable('mixed') - 5, getvariable('mixed') + 1) ORDER BY ALL
+----
+-5	0	insert	1
+-4	1	insert	2
+-3	2	insert	3
+-3	3	insert	4
+-2	2	delete	3
+0	0	update_postimage	1
+0	0	update_preimage	1
+0	1	update_postimage	2
+0	1	update_preimage	2
+0	3	update_postimage	4
+0	3	update_preimage	4
+
+query I
+SELECT list(i ORDER BY i) FROM side.u
+----
+[1, 2, 4, 100, 101]
+
+# a snapshot that a branch continues from keeps what main inserted at it in the change feed
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.v VALUES (1)
+
+statement ok
+INSERT INTO dl.v VALUES (2)
+
+statement ok
+SET VARIABLE pinned = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+CALL ducklake_create_branch('dl', 'pin')
+
+statement ok
+INSERT INTO dl.v VALUES (3)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'v')
 ----
 3	1
 
-# neither does a child of main without a fork snapshot
 statement ok
-INSERT INTO meta.ducklake_branch VALUES (8, 'forkless', 0, NULL)
+DELETE FROM dl.v WHERE i = 1
 
-loop i 13 15
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'v', delete_threshold => 0)
+----
+1	1
 
+# the expired merge is read as the end of the two files pin reads and the insert of the merged file
 statement ok
-INSERT INTO dl.t VALUES ({i})
+CALL ducklake_expire_snapshots('dl', older_than => now())
 
-endloop
+query IIII
+SELECT snapshot_id - getvariable('pinned'), rowid, change_type, i FROM ducklake_table_changes('dl', 'main', 'v',
+    getvariable('pinned'), getvariable('pinned') + 6) ORDER BY ALL
+----
+0	1	insert	2
+3	0	update_postimage	1
+3	0	update_preimage	1
+3	1	update_postimage	2
+3	1	update_preimage	2
+3	2	insert	3
+4	0	delete	1
 
 query II
-SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+SELECT (SELECT list(i ORDER BY i) FROM dl.v AT (VERSION => getvariable('pinned'))),
+    (SELECT list(i ORDER BY i) FROM dl.v)
 ----
-3	1
-
-query II
-SELECT v.snapshot_id, f.record_count FROM meta.ducklake_file_visibility v JOIN meta.ducklake_data_file f
-    ON f.data_file_id = v.data_file_id ORDER BY ALL
-----
-2	7
-12	1
-13	6
-
-query II
-SELECT count(*), sum(i) FROM dl.t
-----
-14	105
+[1, 2]	[2, 3]

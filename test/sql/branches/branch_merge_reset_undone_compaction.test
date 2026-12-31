@@ -33,7 +33,7 @@ INSERT INTO dev.t VALUES (10)
 statement ok
 INSERT INTO dev.t VALUES (11)
 
-# the merged file is dated 3, holds the rows of 3 and 4 and stands in for their two files
+# the merged file begins at 5, holds the rows of 3 and 4 and ends their two files
 query I
 SELECT files_created FROM ducklake_merge_adjacent_files('dev')
 ----
@@ -45,7 +45,7 @@ INSERT INTO dev.t VALUES (12)
 statement ok
 DETACH dev
 
-# the reset undoes the merge of the files and the last insert, the merged file holds nothing of an undone commit
+# the reset undoes the merge of the files and the last insert, the two files of 3 and 4 are back
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 

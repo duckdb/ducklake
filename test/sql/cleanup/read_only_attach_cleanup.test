@@ -29,6 +29,10 @@ INSERT INTO lake.big VALUES (2)
 statement ok
 CALL ducklake_merge_adjacent_files('lake')
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA lake.later
+
 statement ok
 CALL ducklake_expire_snapshots('lake', older_than => now())
 

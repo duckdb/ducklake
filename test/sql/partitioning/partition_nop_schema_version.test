@@ -76,6 +76,14 @@ FROM ducklake_merge_adjacent_files('ducklake', 'test')
 ----
 test	2	1
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+# the sources of the merge go once no snapshot reads them
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
@@ -100,7 +108,8 @@ SELECT part_key, value FROM ducklake.test ORDER BY ALL
 statement ok
 ALTER TABLE ducklake.test SET PARTITIONED BY (part_key, value);
 
+# the schema of the later snapshot took a version as well
 query I
 SELECT max(schema_version) FROM __ducklake_metadata_ducklake.ducklake_schema_versions WHERE table_id = 1
 ----
-3
+4

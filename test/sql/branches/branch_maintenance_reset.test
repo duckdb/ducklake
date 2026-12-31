@@ -68,13 +68,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the merged file answers below its merge
+# the sources answer below the merge
 query I
 SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 11]
 
-# the new row of dev writes at 5 and 6, deletes a row of the merged file at 7 and merges its own two files at 8
+# the new row of dev writes at 5 and 6, deletes a row of a source it inherits at 7 and merges its own two files at 8
 statement ok
 INSERT INTO dev.t VALUES (20)
 
@@ -89,7 +89,7 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
 ----
 2	1
 
-# the merged file of the row dev continues from is inherited, a rewrite on dev leaves it
+# the source dev deleted from is inherited from the row it continues from, a rewrite on dev leaves it
 query I
 SELECT count(*) FROM ducklake_rewrite_data_files('dev', delete_threshold => 0)
 ----
@@ -100,11 +100,11 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('de
 ----
 [5, 6, 7]
 
-# the sources of both merges
+# the sources of both merges stay while the snapshots of the merges stand
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-5
+0
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -139,7 +139,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 11, 20, 21]
 
-# a second reset below the first drops the row that maintained itself, its merged file and its delete file go
+# a second reset below the first drops the row that maintained itself, its merged file and the two sources go
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 3)
 
@@ -161,7 +161,7 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
-2
+3
 
 statement ok
 INSERT INTO dev.t VALUES (30)
@@ -171,11 +171,12 @@ SELECT list(i ORDER BY i) FROM dev.t
 ----
 [1, 2, 10, 30]
 
+# the row without a name keeps the two other sources of its merge and the merged file, its snapshots stand
 query III
 SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_delete_file),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-3	0	0
+6	0	0
 
 include test/template/branch_named_files.test_template
 

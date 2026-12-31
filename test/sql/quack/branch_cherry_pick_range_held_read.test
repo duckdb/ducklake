@@ -150,7 +150,7 @@ onlyif threadid=0&&form=transaction
 statement ok
 BEGIN
 
-# the later listings name no file, the call finds no row to write, lists the branches again and is told of the change
+# the look at the snapshot behind that listing finds none, the call lists the branches again and is told of the change
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', '{change}_{form}', 19, end_snapshot => 20)
@@ -198,11 +198,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the first listing stands around the commit of the change, the twelve others behind it
+# the first listing stands around the commit of the change, the call makes no other
 query T
 SELECT reads_beside('lake', 'other', '{listings}')
 ----
-0 before 1 around 12 behind
+0 before 1 around 0 behind
 
 # main holds the rows it held, behind the merge those of the branch by the merge alone
 onlyif change<>merge
@@ -344,12 +344,12 @@ onlyif threadid=0&&form=transaction
 statement ok
 BEGIN
 
-# the check holds the rows that listing named, the delete lists none behind the drop and the counts differ
+# the look at the snapshot behind that read finds none, the call lists the branches again and is told of the drop
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'guard_{form}', 19, end_snapshot => 20)
 ----
-<REGEX>:.*"guard_(call|transaction)" changed while the call ran, call it again in a statement of its own\n
+<REGEX>:.*19 of branch guard_\w+ - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=0&&form=transaction
 statement error
@@ -382,11 +382,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the second listing stands around the commit of the drop, its last request and the eleven later listings behind it
+# the second listing stands around the commit of the drop and its last request behind it, the call makes no other
 query TT
 SELECT reads_beside('lake', 'other', '{listings}'), reads_beside('lake', 'other', 'SELECT earlier\.data_file_id')
 ----
-1 before 1 around 11 behind	0 before 0 around 1 behind
+1 before 1 around 0 behind	0 before 0 around 1 behind
 
 query I
 SELECT list((id, a) ORDER BY id) FROM lake.guard_{form}
@@ -397,7 +397,7 @@ endloop
 
 include test/template/branch_stored_files.test_template
 
-# a later listing waits while the branch is reset to its fork or dropped, the scans behind it read no row of the range
+# a later listing waits while the branch is reset to its fork, the first list of the files of main while it is dropped
 foreach arm torn twice
 
 foreach form call transaction
@@ -413,10 +413,10 @@ onlyif arm=torn
 statement ok
 FROM on_server(arm_read(6))
 
-# the insertion listing of the rows to insert
+# the list of the files of main behind the thirteen listings of the range
 onlyif arm=twice
 statement ok
-FROM on_server(arm_read(16))
+FROM on_server(arm_read(20))
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -426,38 +426,46 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the check and the delete hold the same rows, the first attempt of the commit reads the rows of now and ends the call
-onlyif threadid=0&&form=call
-statement error
-CALL ducklake_cherry_pick('lake', '{arm}_call', 19, end_snapshot => 20)
-----
-<REGEX>:.*cherry pick snapshot 19 of branch (torn|twice)_call - but another transaction has removed the snapshot\n
-
 onlyif threadid=0&&form=transaction
 statement ok
 BEGIN
 
-# the scans of the rows to write list no file behind the reset, every row the range removes folds to a delete
-onlyif threadid=0&&form=transaction&&arm=torn
-query T
-SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
-FROM ducklake_cherry_pick('lake', 'torn_transaction', 19, end_snapshot => 20)
+# the look at the snapshot behind that listing finds none, the call ends ahead of the scans of the rows to write
+onlyif threadid=0&&arm=torn
+statement error
+CALL ducklake_cherry_pick('lake', 'torn_{form}', 19, end_snapshot => 20)
 ----
-0 0 2
+<REGEX>:.*19 of branch torn_\w+ - but another transaction has dropped, reset or merged the branch\n
 
-# the scan of the removed rows lists no file behind the drop, the version the update wrote is inserted as well
-onlyif threadid=0&&form=transaction&&arm=twice
+onlyif threadid=0&&arm=torn&&form=transaction
+statement error
+SELECT 42
+----
+<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
+
+onlyif threadid=0&&arm=torn&&form=transaction
+statement ok
+COMMIT
+
+# the call holds the whole net change, the first attempt of its commit reads the rows of now and ends it
+onlyif threadid=0&&arm=twice&&form=call
+statement error
+CALL ducklake_cherry_pick('lake', 'twice_call', 19, end_snapshot => 20)
+----
+<REGEX>:.*cherry pick snapshot 19 of branch twice_call - but another transaction has removed the snapshot\n
+
+onlyif threadid=0&&arm=twice&&form=transaction
 query T
 SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
 FROM ducklake_cherry_pick('lake', 'twice_transaction', 19, end_snapshot => 20)
 ----
-3 1 1
+2 1 1
 
-onlyif threadid=0&&form=transaction
+onlyif threadid=0&&arm=twice&&form=transaction
 statement error
 COMMIT
 ----
-<REGEX>:.*19 of branch (torn|twice)_transaction - but another transaction has removed the snapshot\n
+<REGEX>:.*19 of branch twice_transaction - but another transaction has removed the snapshot\n
 
 onlyif threadid=1
 statement ok
@@ -484,18 +492,19 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the listing that waited stands around the commit of the change, the commit function of the server is not called
+# the listing that waited stands around the commit of the reset, the call makes no other
 onlyif arm=torn
 query TI
 SELECT reads_beside('lake', 'other', '{listings}'), server_commits('lake')
 ----
-4 before 1 around 8 behind	0
+4 before 1 around 0 behind	0
 
+# the thirteen listings stand before the commit of the drop, the commit function of the server is not called
 onlyif arm=twice
 query TI
 SELECT reads_beside('lake', 'other', '{listings}'), server_commits('lake')
 ----
-10 before 1 around 2 behind	0
+13 before 0 around 0 behind	0
 
 # main holds the rows it held, the snapshot it gained is that of the change
 query II

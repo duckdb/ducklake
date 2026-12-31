@@ -37,6 +37,9 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
 3	1
 
+# the merged file as a catalog written before merges ended their sources holds it
+include test/template/merged_file_first_row_begin.test_template
+
 statement ok
 DELETE FROM dl.t WHERE i = 21
 

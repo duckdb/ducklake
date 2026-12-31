@@ -145,11 +145,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
 Cannot cherry pick snapshot 10 of branch "dev": snapshot 9, the snapshot before it, was expired
 
-# the cleanup removes the file of 9, which 10 emptied, the two the merge replaced and two replaced delete files
+# the cleanup removes the file of 9, which 10 emptied, and two replaced delete files, the merge keeps its sources
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-5
+3
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)

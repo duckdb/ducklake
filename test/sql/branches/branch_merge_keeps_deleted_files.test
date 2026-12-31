@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_keeps_deleted_files.test
-# description: a merge of main keeps the files the delete files and inlined deletions of a branch name
+# description: a merge of main takes the files the deletions of a branch name, their rows stay for the branch
 # group: [branches]
 
 require ducklake
@@ -109,11 +109,11 @@ SELECT count(*) FROM meta.ducklake_data_file
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
 
-# the two later files of t merge, the three files dev inherits and the one later file of u keep their identity
+# the files of t and of u merge, the rows of the six sources stay beside the two merged files
 query I
 SELECT count(*) FROM meta.ducklake_data_file
 ----
-5
+8
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file f ON f.data_file_id = d.file_id
@@ -167,11 +167,11 @@ INSERT INTO meta.ducklake_delete_file_visibility VALUES (1, 2, 1001, 6, false)
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
 
-# the two new files of u merge, the file the second delete file names keeps its identity
+# the two new files of u merge with the file the second delete file names, whose row stays
 query I
 SELECT count(*) FROM meta.ducklake_data_file
 ----
-6
+11
 
 query I
 SELECT count(*) FROM meta.ducklake_delete_file d JOIN meta.ducklake_data_file f ON f.data_file_id = d.data_file_id

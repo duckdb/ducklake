@@ -43,8 +43,9 @@ CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %'
         THEN 'snapshot rows ' || array_to_string(regexp_extract_all(query, 'snapshot_id = (\d+)', 1), ' ')
     WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
+    WHEN query LIKE '%SELECT snapshot_id FROM %ducklake_snapshot WHERE snapshot_id IN (%' THEN 'look'
     WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
-    WHEN contains(query, ',rewrite_delete:1,') THEN 'rewrite markers'
+    WHEN contains(query, ',rewrite_delete:1,') THEN 'compaction markers'
     WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
     WHEN query LIKE '%WITH main_results AS%' THEN 'deletions'
     WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
@@ -77,30 +78,32 @@ SELECT (list(call_read(query) ORDER BY timestamp))[1:5] FROM duckdb_logs_parsed(
 ----
 [head of main, commit, snapshot rows 2 1, reverts, columns]
 
-# its seven scans of the commit list the insertions and the deletions in turn, the rewrite markers are read once
+# its seven scans of the commit list the insertions and the deletions in turn, behind one read of the compaction markers
 query T
 SELECT list(call_read(query) ORDER BY timestamp)
-    FILTER (WHERE call_read(query) IN ('insertions', 'deletions', 'rewrite markers'))
+    FILTER (WHERE call_read(query) IN ('insertions', 'deletions', 'compaction markers'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-[insertions, rewrite markers, deletions, insertions, deletions, insertions, deletions, insertions]
+[compaction markers, insertions, deletions, insertions, deletions, insertions, deletions, insertions]
 
 # the reads of its delete and of its scans of the table end the seventeen reads of these kinds, none lists the branches
 query TII
-SELECT (list(call_read(query) ORDER BY timestamp))[-4:],
-    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables')),
+SELECT (list(call_read(query) ORDER BY timestamp) FILTER (WHERE call_read(query) <> 'look'))[-4:],
+    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables', 'look')),
     count(*) FILTER (WHERE call_read(query) = 'branch rows')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 [statistics, delete map, table files, table files]	17	0
 
 # no statement is of another kind, a Postgres or a Quack catalog lists its inlined deletion tables once beside them
-query II
+# a Quack catalog looks at the snapshot behind each of the ten listings
+query III
 SELECT count(*) FILTER (WHERE call_read(query) = query),
-    count(*) FILTER (WHERE call_read(query) = 'inlined deletion tables') <= 1
+    count(*) FILTER (WHERE call_read(query) = 'inlined deletion tables') <= 1,
+    count(*) FILTER (WHERE call_read(query) = 'look') IN (0, 10)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0	true
+0	true	true
 
 # the four lists of insertions are one statement, so are the three lists of deletions
 statement ok
@@ -179,7 +182,7 @@ CALL disable_logging()
 query II
 SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 3 2'),
     count(*) FILTER (WHERE call_read(query) IN ('commit', 'reverts', 'columns', 'insertions', 'deletions',
-        'rewrite markers'))
+        'compaction markers'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0

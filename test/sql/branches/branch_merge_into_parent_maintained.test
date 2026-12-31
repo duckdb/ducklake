@@ -151,11 +151,11 @@ statement ok
 CREATE TEMP TABLE merged_file AS
 SELECT data_file_id, path, partial_max FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL
 
-# the merged file begins at snapshot 9 of compacted, where its first source began, and holds ids up to 11
+# the merged file begins at snapshot 12 of compacted, where its three sources end, and holds ids up to 11
 query III
 SELECT branch_id, snapshot_id, partial_max FROM merged_file JOIN meta.ducklake_file_visibility USING (data_file_id)
 ----
-3	9	11
+3	12	11
 
 # dev commits its snapshot 10 above the snapshot compacted continues from
 statement ok
@@ -169,10 +169,10 @@ query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
 FROM ducklake_merge_branch('dl', 'compacted', into_branch => 'dev')
 ----
-9	11	{tables_inserted_into=[1]}	NULL	1
+9	11	{tables_inserted_into=[1]}	NULL	0
 10	12	{tables_inserted_into=[1]}	NULL	0
 11	13	{tables_inserted_into=[1]}	NULL	0
-12	14	{merge_adjacent=[1]}	NULL	0
+12	14	{merge_adjacent=[1]}	NULL	1
 
 # the row of the file keeps its id and names a new file that holds ids up to 13
 query III
@@ -181,11 +181,11 @@ FROM meta.ducklake_data_file f, merged_file b WHERE f.partial_max IS NOT NULL
 ----
 true	true	13
 
-# the file is a file of dev from its snapshot 11
+# the file is a file of dev from its snapshot 14
 query II
 SELECT branch_id, snapshot_id FROM merged_file JOIN meta.ducklake_file_visibility USING (data_file_id)
 ----
-1	11
+1	14
 
 # the one new file under the data path is that file, the old file stays and is scheduled under an id of its own
 query II
@@ -381,7 +381,7 @@ SELECT count(*) FROM meta.ducklake_delete_file
 0
 
 query I
-SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND is_delete
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND is_delete AND snapshot_id > 14
 ----
 0
 

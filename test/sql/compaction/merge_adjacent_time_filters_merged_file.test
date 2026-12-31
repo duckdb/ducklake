@@ -1,0 +1,69 @@
+# name: test/sql/compaction/merge_adjacent_time_filters_merged_file.test
+# description: newer_than and older_than of a merge read a merged file as written at its merge
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/merge_adjacent_merged_file/',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE ducklake;
+
+statement ok
+CREATE TABLE t (i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+INSERT INTO t VALUES (2);
+
+statement ok
+SET VARIABLE boundary = (SELECT snapshot_time FROM ducklake_snapshots('ducklake') ORDER BY snapshot_id DESC LIMIT 1);
+
+statement ok
+INSERT INTO t VALUES (3);
+
+# the files of the second and third insert are merged, the file of the first stays
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_merge_adjacent_files('ducklake', 't', newer_than => getvariable('boundary'))
+----
+main	t	2	1
+
+statement ok
+SET VARIABLE merge_time = (SELECT snapshot_time FROM ducklake_snapshots('ducklake') ORDER BY snapshot_id DESC LIMIT 1);
+
+statement ok
+INSERT INTO t VALUES (4);
+
+# the merged file is not older than its merge, the file of the first insert is the only older one
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_merge_adjacent_files('ducklake', 't', older_than => getvariable('merge_time'))
+----
+
+query I
+SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('ducklake')
+----
+3
+
+# the merged file is as new as its merge and is merged with the file of the last insert
+query IIII
+SELECT schema_name, table_name, files_processed, files_created
+FROM ducklake_merge_adjacent_files('ducklake', 't', newer_than => getvariable('merge_time'))
+----
+main	t	2	1
+
+query II
+SELECT coalesce(sum(file_count), 0)::BIGINT, (SELECT list(i ORDER BY i) FROM t) FROM ducklake_table_info('ducklake')
+----
+2	[1, 2, 3, 4]

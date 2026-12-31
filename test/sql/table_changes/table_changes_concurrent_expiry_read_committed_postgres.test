@@ -1,0 +1,143 @@
+# name: test/sql/table_changes/table_changes_concurrent_expiry_read_committed_postgres.test
+# description: At READ COMMITTED a change feed fails once another connection expired a merge or a rewrite of its range
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require json
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE at_branch = 'META_ISOLATION_LEVEL ''READ COMMITTED'''
+
+set variable at_branch <variable:at_branch>
+
+include test/template/table_changes_concurrent_expiry.test_template
+
+# from here on the expiry lands inside the read of a feed, through an attach of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:listen_uri>
+
+statement ok
+CREATE MACRO read_attach(first, last) AS TABLE FROM ducklake_table_insertions('dl', 'main', 't', first, last)
+
+statement ok
+CREATE MACRO read_server(first, last) AS TABLE
+SELECT CASE status WHEN 200 THEN 'read' ELSE error(response->>'$.error.message') END
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes',
+    json_object('start_snapshot_id', first, 'snapshot_id', last, 'changes', 'insertions')::VARCHAR)
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE read_began START 2')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE read_released')
+
+# a scan calls it once per row, the first call behind a restart waits in the server for the release
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_first_read() RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''read_began'') = 1 THEN
+        FOR tick IN 1..2400 LOOP
+            IF (SELECT is_called FROM read_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the read was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_data_file RENAME TO ducklake_data_file_rows')
+
+# an expiry deletes the rows by their ctid
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW ducklake_data_file AS
+    SELECT *, ctid FROM ducklake_data_file_rows WHERE hold_first_read()')
+
+foreach reader,first,last attach,14,17 server,19,22
+
+foreach i 5 6
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (0)
+
+foreach sequence read_began read_released
+
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE {sequence} RESTART WITH 1')
+
+endloop
+
+concurrentloop threadid 0 2
+
+# the listing is held behind the lookup of the merge, whose snapshot the expiry takes
+onlyif threadid=0
+statement error
+FROM read_{reader}({first}, {last})
+----
+<REGEX>:.*Snapshot (16|21) of the DuckLake catalog has been expired by another connection.*
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT is_called FROM read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no read waited'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''read_released''); END $r$')
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+7	29
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('listen_uri'), '^(.*://[^/]+)', 1))

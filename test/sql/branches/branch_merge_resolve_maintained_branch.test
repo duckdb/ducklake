@@ -66,9 +66,9 @@ query IIITT
 SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
 FROM ducklake_merge_branch('dl', 'compacted', resolve_tables => MAP {1: 'both'})
 ----
-3	5	1	NULL	{both=[1]}
+3	5	0	NULL	{both=[1]}
 4	6	0	NULL	{both=[1]}
-5	7	0	NULL	{both=[1]}
+5	7	1	NULL	{both=[1]}
 6	8	1	NULL	{both=[1]}
 
 query IITI

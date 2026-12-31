@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_create_beside_merge.test
-# description: a merge of main is refused when a branch was created while its transaction was open, in both orders
+# description: a merge of main commits beside a branch created while its transaction was open, in both orders
 # group: [branches]
 
 require ducklake

@@ -32,7 +32,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# 5 and 6 of main insert a row each and 7 merges their two files
+# 5 and 6 of main insert a row each and 7 merges their two files with the one that dev and twin inherit
 statement ok
 INSERT INTO lake.t VALUES (5, 'e')
 
@@ -42,9 +42,9 @@ INSERT INTO lake.t VALUES (6, 'f')
 query TII
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('lake')
 ----
-t	2	1
+t	3	1
 
-# 8 updates a row of the first file, 9 deletes the row that 5 inserted and 10 rewrites the two files they deleted from
+# 8 updates a row of the merged file, 9 deletes the row that 5 inserted and 10 rewrites the file they deleted from
 statement ok
 UPDATE lake.t SET v = 'B' WHERE i = 2
 
@@ -54,9 +54,9 @@ DELETE FROM lake.t WHERE i = 5
 query TII
 SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', delete_threshold => 0)
 ----
-t	2	1
+t	1	1
 
-# 11 and 12 insert a row each, the cleanup removes the two files that the merge replaced
+# 11 and 12 insert a row each, the cleanup removes the delete file that 9 replaced and no file that the merge took
 statement ok
 INSERT INTO lake.t VALUES (7, 'g')
 
@@ -66,7 +66,7 @@ INSERT INTO lake.t VALUES (8, 'h')
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
-2
+1
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 4 ORDER BY snapshot_id
@@ -172,11 +172,11 @@ SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_fil
 ----
 t	1	1
 
-# the cleanup removes the two merged files and the two delete files that 6 of dev and 6 of twin replaced
+# the cleanup removes the two delete files that 6 of dev and 6 of twin replaced and no file that the merge took
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dev', cleanup_all => true)
 ----
-4
+2
 
 # 9 and 10 of dev, 7 and 8 of twin, insert a row and update it with a row of main
 foreach source dev twin

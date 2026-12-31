@@ -30,12 +30,18 @@ CREATE TEMP TABLE fork_stats AS SELECT * FROM meta.ducklake_table_stats
 statement ok
 CREATE TEMP TABLE fork_column_stats AS SELECT * FROM meta.ducklake_table_column_stats
 
-# 4 to 6 become the commits of a branch: two inserts into two partitions and a compaction per partition
+# 4 to 8 become the commits of a branch: the partitions take an insert in turn, then a compaction of each
 statement ok
-INSERT INTO dl.t VALUES (1, 10), (2, 20)
+INSERT INTO dl.t VALUES (1, 10)
 
 statement ok
-INSERT INTO dl.t VALUES (1, 11), (2, 21)
+INSERT INTO dl.t VALUES (2, 20)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 11)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 21)
 
 query II
 SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
@@ -43,10 +49,24 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 2	1
 2	1
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
+# every source stands under the merged file of its partition alone
 query II
-SELECT count(*), list(partial_max ORDER BY data_file_id) FROM meta.ducklake_data_file
+SELECT count(*), count(DISTINCT data_file_id) FROM merged_sources
 ----
-2	[5, 5]
+4	4
+
+# each merged file begins at the first insert of its partition and holds rows up to the second
+query III
+SELECT list(p.partition_value ORDER BY v.snapshot_id), list(v.snapshot_id ORDER BY v.snapshot_id),
+    list(f.partial_max ORDER BY v.snapshot_id)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility v USING (data_file_id)
+JOIN meta.ducklake_file_partition_value p USING (data_file_id)
+WHERE v.branch_id = 0 AND v.is_delete = FALSE
+----
+[1, 2]	[4, 5]	[6, 7]
 
 statement ok
 CREATE TEMP TABLE branch_files AS SELECT data_file_id, path FROM meta.ducklake_data_file
@@ -117,25 +137,28 @@ INSERT INTO dl.o VALUES (1)
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'dev')
 ----
-4	5	2
-5	6	0
+4	5	1
+5	6	1
 6	7	0
+7	8	0
+8	9	0
 
-query IIII
+query IIIII
 SELECT (SELECT count(*) FROM dl.t AT (VERSION => 4)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 5)),
-    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t WHERE k = 2)
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 6)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)),
+    (SELECT list(i ORDER BY i) FROM dl.t WHERE k = 2)
 ----
-0	[10, 20]	[10, 11, 20, 21]	[20, 21]
+0	[10]	[10, 20]	[10, 11, 20]	[20, 21]
 
 # each row names a new file in the directory of its partition, under the id and with the partition value it had
 query IIII
 SELECT count(*), count(*) FILTER (WHERE f.path <> b.path),
     count(*) FILTER (WHERE parse_dirpath(replace(f.path, '\', '/')) = parse_dirpath(replace(b.path, '\', '/')) AND
         parse_dirpath(f.path) <> ''),
-    list(f.partial_max ORDER BY f.data_file_id)
+    list(f.partial_max ORDER BY f.partial_max)
 FROM meta.ducklake_data_file f JOIN branch_files b USING (data_file_id)
 ----
-2	2	2	[6, 6]
+2	2	2	[7, 8]
 
 query I
 SELECT count(*) FROM (SELECT * FROM meta.ducklake_file_partition_value EXCEPT SELECT * FROM branch_partitions)

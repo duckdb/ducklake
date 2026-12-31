@@ -307,7 +307,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
 4
 
-# tidy merges the files of its two inserts behind the call of their range, the merged files are removed, the range lands
+# tidy merges the files of its two inserts behind the call of their range, its snapshots keep both, the range lands
 statement ok con1
 BEGIN
 
@@ -324,7 +324,7 @@ t3	2	1
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
-2
+0
 
 statement ok con1
 COMMIT

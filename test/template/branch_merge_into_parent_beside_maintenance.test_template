@@ -164,7 +164,7 @@ INSERT INTO at_k3.t VALUES (22)
 statement ok
 DETACH at_k3
 
-# a merge of the two files dev added above snapshot 11 lands while the merge of k3 is open
+# a merge of the five files of dev without a deletion lands while the merge of k3 is open
 statement ok con1
 BEGIN
 
@@ -176,12 +176,12 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'k3', into_bra
 query TII
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
 ----
-t	2	1
+t	5	1
 
 statement ok con1
 COMMIT
 
-# k3 read neither file, its merge lands one snapshot higher than its call planned
+# k3 wrote none of the files, its merge lands one snapshot higher than its call planned
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 14
 ORDER BY snapshot_id
@@ -209,7 +209,7 @@ CALL ducklake_create_branch('dl', 'g', from_branch => 'k4')
 statement ok
 CALL ducklake_drop_branch('dl', 'g')
 
-# dev adds a file at each of its snapshots 18 and 19, a merge of the two is open across the merge of k4
+# dev adds a file at each of its snapshots 18 and 19, a merge of its files is open across the merge of k4
 statement ok
 INSERT INTO at_dev.t VALUES (18)
 
@@ -222,7 +222,7 @@ BEGIN
 query TII con1
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('at_dev')
 ----
-t	2	1
+t	4	1
 
 query IIT
 SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'k4', into_branch => 'dev')
@@ -295,7 +295,7 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 1	0
 
-# k6 continues from snapshot 24 of dev, deletes a row of data file 1 at its snapshot 25 and one of data file 3 at its 26
+# k6 continues from snapshot 24 of dev, deletes from data file 1 at its snapshot 25 and from a merged file at its 26
 statement ok
 CALL ducklake_create_branch('dl', 'k6', from_branch => 'dev')
 
@@ -335,7 +335,7 @@ COMMIT
 ----
 Transaction conflict - attempting to merge branch "k6" - but its snapshot 25 meets snapshot 26 of branch "dev" - attempting to delete from file with index "1" - but another transaction has compacted it
 
-# k6 stands, its plan names the rewrite for the delete from data file 1 and none for the delete from data file 3
+# k6 stands, its plan names the rewrite for the delete from data file 1 and none for the other delete
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'k6', into_branch => 'dev', dry_run => true)
 ----
@@ -425,7 +425,7 @@ SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME
 ----
 2	0
 
-# dev deletes from data file 3 at its snapshot 33, k8 continues from there and rewrites a data file of its own at its 36
+# dev deletes from its merged file at its snapshot 33, k8 continues from there and rewrites a file of its own at 36
 statement ok
 DELETE FROM at_dev.t WHERE i = 15
 
@@ -450,7 +450,7 @@ t	1	1
 statement ok
 DETACH at_k8
 
-# a rewrite of data file 3 is open across the merge of k8 and lands above it
+# a rewrite of that merged file is open across the merge of k8 and lands above it
 statement ok con1
 BEGIN
 

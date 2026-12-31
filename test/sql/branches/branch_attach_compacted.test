@@ -23,9 +23,11 @@ INSERT INTO dl.t VALUES (1)
 statement ok
 INSERT INTO dl.t VALUES (2)
 
-# compact the two inserts into one file on main
+# compact the two inserts into one file on main, as a catalog written before merges ended their sources holds it
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
+
+include test/template/merged_file_first_row_begin.test_template
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_file_visibility v WHERE v.branch_id = 0 AND v.is_delete = FALSE AND NOT EXISTS
@@ -54,7 +56,7 @@ SELECT * FROM dl.t
 statement ok
 DETACH dl
 
-# a file a branch event references is skipped by compaction
+# a merge takes the compacted file and a file a branch event references
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS m (DATA_PATH '{DATA_PATH}/branch_attach_compacted_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
@@ -78,20 +80,33 @@ INSERT INTO meta.ducklake_file_visibility SELECT 1, v.table_id, v.data_file_id, 
 statement ok
 CALL ducklake_merge_adjacent_files('m')
 
-# the referenced file keeps its identity and stays live next to the merged file
+# the row of the referenced file stays
 query I
 SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id IN (SELECT data_file_id
     FROM meta.ducklake_file_visibility WHERE branch_id = 1)
 ----
 1
 
-# the compacted file began at the fork and stays as well, the two files without a reference merge
-query I
-SELECT COUNT(*) FROM meta.ducklake_file_visibility v
+# main reads one file
+query II
+SELECT COUNT(*), (SELECT list(i ORDER BY i) FROM m.t) FROM meta.ducklake_file_visibility v
     WHERE v.branch_id = 0 AND v.is_delete = FALSE AND NOT EXISTS (SELECT 1 FROM meta.ducklake_file_visibility d
     WHERE d.branch_id = 0 AND d.is_delete = TRUE AND d.data_file_id = v.data_file_id)
 ----
-3
+1	[1, 2, 3, 4, 5]
 
 statement ok
 DETACH m
+
+# the branch still reads its row inside the compacted file main ended
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_attach_compacted_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT * FROM dl.t
+----
+1
+
+statement ok
+DETACH dl

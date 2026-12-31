@@ -129,7 +129,7 @@ SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = getvariable
 ----
 0
 
-# a merge leaves a file that an event of a branch references
+# a merge takes a file that an event of a branch references, the row of the file stays for the branch
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
@@ -162,19 +162,15 @@ CALL ducklake_merge_adjacent_files('dl', 'u')
 query I
 SELECT COUNT(*) FROM ducklake_list_files('dl', 'u')
 ----
-2
-
-# and takes it once the branch is dropped
-statement ok
-CALL ducklake_drop_branch('dl', 'second')
-
-statement ok
-CALL ducklake_merge_adjacent_files('dl', 'u')
+1
 
 query I
-SELECT COUNT(*) FROM ducklake_list_files('dl', 'u')
+SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('referenced_file')
 ----
 1
+
+statement ok
+CALL ducklake_drop_branch('dl', 'second')
 
 query I
 SELECT branch_name FROM ducklake_branches('dl')

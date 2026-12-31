@@ -31,6 +31,8 @@ SELECT id FROM lake.current_snapshot()
 ----
 4
 
+include test/template/merged_file_first_row_begin.test_template
+
 # the compacted file dates its rows at the inserts and its add event at the first of them
 query III
 SELECT data_file_id, record_count, partial_max FROM meta.ducklake_data_file

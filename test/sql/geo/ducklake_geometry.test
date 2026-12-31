@@ -66,7 +66,8 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 t1	2	1
 
 query I
-select extra_stats from ducklake_meta.ducklake_file_column_stats order by all;
+select extra_stats from ducklake_meta.ducklake_file_column_stats
+where data_file_id = (select max(data_file_id) from ducklake_meta.ducklake_data_file) order by all;
 ----
 {"bbox":{"xmin":1.0,"xmax":10.0,"ymin":2.0,"ymax":10.0,"zmin":5.0,"zmax":10.0,"mmin":null,"mmax":null},"types":["linestring_z","point"]}
 
@@ -88,7 +89,9 @@ LINESTRING Z (5 5 5, 10 10 10)
 
 # Check stats
 query I
-select extra_stats from ducklake_meta.ducklake_file_column_stats order by all;
+select extra_stats from ducklake_meta.ducklake_file_column_stats
+where data_file_id >= (select min(data_file_id) from ducklake_meta.ducklake_data_file where partial_max is not null)
+order by all;
 ----
 {"bbox":{"xmin":-30.0,"xmax":-30.0,"ymin":-30.0,"ymax":-30.0,"zmin":-30.0,"zmax":-30.0,"mmin":-30.0,"mmax":-30.0},"types":["point_zm"]}
 {"bbox":{"xmin":1.0,"xmax":10.0,"ymin":2.0,"ymax":10.0,"zmin":5.0,"zmax":10.0,"mmin":null,"mmax":null},"types":["linestring_z","point"]}
@@ -102,6 +105,7 @@ t1	3	1
 
 # Check merged stats
 query I
-select extra_stats from ducklake_meta.ducklake_file_column_stats order by all;
+select extra_stats from ducklake_meta.ducklake_file_column_stats
+where data_file_id = (select max(data_file_id) from ducklake_meta.ducklake_data_file) order by all;
 ----
 {"bbox":{"xmin":-30.0,"xmax":20.0,"ymin":-30.0,"ymax":20.0,"zmin":-30.0,"zmax":10.0,"mmin":-30.0,"mmax":5.0},"types":["linestring_z","point","point_m","point_zm"]}

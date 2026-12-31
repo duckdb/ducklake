@@ -1,0 +1,18 @@
+# name: test/sql/quack/expired_snapshot_read.test
+# description: On a Quack catalog a read of files fails once an expiry took its snapshot, it does not miss their rows
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/expired_snapshot_read.test_template

@@ -1,0 +1,73 @@
+# name: test/sql/table_changes/table_changes_removed_sources_expiry_read_committed_postgres.test
+# description: At READ COMMITTED a change feed reads on once another connection expired a merge that removed its files
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.0',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a merge on a 1.x catalog removes the files it merged, here the merges at 4, 7 and 10
+loop i 0 3
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DETACH dl
+
+# the catalog holds the same merges behind its migrations
+foreach version,merge 1.0,4 1.1,7 2.0-dev1,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_table_insertions('dl', 'main', 't', 2, 11)
+----
+[2, 3, 5, 6, 8, 9, 11]
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [{merge}])
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_table_insertions('dl', 'main', 't', 2, 11)
+----
+[2, 3, 5, 6, 8, 9, 11]
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl
+
+endloop

@@ -75,7 +75,7 @@ SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1)
     left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-3	5	inserted into it	6	2	1	[both]
+3	5	inserted into it	6	4	1	[both]
 
 query IIT
 SELECT source_snapshot, snapshot, resolved
@@ -111,11 +111,13 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
 ----
 [1, 2, 4, 10]
 
-# the end the branch made behind the reset stands on the merged file, at the snapshot of its commit
+# the merge of files ended its two sources, the end the branch made behind the reset stands on the merged file
 query I
 SELECT snapshot_id FROM meta.ducklake_file_visibility
-WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN)
+WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN) ORDER BY ALL
 ----
+9
+9
 10
 
 query IT
@@ -141,13 +143,13 @@ SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id =
 ----
 5	8
 
-# the two files the branch merged, the file the reset undid and the merged file before its new snapshot ids
+# the file the reset undid and the merged file before its new snapshot ids
 query II
 SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-4	4
+2	2
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_data_file), (SELECT count(*) FROM meta.ducklake_branch)
 ----
-4	1
+6	1

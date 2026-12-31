@@ -31,9 +31,6 @@ statement ok
 ALTER TABLE x.data_t SET PARTITIONED BY (p)
 
 statement ok
-CALL x.set_option('data_inlining_row_limit', 0)
-
-statement ok
 INSERT INTO x.data_t VALUES (1,1)
 
 statement ok con1
@@ -47,7 +44,7 @@ SELECT id FROM x.data_t
 statement ok
 INSERT INTO x.data_t VALUES (2,1)
 
-# This snapshot equals the merged file's partial_max.
+# This snapshot equals the flushed file's partial_max.
 statement ok con2
 BEGIN
 
@@ -58,7 +55,7 @@ SELECT id FROM x.data_t ORDER BY id
 2
 
 statement ok
-CALL ducklake_merge_adjacent_files('x')
+CALL ducklake_flush_inlined_data('x')
 
 query I con1
 SELECT count(*) FROM x.data_t
@@ -75,7 +72,7 @@ SELECT count(*) FROM x.data_t
 ----
 2
 
-# Fully visible merged files still allow metadata-only counts.
+# Fully visible flushed files still allow metadata-only counts.
 query II con2
 EXPLAIN ANALYZE SELECT count(*) FROM x.data_t
 ----
@@ -86,9 +83,6 @@ ROLLBACK
 
 statement ok con1
 ROLLBACK
-
-statement ok
-CALL x.set_option('data_inlining_row_limit', 2)
 
 statement ok
 CREATE TABLE x.del_t(id INTEGER)

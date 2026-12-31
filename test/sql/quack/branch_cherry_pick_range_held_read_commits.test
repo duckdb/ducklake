@@ -264,7 +264,7 @@ CALL ducklake_cherry_pick('tgt', 'main', 20, end_snapshot => 21)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 20 of branch "main": its range to snapshot 21 changed no rows\n
 
-# the first listing of that call waits behind its read of its commits while the snapshot row of 21 goes
+# the first listing of that call waits behind its read of its commits while the snapshot row of 20 goes
 foreach form call transaction
 
 statement ok
@@ -293,7 +293,7 @@ onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 20, end_snapshot => 21)
 ----
-<REGEX>:.*cherry pick snapshot 21 of branch main - but another transaction has removed the snapshot\n
+<REGEX>:.*cherry pick snapshot 20 of branch main - but another transaction has removed the snapshot\n
 
 onlyif threadid=0&&form=transaction
 statement error
@@ -319,7 +319,7 @@ INSERT INTO marks VALUES (now())
 
 onlyif threadid=1
 statement ok
-FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 21')
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 20')
 
 onlyif threadid=1
 statement ok
@@ -487,26 +487,13 @@ onlyif threadid=0&&form=transaction
 statement ok
 BEGIN
 
-# every listing stands behind the three and names the merged file, the range lands
-onlyif threadid=0&&place=ahead
+# a listing names the two files that the merge took, ahead of the three and behind them, and the range lands
+onlyif threadid=0
 query T
 SELECT format('{} {} {}', rows_inserted, rows_updated, rows_deleted)
-FROM ducklake_cherry_pick('lake', 'ahead_{form}', 9, end_snapshot => 10)
+FROM ducklake_cherry_pick('lake', '{place}_{form}', 9, end_snapshot => 10)
 ----
 2 1 1
-
-# six listings stand ahead of the three and name files the cleanup removed, the call ends at the open of one
-onlyif threadid=0&&place=behind
-statement error
-CALL ducklake_cherry_pick('lake', 'behind_{form}', 9, end_snapshot => 10)
-----
-<REGEX>:IO Error: Cannot open file ".*/main/behind_(call|transaction)/ducklake-[0-9a-f-]+\.parquet": .*
-
-onlyif threadid=0&&form=transaction&&place=behind
-statement error
-SELECT 42
-----
-<REGEX>:.*Current transaction is aborted \(please ROLLBACK\)\n
 
 onlyif threadid=0&&form=transaction
 statement ok
@@ -536,12 +523,12 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('src', de
 ----
 1	1
 
-# the cleanup removes the two files of the branch that the merge of files replaced
+# the cleanup removes no file of the branch, its snapshots read the two that the merge took
 onlyif threadid=1
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('other', cleanup_all => true) WHERE contains(path, '/{place}_{form}/')
 ----
-2
+0
 
 onlyif threadid=1
 statement ok
@@ -574,20 +561,12 @@ SELECT server_commits('lake')
 ----
 0
 
-# main holds the net change of the range as its next snapshot, or the rows it held and no snapshot of the call
-onlyif place=ahead
+# main holds the net change of the range as its next snapshot, row 3 under its row id
 query III
-SELECT (SELECT list((id, a) ORDER BY id) FROM lake.ahead_{form}), (SELECT rowid FROM lake.ahead_{form} WHERE id = 3),
-    (SELECT id FROM lake.current_snapshot()) - getvariable('head')
+SELECT (SELECT list((id, a) ORDER BY id) FROM lake.{place}_{form}), (SELECT rowid FROM lake.{place}_{form}
+    WHERE id = 3), (SELECT id FROM lake.current_snapshot()) - getvariable('head')
 ----
 [(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]	2	1
-
-onlyif place=behind
-query II
-SELECT (SELECT list((id, a) ORDER BY id) FROM lake.behind_{form}), (SELECT id FROM lake.current_snapshot())
-    - getvariable('head')
-----
-[(1, 1), (2, 2), (3, 3), (4, 4)]	0
 
 endloop
 
@@ -697,7 +676,7 @@ include test/template/branch_stored_files.test_template
 
 endloop
 
-# main holds the four ranges that landed on it and its commits beside the last calls behind its own range on m
+# main holds the six ranges that landed on it and its commits beside the last calls behind its own range on m
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 23 ORDER BY snapshot_id
 ----
@@ -705,10 +684,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 25	{tables_inserted_into=[2], tables_deleted_from=[2]}
 26	{tables_inserted_into=[3], tables_deleted_from=[3]}
 27	{tables_inserted_into=[4], tables_deleted_from=[4]}
-28	{tables_inserted_into=[7]}
-29	{tables_inserted_into=[8]}
-30	{tables_inserted_into=[7], tables_deleted_from=[7]}
-31	{tables_inserted_into=[8], tables_deleted_from=[8]}
+28	{tables_inserted_into=[5], tables_deleted_from=[5]}
+29	{tables_inserted_into=[6], tables_deleted_from=[6]}
+30	{tables_inserted_into=[7]}
+31	{tables_inserted_into=[8]}
+32	{tables_inserted_into=[7], tables_deleted_from=[7]}
+33	{tables_inserted_into=[8], tables_deleted_from=[8]}
 
 # tgt holds no snapshot of a call
 query IT

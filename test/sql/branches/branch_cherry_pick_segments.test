@@ -55,6 +55,9 @@ INSERT INTO seed.c VALUES (3), (4)
 statement ok
 CALL ducklake_merge_adjacent_files('seed', 'c')
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
 # the snapshots 8 to 10 delete one row of f each, its delete file dates the three positions
 statement ok
 DELETE FROM seed.f WHERE i = 1

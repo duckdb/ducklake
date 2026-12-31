@@ -94,12 +94,7 @@ FROM prevent_duplicates
 
 # We write a new file for the table
 query I
-SELECT COUNT(*)
-FROM __ducklake_metadata_ducklake.ducklake_data_file df
-JOIN __ducklake_metadata_ducklake.ducklake_table t
-ON df.table_id = t.table_id
-WHERE
-t.table_name = 'prevent_duplicates'
+SELECT count(*) FROM ducklake_list_files('ducklake', 'prevent_duplicates')
 ----
 1
 
@@ -196,12 +191,7 @@ FROM multiple_set_sorted
 
 # We write a new file for the table
 query I
-SELECT COUNT(*)
-FROM __ducklake_metadata_ducklake.ducklake_data_file df
-JOIN __ducklake_metadata_ducklake.ducklake_table t
-ON df.table_id = t.table_id
-WHERE
-t.table_name = 'multiple_set_sorted'
+SELECT count(*) FROM ducklake_list_files('ducklake', 'multiple_set_sorted')
 ----
 1
 

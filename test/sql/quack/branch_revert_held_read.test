@@ -99,8 +99,9 @@ CREATE MACRO request_name(query) AS CASE
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
     WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
+    WHEN query LIKE '%SELECT snapshot_id FROM %ducklake_snapshot WHERE snapshot_id IN (%' THEN 'look'
     WHEN query LIKE '%SELECT column_id, column_name, column_type, parent_column, initial_default%' THEN 'columns'
-    WHEN contains(query, ',rewrite_delete:') THEN 'rewrite markers'
+    WHEN contains(query, ',rewrite_delete:') THEN 'compaction markers'
     WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
     WHEN query LIKE '%WITH main_results AS%' OR query LIKE '%WITH inlined_dels AS%' THEN 'deletions'
     WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
@@ -183,13 +184,16 @@ SELECT waited()
 insertions 4
 
 # the requests of a call for a commit that inserted, updated and deleted and of its commit
+# each listing is followed by a look at the snapshot it read
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, insertions
-rewrite markers, deletions, insertions, deletions, insertions, deletions
-insertions, delete map, table files, table files, conflict read, snapshot rows
-id counter, row counter, batch
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+insertions, look, deletions, look, insertions, look
+deletions, look, insertions, look, deletions, look
+insertions, look, delete map, look, table files, look
+table files, look, conflict read, snapshot rows, id counter, row counter
+batch
 
 # the deletion listing of the commit of t5 waits, a flush folds the inlined deletion into a delete file
 set variable held ducklake_data_file
@@ -293,7 +297,7 @@ SELECT waited()
 ----
 table files 1
 
-# the first listing of the feed of the commit of t10 waits, a merge takes the file of the commit
+# the first listing of the feed of the commit of t10 waits, a merge ends its file and a cleanup leaves it
 set variable held ducklake_data_file
 
 set variable read 1
@@ -302,11 +306,12 @@ include test/template/branch_revert_held_read_round.test_template
 
 concurrentloop threadid 0 2
 
+# the call reads main below the merge, its delete names the file of the commit and meets the merge on that file
 onlyif threadid=0
-query TTIII
+statement error
 CALL ducklake_revert('lake', 25)
 ----
-main	t10	0	0	2
+Transaction conflict - attempting to delete from file with index "24" - but another transaction has compacted it
 
 onlyif threadid=1
 statement ok
@@ -319,6 +324,10 @@ FROM on_server(free_reads('ducklake_data_file'))
 onlyif threadid=1
 statement ok
 CALL ducklake_merge_adjacent_files('other', 't10')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_cleanup_old_files('other', cleanup_all => true)
 
 onlyif threadid=1
 statement ok
@@ -335,13 +344,13 @@ SELECT waited()
 ----
 insertions 1
 
-# the check reads the file of the commit, the delete the merged file and writes a delete file
+# the commit ends at its read of the later changes
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, insertions
-rewrite markers, insertions, statistics, delete map, table files, table files
-conflict read, snapshot rows, id counter, batch
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+insertions, look, insertions, look, statistics, delete map
+look, table files, look, table files, look, conflict read
 
 # the listing of the scan of the delete of t12 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
@@ -390,16 +399,23 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the merge lands behind the last request of the call
+# the merge lands behind the last listing of the call
 query T
 SELECT waited()
 ----
 table files 2
 
-# the second insertion listing of the commit of t9 waits, a merge and a cleanup remove its file
+# snapshot 41 writes a delete file for a row of t9, snapshot 42 inlines the deletion of another row of that data file
+statement ok
+DELETE FROM plain.t9 WHERE i = 5
+
+statement ok
+DELETE FROM other.t9 WHERE i = 6
+
+# the deletion listing of snapshot 41 waits, a flush replaces its delete file and a cleanup removes that file
 set variable held ducklake_data_file
 
-set variable read 2
+set variable read 1
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -407,9 +423,9 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement error
-CALL ducklake_revert('lake', 24)
+CALL ducklake_revert('lake', 41)
 ----
-<REGEX>:.*IO Error: Cannot open file ".*/main/t9/ducklake-[0-9a-f-]+\.parquet": No such file or directory.*
+<REGEX>:.*IO Error: Cannot open file ".*/main/t9/ducklake-[0-9a-f-]+-delete\.parquet": No such file or directory.*
 
 onlyif threadid=1
 statement ok
@@ -421,7 +437,7 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 statement ok
-CALL ducklake_merge_adjacent_files('other', 't9')
+CALL ducklake_flush_inlined_data('other', table_name => 't9')
 
 onlyif threadid=1
 statement ok
@@ -436,13 +452,13 @@ endloop
 statement ok
 CALL disable_logging()
 
-# both land behind the listings that name the file, its scan ends the call
+# both land behind the listing that names the file, its scan ends the call
 query T
 SELECT waited()
 ----
-insertions 2
+deletions 1
 
-# the rewrite markers of the revert of the delete of t4 wait, a rewrite ends the file it deleted from
+# the compaction markers of the revert of the delete of t4 wait, a rewrite ends the file it deleted from
 set variable held ducklake_snapshot_changes
 
 set variable read 3
@@ -482,15 +498,15 @@ CALL disable_logging()
 query T
 SELECT waited()
 ----
-rewrite markers 1
+compaction markers 1
 
 # the requests of a call for a commit that deleted and of its commit
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, rewrite markers
-deletions, statistics, conflict read, snapshot rows, id counter, row counter
-batch
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+deletions, look, statistics, conflict read, snapshot rows, id counter
+row counter, batch
 
 # the read of the commit of t1 waits, the row of the snapshot before it goes by hand
 set variable held ducklake_snapshot
@@ -597,10 +613,10 @@ SELECT waited()
 ----
 columns 1
 
-# the read of the two snapshot rows of the commit of t3 waits, the row of the commit goes by hand
+# the conflict read of the commit of the revert of t3 waits, the row of snapshot 18 goes by hand
 set variable held ducklake_snapshot
 
-set variable read 4
+set variable read 7
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -616,7 +632,7 @@ CALL ducklake_revert('lake', 18)
 ----
 main	t3	2	0	0
 
-# the read that waited returned both rows, the read of the commit misses one
+# the look behind the listing of the call found the row, the later read of the two rows misses it
 onlyif threadid=0
 statement error
 COMMIT
@@ -649,11 +665,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the row goes while its read waits
+# the row goes behind the last look of the call
 query T
 SELECT waited()
 ----
-snapshot rows 1
+conflict read 1
 
 # snapshot 2 created t2, a call for it alone is refused by that change
 statement error
@@ -777,8 +793,9 @@ columns 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, insertions
-rewrite markers, insertions, delete map, table files, table files, snapshot rows
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+insertions, look, insertions, look, delete map, look
+table files, look, table files, look, snapshot rows
 
 # the listing of the scan of the check of t11 waits, main updates a row the commit inserted
 set variable held ducklake_data_file
@@ -931,7 +948,7 @@ head of main 1
 # the conflict read of the commit of the revert of t13 waits, main deletes a row the commit inserted
 set variable held ducklake_snapshot
 
-set variable read 6
+set variable read 11
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -985,9 +1002,10 @@ conflict read 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, insertions
-rewrite markers, insertions, statistics, delete map, table files, table files
-conflict read, snapshot rows, id counter, batch, conflict read
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+insertions, look, insertions, look, statistics, delete map
+look, table files, look, table files, look, conflict read
+snapshot rows, id counter, batch, conflict read
 
 # the id counter of the commit of the revert of t7 waits, main inserts a row
 set variable held ducklake_id_counter
@@ -1035,11 +1053,12 @@ id counter 1
 query T
 FROM requests()
 ----
-head of main, commit, snapshot rows, reverts, columns, rewrite markers
-deletions, statistics, conflict read, snapshot rows, id counter, row counter
-batch, conflict read, snapshot rows, id counter, row counter, batch
+head of main, commit, snapshot rows, reverts, columns, compaction markers
+deletions, look, statistics, conflict read, snapshot rows, id counter
+row counter, batch, conflict read, snapshot rows, id counter, row counter
+batch
 
-# main holds the commits of the other attaches and behind five of them the commit of a revert
+# main holds the commits of the other attaches and behind four of them the commit of a revert
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
@@ -1048,30 +1067,29 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 37	deleted_from_table:5,inline_flush:5
 38	deleted_from_table:14
 39	merge_adjacent:10
-40	deleted_from_table:10,reverted_snapshot:25
-41	merge_adjacent:12
-42	merge_adjacent:9
-43	rewrite_delete:4
-44	inserted_into_table:4,reverted_snapshot:19
-45	inserted_into_table:11,deleted_from_table:11
-46	inserted_into_table:6
-47	inserted_into_table:6,reverted_snapshot:21
-48	deleted_from_table:8
-49	deleted_from_table:13
-50	inserted_into_table:7
-51	inserted_into_table:7,reverted_snapshot:22
+40	merge_adjacent:12
+41	deleted_from_table:9
+42	inlined_delete:9
+43	deleted_from_table:9
+44	rewrite_delete:4
+45	inserted_into_table:4,reverted_snapshot:19
+46	inserted_into_table:11,deleted_from_table:11
+47	inserted_into_table:6
+48	inserted_into_table:6,reverted_snapshot:21
+49	deleted_from_table:8
+50	deleted_from_table:13
+51	inserted_into_table:7
+52	inserted_into_table:7,reverted_snapshot:22
 
 # the feed of each revert that landed is the inverse of the feed of its commit, row for row
-query IIIII
-SELECT not_inverse('t15', 30, 36), not_inverse('t10', 25, 40), not_inverse('t4', 19, 44), not_inverse('t6', 21, 47),
-    not_inverse('t7', 22, 51)
+query IIII
+SELECT not_inverse('t15', 30, 36), not_inverse('t4', 19, 45), not_inverse('t6', 21, 48), not_inverse('t7', 22, 52)
 ----
-0	0	0	0	0
+0	0	0	0
 
 # t15 reads its old version under row id 1 and its deleted row under a new one, t6 and t7 hold the row of main too
 query TT
 SELECT 't15' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t15
-UNION ALL SELECT 't10', list((rowid, i, v) ORDER BY rowid) FROM lake.t10
 UNION ALL SELECT 't4', list((rowid, i, v) ORDER BY rowid) FROM lake.t4
 UNION ALL SELECT 't6', list((rowid, i, v) ORDER BY rowid) FROM lake.t6
 UNION ALL SELECT 't7', list((rowid, i, v) ORDER BY rowid) FROM lake.t7
@@ -1080,10 +1098,9 @@ ORDER BY length(tbl), tbl
 t4	[(0, 1, a), (1, 2, b), (4, 3, c), (5, 4, d)]
 t6	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
 t7	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
-t10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
 t15	[(0, 1, a), (1, 2, b), (2, 3, c), (6, 7, g), (8, 4, d)]
 
-# no other call wrote a row, t5 and t14 read what a flush moved, t9 and t12 a merged file, t8, t11, t13 a commit of main
+# no other call wrote a row, t5, t9, t14 read what a flush moved, t10, t12 a merged file, t8, t11, t13 a commit of main
 query TT
 SELECT 't1' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t1
 UNION ALL SELECT 't2', list((rowid, i, v) ORDER BY rowid) FROM lake.t2
@@ -1091,6 +1108,7 @@ UNION ALL SELECT 't3', list((rowid, i, v) ORDER BY rowid) FROM lake.t3
 UNION ALL SELECT 't5', list((rowid, i, v) ORDER BY rowid) FROM lake.t5
 UNION ALL SELECT 't8', list((rowid, i, v) ORDER BY rowid) FROM lake.t8
 UNION ALL SELECT 't9', list((rowid, i, v) ORDER BY rowid) FROM lake.t9
+UNION ALL SELECT 't10', list((rowid, i, v) ORDER BY rowid) FROM lake.t10
 UNION ALL SELECT 't11', list((rowid, i, v) ORDER BY rowid) FROM lake.t11
 UNION ALL SELECT 't12', list((rowid, i, v) ORDER BY rowid) FROM lake.t12
 UNION ALL SELECT 't13', list((rowid, i, v) ORDER BY rowid) FROM lake.t13
@@ -1102,7 +1120,8 @@ t2	[(0, 1, a), (1, 2, b)]
 t3	[(0, 1, a), (1, 2, b)]
 t5	[(1, 2, b), (4, 7, g)]
 t8	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]
-t9	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
+t9	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
+t10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
 t11	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, E), (5, 6, f)]
 t12	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 5, e), (5, 6, f)]
 t13	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (5, 6, f)]

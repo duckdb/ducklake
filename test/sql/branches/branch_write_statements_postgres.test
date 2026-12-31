@@ -157,7 +157,7 @@ SELECT sum(i) FROM dev_read_committed.t
 statement ok
 CALL disable_logging()
 
-# a scan of dev under READ COMMITTED reads the head, the branches, its inlined and deletion tables, files, the branches
+# a scan of dev under READ COMMITTED reads its inlined tables and files, then its snapshot and the branch rows again
 query IT
 SELECT row_number() OVER (ORDER BY timestamp),
        CASE WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'chain head'
@@ -165,6 +165,7 @@ SELECT row_number() OVER (ORDER BY timestamp),
             WHEN query LIKE '%FROM %ducklake_inlined_data_tables%' THEN 'inlined tables'
             WHEN query LIKE '%FROM pg_catalog.pg_tables WHERE %' THEN 'deletion tables'
             WHEN query LIKE '%del.begin_segment%' THEN 'file listing'
+            WHEN query LIKE '%FROM %ducklake_snapshot WHERE snapshot_id IN (%' THEN 'snapshot'
             ELSE query END
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev_read_committed' ORDER BY ALL
 ----
@@ -173,7 +174,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev_read_committed'
 3	inlined tables
 4	deletion tables
 5	file listing
-6	branch rows
+6	snapshot
+7	branch rows
 
 statement ok
 DETACH dev_read_committed

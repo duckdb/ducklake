@@ -70,6 +70,9 @@ INSERT INTO rest_lake.capped VALUES (20)
 statement ok rest_db:rest_server_con
 CALL ducklake_merge_adjacent_files('rest_lake', 'capped')
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/rest_merged_file_first_row_begin.test_template
+
 # dev continues from the second inlined row, it is created behind the merge of main
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_branch VALUES (1, 'dev', 0, 11)

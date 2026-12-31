@@ -73,21 +73,11 @@ SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_files/**/*.p
 statement ok
 CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
 
-# two files left
+# the snapshots below the merges still read the sources, the clean-up deletes nothing
 query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_files/**/*.parquet')
 ----
-2
-
-# verify we have written partition info correctly
-query II
-SELECT partition_id, partition_value
-FROM ducklake_metadata.ducklake_data_file
-JOIN ducklake_metadata.ducklake_file_partition_value USING (data_file_id)
-ORDER BY ALL
-----
-2	1
-2	2
+6
 
 # compute snapshot IDs dynamically (inline mode creates 2 snapshots per INSERT, no-inline creates 1)
 statement ok
@@ -114,3 +104,38 @@ SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
 1	1	20
 2	2	100
 3	2	200
+
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now());
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# two files left
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_partitioned_compact_files/**/*.parquet')
+----
+2
+
+# the cleanup took no file that a row is read from
+query III
+SELECT rowid, * FROM ducklake.partitioned ORDER BY ALL
+----
+0	1	10
+1	1	20
+2	2	100
+3	2	200
+
+# verify we have written partition info correctly
+query II
+SELECT partition_id, partition_value
+FROM ducklake_metadata.ducklake_data_file
+JOIN ducklake_metadata.ducklake_file_partition_value USING (data_file_id)
+ORDER BY ALL
+----
+2	1
+2	2

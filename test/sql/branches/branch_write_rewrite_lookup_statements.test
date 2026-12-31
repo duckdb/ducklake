@@ -104,9 +104,9 @@ dev	(branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1	true
 dl	branch_id = 0	true
 kid	(branch_id = 0 AND snapshot_id <= 2) OR (branch_id = 1 AND snapshot_id <= 4) OR branch_id = 2	true
 
-# the expiry reads the rewrite markers once, of branch 0 alone, and nothing reads them under dev or kid
+# the expiry reads the compaction markers once, of branch 0 alone, and nothing reads them under dev or kid
 query TT
-SELECT catalog, regexp_extract(regexp_replace(query, '\s+', ' ', 'g'), 'rewrite_delete:%\S+ AND (.*);', 1)
+SELECT catalog, regexp_extract(regexp_replace(query, '\s+', ' ', 'g'), 'merge_adjacent:%\S+ AND (.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT changes.snapshot_id, changes.changes_made%'
 ----
 dl	(changes.branch_id = 0) AND (snap.branch_id = 0)

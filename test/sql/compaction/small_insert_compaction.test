@@ -88,34 +88,17 @@ query III
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake') ORDER BY ALL
 ----
 
-# files are not immediately deleted - but are added to the deletion queue
-# we actually gain a file here
+# the merged file is one more file, the snapshots below the merge still read the sources
 query I
 SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_files/**/*')
 ----
 7
 
-# force clean-up of the files
-# test dry run - this just lists the files to be cleaned up
-query I
-SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true);
-----
-5
-
-statement ok
-CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
-
-# no more files to be deleted
+# so nothing is queued for deletion
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true);
 ----
 0
-
-# now the files are gone
-query I
-SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_files/**/*')
-----
-2
 
 # compute snapshot IDs dynamically so the test works in both inline and no-inline modes
 # s1 = 1st insert into test (table_id=1)
@@ -188,6 +171,43 @@ SELECT rowid, * FROM ducklake_table_insertions('ducklake', 'main', 'test', 0, ge
 
 query II
 SELECT rowid, * FROM ducklake_table_insertions('ducklake', 'main', 'test', 0, getvariable('s_last')) ORDER BY ALL
+----
+0	1
+1	2
+2	3
+3	4
+4	5
+
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+# a dry run lists the files to be cleaned up
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true);
+----
+5
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true);
+
+# no more files to be deleted
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true);
+----
+0
+
+# now the files are gone
+query I
+SELECT COUNT(*) FROM GLOB('{DATA_PATH}/ducklake_compaction_files/**/*')
+----
+2
+
+query II
+SELECT rowid, * FROM ducklake.test ORDER BY ALL
 ----
 0	1
 1	2

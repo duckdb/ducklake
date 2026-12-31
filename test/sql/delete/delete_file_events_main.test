@@ -84,7 +84,7 @@ SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.duck
 0	3	4	false
 0	3	7	true
 
-# the merge of the two live files adds the merged file at the begin of the earlier source
+# the merge of the two live files ends them and adds the merged file at its snapshot
 statement ok
 CALL ducklake_merge_adjacent_files('lake', 't')
 
@@ -93,7 +93,11 @@ SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.duckla
 ----
 0	0	2	false
 0	0	7	true
-0	5	3	false
+0	1	3	false
+0	1	8	true
+0	4	7	false
+0	4	8	true
+0	5	8	false
 
 query IIII
 SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility ORDER BY ALL

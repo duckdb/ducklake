@@ -35,7 +35,7 @@ INSERT INTO dl.t VALUES (4)
 statement ok
 INSERT INTO dl.t VALUES (5)
 
-# a merge of main and a merge of dev, main commits first
+# a merge of main, which takes the file dev inherits, and a merge of dev, main commits first
 statement ok con1
 BEGIN
 
@@ -45,7 +45,7 @@ BEGIN
 query TII con1
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
-t	2	1
+t	3	1
 
 query TII con2
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
@@ -97,7 +97,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2, 3, 4, 5, 6]
 
-# a rewrite of main on the file dev inherits and a rewrite of dev on its own file
+# a rewrite of main and a rewrite of dev, each on its merged file
 statement ok
 DELETE FROM dl.t WHERE i = 1
 

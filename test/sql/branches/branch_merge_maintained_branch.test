@@ -42,14 +42,14 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('compac
 ----
 3	1
 
-# the merge moves the four snapshots by one and writes the merged file again
+# the merge moves the four snapshots by one and writes the merged file again, at the snapshot it begins at
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'compacted')
 ----
-3	4	1	NULL
+3	4	0	NULL
 4	5	0	NULL
 5	6	0	NULL
-6	7	0	NULL
+6	7	1	NULL
 
 # main reads each row from the snapshot its insert became
 query IIII

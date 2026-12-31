@@ -1,0 +1,129 @@
+# another connection expires a merge and a rewrite between two change feeds of a transaction, each metadata statement of
+# dl shows the latest commits, at_branch holds options for the attach of a branch
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+# the merge at 5 ends the files of the inserts at 3 and 4
+foreach i 1 2
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+INSERT INTO dl.other VALUES (0)
+
+# dev continues from snapshot 6 of main and inherits the merge
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev ({at_branch}, BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II con1
+SELECT snapshot_id, i FROM ducklake_table_insertions('dl', 'main', 't', 3, 6) ORDER BY ALL
+----
+3	1
+4	2
+
+statement ok
+CALL disable_logging()
+
+# the merges are looked up ahead of the files and checked behind them together with the end of the range
+query T
+SELECT string_agg(CASE WHEN query LIKE '%merge_adjacent:%' THEN 'merges' WHEN query LIKE '%IN (5, 6)%' THEN 'check'
+    WHEN query LIKE '%ducklake_data_file%' THEN 'files' END, ' ' ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+merges files check
+
+statement ok con2
+BEGIN
+
+query TII con2
+SELECT change_type, snapshot_id, i FROM ducklake_table_changes('at_dev', 'main', 't', 3, 6) ORDER BY ALL
+----
+insert	3	1
+insert	4	2
+
+# snapshot 6 stays as the one dev continues from, the merge and the files it ended go
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# without its merge the merged file is no copy of known rows, a feed that left it out would miss them
+statement error con1
+FROM ducklake_table_insertions('dl', 'main', 't', 3, 6)
+----
+Snapshot 5 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement error con2
+FROM ducklake_table_changes('at_dev', 'main', 't', 3, 6)
+----
+Snapshot 5 of the DuckLake catalog has been expired by another connection
+
+statement ok con2
+ROLLBACK
+
+# a rewrite goes the same way, also for another range of a transaction that expired a snapshot itself
+statement ok
+INSERT INTO dl.t VALUES (3), (4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+INSERT INTO dl.other VALUES (0)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT snapshot_id, i FROM ducklake_table_insertions('dl', 'main', 't', 9, 12) ORDER BY ALL
+----
+9	3
+9	4
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', 12, 11)
+----
+0
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [8])
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [11])
+
+# a range that begins behind its end holds no change
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', 12, 11)
+----
+0
+
+statement error con1
+FROM ducklake_table_insertions('dl', 'main', 't', 6, 12)
+----
+Snapshot 11 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK

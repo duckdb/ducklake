@@ -37,6 +37,9 @@ INSERT INTO dl.t VALUES (2, 5, TIMESTAMP '2026-01-02 00:00:00')
 statement ok
 CALL ducklake_merge_adjacent_files('dl')
 
+# the merged file in the form of a catalog written before a merge ended its sources
+include test/template/merged_file_first_row_begin.test_template
+
 # a 128 bit integer is stored as a double, which does not hold the value of row 1
 statement ok
 ALTER TABLE dl.t ALTER b TYPE HUGEINT

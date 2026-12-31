@@ -101,12 +101,7 @@ FROM table_to_recreate
 
 # We write a new file for the table
 query I
-SELECT df.table_id
-FROM __ducklake_metadata_ducklake.ducklake_data_file df
-JOIN __ducklake_metadata_ducklake.ducklake_table t
-ON df.table_id = t.table_id
-WHERE
-t.table_name = 'table_to_recreate'
+SELECT count(*) FROM ducklake_list_files('ducklake', 'table_to_recreate')
 ----
-3
+1
 

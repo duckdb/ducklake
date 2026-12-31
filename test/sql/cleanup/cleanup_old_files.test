@@ -54,6 +54,10 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 ----
 t	3	1
 
+# the sources of a merge stay until its snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA ducklake.later
+
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now());
 

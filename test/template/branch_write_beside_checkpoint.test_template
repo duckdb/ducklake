@@ -120,7 +120,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1), count(*) FILTER (W
 ----
 0	0	1
 
-# the flushed rows are a file dated at or below the fork, main ended the two files it rewrote and merged two files
+# the flushed rows are a file dated at or below the fork, main ended the files it rewrote and the files it merged
 query TIII
 SELECT a.snapshot_id <= 7, count(*), sum(f.record_count), count(e.data_file_id)
 FROM meta.ducklake_data_file f
@@ -128,8 +128,8 @@ JOIN meta.ducklake_file_visibility a ON a.data_file_id = f.data_file_id AND a.br
 LEFT JOIN meta.ducklake_file_visibility e ON e.data_file_id = f.data_file_id AND e.branch_id = 0 AND e.is_delete
 GROUP BY ALL ORDER BY ALL
 ----
-false	2	11	0
-true	4	16	3
+false	4	23	2
+true	4	16	4
 
 # the delete files of dev and of kid, the rows they delete and the data files each of the two ended
 query IIII
