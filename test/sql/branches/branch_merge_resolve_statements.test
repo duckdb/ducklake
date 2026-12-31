@@ -1,0 +1,194 @@
+# name: test/sql/branches/branch_merge_resolve_statements.test
+# description: the batch of a merge with a table that takes main, and what a merge without answers does not send
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2, the data file of t the id 0, snapshot 3 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch writes the data file 1 and the delete file 2 for t and the data file 3 for u
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.u VALUES (2)
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	6	{}	NULL	0	{main=[1]}
+5	7	{}	NULL	0	{main=[1]}
+6	8	{tables_inserted_into=[2]}	NULL	0	{}
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CREATE TEMP TABLE batch AS
+SELECT ordinality AS position,
+    regexp_replace(regexp_replace(statement, '^\s+|\s+$', '', 'g'), '\S+\.ducklake', 'ducklake', 'g') AS statement
+FROM (SELECT string_split(query, ';') AS statements FROM duckdb_logs_parsed('DuckLakeMetadata')
+        WHERE query LIKE '%merged_branch:"dev"%'),
+    unnest(statements) WITH ORDINALITY AS statement_list(statement, ordinality)
+WHERE regexp_matches(statement, '\S')
+
+# the events of the branch for the table, then the rows of its files there
+query T
+SELECT statement FROM batch WHERE statement LIKE 'DELETE FROM %' AND statement LIKE '% IN (%' ORDER BY position
+----
+DELETE FROM ducklake_file_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_delete_file_visibility WHERE branch_id = 1 AND table_id IN (1)
+DELETE FROM ducklake_data_file WHERE data_file_id IN (1)
+DELETE FROM ducklake_file_column_stats WHERE data_file_id IN (1)
+DELETE FROM ducklake_file_variant_stats WHERE data_file_id IN (1)
+DELETE FROM ducklake_file_partition_value WHERE data_file_id IN (1)
+DELETE FROM ducklake_delete_file WHERE delete_file_id IN (2)
+
+# each file is scheduled by a statement of its own, with its path in the data path
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'VALUES \(1, .*main/t/ducklake-[0-9a-f-]+\.parquet')),
+    count(*) FILTER (WHERE regexp_matches(statement, 'VALUES \(2, .*main/t/ducklake-[0-9a-f-]+-delete\.p'))
+FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
+----
+1	1
+
+# and ahead of the statement that deletes its row, which holds the size the schedule reads
+query II
+SELECT (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
+        AND regexp_matches(statement, 'VALUES \(1, '))
+    < (SELECT position FROM batch WHERE statement = 'DELETE FROM ducklake_data_file WHERE data_file_id IN (1)'),
+    (SELECT position FROM batch WHERE statement LIKE 'INSERT INTO ducklake_files_scheduled_for_deletion%'
+        AND regexp_matches(statement, 'VALUES \(2, '))
+    < (SELECT position FROM batch WHERE statement = 'DELETE FROM ducklake_delete_file WHERE delete_file_id IN (2)')
+----
+true	true
+
+# they stand behind the snapshot rows and ahead of every statement that gives rows of the branch to main
+query III
+SELECT (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE ducklake_snapshot SET%') < left_out.first,
+    left_out.last < (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE %' AND statement LIKE '% = 1'
+        AND statement NOT LIKE 'UPDATE ducklake_snapshot SET%'),
+    left_out.last - left_out.first
+FROM (SELECT min(position) AS first, max(position) AS last FROM batch
+    WHERE statement LIKE 'DELETE FROM %IN (%' OR statement LIKE '%ducklake_files_scheduled_for_deletion%') left_out
+----
+true	true	8
+
+# the copied lists of the two snapshots that changed the table are set to NULL behind the copy
+query T
+SELECT statement FROM batch WHERE statement LIKE 'UPDATE ducklake_snapshot_changes SET%' ORDER BY position
+----
+UPDATE ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 6
+UPDATE ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 7
+
+query I
+SELECT (SELECT position FROM batch
+        WHERE statement LIKE 'INSERT INTO ducklake_snapshot_changes (snapshot_id, changes_made%SELECT %')
+    < (SELECT min(position) FROM batch WHERE statement LIKE 'UPDATE ducklake_snapshot_changes SET%')
+----
+true
+
+# the changes row of the merge snapshot records the table left out behind the name of the branch
+query I
+SELECT count(*) FROM batch WHERE statement LIKE 'INSERT INTO ducklake_snapshot_changes %' AND
+    statement LIKE '%''merged_branch:"dev",resolved_main:1''%'
+----
+1
+
+# no statement writes stats of the table that is left out, the table that lands gets its stats
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(statement, 'table_id\s*=\s*1\b')),
+    count(*) FILTER (WHERE regexp_matches(statement, 'table_id\s*=\s*2\b')) > 0
+FROM batch WHERE regexp_matches(statement, 'ducklake_table_(column_)?stats')
+----
+0	true
+
+# the files of the branch are listed once for the commit
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT f.data_file_id, f.table_id, f.path, f.path_is_relative%'),
+    count(*) FILTER (WHERE query LIKE '%SELECT f.delete_file_id, f.table_id, f.path, f.path_is_relative%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+# a merge without answers lists no file of its branch and sends none of these statements
+statement ok
+CALL ducklake_create_branch('dl', 'calm')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO calm.u VALUES (3)
+
+statement ok
+DETACH calm
+
+statement ok
+INSERT INTO dl.t VALUES (5)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'calm')
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%merged_branch:"calm"%'),
+    count(*) FILTER (WHERE query LIKE '%merged_branch:"calm"%' AND (query LIKE '%ducklake_files_scheduled_for_deletion%'
+        OR regexp_matches(query, 'DELETE FROM \S+visibility WHERE branch_id = \d+ AND table_id IN')
+        OR regexp_matches(query, 'SET changes_made = NULL'))),
+    count(*) FILTER (WHERE query LIKE '%SELECT f.data_file_id, f.table_id, f.path, f.path_is_relative%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	1
+
+# its changes row holds the name of the branch and nothing behind it
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%''merged_branch:"calm"''%'
+----
+1
+
+statement ok
+DETACH dl

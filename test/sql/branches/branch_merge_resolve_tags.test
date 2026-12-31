@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_merge_resolve_tags.test
+# description: a merge with answers gives main the snapshot tags of the branch at the snapshots its commits become
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds the tables t and u with the ids 1 and 2, their rows and at 5 the tag base on 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'base')
+
+# the creation of dev is snapshot 6 of main, dev continues from 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev holds 6 a delete from t, 7 the tag v1 on 6 and 8 a delete from u
+statement ok
+DELETE FROM dev.t WHERE i >= 2
+
+statement ok
+CALL ducklake_create_tag('dev', 'v1')
+
+statement ok
+DELETE FROM dev.u WHERE i >= 2
+
+# dev holds 9 one commit of a row of t and of the tag mix on 8, and 10 the move of the inherited tag base to 8
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+CALL ducklake_create_tag('dev', 'mix')
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_replace_tag('dev', 'base', version => 8)
+
+# at its tags dev reads its own deletes
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'v1')),
+    (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 'v1')),
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'mix')),
+    (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 'mix'))
+----
+[1]	[1, 2, 3]	[1]	[1]
+
+statement ok
+DETACH dev
+
+# main inserts into both tables behind the fork and tags its snapshot 8 at 9
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement ok
+INSERT INTO dl.u VALUES (9)
+
+statement ok
+CALL ducklake_create_tag('dl', 'm1')
+
+# the list holds the two tables, a tag commit is no conflict
+query ITTTIIT
+SELECT table_id, table_name, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	t	deleted_from_table	inserted_into_table	6	7	[main, both]
+2	u	deleted_from_table	inserted_into_table	8	8	[main, both]
+
+# every snapshot of dev lands four above its id, the tag commits and the tag of a commit with an answer stay
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+6	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+7	11	{tags_created=[v1]}	NULL	0	{}
+8	12	{}	NULL	0	{main=[2]}
+9	13	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0	{both=[1]}
+10	14	{tags_created=[base], tags_dropped=[base]}	NULL	0	{}
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+6	10	{tables_deleted_from=[1]}	NULL	0	{both=[1]}
+7	11	{tags_created=[v1]}	NULL	0	{}
+8	12	{}	NULL	0	{main=[2]}
+9	13	{tables_inserted_into=[1], tags_created=[mix]}	NULL	0	{both=[1]}
+10	14	{tags_created=[base], tags_dropped=[base]}	NULL	0	{}
+
+# main lists the tags of the branch at the replayed snapshots beside its own
+query TII
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+base	12	14
+m1	8	9
+mix	12	13
+v1	10	11
+
+# every tag row is a row of main, the row the branch ended is ended on main
+query TIIII
+SELECT tag_name, snapshot_id, begin_snapshot, branch_id, snapshot_branch_id FROM meta.ducklake_snapshot_tag
+ORDER BY begin_snapshot
+----
+base	4	5	0	0
+m1	8	9	0	0
+v1	10	11	0	0
+mix	12	13	0	0
+base	12	14	0	0
+
+query ITIII
+SELECT branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot FROM meta.ducklake_snapshot_tag_visibility
+----
+0	base	0	5	14
+
+# a tag reads t with the delete of the branch and the row of main, and u as main had it
+query TTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'v1')),
+    (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 'v1')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'mix')),
+    (SELECT list(i ORDER BY i) FROM dl.u AT (VERSION => 'mix')),
+    (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'base'))
+----
+[1, 9]	[1, 2, 3, 9]	[1, 9]	[1, 2, 3, 9]	[1, 9]
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 9, 30]	[1, 2, 3, 9]
+
+# the snapshots of main list the tag commits of the branch between its own and the merge
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	{tables_deleted_from=[1]}
+11	{tags_created=[v1]}
+12	{}
+13	{tables_inserted_into=[1], tags_created=[mix]}
+14	{tags_created=[base], tags_dropped=[base]}
+15	{branches_merged=[dev], tables_resolved_main=[2], tables_resolved_both=[1]}

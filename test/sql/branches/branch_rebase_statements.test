@@ -92,9 +92,9 @@ FROM meta_{side}.ducklake_branch b WHERE b.branch_name = 'dev'
 
 endloop
 
-# a merge and a rebase return one plan
+# a merge and a rebase return one plan, a merge names the tables its answers resolved beside it
 query IITTI
-SELECT * FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
+SELECT * EXCLUDE (resolved) FROM ducklake_merge_branch('dl_merged', 'dev', dry_run => true)
 ----
 6	11	{tables_inserted_into=[1]}	NULL	0
 7	12	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1

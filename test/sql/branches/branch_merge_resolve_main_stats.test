@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_merge_resolve_main_stats.test
+# description: an empty table that takes main gets the column stats rows the stats row of the branch came without
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# d and g have the ids 1 and 2 and no row at the fork, snapshot 2
+statement ok
+CREATE TABLE dl.d (i INTEGER, j VARCHAR, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+CREATE TABLE dl.g (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.d VALUES (1, 'a', {'a': 1, 'b': 'x'}, [1, 2]), (2, 'b', NULL, NULL)
+
+statement ok
+INSERT INTO dev.g VALUES (1), (2)
+
+statement ok
+DETACH dev
+
+# a commit of a branch writes the stats row of a table as its row counter alone
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	0	2
+2	0	2
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+# main adds a column to d, which writes the stats row of that column, and inserts into g and deletes from it
+statement ok
+ALTER TABLE dl.d ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.g VALUES (100), (200)
+
+statement ok
+DELETE FROM dl.g WHERE i = 100
+
+query II
+SELECT table_id, column_id FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	8
+
+query IT
+SELECT table_id, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	altered it
+2	deleted from it
+
+statement ok
+CREATE TEMP TABLE g_stats_before AS SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+----
+3	7	{}	NULL	0	{main=[1]}
+4	8	{}	NULL	0	{main=[2]}
+
+# d holds no row on main: every column that holds values has a stats row now, as a column added to an empty table has
+query IITTTT
+SELECT table_id, column_id, CAST(contains_null AS BOOLEAN), contains_nan, min_value, max_value
+FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	false	NULL	NULL	NULL
+1	2	false	NULL	NULL	NULL
+1	4	false	NULL	NULL	NULL
+1	5	false	NULL	NULL	NULL
+1	7	false	NULL	NULL	NULL
+1	8	false	NULL	NULL	NULL
+
+# the stats row of d is the row counter the branch left, g holds rows of main and stays as main left it
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+1	0	2
+
+query I
+SELECT count(*) FROM (SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2 EXCEPT SELECT * FROM g_stats_before)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM g_stats_before EXCEPT SELECT * FROM meta.ducklake_table_stats WHERE table_id = 2)
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.g
+----
+[200]
+
+# an insert of main fills the rows: every column has its bounds
+statement ok
+INSERT INTO dl.d VALUES (5, 'x', {'a': 7, 'b': 'y'}, [9], 7)
+
+query IITT
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	5	5
+1	2	x	x
+1	4	7	7
+1	5	y	y
+1	7	9	9
+1	8	7	7
+
+# the row ids the branch gave stay taken
+query II
+SELECT rowid, i FROM dl.d
+----
+2	5
+
+query I
+SELECT count(*) FROM dl.d WHERE i = 5 AND j = 'x' AND s.a = 7 AND k = 7
+----
+1
+
+statement ok
+DETACH dl

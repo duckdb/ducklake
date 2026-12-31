@@ -1,0 +1,423 @@
+# name: test/sql/branches/branch_merge_resolve_both_refused.test
+# description: the answer both is refused beside a drop or an alter of main and by its test on the data files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables d, a, f, w, c, n, h, o and t have the ids 1 to 9
+foreach name d a f w c n h o t
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# main inlines the rows of h
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'h')
+
+# one data file for each table but h, whose inlined rows take the file id 6
+foreach name d a f w c n h o t
+
+statement ok
+INSERT INTO dl.{name} VALUES (1), (2), (3), (4)
+
+endloop
+
+# a delete file on the data file of w and a deleted inlined row of h, both older than the fork
+statement ok
+DELETE FROM dl.w WHERE i = 4
+
+statement ok
+DELETE FROM dl.h WHERE i = 4
+
+# main inlines its later deletes from n
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'n')
+
+# the creation is snapshot 21 of main, the branch continues from 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main flushes h: a data file and on it a delete file with the deletion older than the fork
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'h')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch inserts into d, o twice and t and deletes from a data file of the other tables, each in its own snapshot
+statement ok
+INSERT INTO dev.d VALUES (9)
+
+foreach name a f w c n h
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+endloop
+
+statement ok
+INSERT INTO dev.o VALUES (9)
+
+statement ok
+INSERT INTO dev.o VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (9)
+
+statement ok
+DETACH dev
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+# main drops d and alters a
+statement ok
+DROP TABLE dl.d
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN j INTEGER
+
+# main inserts into the tables the branch deleted from, which a rule sets against the deletes of the branch
+foreach name f w c n h
+
+statement ok
+INSERT INTO dl.{name} VALUES (7)
+
+endloop
+
+# main deletes from the data file of f, rewrites that of w and deletes inlined from that of n
+statement ok
+DELETE FROM dl.f WHERE i = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'w', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.n WHERE i = 2
+
+statement ok
+DELETE FROM dl.o WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 20
+ORDER BY branch_id, snapshot_id
+----
+0	21	created_branch:"dev"
+0	22	inline_flush:7
+0	23	dropped_table:1
+0	24	altered_table:2
+0	25	inserted_into_table:3
+0	26	inserted_into_table:4
+0	27	inserted_into_table:5
+0	28	inlined_insert:6
+0	29	inlined_insert:7
+0	30	deleted_from_table:3
+0	31	rewrite_delete:4
+0	32	inlined_delete:6
+0	33	deleted_from_table:8
+0	34	deleted_from_table:9
+1	21	inserted_into_table:1
+1	22	deleted_from_table:2
+1	23	deleted_from_table:3
+1	24	deleted_from_table:4
+1	25	deleted_from_table:5
+1	26	deleted_from_table:6
+1	27	deleted_from_table:7
+1	28	inserted_into_table:8
+1	29	inserted_into_table:8
+1	30	inserted_into_table:9
+
+# a rule on rows of a table lists both only where main changed no data file of it that the branch deleted from
+query TIITT
+SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id, unit DESC, main_change
+----
+table	1	NULL	dropped_table	[main]
+table	2	NULL	altered_table	[main]
+table	3	NULL	inserted_into_table	[main]
+data file	3	2	NULL	[main]
+table	4	NULL	inserted_into_table	[main]
+data file	4	3	NULL	[main]
+table	5	NULL	inserted_into_table	[main, both]
+table	6	NULL	inlined_insert	[main]
+data file	6	5	NULL	[main]
+table	7	NULL	inlined_insert	[main]
+table	8	NULL	deleted_from_table	[main, both]
+table	9	NULL	deleted_from_table	[main, both]
+
+# a drop of main is final
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 23 of main dropped it
+
+# an alter of main is not passed yet
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {2: 'both'})
+----
+Cannot merge branch "dev" yet, table 2 cannot take both: snapshot 24 of main altered it
+
+# a delete file of main on the data file both sides deleted from
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+
+# the data file main rewrote has its end
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+----
+Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
+
+# an inlined deletion of main on the data file
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {6: 'both'})
+----
+Cannot merge branch "dev" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 20 on data file 5, which snapshot 26 of the branch deleted from
+
+# the flush wrote its delete file behind the fork, the rows do not tell that its one deletion is older
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {7: 'both'})
+----
+Cannot merge branch "dev" yet, table 7 cannot take both: main holds a delete file added since snapshot 20 on data file 10, which snapshot 27 of the branch deleted from
+
+# a data file without its row, moved to another id by hand: a merge of files of main that a delete of the branch
+# overtook leaves it so
+statement ok
+UPDATE meta.ducklake_data_file SET data_file_id = 4000 WHERE data_file_id = 4
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {5: 'both'})
+----
+Cannot merge branch "dev" yet, table 5 cannot take both: main holds no row of data file 4 any more, which snapshot 25 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_data_file SET data_file_id = 4 WHERE data_file_id = 4000
+
+# a merge makes the checks of its dry run, and no table falls back to main
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'both', 4: 'main', 5: 'both',
+    6: 'main', 7: 'main', 8: 'both', 9: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+
+# the test reads the rows of main and none of its lists: the lists of its delete, its rewrite and its inlined delete
+# are emptied by hand, the data files have no conflict of their own any more and both is still no answer
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
+
+query TIITT
+SELECT unit, table_id, data_file_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE table_id IN (3, 4, 6) ORDER BY table_id
+----
+table	3	NULL	inserted_into_table	[main]
+table	4	NULL	inserted_into_table	[main]
+table	6	NULL	inlined_insert	[main]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {3: 'both'})
+----
+Cannot merge branch "dev" yet, table 3 cannot take both: main holds a delete file added since snapshot 20 on data file 2, which snapshot 23 of the branch deleted from
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {4: 'both'})
+----
+Cannot merge branch "dev" yet, table 4 cannot take both: main holds the end of data file 3 since snapshot 20, which snapshot 24 of the branch deleted from
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {6: 'both'})
+----
+Cannot merge branch "dev" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 20 on data file 5, which snapshot 26 of the branch deleted from
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = CASE snapshot_id WHEN 30 THEN 'deleted_from_table:3'
+    WHEN 31 THEN 'rewrite_delete:4' ELSE 'inlined_delete:6' END WHERE branch_id = 0 AND snapshot_id IN (30, 31, 32)
+
+# a conflict that takes no answer stays refused with its text: the second insert into o, listed by hand as inlined
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:8' WHERE branch_id = 1 AND snapshot_id = 29
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {8: 'both'}) WHERE source_snapshot IN (28, 29)
+----
+28	NULL
+29	snapshot 33 of main - attempting to insert into table with index "8" - but another transaction has deleted from it
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:8'
+WHERE branch_id = 1 AND snapshot_id = 29
+
+# the same call with main for the tables that cannot take both merges
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main',
+    5: 'both', 6: 'main', 7: 'main', 8: 'both', 9: 'both'})
+----
+21	35	{}	NULL	0	{main=[1]}
+22	36	{}	NULL	0	{main=[2]}
+23	37	{}	NULL	0	{main=[3]}
+24	38	{}	NULL	0	{main=[4]}
+25	39	{tables_deleted_from=[5]}	NULL	0	{both=[5]}
+26	40	{}	NULL	0	{main=[6]}
+27	41	{}	NULL	0	{main=[7]}
+28	42	{tables_inserted_into=[8]}	NULL	0	{both=[8]}
+29	43	{tables_inserted_into=[8]}	NULL	0	{both=[8]}
+30	44	{tables_inserted_into=[9]}	NULL	0	{both=[9]}
+
+# the record names the tables of each answer, main first
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 45
+----
+45	merged_branch:"dev",resolved_main:1,resolved_main:2,resolved_main:3,resolved_main:4,resolved_main:6,resolved_main:7,resolved_both:5,resolved_both:8,resolved_both:9
+
+# the tables that took main read as main had them and no deletion of main is lost, those that took both hold both sides
+query TTTTTTTT
+SELECT (SELECT list(i ORDER BY i) FROM dl.a), (SELECT list(i ORDER BY i) FROM dl.f),
+    (SELECT list(i ORDER BY i) FROM dl.w), (SELECT list(i ORDER BY i) FROM dl.c), (SELECT list(i ORDER BY i) FROM dl.n),
+    (SELECT list(i ORDER BY i) FROM dl.h), (SELECT list(i ORDER BY i) FROM dl.o), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+[1, 2, 3, 4]	[1, 3, 4, 7]	[1, 2, 3, 7]	[2, 3, 4, 7]	[1, 3, 4, 7]	[1, 2, 3, 7]	[2, 3, 4, 9, 10]	[2, 3, 4, 9]
+
+foreach name a f w c n h o t
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
+----
+true
+
+endloop
+
+# one snapshot of a second branch inserts into f and c, main deletes from both: main for one of them asks for main
+# for the other, both for the two of them passes
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev2.f VALUES (20)
+
+statement ok
+INSERT INTO dev2.c VALUES (20)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev2
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+statement ok
+DELETE FROM dl.f WHERE i = 3
+
+statement ok
+DELETE FROM dl.c WHERE i = 3
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'main', 5: 'both'})
+----
+Cannot merge branch "dev2", table 3 cannot take main alone: snapshot 46 of the branch also changed table 5, which has no answer 'main'
+
+query IITTIT
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true, resolve_tables => MAP {3: 'both', 5: 'both'})
+----
+46	49	{tables_inserted_into=[3, 5]}	NULL	0	{both=[3, 5]}
+
+# a branch follows the limits of the tables, its deletes go to delete files here
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{name}')
+
+endloop
+
+# the branch inserts into n and main deletes inlined from its data file: both is an answer, the branch deleted nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev2.n VALUES (20)
+
+statement ok
+DETACH dev2
+
+foreach name h n
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{name}')
+
+endloop
+
+statement ok
+DELETE FROM dl.n WHERE i = 3
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
+----
+6	inlined_delete	[main, both]
+
+# an inlined deletion of the branch on that data file, written by hand and named by no list: the test reads the rows
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_6 VALUES (5, 0, 47, 2)
+
+query ITT
+SELECT table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev2') WHERE table_id = 6
+----
+6	inlined_delete	[main]
+
+statement error
+SELECT * FROM ducklake_merge_branch('dl', 'dev2', dry_run => true,
+    resolve_tables => MAP {3: 'both', 5: 'both', 6: 'both'})
+----
+Cannot merge branch "dev2" yet, table 6 cannot take both: main holds an inlined deletion made since snapshot 45 on data file 5, which snapshot 47 of the branch deleted from
+
+statement ok
+DETACH dl

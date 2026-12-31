@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_resolve_commit_attempts.test
+# description: a refused commit of a merge with answers is not retried and leaves no file, a retried one keeps its call
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_resolve_commit_attempts.test_template

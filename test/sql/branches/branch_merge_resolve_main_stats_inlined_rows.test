@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_merge_resolve_main_stats_inlined_rows.test
+# description: a table that takes main with a record count of zero beside inlined rows of main gets no column stats rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.a (id BIGINT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commit of the branch writes the stats row of a as its row counter alone, without a column stats row
+statement ok
+INSERT INTO dev.a SELECT 3000 + range FROM range(20)
+
+statement ok
+DETACH dev
+
+# main holds its rows inlined and no data file, it deletes one of them
+statement ok
+INSERT INTO dl.a VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+DELETE FROM dl.a WHERE id = 1004
+
+# by hand the count of the table reads zero, as main leaves it behind a flush and a delete in one transaction
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 0 WHERE table_id = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT record_count, next_row_id FROM meta.ducklake_table_stats
+----
+0	25
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'a')
+----
+0
+
+query I
+SELECT count(*) FROM dl.a
+----
+4
+
+query IT
+SELECT table_id, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	deleted inlined data from it
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+{}	{main=[1]}
+
+# a count of zero beside inlined rows of main is no empty table, the stats row stays without column stats rows
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+statement ok
+INSERT INTO dl.a VALUES (5000)
+
+# no bounds of the insert alone stand between a filter and the inlined rows
+query I
+SELECT count(*) FROM dl.a WHERE id = 1000
+----
+1
+
+query I
+SELECT count(*) FROM dl.a WHERE id < 2000
+----
+4
+
+query II
+SELECT min(id), max(id) FROM dl.a
+----
+1000	5000
+
+statement ok
+DETACH dl
