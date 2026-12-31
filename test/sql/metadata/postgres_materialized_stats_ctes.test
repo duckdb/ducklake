@@ -84,7 +84,8 @@ SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('lake')) = 'postgre
 ----
 true
 
-# in a catalog with very many files Postgres joins the stats of one column in parallel, which needs an inlined CTE
+# in a catalog with very many files Postgres joins the stats of one column in parallel, which needs an inlined CTE,
+# and the limit of the list does not change how it joins them
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 50000 WHERE snapshot_id = 5
 
@@ -104,7 +105,7 @@ CALL disable_logging()
 
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM ducklake_settings('lake')) = 'postgres' THEN
-    (SELECT count(*) FILTER (message LIKE '%col_1_stats AS (%') > 0
+    (SELECT count(*) FILTER (message LIKE '%files AS MATERIALIZED (%col_1_stats AS (%LIMIT 10001%') > 0
         AND count(*) FILTER (message LIKE '%col_1_stats AS MATERIALIZED (%') = 0
      FROM duckdb_logs WHERE type = 'QueryLog')
     ELSE true END

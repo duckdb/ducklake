@@ -86,6 +86,8 @@ protected:
 	                          DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
 	                          PartitionFiles &files) override;
 	bool MaterializeStatsCTEs(DuckLakeSnapshot snapshot, idx_t cte_count) const override;
+	string LimitFileList(const string &query, idx_t max_rows) const override;
+	string StoredInlinedRowCountQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables) const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,

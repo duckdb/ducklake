@@ -1,0 +1,38 @@
+# name: test/sql/stats/plan_scans_two_lakes.test
+# description: Two DuckLakes with the same snapshot, table and file ids keep their own file lists in one statement
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DUCKLAKE_CONNECTION_2 {TEST_DIR}/{UUID}_2.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake1 (DATA_PATH '{DATA_PATH}/plan_scans_lake1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION_2}' AS lake2 (DATA_PATH '{DATA_PATH}/plan_scans_lake2', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake lake1 lake2
+
+statement ok
+CREATE TABLE {lake}.t AS SELECT i, '{lake}' AS lake FROM range(1000) t(i)
+
+statement ok
+INSERT INTO {lake}.t SELECT i, '{lake}' FROM range(1000, 2000) t(i)
+
+endloop
+
+query III
+SELECT min(lake), max(lake), count(*) FROM lake1.t WHERE i < 10
+UNION ALL
+SELECT min(lake), max(lake), count(*) FROM lake2.t WHERE i < 10
+ORDER BY ALL
+----
+lake1	lake1	10
+lake2	lake2	10

@@ -17,6 +17,7 @@ class DuckLakeMultiFileList;
 struct DuckLakeDeleteMap;
 class DuckLakeFieldData;
 struct DuckLakeInlinedTableInfo;
+struct FilterPushdownInfo;
 
 struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	DuckLakeMultiFileReaderGlobalState(const MultiFileList &file_list_p, optional_idx deletion_scan_snapshot_col_p,
@@ -50,6 +51,9 @@ public:
 
 public:
 	static unique_ptr<MultiFileReader> CreateInstance(const BoundTableFunction &table_function);
+	//! Whether the column statistics read with a file rule out that its rows pass the filters
+	static bool CanSkipFile(const DuckLakeFileListEntry &file_entry, const FilterPushdownInfo &filter_info,
+	                        ClientContext &context);
 	//! Return a DuckLakeMultiFileList
 	shared_ptr<MultiFileList> CreateFileList(ClientContext &context, const vector<string> &paths,
 	                                         const FileGlobInput &options) override;

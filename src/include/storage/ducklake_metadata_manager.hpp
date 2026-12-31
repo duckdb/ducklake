@@ -27,6 +27,7 @@
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_options.hpp"
 #include "common/index.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
@@ -196,6 +197,8 @@ struct DuckLakeFileListOrder {
 	LogicalType column_type;
 };
 
+class DuckLakePlannedLists;
+
 struct FilterPushdownInfo {
 	unordered_map<idx_t, ColumnFilterInfo> column_filters;
 	//! Filter trees, which must hold alongside the single-column filters above. Usually cross-column -
@@ -205,6 +208,10 @@ struct FilterPushdownInfo {
 	vector<idx_t> runtime_filter_columns;
 	//! The order of the files, e.g. to make the dynamic filters of a top-N prune early
 	vector<DuckLakeFileListOrder> file_order;
+	//! The files that an earlier listing left, only the ids of those that pass these filters too are read
+	set<idx_t> listed_files;
+	//! Set while the files are listed for a plan
+	optional_ptr<DuckLakePlannedLists> planned_lists;
 
 	FilterPushdownInfo() = default;
 
@@ -222,8 +229,39 @@ struct FilterPushdownInfo {
 		}
 		result->runtime_filter_columns = runtime_filter_columns;
 		result->file_order = file_order;
+		result->listed_files = listed_files;
 		return result;
 	}
+};
+
+//! What a connection keeps about the scans of a query until it ends, as DuckDB can plan a scan again and copy it
+class DuckLakePlannedLists : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_planned_lists";
+	//! The most files that are listed to plan a scan
+	static constexpr idx_t MAX_FILES = 10000;
+	//! The most scans that are kept, as json_serialize_plan can plan a query for every row
+	static constexpr idx_t MAX_SCANS = 100;
+
+	static shared_ptr<DuckLakePlannedLists> Get(ClientContext &context);
+
+	void QueryEnd() override;
+	//! A client can plan a statement outside a query, in a transaction of its own
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override;
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override;
+
+	//! Take the result of a metadata query of an earlier plan, null without one
+	unique_ptr<QueryResult> TakeResult(const string &query);
+	void AddResult(const string &query, unique_ptr<QueryResult> result);
+	//! The filters of the scan with a file identity in its serialized plan, which DuckDB restores copies from
+	unique_ptr<FilterPushdownInfo> GetFilters(const string &file_identity);
+	void AddFilters(const string &file_identity, unique_ptr<FilterPushdownInfo> filter_info);
+
+private:
+	//! json_serialize_plan can plan several queries of a connection at the same time
+	mutex lock;
+	unordered_map<string, unique_ptr<QueryResult>> results;
+	unordered_map<string, unique_ptr<FilterPushdownInfo>> filters;
 };
 
 //! The filter on an identity partition column in terms of its partition values
@@ -239,7 +277,7 @@ struct PartitionKeyFilter {
 struct PartitionFiles {
 	//! The common table expression that the lists of ids below read, if any
 	string cte;
-	//! The ids of the files as a list or a subquery, empty when the filters leave every file
+	//! The condition on the ids of the files, IN or BETWEEN, empty when the filters leave every file
 	string file_ids;
 	//! The same for the files among them that need column statistics to decide the filters, empty without such files
 	string unsettled_file_ids;
@@ -494,7 +532,8 @@ public:
 	//! The visibility events of the data and delete files, one add and at most one delete event per file and branch
 	static string GetFileVisibilityTableStatement(bool if_not_exists = false);
 	static string GetDeleteFileVisibilityTableStatement(bool if_not_exists = false);
-	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them
+	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them.
+	//! Restricted to the files whose ids meet the condition file_ids, IN or BETWEEN
 	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx(),
 	                             const string &file_ids = string());
 	static string DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
@@ -608,6 +647,10 @@ public:
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The listed files that pass more filters
+	vector<DuckLakeFileListEntry> FilterFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+	                                          FilterPushdownInfo &filter_info,
+	                                          const vector<DuckLakeFileListEntry> &files);
 	//! The change readers read the chain they are given, the attached chain when they are given none
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
@@ -656,6 +699,8 @@ public:
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual optional_idx GetNetDataFileRowCountForStats(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual idx_t GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot);
+	//! The rows that inlined tables store, deleted ones included
+	idx_t GetStoredInlinedRowCount(const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 	//! The number of rows of a table, in data files and inlined, or invalid if it cannot be computed exactly
 	virtual optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
 	//! SQL builders for stats-refresh metadata lookups; caller substitutes placeholders + executes.
@@ -1498,7 +1543,8 @@ public:
 	string GetPathSeparator(const string &path);
 
 protected:
-	enum class FileListType : uint8_t { SCAN, EXTENDED };
+	//! The list of a plan has the row counts of the files, and one file more than a plan reads if there are too many
+	enum class FileListType : uint8_t { SCAN, PLAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	//! The query for the newest snapshot a chain reads
@@ -1640,6 +1686,10 @@ protected:
 	                                          const PartitionFiles &partition_files, const string &live_files);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
 	virtual bool MaterializeStatsCTEs(DuckLakeSnapshot snapshot, idx_t cte_count) const;
+	//! The query that returns at most max_rows rows of the file list query
+	virtual string LimitFileList(const string &query, idx_t max_rows) const;
+	//! The query that counts the rows of each inlined table
+	virtual string StoredInlinedRowCountQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables) const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
 	static string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements);
 	virtual bool ValueIsFinite(const Value &val);

@@ -172,8 +172,8 @@ static bool CanSkipFileByStatistics(const DuckLakeFileColumnStats &file_stats, c
 	       prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 }
 
-static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, const FilterPushdownInfo &filter_info,
-                                       ClientContext &context) {
+bool DuckLakeMultiFileReader::CanSkipFile(const DuckLakeFileListEntry &file_entry,
+                                          const FilterPushdownInfo &filter_info, ClientContext &context) {
 	if (file_entry.data_type != DuckLakeDataType::DATA_FILE) {
 		return false;
 	}
@@ -235,6 +235,14 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction.GetTransactionLocalInlinedData(context, read_info.table_id);
+	}
+	// a scan that DuckDB copies keeps the filters of its original
+	auto planned_lists = DuckLakePlannedLists::Get(context);
+	auto original_filters = planned_lists->GetFilters(read_info.file_identity);
+	if (original_filters) {
+		return make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files),
+		                                              transaction_local_data, std::move(original_filters),
+		                                              planned_lists);
 	}
 	auto result =
 	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
@@ -315,6 +323,7 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
                                                const MultiFileReaderBindData &bind_data, const MultiFileList &file_list,
                                                const vector<MultiFileColumnDefinition> &global_columns,
                                                const vector<ColumnIndex> &global_column_ids) {
+	file_list.Cast<DuckLakeMultiFileList>().DropChangedFiles();
 	// Materialize the file list here, while we are still single-threaded. It is otherwise first touched from
 	// the scan tasks, where every worker piles into DuckLakeMultiFileList::GetFiles() and blocks on its lock
 	// while one of them runs the metadata query - which costs far more in scheduler churn than the scan itself.
@@ -398,7 +407,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	}
 	if (file_list.GetFilterInfo()) {
 		auto &filter_info = *file_list.GetFilterInfo();
-		if (CanSkipFileByRuntimeFilter(file_entry, filter_info, context)) {
+		if (CanSkipFile(file_entry, filter_info, context)) {
 			return ReaderInitializeType::SKIP_READING_FILE;
 		}
 	}

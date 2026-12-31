@@ -1,0 +1,120 @@
+# name: test/sql/stats/scan_estimate_pruned_files_inlined.test
+# description: The bound of a filtered scan holds the inlined rows of its table, which no filter prunes
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_pruned_files_inlined',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.readings (id BIGINT, ts TIMESTAMP)
+
+statement ok
+ALTER TABLE lake.readings SET PARTITIONED BY (month(ts))
+
+# one file of 20000 rows per month
+statement ok
+INSERT INTO lake.readings
+SELECT i, TIMESTAMP '2025-01-01' + to_months((i // 20000)::INTEGER) + to_minutes(i % 20000) FROM range(240000) t(i)
+
+# scans do not read the inlined table while it is empty, only the first plan counts its rows, on Postgres in the server
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(id) FROM lake.readings WHERE ts < TIMESTAMP '2025-02-01'
+----
+20000
+
+query I
+SELECT count(id) FROM lake.readings WHERE ts >= TIMESTAMP '2025-12-01'
+----
+20000
+
+query II
+SELECT count(*), count(*) FILTER (query LIKE '%postgres_query(%COUNT(*)%') =
+    (SELECT count(*) FROM ducklake_settings('lake') WHERE catalog_type = 'postgres')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_inlined_data_1_%'
+----
+1	true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+INSERT INTO lake.readings VALUES (-1, '2025-06-20'), (-2, '2025-06-21'), (-3, '2025-06-22')
+
+statement ok
+SET VARIABLE inlined = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+query II
+EXPLAIN SELECT id FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~20,003 rows.*
+
+query I
+SELECT count(*) FROM (SELECT id FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30' LIMIT 20002)
+----
+20002
+
+# all the rows that pass this filter are inlined
+query II
+EXPLAIN SELECT id FROM lake.readings WHERE ts BETWEEN '2025-06-20' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~3 rows.*
+
+# the bound holds every row that the inlined tables store, deleted ones and those of later snapshots included
+statement ok
+ALTER TABLE lake.readings ADD COLUMN v INTEGER
+
+statement ok
+INSERT INTO lake.readings VALUES (-4, '2025-06-23', 4), (-5, '2025-06-24', 5)
+
+statement ok
+DELETE FROM lake.readings WHERE id = -1
+
+query II
+EXPLAIN SELECT id FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~20,005 rows.*
+
+query II
+EXPLAIN SELECT id FROM lake.readings AT (VERSION => getvariable('inlined'))
+WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~20,005 rows.*
+
+# after a flush the scan of the older snapshot reads its rows from the file of the flush
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+EXPLAIN SELECT id FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~20,00[45] rows.*
+
+query I
+SELECT count(*) FROM (SELECT id FROM lake.readings AT (VERSION => getvariable('inlined'))
+WHERE ts BETWEEN '2025-06-01' AND '2025-06-30' LIMIT 20002)
+----
+20002
+
+# DuckDB plans both scans of this query twice, each plan leaves out the deleted rows
+statement ok
+DELETE FROM lake.readings WHERE id BETWEEN 0 AND 4
+
+query I
+WITH pairs AS NOT MATERIALIZED (
+    SELECT january.id FROM lake.readings january JOIN lake.readings february ON january.id = february.id - 20000
+    WHERE january.ts < '2025-02-01' AND february.ts BETWEEN '2025-02-01' AND '2025-02-28')
+SELECT count(*) FROM pairs a JOIN pairs b USING (id)
+----
+19995

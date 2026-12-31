@@ -17,6 +17,66 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/join_ran
 statement ok
 CREATE TABLE lake.names AS SELECT i AS k, 'name ' || i AS name FROM range(100000) t(i)
 
+# joins over ranges of a small table share a scan of all its files after a change in the transaction
+statement ok
+CREATE TABLE lake.days AS SELECT i AS k, i AS day FROM range(500) t(i)
+
+statement ok
+INSERT INTO lake.days SELECT i, i FROM range(500, 1000) t(i)
+
+statement ok
+CREATE VIEW two_ranges AS
+SELECT count(*), max(day), max(name) FROM lake.days JOIN lake.names USING (k) WHERE day < 10
+UNION ALL
+SELECT count(*), max(day), max(name) FROM lake.days JOIN lake.names USING (k) WHERE day BETWEEN 500 AND 509
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.days WHERE day = 0
+
+query III
+FROM two_ranges ORDER BY ALL
+----
+9	9	name 9
+10	509	name 509
+
+query II
+EXPLAIN FROM two_ranges
+----
+physical_plan	<REGEX>:.*CTE Scan.*CTE Scan.*
+
+# but not when it has more rows than a row group
+statement ok
+INSERT INTO lake.days SELECT i, i FROM range(1000, 124000) t(i)
+
+query II
+EXPLAIN FROM two_ranges
+----
+physical_plan	<!REGEX>:.*CTE Scan.*CTE Scan.*
+
+statement ok
+ROLLBACK
+
+# or more than 10 files
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.days SET PARTITIONED BY (day)
+
+statement ok
+INSERT INTO lake.days SELECT i, 1000 + i // 10 FROM range(1000, 1120) t(i)
+
+query II
+EXPLAIN FROM two_ranges
+----
+physical_plan	<!REGEX>:.*CTE Scan.*CTE Scan.*
+
+statement ok
+ROLLBACK
+
 # one file of 100 rows per month
 statement ok
 CREATE TABLE lake.readings (k BIGINT, ts TIMESTAMP, v BIGINT)
@@ -52,8 +112,137 @@ ORDER BY ALL
 0	650
 0	1199
 
-# DuckDB copies the scan below a window to compute the total, the copy shares the scan of the original
+# and with filters that only the statistics of the files decide
 query II
-EXPLAIN ANALYZE SELECT k % 10, count(v) * 100 / sum(count(v)) OVER () FROM lake.readings WHERE v >= 500 GROUP BY ALL
+SELECT min(v), max(v) FROM lake.readings JOIN lake.names USING (k) WHERE month(ts) = 6
+UNION ALL
+SELECT min(v), max(v) FROM lake.readings JOIN lake.names USING (k) WHERE month(ts) = 7
+ORDER BY ALL
 ----
-analyzed_plan	<REGEX>:.*CTE.*Total Files Read: 7\s.*
+500	599
+600	699
+
+# a dropped table has no statistics for the plan, so its scans only check a boolean column when they read the files
+statement ok
+CREATE TABLE lake.flags AS SELECT true AS flag, 0 AS a, 1 AS b, i AS k FROM range(500) t(i)
+
+statement ok
+INSERT INTO lake.flags SELECT false, 1, 0, i FROM range(500, 1000) t(i)
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+DROP TABLE lake.flags
+
+query III
+SELECT count(*), min(k), max(k) FROM lake.flags AT (VERSION => getvariable('before_drop')) JOIN range(1000) r(k) USING (k)
+WHERE flag
+UNION ALL
+SELECT count(*), min(k), max(k) FROM lake.flags AT (VERSION => getvariable('before_drop')) JOIN range(1000) r(k) USING (k)
+WHERE NOT flag
+ORDER BY ALL
+----
+500	0	499
+500	500	999
+
+# the second column and the number 3, or the number 2 and the third column
+query IIII
+SELECT min(a), min(b), min(k), max(k) FROM (SELECT a, b, k FROM lake.flags AT (VERSION => getvariable('before_drop')))
+JOIN range(1000) r(k) USING (k) WHERE least(a, 3) = 0
+UNION ALL
+SELECT min(a), min(b), min(k), max(k) FROM (SELECT a, b, k FROM lake.flags AT (VERSION => getvariable('before_drop')))
+JOIN range(1000) r(k) USING (k) WHERE least(2, b) = 0
+ORDER BY ALL
+----
+0	1	0	499
+1	0	500	999
+
+# the first join rules out the file of room 0, which the second one reads
+statement ok
+CREATE TABLE lake.rooms (room INTEGER, k BIGINT)
+
+statement ok
+ALTER TABLE lake.rooms SET PARTITIONED BY (room)
+
+statement ok
+INSERT INTO lake.rooms SELECT i // 10, i FROM range(40) t(i)
+
+query II
+SELECT min(k), count(*) FROM lake.readings JOIN lake.rooms USING (k) WHERE room NOT IN (0, 101, 103, 105, 107)
+UNION ALL
+SELECT min(k), count(*) FROM lake.readings JOIN lake.rooms USING (k) WHERE room NOT IN (1, 102, 104, 106, 108)
+ORDER BY ALL
+----
+0	30
+10	30
+
+# joins over ranges that leave the same two files
+statement ok
+CREATE VIEW two_files AS
+SELECT count(*) AS c, min(v) AS low, max(v) AS high FROM lake.readings JOIN lake.names USING (k)
+WHERE v >= 500 AND v < 650
+UNION ALL
+SELECT count(*), min(v), max(v) FROM lake.readings JOIN lake.names USING (k) WHERE v >= 550 AND v < 700
+
+query III
+FROM two_files ORDER BY ALL
+----
+150	500	649
+150	550	699
+
+# a statement that changes the table first lists the files again
+statement ok
+BEGIN
+
+query III
+WITH deleted AS (DELETE FROM lake.readings WHERE v < 600)
+SELECT * FROM two_files ORDER BY ALL
+----
+50	600	649
+100	600	699
+
+statement ok
+ROLLBACK
+
+# after a change in the transaction the joins do not share a scan of the files of only one of them
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.readings WHERE v < 600
+
+query III
+FROM two_files ORDER BY ALL
+----
+50	600	649
+100	600	699
+
+# each reads its own files
+query II
+EXPLAIN ANALYZE FROM two_files
+----
+analyzed_plan	<!REGEX>:.*Total Files Read: (1[0-9]|[3-9])\s.*
+
+# nor one of all files of a small table once the catalog has more than 10, also in an older snapshot with fewer ids
+statement ok
+DELETE FROM lake.days WHERE day = 0
+
+query II
+EXPLAIN SELECT max(name) FROM lake.days AT (VERSION => 3) JOIN lake.names USING (k) WHERE day < 10
+UNION ALL
+SELECT max(name) FROM lake.days AT (VERSION => 3) JOIN lake.names USING (k) WHERE day BETWEEN 500 AND 509
+----
+physical_plan	<!REGEX>:.*CTE Scan.*CTE Scan.*
+
+statement ok
+ROLLBACK
+
+# DuckDB copies the scan below a window to compute the total, the copy and an equal aggregate share the scan
+query II
+EXPLAIN ANALYZE
+SELECT k % 10, count(v) * 100 / sum(count(v)) OVER () FROM lake.readings WHERE v >= 500 GROUP BY ALL
+UNION ALL
+SELECT k % 10, count(v) FROM lake.readings WHERE v >= 500 GROUP BY ALL
+----
+analyzed_plan	<!REGEX>:.*Total Files Read.*Total Files Read.*

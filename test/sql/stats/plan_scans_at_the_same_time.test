@@ -1,0 +1,72 @@
+# name: test/sql/stats/plan_scans_at_the_same_time.test
+# description: One statement plans and lists scans of a table at the same time
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/plan_scans_at_the_same_time',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (k INTEGER)
+
+loop i 0 4
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range({i} * 1000, {i} * 1000 + 1000)
+
+endloop
+
+statement ok
+COPY (SELECT range AS a FROM range(10000)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+statement ok
+SET threads = 8
+
+# a filter query keeps as many rows of its file as it counts, 500 where the filter plans the scan and 4000 without one
+loop i 0 20
+
+query I
+SELECT count(*) FROM read_parquet([
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t WHERE k < 500'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(DISTINCT rowid)::BIGINT, NULL::BIT FROM lake.t'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t WHERE k < 500'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(DISTINCT rowid)::BIGINT, NULL::BIT FROM lake.t'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM lake.t WHERE k >= 3500'},
+    {'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(DISTINCT rowid)::BIGINT, NULL::BIT FROM lake.t'}])
+----
+13500
+
+endloop
+
+# the branches of a union do so in one connection, and DuckDB copies the scan below each window. The texts come from
+# rows, as DuckDB would plan constant ones one after the other before it runs the union
+statement ok
+CREATE MACRO plan_error(top) AS json_serialize_plan('SELECT * FROM (SELECT k, count(*) OVER (PARTITION BY k % 10) AS c
+    FROM lake.t WHERE k < ' || top || ') WHERE c > 1', optimize := true)->>'error'
+
+loop i 0 20
+
+query I
+SELECT DISTINCT error FROM (
+    SELECT plan_error(500 + i) AS error FROM range(4) t(i) UNION ALL SELECT plan_error(1500 + i) FROM range(4) t(i)
+    UNION ALL SELECT plan_error(500 + i) FROM range(4) t(i) UNION ALL SELECT plan_error(1500 + i) FROM range(4) t(i))
+----
+false
+
+endloop

@@ -366,7 +366,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
 	auto &file_list = bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>();
-	serializer.WritePropertyWithDefault<string>(109, "file_identity", file_list.GetFileIdentity());
+	serializer.WritePropertyWithDefault<string>(109, "file_identity", file_list.RegisterFileIdentity());
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -416,7 +416,6 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
-	// only tells scans apart, the table filters prune the files of the restored scan
 	func_info.file_identity = std::move(file_identity);
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);

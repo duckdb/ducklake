@@ -287,12 +287,12 @@ unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &cont
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics
 		return nullptr;
 	}
+	return GetStatistics(context, field_data->GetByRootIndex(PhysicalIndex(column_id)));
+}
+
+unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, const DuckLakeFieldId &field_id) {
 	auto table_stats = GetTableStats(context);
-	if (!table_stats) {
-		return nullptr;
-	}
-	auto &field_id = field_data->GetByRootIndex(PhysicalIndex(column_id));
-	return GetColumnStats(field_id, *table_stats);
+	return table_stats ? GetColumnStats(field_id, *table_stats) : nullptr;
 }
 
 // LCOV_EXCL_START

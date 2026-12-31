@@ -49,6 +49,55 @@
 
 namespace duckdb {
 
+shared_ptr<DuckLakePlannedLists> DuckLakePlannedLists::Get(ClientContext &context) {
+	return context.GetContext().GetRegisteredState().GetOrCreate<DuckLakePlannedLists>(KEY);
+}
+
+void DuckLakePlannedLists::QueryEnd() {
+	lock_guard<mutex> l(lock);
+	results.clear();
+	filters.clear();
+}
+
+void DuckLakePlannedLists::TransactionCommit(MetaTransaction &, ClientContext &) {
+	QueryEnd();
+}
+
+void DuckLakePlannedLists::TransactionRollback(MetaTransaction &, ClientContext &) {
+	QueryEnd();
+}
+
+//! Set an entry, a new one drops the others when there are too many
+template <class T>
+static void KeepEntry(unordered_map<string, unique_ptr<T>> &entries, const string &key, unique_ptr<T> value) {
+	if (entries.size() == DuckLakePlannedLists::MAX_SCANS && entries.find(key) == entries.end()) {
+		entries.clear();
+	}
+	entries[key] = std::move(value);
+}
+
+unique_ptr<QueryResult> DuckLakePlannedLists::TakeResult(const string &query) {
+	lock_guard<mutex> l(lock);
+	auto entry = results.find(query);
+	return entry == results.end() ? nullptr : std::move(entry->second);
+}
+
+void DuckLakePlannedLists::AddResult(const string &query, unique_ptr<QueryResult> result) {
+	lock_guard<mutex> l(lock);
+	KeepEntry(results, query, std::move(result));
+}
+
+unique_ptr<FilterPushdownInfo> DuckLakePlannedLists::GetFilters(const string &file_identity) {
+	lock_guard<mutex> l(lock);
+	auto entry = filters.find(file_identity);
+	return entry == filters.end() ? nullptr : entry->second->Copy();
+}
+
+void DuckLakePlannedLists::AddFilters(const string &file_identity, unique_ptr<FilterPushdownInfo> filter_info) {
+	lock_guard<mutex> l(lock);
+	KeepEntry(filters, file_identity, std::move(filter_info));
+}
+
 DuckLakeMetadataManager::DuckLakeMetadataManager(DuckLakeTransaction &transaction) : transaction(transaction) {
 }
 
@@ -811,9 +860,9 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 	return FileVisibilityTableStatement("ducklake_delete_file_visibility", "delete_file_id", if_not_exists);
 }
 
-//! The conjunct that keeps the files of a list of ids or of a subquery that selects them, empty without one
+//! The conjunct that keeps the files whose ids meet a condition, empty without one
 static string FileIdFilter(const string &file_id_column, const string &file_ids) {
-	return file_ids.empty() ? string() : StringUtil::Format(" AND %s IN (%s)", file_id_column, file_ids);
+	return file_ids.empty() ? string() : StringUtil::Format(" AND %s %s", file_id_column, file_ids);
 }
 
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
@@ -837,9 +886,8 @@ string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &p
                                                const string &file_ids) {
 	if (!file_events) {
 		auto data_files = prefix + ".ducklake_data_file";
-		return file_ids.empty()
-		           ? data_files
-		           : StringUtil::Format("(SELECT * FROM %s WHERE data_file_id IN (%s))", data_files, file_ids);
+		return file_ids.empty() ? data_files
+		                        : StringUtil::Format("(SELECT * FROM %s WHERE data_file_id %s)", data_files, file_ids);
 	}
 	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id,
 	                            file_ids);
@@ -4110,6 +4158,25 @@ WHERE %s;
 	// LCOV_EXCL_STOP
 }
 
+string
+DuckLakeMetadataManager::StoredInlinedRowCountQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables) const {
+	vector<string> queries;
+	for (auto &inlined_table : inlined_tables) {
+		queries.push_back(StringUtil::Format("SELECT COUNT(*) FROM {METADATA_CATALOG}.%s", inlined_table.table_name));
+	}
+	return StringUtil::Join(queries, " UNION ALL ");
+}
+
+idx_t DuckLakeMetadataManager::GetStoredInlinedRowCount(const vector<DuckLakeInlinedTableInfo> &inlined_tables) {
+	auto result = Query(StoredInlinedRowCountQuery(inlined_tables));
+	CheckInlinedDataReadError(*result, inlined_tables[0].table_name);
+	idx_t row_count = 0;
+	for (auto &row : *result) {
+		row_count += row.GetValue<idx_t>(0);
+	}
+	return row_count;
+}
+
 //! The live version rows of an alias at the read snapshot, by their range in 1.x or in the chain view from 2.0 on
 static string LiveRowFilter(bool row_visibility, const DuckLakeBranchChain &chain, const string &alias,
                             const string &kind, const string &read_snapshot = "{SNAPSHOT_ID}") {
@@ -5443,7 +5510,8 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 		auto file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
 		if (!req.lookups.lists.empty()) {
 			// the maximums of files that only older snapshots hold would be sorted as well
-			file_ids = "SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids);
+			file_ids =
+			    "IN (SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids) + ")";
 		}
 		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
 		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix, file_ids) + ")");
@@ -5457,6 +5525,10 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 bool DuckLakeMetadataManager::MaterializeStatsCTEs(DuckLakeSnapshot, idx_t) const {
 	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
 	return false;
+}
+
+string DuckLakeMetadataManager::LimitFileList(const string &query, idx_t max_rows) const {
+	return StringUtil::Format("%s\nLIMIT %d", query, max_rows);
 }
 
 //! Whether equal values can hash to other buckets, as for NaNs and for zeros inside nested values
@@ -5861,7 +5933,7 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 }
 
 string DuckLakeMetadataManager::FileIdList(const set<idx_t> &file_ids) {
-	return GenerateIDList(file_ids);
+	return file_ids.empty() ? string() : "IN (" + GenerateIDList(file_ids) + ")";
 }
 
 bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
@@ -5901,8 +5973,8 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 ))",
 	    metadata_table_prefix, table_id.index, partition_id, path_text, metadata_table_prefix, table_id.index,
 	    key_filter, keys.size());
-	files.file_ids = "SELECT data_file_id FROM partition_files";
-	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
+	files.file_ids = "IN (SELECT data_file_id FROM partition_files)";
+	files.unsettled_file_ids = "IN (SELECT data_file_id FROM partition_files WHERE check_stats)";
 	return true;
 }
 
@@ -5960,13 +6032,24 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
                                                       vector<idx_t> &runtime_filter_stats_columns,
                                                       FileListType file_list_type,
                                                       const string &metadata_table_prefix) {
-	D_ASSERT(file_list_type == FileListType::SCAN || file_order.empty());
-	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
+	D_ASSERT(file_list_type != FileListType::EXTENDED || file_order.empty());
+	D_ASSERT(file_list_type != FileListType::EXTENDED || runtime_filter_stats_columns.empty());
 	FilterSQLResult filter_result;
 	PartitionFiles partition_files;
 	unique_ptr<FilterPushdownInfo> unsettled_filters;
+	const bool files_are_listed = filter_info && !filter_info->listed_files.empty();
 	if (filter_info && !filter_info->Empty()) {
-		partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
+		if (files_are_listed) {
+			auto &file_ids = filter_info->listed_files;
+			auto first = *file_ids.begin();
+			auto last = *file_ids.rbegin();
+			// a value of a list costs as much as about 20 files of a range
+			partition_files.file_ids = last - first < 20 * file_ids.size()
+			                               ? StringUtil::Format("BETWEEN %d AND %d", first, last)
+			                               : FileIdList(file_ids);
+		} else {
+			partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
+		}
 		if (partition_files.unsettled_file_ids.empty() && !partition_files.settled_columns.empty()) {
 			// these filters hold for every file of the list
 			unsettled_filters = filter_info->Copy();
@@ -5992,7 +6075,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		}
 	}
 	auto table_id = table.GetTableId();
-	auto file_events = WritesFileVisibilityEvents();
+	auto file_events = WritesFileVisibilityEvents() && !files_are_listed;
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = catalog.AttachedChain();
 
@@ -6001,7 +6084,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		AddCTERequirement(filter_result.required_ctes, column_field_index, runtime_stats);
 		partition_files.settled_columns.erase(column_field_index);
 	}
-	if (filter_info && file_list_type == FileListType::SCAN) {
+	if (filter_info && file_list_type != FileListType::EXTENDED) {
 		// a filter the conditions do not express is checked against the file statistics, within the budget
 		const auto max_ctes = MinValue<idx_t>(MAX_STATS_CTES, MaxColumnCount() / 4);
 		for (auto &column_field_index : filter_result.unexpressed_columns) {
@@ -6032,9 +6115,11 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	}
 	auto data_files =
 	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids);
-	auto live_condition = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
-	                                         "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
-	                                         table_id.index);
+	auto live_condition = StringUtil::Format("table_id=%d", table_id.index);
+	if (!files_are_listed) {
+		live_condition += "  AND {SNAPSHOT_ID} >= begin_snapshot\n"
+		                  "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)";
+	}
 	string live_files;
 	const bool has_lookups =
 	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
@@ -6069,6 +6154,14 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	if (!order_terms.empty()) {
 		order_by_clause = "\nORDER BY " + StringUtil::Join(order_terms, ", ");
 	}
+	if (files_are_listed) {
+		query += StringUtil::Format("\nSELECT data.data_file_id%s\nFROM %s data%s\nWHERE data.table_id=%d",
+		                            stats_select_list, data_files, stats_join_list, table_id.index);
+		if (!filter_result.where_conditions.empty()) {
+			query += "\nAND " + filter_result.where_conditions;
+		}
+		return query + order_by_clause;
+	}
 
 	string select_list;
 	if (file_list_type == FileListType::EXTENDED) {
@@ -6082,6 +6175,9 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		if (catalog.OnBranch()) {
 			// the segments of the add events give the caps of an inherited data file and of its delete file
 			select_list += ", data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snapshot";
+		}
+		if (file_list_type == FileListType::PLAN) {
+			select_list += ", data.record_count";
 		}
 	}
 
@@ -6112,7 +6208,92 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
 	}
-	return query + order_by_clause;
+	query += order_by_clause;
+	// a flush adds files to older snapshots too, so the newest one bounds how many files they have
+	if (file_list_type == FileListType::PLAN &&
+	    transaction.GetLatestSnapshot().next_file_id > DuckLakePlannedLists::MAX_FILES) {
+		return LimitFileList(query, DuckLakePlannedLists::MAX_FILES + 1);
+	}
+	return query;
+}
+
+//! The columns whose statistics the filters check per file, and the order that lets a top-N skip files early
+static void GetRuntimeFilterColumns(const FilterPushdownInfo &filter_info, vector<DuckLakeFileListOrder> &file_order,
+                                    vector<idx_t> &stats_columns) {
+	for (auto &entry : filter_info.column_filters) {
+		auto &col_filter = entry.second;
+		auto dynamic_filter_data = ExpressionFilter::GetOptionalDynamicFilterData(*col_filter.table_filter);
+		if (dynamic_filter_data) {
+			ExpressionType comparison_type;
+			{
+				annotated_shared_lock<annotated_shared_mutex> l(dynamic_filter_data->lock);
+				comparison_type = dynamic_filter_data->comparison_type;
+			}
+			// only one column orders the files: a top-N typically has a single ordering column, and several
+			// columns would have conflicting requirements (e.g. ORDER BY a DESC, b ASC)
+			const bool seeking_high_values = comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
+			                                 comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+			const bool seeking_low_values = comparison_type == ExpressionType::COMPARE_LESSTHAN ||
+			                                comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			if (file_order.empty() && (seeking_high_values || seeking_low_values)) {
+				// the files with the highest maximum (or the lowest minimum) come first
+				file_order.push_back(
+				    {col_filter.column_field_index, seeking_high_values, seeking_high_values, col_filter.column_type});
+			}
+			stats_columns.push_back(col_filter.column_field_index);
+		}
+	}
+	for (auto &order : filter_info.file_order) {
+		file_order.push_back(order);
+	}
+	for (auto column_field_index : filter_info.runtime_filter_columns) {
+		if (std::find(stats_columns.begin(), stats_columns.end(), column_field_index) == stats_columns.end()) {
+			stats_columns.push_back(column_field_index);
+		}
+	}
+}
+
+static void ReadRuntimeFilterStats(const QueryResultRow &row, idx_t &col_idx, const vector<idx_t> &stats_columns,
+                                   DuckLakeFileListEntry &file_entry) {
+	for (auto &column_field_index : stats_columns) {
+		DuckLakeFileColumnStats column_stats;
+		column_stats.has_min = TryReadValue(row, col_idx++, column_stats.min);
+		column_stats.has_max = TryReadValue(row, col_idx++, column_stats.max);
+		column_stats.has_contains_nan = TryReadValue(row, col_idx++, column_stats.contains_nan);
+		file_entry.column_min_max[column_field_index] = std::move(column_stats);
+	}
+}
+
+vector<DuckLakeFileListEntry> DuckLakeMetadataManager::FilterFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                                   FilterPushdownInfo &filter_info,
+                                                                   const vector<DuckLakeFileListEntry> &files) {
+	unordered_map<idx_t, reference<const DuckLakeFileListEntry>> listed_files;
+	for (auto &file : files) {
+		if (file.file_id.IsValid()) {
+			listed_files.emplace(file.file_id.index, file);
+			filter_info.listed_files.insert(file.file_id.index);
+		}
+	}
+	vector<DuckLakeFileListOrder> file_order;
+	vector<idx_t> stats_columns;
+	GetRuntimeFilterColumns(filter_info, file_order, stats_columns);
+	auto result = Query(snapshot, GenerateFileListQuery(table, snapshot, &filter_info, file_order, stats_columns));
+	result->ThrowIfError("Failed to filter the data file list from DuckLake: ");
+	vector<DuckLakeFileListEntry> filtered_files;
+	for (auto &row : *result) {
+		auto entry = listed_files.find(row.GetValue<idx_t>(0));
+		if (entry == listed_files.end()) {
+			continue;
+		}
+		DuckLakeFileListEntry file_entry = entry->second;
+		idx_t col_idx = 1;
+		ReadRuntimeFilterStats(row, col_idx, stats_columns, file_entry);
+		filtered_files.push_back(std::move(file_entry));
+	}
+	if (!OrdersByStats(file_order)) {
+		RestoreFileIdOrder(filtered_files);
+	}
+	return filtered_files;
 }
 
 vector<DuckLakeFileListEntry>
@@ -6125,38 +6306,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	vector<DuckLakeFileListOrder> file_order;
 	vector<idx_t> runtime_filter_stats_columns;
 	if (filter_info) {
-		for (auto &entry : filter_info->column_filters) {
-			auto &col_filter = entry.second;
-			auto dynamic_filter_data = ExpressionFilter::GetOptionalDynamicFilterData(*col_filter.table_filter);
-			if (dynamic_filter_data) {
-				ExpressionType comparison_type;
-				{
-					annotated_shared_lock<annotated_shared_mutex> l(dynamic_filter_data->lock);
-					comparison_type = dynamic_filter_data->comparison_type;
-				}
-				// only one column orders the files: a top-N typically has a single ordering column, and several
-				// columns would have conflicting requirements (e.g. ORDER BY a DESC, b ASC)
-				const bool seeking_high_values = comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
-				                                 comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-				const bool seeking_low_values = comparison_type == ExpressionType::COMPARE_LESSTHAN ||
-				                                comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-				if (file_order.empty() && (seeking_high_values || seeking_low_values)) {
-					// the files with the highest maximum (or the lowest minimum) come first
-					file_order.push_back({col_filter.column_field_index, seeking_high_values, seeking_high_values,
-					                      col_filter.column_type});
-				}
-				runtime_filter_stats_columns.push_back(col_filter.column_field_index);
-			}
-		}
-		for (auto &order : filter_info->file_order) {
-			file_order.push_back(order);
-		}
-		for (auto column_field_index : filter_info->runtime_filter_columns) {
-			if (std::find(runtime_filter_stats_columns.begin(), runtime_filter_stats_columns.end(),
-			              column_field_index) == runtime_filter_stats_columns.end()) {
-				runtime_filter_stats_columns.push_back(column_field_index);
-			}
-		}
+		GetRuntimeFilterColumns(*filter_info, file_order, runtime_filter_stats_columns);
 	}
 
 	auto &catalog = transaction.GetCatalog();
@@ -6170,9 +6320,24 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		    ReadInlinedFileDeletions(table_id, snapshot, include_local_changes, &inherited_deletions, &own_deletions);
 	}
 
-	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns);
-	auto result = Query(snapshot, query);
-	result->ThrowIfError("Failed to get data file list from DuckLake: ");
+	auto planned_lists = filter_info ? filter_info->planned_lists : nullptr;
+	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns,
+	                                   planned_lists ? FileListType::PLAN : FileListType::SCAN);
+	string plan_key;
+	unique_ptr<QueryResult> result;
+	if (planned_lists) {
+		plan_key = StringUtil::Format("%s %d %s", catalog.GetName().GetIdentifierName(), snapshot.snapshot_id, query);
+		result = planned_lists->TakeResult(plan_key);
+	}
+	if (!result) {
+		result = Query(snapshot, query);
+		result->ThrowIfError("Failed to get data file list from DuckLake: ");
+	}
+	if (planned_lists && result->RowCount() > DuckLakePlannedLists::MAX_FILES) {
+		// too many files for the plan, which gives up on a file without a row count
+		planned_lists->AddResult(plan_key, std::move(result));
+		return vector<DuckLakeFileListEntry>(1);
+	}
 
 	if (!catalog.OnBranch()) {
 		// Query inlined file deletions for this table
@@ -6190,13 +6355,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		auto partial_max = OptIdx(row, col_idx++);
 		file_entry.mapping_id = ReadMappingId(row, col_idx);
 		file_entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
-		for (auto &column_field_index : runtime_filter_stats_columns) {
-			DuckLakeFileColumnStats column_stats;
-			column_stats.has_min = TryReadValue(row, col_idx++, column_stats.min);
-			column_stats.has_max = TryReadValue(row, col_idx++, column_stats.max);
-			column_stats.has_contains_nan = TryReadValue(row, col_idx++, column_stats.contains_nan);
-			file_entry.column_min_max.emplace(column_field_index, std::move(column_stats));
-		}
+		ReadRuntimeFilterStats(row, col_idx, runtime_filter_stats_columns, file_entry);
 		optional_idx begin_segment;
 		if (catalog.OnBranch()) {
 			begin_segment = row.GetValue<idx_t>(col_idx++);
@@ -6210,6 +6369,9 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 				file_entry.delete_file_begin_snapshot = row.GetValue<idx_t>(col_idx + 1);
 			}
 			col_idx += 2;
+		}
+		if (planned_lists) {
+			file_entry.file.row_count = OptIdx(row, col_idx);
 		}
 		if (partial_max.IsValid()) {
 			// the rows of an inherited partial file dated past the cap of its writer's segment stay invisible
@@ -6235,6 +6397,12 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	}
 	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
+	}
+	if (planned_lists) {
+		// a result is read once, so the next plan gets a new one with the same rows
+		planned_lists->AddResult(plan_key, make_uniq<QueryResult>(result->GetStatementType(),
+		                                                          result->GetStatementProperties(), result->GetNames(),
+		                                                          result->TakeCollection(), result->client_properties));
 	}
 	return files;
 }
@@ -8934,7 +9102,7 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 		return deletions;
 	}
 	// the files of the deletions alone, so the join does not read the events of every file of the table
-	auto file_ids = StringUtil::Format("SELECT file_id FROM {METADATA_CATALOG}.%s", inlined_table_name);
+	auto file_ids = StringUtil::Format("IN (SELECT file_id FROM {METADATA_CATALOG}.%s)", inlined_table_name);
 	auto data_files = DataFileSource(WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(),
 	                                 "{METADATA_CATALOG}", table_id.index, file_ids);
 	// the inlined deletions with the delete file active when their data file was last visible

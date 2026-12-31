@@ -126,3 +126,20 @@ SELECT count(*), max(i) FROM dl.t
 
 statement ok
 ROLLBACK
+
+# the estimate of a scan sends no request, so a filter leaves it at a fifth of the table
+statement ok
+INSERT INTO dl.t SELECT i FROM range(10000, 208000) t(i)
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN SELECT * FROM dl.t WHERE i < 1000
+----
+physical_plan	<REGEX>:.*~40,000 rows.*
+
+query I rest_db:rest_server_con
+SELECT scan_requests()
+----
+0

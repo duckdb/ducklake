@@ -762,6 +762,15 @@
       ]
     },
     {
+      "reason": "Expects a scan to read the files that were listed for its plan, which can change on Quack until the scan starts, so the client does not list them for the plan or lists them again",
+      "paths": [
+        "test/sql/branches/branch_join_pruned_files.test",
+        "test/sql/stats/scan_estimate_many_files.test_slow",
+        "test/sql/stats/scan_estimate_pruned_files.test",
+        "test/sql/stats/scan_estimate_pruned_files_inlined.test"
+      ]
+    },
+    {
       "reason": "Reads a sequence of the metadata catalog with nextval, a Quack client looks up tables and views there alone",
       "paths": [
         "test/sql/branches/branch_merge_inlined_table_gone.test",
