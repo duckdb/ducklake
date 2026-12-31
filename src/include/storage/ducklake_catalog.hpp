@@ -584,6 +584,7 @@ private:
 	//! The inlining limit of the options and the setting
 	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	unique_ptr<DuckLakeTableEntry> CreateTableEntry(DuckLakeSchemaEntry &schema_entry, DuckLakeTableInfo &table);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);

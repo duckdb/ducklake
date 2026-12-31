@@ -590,14 +590,15 @@ public:
 
 	//! Get the catalog information for a specific snapshot
 	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
+	using SnapshotQueryExecutor = std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)>;
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
 	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
-	static DuckLakeCatalogInfo
-	BuildCatalogForSnapshot(DuckLakeSnapshot snapshot,
-	                        const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
-	                        const string &base_data_path, const string &separator, bool supports_v1_1_metadata,
-	                        bool row_visibility, const DuckLakeBranchChain &chain);
+	static DuckLakeCatalogInfo BuildCatalogForSnapshot(DuckLakeSnapshot snapshot,
+	                                                   const SnapshotQueryExecutor &query_executor,
+	                                                   const string &base_data_path, const string &separator,
+	                                                   bool supports_v1_1_metadata, bool row_visibility,
+	                                                   const DuckLakeBranchChain &chain);
 	//! The global stats of every table of the snapshot, or of the given tables
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});
@@ -1602,6 +1603,7 @@ private:
 	bool IsEncrypted() const;
 	//! The row table of a kind from its columns, with the end of a 1.x row or the birth branch of a 2.0 row
 	string RowTableStatement(const string &kind, string columns) const;
+	class CatalogReader;
 
 protected:
 	string GetFileSelectList(const string &prefix);

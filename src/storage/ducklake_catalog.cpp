@@ -918,6 +918,77 @@ void DuckLakeCatalog::SetEntryOids(const ducklake_entry_oids_t &oids) {
 	entry_oids.insert(oids.begin(), oids.end());
 }
 
+unique_ptr<DuckLakeTableEntry> DuckLakeCatalog::CreateTableEntry(DuckLakeSchemaEntry &schema_entry,
+                                                                 DuckLakeTableInfo &table) {
+	auto create_table_info = make_uniq<CreateTableInfo>(schema_entry, table.name);
+	ApplyTags(table.tags, *create_table_info);
+	// parse the columns
+	auto field_data = make_shared_ptr<DuckLakeFieldData>();
+	identifier_set_t not_null_columns;
+	for (auto &col_info : table.columns) {
+		auto field_id = TransformColumnType(col_info);
+		if (!col_info.nulls_allowed) {
+			not_null_columns.insert(col_info.name);
+		}
+		ColumnDefinition column(std::move(col_info.name), field_id->Type());
+		Value comment;
+		InsertionOrderPreservingMap<string> column_tags;
+		SplitTags(col_info.tags, comment, column_tags);
+		column.SetComment(comment);
+		column.SetTags(std::move(column_tags));
+		auto default_val = field_id->GetDefault();
+		if (default_val) {
+			column.SetDefaultValue(std::move(default_val));
+		}
+		create_table_info->columns.AddColumn(std::move(column));
+		field_data->Add(std::move(field_id));
+	}
+	// create the NOT NULL constraints
+	for (auto &not_null_col : not_null_columns) {
+		auto &col = create_table_info->columns.GetColumn(not_null_col);
+		create_table_info->constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));
+	}
+	// a catalog below 2.0 has one lineage, so its entries keep the number a server sent
+	auto next_column_id = SupportsBranching() ? optional_idx() : table.next_column_id;
+	auto table_entry = make_uniq<DuckLakeTableEntry>(
+	    *this, schema_entry, *create_table_info, table.id, std::move(table.uuid), std::move(table.path),
+	    std::move(field_data), next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
+	AssignStableOid(*table_entry, table.id.index);
+	return table_entry;
+}
+
+using find_table_t = std::function<optional_ptr<DuckLakeTableEntry>(TableIndex table_id, const char *entry_kind)>;
+
+//! Sets the partition and sort keys of the tables, find_table returns nullptr for a table without an entry
+static void SetTableKeys(const DuckLakeCatalogInfo &catalog, const find_table_t &find_table) {
+	for (auto &entry : catalog.partitions) {
+		auto table = find_table(entry.table_id, "partition");
+		if (!table) {
+			continue;
+		}
+		auto partition = make_uniq<DuckLakePartition>();
+		partition->partition_id = entry.id.GetIndex();
+		for (auto &field : entry.fields) {
+			DuckLakePartitionField partition_field;
+			partition_field.partition_key_index = field.partition_key_index;
+			partition_field.field_id = field.field_id;
+			partition_field.transform = DuckLakePartitionUtils::ParseTransform(field.transform);
+			partition->fields.push_back(partition_field);
+		}
+		table->SetPartitionData(std::move(partition));
+	}
+	for (auto &entry : catalog.sorts) {
+		auto table = find_table(entry.table_id, "sort");
+		if (!table) {
+			continue;
+		}
+		auto sort = make_uniq<DuckLakeSort>();
+		sort->sort_id = entry.id.GetIndex();
+		sort->fields = entry.fields;
+		table->SetSortData(std::move(sort));
+	}
+}
+
 unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTransaction &transaction,
                                                                       DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -982,43 +1053,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 			skipped_tables.insert(table.id);
 			continue;
 		}
-		auto &schema_entry = *schema;
-		auto create_table_info = make_uniq<CreateTableInfo>(schema_entry, table.name);
-		ApplyTags(table.tags, *create_table_info);
-		// parse the columns
-		auto field_data = make_shared_ptr<DuckLakeFieldData>();
-		identifier_set_t not_null_columns;
-		for (auto &col_info : table.columns) {
-			auto field_id = TransformColumnType(col_info);
-			if (!col_info.nulls_allowed) {
-				not_null_columns.insert(col_info.name);
-			}
-			ColumnDefinition column(std::move(col_info.name), field_id->Type());
-			Value comment;
-			InsertionOrderPreservingMap<string> column_tags;
-			SplitTags(col_info.tags, comment, column_tags);
-			column.SetComment(comment);
-			column.SetTags(std::move(column_tags));
-			auto default_val = field_id->GetDefault();
-			if (default_val) {
-				column.SetDefaultValue(std::move(default_val));
-			}
-			create_table_info->columns.AddColumn(std::move(column));
-			field_data->Add(std::move(field_id));
-		}
-		// create the NOT NULL constraints
-		for (auto &not_null_col : not_null_columns) {
-			auto &col = create_table_info->columns.GetColumn(not_null_col);
-			create_table_info->constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));
-		}
-		// a catalog below 2.0 has one lineage, so its entries keep the number a server sent
-		auto next_column_id = SupportsBranching() ? optional_idx() : table.next_column_id;
-		// create the table and add it to the schema set
-		auto table_entry = make_uniq<DuckLakeTableEntry>(
-		    *this, schema_entry, *create_table_info, table.id, std::move(table.uuid), std::move(table.path),
-		    std::move(field_data), next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
-		AssignStableOid(*table_entry, table.id.index);
-		schema_set->AddEntry(schema_entry, table.id, std::move(table_entry));
+		schema_set->AddEntry(*schema, table.id, CreateTableEntry(*schema, table));
 	}
 
 	// load the view entries
@@ -1078,36 +1113,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		}
 		throw InvalidInputException("Could not find matching table for %s entry", entry_kind);
 	};
-	// load the partition entries
-	for (auto &entry : catalog.partitions) {
-		auto table = find_table(entry.table_id, "partition");
-		if (!table) {
-			continue;
-		}
-		auto partition = make_uniq<DuckLakePartition>();
-		partition->partition_id = entry.id.GetIndex();
-		for (auto &field : entry.fields) {
-			DuckLakePartitionField partition_field;
-			partition_field.partition_key_index = field.partition_key_index;
-			partition_field.field_id = field.field_id;
-			partition_field.transform = DuckLakePartitionUtils::ParseTransform(field.transform);
-			partition->fields.push_back(partition_field);
-		}
-		table->SetPartitionData(std::move(partition));
-	}
-
-	// load the sort entries
-	for (auto &entry : catalog.sorts) {
-		auto table = find_table(entry.table_id, "sort");
-		if (!table) {
-			continue;
-		}
-		auto sort = make_uniq<DuckLakeSort>();
-		sort->sort_id = entry.id.GetIndex();
-		sort->fields = entry.fields;
-		table->SetSortData(std::move(sort));
-	}
-
+	SetTableKeys(catalog, find_table);
 	return schema_set;
 }
 
