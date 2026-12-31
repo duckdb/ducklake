@@ -107,6 +107,9 @@ statement ok
 COMMIT
 
 statement ok
+SET VARIABLE written_at = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
 CALL ducklake.set_option('data_inlining_row_limit', 0)
 
 statement ok
@@ -205,6 +208,11 @@ query I
 SELECT b FROM ducklake.renamed
 ----
 x
+
+query II
+SELECT change_type, b FROM ducklake.table_changes('renamed', getvariable('written_at'), getvariable('written_at'))
+----
+insert	x
 
 query I
 SELECT i FROM ducklake.retyped
