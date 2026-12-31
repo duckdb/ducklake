@@ -295,6 +295,12 @@
       ]
     },
     {
+      "reason": "Checks the width of decimals in a VARIANT, but the REST server sends a VARIANT in the Parquet encoding, which has no width",
+      "paths": [
+        "test/sql/data_inlining/data_inlining_variant_decimal_width.test"
+      ]
+    },
+    {
       "reason": "Expects partition pruning with filters on nested constants, which the client does not send to the REST server",
       "paths": [
         "test/sql/partitioning/bucket_pruning_nan.test"
