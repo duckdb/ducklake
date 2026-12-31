@@ -3772,12 +3772,12 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 	return result;
 }
 
-//! Counts the rows of the inlined tables, and leaves out the tables without any
-static void CountInlinedRows(vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
-                             const DuckLakeCommitContext &context, idx_t &stored_rows, idx_t &live_rows) {
+//! Counts the rows of the inlined tables and returns the tables that store any
+static vector<Identifier> CountInlinedRows(const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
+                                           const DuckLakeCommitContext &context, idx_t &stored_rows, idx_t &live_rows) {
+	vector<Identifier> tables_with_rows;
 	stored_rows = 0;
 	live_rows = 0;
-	vector<Identifier> tables_with_rows;
 	for (auto &inlined_table_name : inlined_table_names) {
 		auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, context.InlinedColNames(),
 		                                                           context.SupportsRowVisibility());
@@ -3792,7 +3792,7 @@ static void CountInlinedRows(vector<Identifier> &inlined_table_names, DuckLakeSn
 			}
 		}
 	}
-	inlined_table_names = std::move(tables_with_rows);
+	return tables_with_rows;
 }
 
 //! The select list that counts the rows of an inlined data table and reads the bounds of each of its columns
@@ -4046,10 +4046,10 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 		return false;
 	}
 	// deleted inlined rows stay stored, and flushing them later does not count them again
-	auto inlined_table_names = context.get_inlined_table_names(table_id);
 	idx_t stored_inlined;
 	idx_t net_inlined;
-	CountInlinedRows(inlined_table_names, snapshot, context, stored_inlined, net_inlined);
+	auto inlined_table_names =
+	    CountInlinedRows(context.get_inlined_table_names(table_id), snapshot, context, stored_inlined, net_inlined);
 	if (stored_inlined != net_inlined) {
 		deleted_rows_remain = true;
 		return false;
