@@ -40,16 +40,12 @@ static unique_ptr<ColumnDataCollection> SortRows(Connection &connection, ColumnD
 	for (auto &column : order_columns) {
 		order.push_back("col" + to_string(column + 1) + " ASC");
 	}
-	auto parser = Parser::GetBuiltinParser();
-	auto select = make_uniq<SelectNode>();
-	select->select_list = parser.ParseExpressionList("*");
-	select->from_table = make_uniq<ColumnDataRef>(rows);
-	select->from_table->alias = "inlined_data";
-	auto modifier = make_uniq<OrderModifier>();
-	modifier->orders = parser.ParseOrderList(StringUtil::Join(order, ", "));
-	select->modifiers.push_back(std::move(modifier));
 	auto statement = make_uniq<SelectStatement>();
-	statement->node = std::move(select);
+	statement->query = "FROM inlined_data ORDER BY " + StringUtil::Join(order, ", ");
+	statement->node = Parser::GetBuiltinParser().ParseSelectNode(statement->query);
+	auto &from_table = statement->node->Cast<SelectNode>().from_table;
+	from_table = make_uniq<ColumnDataRef>(rows);
+	from_table->alias = "inlined_data";
 	auto result = connection.Query(std::move(statement), ChunkFormat::BufferManaged());
 	result->ThrowIfError("Failed to order inlined rows: ");
 	return result->TakeCollection();
