@@ -11737,6 +11737,28 @@ static string UnreachableRowFilter(const DuckLakeMetadataManager::RowVisibilityK
 	                          branch_id, alias, kind.begin_column, alias, kind.begin_column, snapshot_filter);
 }
 
+//! The version rows of the branch in a table it dropped with no snapshot of the branch left between birth and drop
+static string DroppedTableRowFilter(const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &alias,
+                                    const string &snapshot_filter, const DuckLakeBranchChain &chain,
+                                    TableIndex table_id) {
+	auto live = DuckLakeMetadataManager::RowVisibility(chain, "t", DuckLakeMetadataManager::RowKind("table"), string());
+	return StringUtil::Format(R"(%s.%s = %llu AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_table t
+    WHERE t.table_id = %llu AND %s
+) AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= %s.%s AND snapshot_id < (
+        SELECT MAX(end_snapshot)
+        FROM {METADATA_CATALOG}.ducklake_table_visibility
+        WHERE branch_id = %llu AND table_id = %llu
+    )%s
+))",
+	                          alias, kind.branch_column, chain.BranchId(), table_id.index, live, alias,
+	                          kind.begin_column, chain.BranchId(), table_id.index, snapshot_filter);
+}
+
 string DuckLakeMetadataManager::DeleteOrphanRowEndsSql(const RowVisibilityKind &kind) {
 	return StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.ducklake_%s_visibility AS e
@@ -11849,9 +11871,15 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 		unique_ptr<QueryResult> result;
 		if (row_visibility) {
 			// the versions of the branch no snapshot of it reads any more
-			result = Execute(StringUtil::Format(
-			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
+			auto kind = InlinedRowKind(inlined_table_name, col_names);
+			auto unreachable = UnreachableRowFilter(kind, "r", snapshot_filter, branch_id);
+			auto &chain = transaction.GetCatalog().AttachedChain();
+			if (chain.OnBranch()) {
+				// the drop of a table ends none of its inlined rows
+				unreachable += " OR " + DroppedTableRowFilter(kind, "r", snapshot_filter, chain, entry.first);
+			}
+			result = Execute(StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			                                    unreachable));
 		} else {
 			result = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.%s
