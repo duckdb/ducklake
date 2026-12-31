@@ -62,6 +62,10 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &Children() const {
 		return children;
 	}
+	//! The field of the column that holds this one, a column holds itself
+	const DuckLakeFieldId &TopLevelField() const {
+		return parent ? parent->TopLevelField() : *this;
+	}
 	const DuckLakeFieldId &GetChildByIndex(idx_t index) const;
 	optional_ptr<const DuckLakeFieldId> GetChildByName(const Identifier &name) const;
 	unique_ptr<DuckLakeFieldId> Copy() const;

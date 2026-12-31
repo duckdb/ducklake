@@ -1,0 +1,241 @@
+# name: test/sql/branches/branch_revert_alter_refusals.test
+# description: a revert refuses an ALTER that no ALTER of its own undoes and a table that a later commit altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER, n STRUCT(y INTEGER)), k INTEGER)
+
+statement ok
+CREATE TABLE lake.c (a INTEGER, b INTEGER)
+
+# snapshots 3 to 7 add a column, add a field, drop it, change a type and set a partition key
+statement ok
+ALTER TABLE lake.t ADD COLUMN a INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.n.k INTEGER
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN s.n.k
+
+statement ok
+ALTER TABLE lake.t ALTER s TYPE STRUCT(x BIGINT, n STRUCT(y INTEGER))
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (i)
+
+# snapshot 8 sorts by a column that snapshot 9 renames, which writes the sort key too
+statement ok
+ALTER TABLE lake.t SET SORTED BY (k)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN k TO l
+
+# snapshot 10 changes the case of a field name and 11 gives a column the name of another one, both beside a comment
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.t IS 'a table'
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.x TO tmp
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.tmp TO X
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.t IS NULL
+
+statement ok
+ALTER TABLE lake.c RENAME COLUMN a TO old
+
+statement ok
+ALTER TABLE lake.c RENAME COLUMN b TO a
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+<REGEX>:.*it added column "a" of table "t", which a revert does not undo yet\n.*
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*it added a field of column "s" of table "t", which a revert does not undo yet\n.*
+
+statement error
+CALL ducklake_revert('lake', 5)
+----
+<REGEX>:.*it dropped a field of column "s" of table "t".* AT \(VERSION => 4\) write it again.*
+
+foreach snapshot 6 10
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+it changed the type or a field name of column "s" of table "t", which a revert does not undo, ALTER TABLE .. RENAME
+
+endloop
+
+foreach snapshot 7 8 9
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*it changed the partition key, the sort key or the name of a column in the sort key of table "t".* TABLE does.*
+
+endloop
+
+# snapshot 14 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
+statement ok
+CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
+
+statement ok
+ALTER TABLE lake.r SET SORTED BY (v)
+
+statement ok
+ALTER TABLE lake.r RENAME COLUMN i TO j
+
+foreach since default column key name
+
+onlyif since=default
+statement ok
+ALTER TABLE lake.r ALTER v SET DEFAULT {'K': now()}::VARCHAR
+
+onlyif since=column
+statement ok
+ALTER TABLE lake.r ADD COLUMN i INTEGER
+
+onlyif since=key
+statement ok
+ALTER TABLE lake.r SET SORTED BY (j)
+
+onlyif since=name
+statement ok
+ALTER TABLE lake.r RENAME TO R
+
+skipif since=name
+statement error
+CALL ducklake_revert('lake', 14)
+----
+table "r" was altered since, undo that first or alter the table by a statement
+
+# the text names the table as it is called now
+onlyif since=name
+statement error
+CALL ducklake_revert('lake', 14)
+----
+table "R" was altered since, undo that first or alter the table by a statement
+
+onlyif since=default
+statement ok
+ALTER TABLE lake.r ALTER v SET DEFAULT {'k': now()}::VARCHAR
+
+onlyif since=column
+statement ok
+ALTER TABLE lake.r DROP COLUMN i
+
+onlyif since=key
+statement ok
+ALTER TABLE lake.r SET SORTED BY (v)
+
+onlyif since=name
+statement ok
+ALTER TABLE lake.R RENAME TO r
+
+endloop
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	r	0	0	0
+
+# snapshot 22 renamed the table, another writer can list that as an ALTER, the list is set by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id = 22
+
+statement error
+CALL ducklake_revert('lake', 22)
+----
+it renamed table "r", which a revert does not undo yet, ALTER TABLE .. RENAME TO does
+
+# snapshot 24 drops the table, which has no ALTER to undo any more
+statement ok
+DROP TABLE lake.r
+
+statement error
+CALL ducklake_revert('lake', 15)
+----
+Invalid Input Error: Cannot revert snapshot 15 of branch "main": table 6 does not exist on the attached branch
+
+statement error
+CALL ducklake_revert('lake', 24)
+----
+it holds the change dropped_table:6, CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
+
+# snapshot 26 comments on a view, which is no table
+statement ok
+CREATE VIEW lake.w AS SELECT 1 AS i
+
+statement ok
+COMMENT ON VIEW lake.w IS 'a view'
+
+statement error
+CALL ducklake_revert('lake', 26)
+----
+it holds the change altered_view:12, only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and
+
+# the list is set by hand to name the view as a table
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHERE snapshot_id = 26
+
+statement error
+CALL ducklake_revert('lake', 26)
+----
+Invalid Input Error: Cannot revert snapshot 26 of branch "main": table 12 does not exist at it or the snapshot before it
+
+# and a table that the snapshot created or dropped
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:6' WHERE snapshot_id IN (12, 24)
+
+foreach snapshot 12 24
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+": table 6 does not exist at it or the snapshot before it
+
+endloop
+
+# snapshot 27 alters the other table of snapshot 11, the exchanged names are told ahead of it
+statement ok
+COMMENT ON TABLE lake.t IS 'later'
+
+statement error
+CALL ducklake_revert('lake', 11)
+----
+another column the name of column "a" of table "c", which a revert does not undo yet, ALTER TABLE .. RENAME COLUMN does
+
+statement ok
+DETACH lake

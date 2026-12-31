@@ -1,0 +1,67 @@
+# name: test/sql/branches/branch_revert_alter_concurrent.test
+# description: a revert that undoes an ALTER meets the commits of another connection as a typed ALTER does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 takes NULLs in a column, snapshot 4 renames one of another table
+statement ok
+CREATE TABLE lake.t (i INTEGER NOT NULL)
+
+statement ok
+ALTER TABLE lake.t ALTER i DROP NOT NULL
+
+statement ok
+CREATE TABLE lake.u (v VARCHAR)
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN v TO w
+
+# another connection wrote a NULL behind the call that sets the NOT NULL again
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 2)
+
+statement ok con2
+INSERT INTO lake.t VALUES (NULL)
+
+statement error con1
+COMMIT
+----
+attempting to set not null on table with index "1" - but another transaction has inserted into it
+
+# another connection renamed the table and wrote a row behind the call, both stand beside the old name of the column
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 4)
+
+statement ok con2
+ALTER TABLE lake.u RENAME TO x
+
+statement ok con2
+INSERT INTO lake.x VALUES ('a')
+
+statement ok con1
+COMMIT
+
+query T
+SELECT v FROM lake.x
+----
+a
+
+statement ok
+DETACH lake

@@ -611,6 +611,12 @@ static bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
 	return current ? current->fields == requested.fields : requested.fields.empty();
 }
 
+bool DuckLakeTableEntry::HasSameKeys(const DuckLakeTableEntry &other) const {
+	return FieldsMatch<const DuckLakePartition>(GetPartitionData(),
+	                                            other.partition_data ? *other.partition_data : DuckLakePartition()) &&
+	       FieldsMatch<const DuckLakeSort>(GetSortData(), other.sort_data ? *other.sort_data : DuckLakeSort());
+}
+
 unique_ptr<DuckLakePartition>
 DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
                                        const ColumnList &columns, DuckLakeFieldData &field_data,

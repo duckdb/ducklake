@@ -1,0 +1,161 @@
+# name: test/sql/branches/branch_revert_alter_statement.test
+# description: a revert that undoes an ALTER stands alone in its statement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a')
+
+# snapshot 3 takes NULLs, a row written beside its revert would be checked for none
+statement ok
+ALTER TABLE lake.t ALTER i DROP NOT NULL
+
+statement ok
+COPY (SELECT NULL::INTEGER AS i, 'added' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+# EXPLAIN ANALYZE runs the insert below the root of the plan
+statement error
+EXPLAIN ANALYZE INSERT INTO lake.t SELECT NULL, table_name FROM ducklake_revert('lake', 3)
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+statement error
+WITH written AS (INSERT INTO lake.t VALUES (NULL, 'b')) SELECT * FROM ducklake_revert('lake', 3)
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+# the ALTER would land on the new table of the name
+statement error
+CREATE OR REPLACE TABLE lake.t AS SELECT 1 AS i, table_name AS v FROM ducklake_revert('lake', 3)
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+statement error
+SELECT table_name FROM ducklake_revert('lake', 3)
+UNION ALL SELECT filename FROM ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+# another branch of the plan that scans nothing would read the catalog while the ALTERs change it
+statement error
+SELECT (SELECT count(*) FROM ducklake_revert('lake', 3)),
+    (SELECT count(json_serialize_plan('FROM lake.t' || repeat(' ', n))) FROM (SELECT unnest([1, 2]) AS n))
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+# a table of the session takes the row of the call, which is the first to change the lake
+statement ok
+CREATE TEMP TABLE reverted AS FROM ducklake_revert('lake', 3)
+
+query TTIII
+FROM reverted
+----
+main	t	0	0	0
+
+query IIT
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t), is_nullable
+FROM duckdb_columns() WHERE database_name = 'lake' AND column_name = 'i'
+----
+4	1	false
+
+# snapshot 5 renames a column, a prepared call undoes it in a transaction, between rows under the new and the old name
+statement ok
+ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+PREPARE undo AS FROM ducklake_revert('lake', ?)
+
+statement ok
+BEGIN
+
+statement ok
+EXECUTE undo(5)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t (i, w) VALUES (2, 'b')
+
+query TTIII
+EXECUTE undo(5)
+----
+main	t	0	0	0
+
+statement ok
+INSERT INTO lake.t (i, v) VALUES (3, 'c')
+
+statement ok
+COMMIT
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
+----
+inserted_into_table:1,altered_table:1,reverted_snapshot:5
+
+# an ALTER of the calling transaction alters the table since the commit as one of a later commit does
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.t IS 'a table'
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+revert snapshot 6 of branch "main": table "t" was altered since, undo that first or alter the table by a statement
+
+statement ok
+ROLLBACK
+
+# where a binder error leaves a transaction open, a call that is refused for its statement leaves the row beside it
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd')
+
+statement error
+FROM ducklake_revert('lake', 6), range(1)
+----
+Binder Error: ducklake_revert: stands alone in its statement where it undoes an ALTER
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t WHERE i = 4
+----
+1
+
+statement ok
+DETACH lake

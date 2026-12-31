@@ -175,7 +175,8 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
-bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry) {
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool alters,
+                                                    string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -185,7 +186,8 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
 		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
 		    !(inlined_rows &&
-		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
+		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:"))) &&
+		    !(alters && StringUtil::StartsWith(entry, "altered_table:"))) {
 			return true;
 		}
 		pos++;

@@ -1,0 +1,288 @@
+# name: test/sql/branches/branch_revert_alter.test
+# description: a revert undoes column renames, NOT NULL, defaults and comments by ALTERs that give the old ones back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table, snapshot 2 inserts into it, snapshots 3 and 4 comment on it and on a column
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR DEFAULT 'old', k INTEGER NOT NULL)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a', 10), (2, 'b', 20)
+
+statement ok
+COMMENT ON TABLE lake.t IS 'a table'
+
+statement ok
+COMMENT ON COLUMN lake.t.v IS 'a column'
+
+# a table of the lake and its comment, a column with its default and comment, whether it takes a NULL
+statement ok
+CREATE MACRO shown() AS TABLE
+    SELECT t.schema_name, t.comment, column_name, column_default, c.comment AS column_comment, is_nullable
+    FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_oid) WHERE database_name = 'lake'
+    ORDER BY table_oid, column_index
+
+# snapshots 5 to 11, one ALTER each, the default of snapshot 9 holds a cast of NULL beside a value
+statement ok
+ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE lake.t ALTER i SET NOT NULL
+
+statement ok
+ALTER TABLE lake.t ALTER k DROP NOT NULL
+
+statement ok
+ALTER TABLE lake.t ALTER w SET DEFAULT 'new'
+
+statement ok
+ALTER TABLE lake.t ALTER i SET DEFAULT coalesce(NULL::INTEGER, 7)
+
+statement ok
+COMMENT ON TABLE lake.t IS NULL
+
+statement ok
+COMMENT ON COLUMN lake.t.w IS 'another column'
+
+query TTTTTT
+FROM shown()
+----
+main	NULL	i	COALESCE(CAST(NULL AS INTEGER), 7)	NULL	false
+main	NULL	w	'new'	another column	true
+main	NULL	k	NULL	NULL	true
+
+# each call undoes one of them, the newest first
+foreach snapshot 11 10 9 8 7 6 5
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	t	0	0	0
+
+endloop
+
+# the table shows what it showed behind snapshot 4, each revert lists what a typed ALTER lists and the snapshot it undid
+query TTTTTT
+FROM shown()
+----
+main	a table	i	NULL	NULL	true
+main	a table	v	'old'	a column	true
+main	a table	k	NULL	NULL	false
+
+query TI
+SELECT changes_made, count(*) FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 GROUP BY changes_made
+ORDER BY max(snapshot_id)
+----
+altered_table:1	7
+altered_table:1,reverted_snapshot:11	1
+altered_table:1,reverted_snapshot:10	1
+altered_table:1,reverted_snapshot:9	1
+altered_table:1,reverted_snapshot:8	1
+altered_table:1,reverted_snapshot:7	1
+altered_table:1,reverted_snapshot:6	1
+altered_table:1,reverted_snapshot:5	1
+
+# a revert is reverted like another commit, 18 renamed the column back and 17 dropped the NOT NULL
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 18)
+----
+main	t	0	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	t	0	0	0
+
+statement ok
+COMMIT
+
+query TTTTTT
+FROM shown()
+----
+main	a table	i	NULL	NULL	false
+main	a table	w	'old'	a column	true
+main	a table	k	NULL	NULL	false
+
+# snapshot 22 alters two tables of one name, a column name and a key in a default change their case alone
+statement ok
+CREATE SCHEMA lake."a schema"
+
+statement ok
+CREATE TABLE lake."a schema".t ("a ""column" INTEGER DEFAULT 3, v VARCHAR DEFAULT {'k': now()}::VARCHAR,
+    n INTEGER NOT NULL)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake."a schema".t RENAME COLUMN "a ""column" TO "x.y"
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER "x.y" DROP DEFAULT
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER "x.y" SET NOT NULL
+
+statement ok
+ALTER TABLE lake."a schema".t RENAME COLUMN n TO m
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER m DROP NOT NULL
+
+statement ok
+COMMENT ON COLUMN lake."a schema".t."x.y" IS 'it''s one'
+
+statement ok
+ALTER TABLE lake."a schema".t RENAME COLUMN v TO V
+
+statement ok
+ALTER TABLE lake."a schema".t ALTER V SET DEFAULT {'K': now()}::VARCHAR
+
+statement ok
+COMMENT ON TABLE lake."a schema".t IS 'it''s a table'
+
+statement ok
+COMMENT ON TABLE lake.t IS 'another table'
+
+statement ok
+COMMIT
+
+query TTTTTT
+FROM shown() WHERE schema_name = 'a schema' OR column_name = 'i'
+----
+main	another table	i	NULL	NULL	false
+a schema	it's a table	x.y	NULL	it's one	false
+a schema	it's a table	V	CAST(struct_pack(K := now()) AS VARCHAR)	NULL	true
+a schema	it's a table	m	NULL	NULL	true
+
+# one call undoes all of them in one snapshot and returns a row for each table
+query TTIII rowsort
+CALL ducklake_revert('lake', 22)
+----
+"a schema"	t	0	0	0
+main	t	0	0	0
+
+query TTTTTT
+FROM shown() WHERE schema_name = 'a schema' OR column_name = 'i'
+----
+main	a table	i	NULL	NULL	false
+a schema	NULL	a "column	3	NULL	true
+a schema	NULL	v	CAST(struct_pack(k := now()) AS VARCHAR)	NULL	true
+a schema	NULL	n	NULL	NULL	false
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 23
+----
+altered_table:1,altered_table:3,reverted_snapshot:22
+
+# the rows of snapshot 2 stand through all of it
+query ITI
+SELECT i, w, k FROM lake.t ORDER BY i
+----
+1	a	10
+2	b	20
+
+# a default of NULL is no default, also stored as a cast by snapshots 28 and 29 or typed ahead of the call
+statement ok
+CREATE TABLE lake.j (a INTEGER, j JSON, z TIMESTAMPTZ)
+
+statement ok
+ALTER TABLE lake.j RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.j ALTER j SET DEFAULT '{"k": 1}'
+
+statement ok
+ALTER TABLE lake.j ALTER z SET DEFAULT '2020-01-01 00:00:00+00'
+
+foreach snapshot 27 26
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	j	0	0	0
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.j ALTER b SET DEFAULT NULL
+
+query TTIII
+CALL ducklake_revert('lake', 25)
+----
+main	j	0	0	0
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.j (a) VALUES (1)
+
+query ITT
+FROM lake.j
+----
+1	NULL	NULL
+
+# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so snapshot 33 holds one column under two names
+statement ok
+CREATE TABLE lake.o (a INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN a TO b
+
+statement ok
+COMMENT ON TABLE lake.j IS 'beside'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.o ALTER b SET DEFAULT 5
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 34 WHERE branch_id = 0 AND end_snapshot = 33
+
+# the older name loads first
+statement ok
+UPDATE meta.ducklake_column SET column_order = begin_snapshot WHERE begin_snapshot > 31
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 33 34
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+of table "o", which a revert does not undo, ALTER TABLE
+
+endloop
+
+statement ok
+DETACH lake

@@ -1,0 +1,135 @@
+# name: test/sql/branches/branch_revert_alter_rows.test
+# description: a revert of a commit that changed rows and altered tables undoes the rows first, then the ALTERs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+# snapshot 3 renames a column between rows that it writes, updates and deletes, it takes NULLs in the other one
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'd')
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE lake.t ALTER i DROP NOT NULL
+
+statement ok
+INSERT INTO lake.t VALUES (NULL, 'e')
+
+statement ok
+UPDATE lake.t SET w = 'B', i = NULL WHERE i = 2
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+COMMIT
+
+# snapshot 4 writes a row to the columns of snapshot 3
+statement ok
+INSERT INTO lake.t (w, i) VALUES ('later', 5)
+
+# the NULLs go ahead of the NOT NULL that a table with one refuses, the later row stands under the old name
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	1	1	2
+
+query IT
+SELECT i, v FROM lake.t ORDER BY v
+----
+1	a
+2	b
+3	c
+5	later
+
+query TT
+SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
+----
+i	false
+v	true
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
+----
+inserted_into_table:1,deleted_from_table:1,altered_table:1,reverted_snapshot:3
+
+# a revert of that revert writes the NULLs of snapshot 3 again, ahead of the ALTER that takes them
+statement error
+CALL ducklake_revert('lake', 5)
+----
+Constraint Error: NOT NULL constraint failed: t.i
+
+# a NULL of a later commit holds back the revert of snapshot 6, which sets the NOT NULL again
+statement ok
+ALTER TABLE lake.t ALTER i DROP NOT NULL
+
+statement ok
+INSERT INTO lake.t VALUES (NULL, 'f')
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+Catalog Error: Cannot SET NOT NULL on column "i" - the column has NULL values
+
+# snapshot 9 comments on one table and writes a row to another one beside an ALTER that leaves that one as it was
+statement ok
+CREATE TABLE lake.n (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.t IS 'a table'
+
+statement ok
+COMMENT ON TABLE lake.n IS NULL
+
+statement ok
+INSERT INTO lake.n VALUES (1)
+
+statement ok
+COMMIT
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 9)
+----
+main	n	0	0	1
+main	t	0	0	0
+
+query IT
+SELECT (SELECT count(*) FROM lake.n), (SELECT comment FROM duckdb_tables() WHERE table_name = 't')
+----
+0	NULL
+
+# alone such an ALTER is nothing to undo
+statement ok
+COMMENT ON TABLE lake.n IS NULL
+
+statement error
+CALL ducklake_revert('lake', 11)
+----
+Cannot revert snapshot 11 of branch "main": it changed no rows
+
+statement ok
+DETACH lake

@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_revert_alter_inlined.test
+# description: a revert undoes a commit that inlined rows and altered their table, ahead of a flush and behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach flush false true
+
+statement ok
+CREATE OR REPLACE TABLE lake.t (i INTEGER NOT NULL, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# one commit renames a column between two rows it inlines, takes a NULL in the other one and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (3, 'c')
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE lake.t ALTER i DROP NOT NULL
+
+statement ok
+INSERT INTO lake.t VALUES (NULL, 'd')
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE altered = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+query T
+SELECT changes_made LIKE 'altered_table:%,inlined_insert:%,inlined_delete:%' FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id = getvariable('altered')
+----
+true
+
+statement ok
+INSERT INTO lake.t VALUES (4, 'later')
+
+onlyif flush=true
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query TTIII
+CALL ducklake_revert('lake', getvariable('altered'))
+----
+main	t	1	0	2
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+4	later
+
+query TT
+SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
+----
+i	false
+v	true
+
+endloop
+
+statement ok
+DETACH lake

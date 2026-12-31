@@ -1361,6 +1361,12 @@
       "reason": "Reverts snapshots with ducklake_revert, which needs DuckLake 2.0",
       "paths": [
         "test/sql/branches/branch_revert.test",
+        "test/sql/branches/branch_revert_alter.test",
+        "test/sql/branches/branch_revert_alter_concurrent.test",
+        "test/sql/branches/branch_revert_alter_inlined.test",
+        "test/sql/branches/branch_revert_alter_refusals.test",
+        "test/sql/branches/branch_revert_alter_rows.test",
+        "test/sql/branches/branch_revert_alter_statement.test",
         "test/sql/branches/branch_revert_beside_merge.test",
         "test/sql/branches/branch_revert_call_reads.test",
         "test/sql/branches/branch_revert_changed_twice.test",

@@ -457,6 +457,7 @@
         "test/sql/branches/branch_rebase_orphan_cleanup.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
+        "test/sql/branches/branch_revert_alter_concurrent.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_since_named_branch_open.test",

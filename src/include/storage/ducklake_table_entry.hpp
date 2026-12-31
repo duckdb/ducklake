@@ -99,6 +99,8 @@ public:
 	unordered_set<idx_t> GetSkippedStatsFields() const;
 	//! Refuses a field added below a skipped column whose statistics cannot be skipped
 	void ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &parent_id, const DuckLakeFieldId &new_field_id) const;
+	//! Whether the other entry has the partition key and the sort key of this one
+	bool HasSameKeys(const DuckLakeTableEntry &other) const;
 	//! The topmost fields of this entry that the previous entry does not have
 	duckdb::set<FieldIndex> GetNewFields(const DuckLakeTableEntry &previous) const;
 	//! The statistics of count rows that were written before the given fields were added

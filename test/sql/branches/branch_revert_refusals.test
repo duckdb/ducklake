@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_refusals.test
-# description: a revert refuses a commit that holds more than row changes, a number that names none and an expired one
+# description: a revert refuses a commit with a change it does not undo, a number that names none and an expired one
 # group: [branches]
 
 require ducklake
@@ -91,7 +91,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY sn
 
 include test/template/branch_lake_state.test_template
 
-# a commit is refused whole by the first entry of its list that is no insert into a table and no delete from one
+# a commit is refused whole by the first entry of its list that a revert does not take
 statement error
 CALL ducklake_revert('lake', 0)
 ----
@@ -110,7 +110,7 @@ CALL ducklake_revert('lake', 3)
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*revert snapshot 4 of branch "main": it holds the change altered_table:2, only inserts.*reverted.*
+Cannot revert snapshot 4 of branch "main": it added column "b" of table "u", which a revert does not undo yet
 
 # a row change beside another kind is refused by the other kind
 statement error
@@ -121,7 +121,7 @@ CALL ducklake_revert('lake', 5)
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-<REGEX>:.*revert snapshot 6 of branch "main": it holds the change altered_table:2, only inserts.*reverted.*
+Cannot revert snapshot 6 of branch "main": it added column "c" of table "u", which a revert does not undo yet
 
 # a flush that moved an inlined row is refused by its flush kind
 statement error
@@ -243,7 +243,7 @@ WHERE snapshot_id = 2
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-Cannot revert snapshot 2 of branch "main": it holds the change , only inserts, updates and deletes of rows are reverted
+<REGEX>:.*it holds the change , only inserts.* renamed columns, NOT NULL, defaults and comments of tables are reverted.*
 
 # a commit without a list and a list that names no table changed no rows
 statement ok
@@ -466,7 +466,7 @@ Cannot revert snapshot 18 of branch "main": it holds the change created_tag:"v2"
 statement error
 CALL ducklake_revert('inlining', 19)
 ----
-Cannot revert snapshot 19 of branch "main": it holds the change altered_table:2, only inserts, updates and deletes of
+Cannot revert snapshot 19 of branch "main": it added column "d" of table "u", which a revert does not undo yet
 
 include test/template/branch_lake_state.test_template
 
