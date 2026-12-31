@@ -3734,12 +3734,12 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 	return result;
 }
 
-//! The top-level columns of each inlined table of `table_id` at the schema version it was written with. A table that
-//! was registered below a later change and has no rows is left out
+//! The top-level columns of each inlined table of `table_id` at the schema version it was written with, empty for a
+//! table that may have the columns of a later change
 static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
-	identifier_set_t tables_below_change;
+	map<Identifier, idx_t> next_changes;
 	// a commit runs on a complete layout, which has the lineage columns
 	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
 	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
@@ -3748,51 +3748,50 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (context.SupportsRowVisibility()) {
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
-		} else if (OptBoolFalse(row, 4)) {
-			tables_below_change.insert(inlined_table_name);
-			continue;
+		} else if (!row.IsNull(4)) {
+			next_changes.emplace(inlined_table_name, AsIdx(row, 4));
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
 	}
-	for (auto &inlined_table_name : tables_below_change) {
-		// its rows have the columns that the table had when the first one was written
-		auto first_snapshot = StringUtil::Format("(SELECT MIN(%s) FROM {METADATA_CATALOG}.%s)",
-		                                         context.InlinedColNames().begin_snapshot, inlined_table_name);
-		auto schema_sql =
-		    DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, false, DuckLakeBranchChain::Main());
-		columns =
-		    context.query_metadata(DuckLakeUtil::ReplacePlaceholders(schema_sql, {{"{SNAPSHOT_ID}", first_snapshot}}));
-		columns->ThrowIfError("Failed to read the columns of an inlined data table from DuckLake: ");
-		for (auto &row : *columns) {
-			if (!row.IsNull(3)) {
-				continue;
+	for (auto &next_change : next_changes) {
+		// a row from before the next change shows that the inlined table is older
+		auto older_row = context.query_metadata(StringUtil::Format("SELECT MIN(%s) < %d FROM {METADATA_CATALOG}.%s",
+		                                                           context.InlinedColNames().begin_snapshot,
+		                                                           next_change.second, next_change.first));
+		older_row->ThrowIfError("Failed to read the first row of an inlined data table from DuckLake: ");
+		for (auto &row : *older_row) {
+			if (!OptBoolFalse(row, 0)) {
+				result[next_change.first].clear();
 			}
-			FieldIndex field_index(AsIdx(row, 0));
-			DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
-			                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
-			result[inlined_table_name].emplace(field_index, std::move(column));
 		}
 	}
 	return result;
 }
 
-static void CountInlinedRows(const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
+//! Counts the rows of the inlined tables, and leaves out the tables without any
+static void CountInlinedRows(vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
                              const DuckLakeCommitContext &context, idx_t &stored_rows, idx_t &live_rows) {
 	stored_rows = 0;
 	live_rows = 0;
+	vector<Identifier> tables_with_rows;
 	for (auto &inlined_table_name : inlined_table_names) {
 		auto sql = DuckLakeMetadataManager::GetInlinedRowCountsSql(inlined_table_name, context.InlinedColNames(),
 		                                                           context.SupportsRowVisibility());
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read the inlined row counts from DuckLake: ");
 		for (auto &row : *result) {
-			stored_rows += row.GetValue<idx_t>(0);
+			auto table_rows = row.GetValue<idx_t>(0);
+			stored_rows += table_rows;
 			live_rows += row.GetValue<idx_t>(1);
+			if (table_rows > 0) {
+				tables_with_rows.push_back(inlined_table_name);
+			}
 		}
 	}
+	inlined_table_names = std::move(tables_with_rows);
 }
 
 //! The select list that counts the rows of an inlined data table and reads the bounds of each of its columns
@@ -3878,14 +3877,10 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		vector<reference<const DuckLakeColumnSchemaEntry>> sources(columns.begin(), columns.end());
 		if (older_tables.find(inlined_table_name) != older_tables.end()) {
 			// an older inlined table has the names and types of its own schema, and lacks columns added later
-			auto table_columns = older_columns.find(inlined_table_name);
-			if (table_columns == older_columns.end()) {
-				// it has no rows
-				continue;
-			}
+			auto &table_columns = older_columns[inlined_table_name];
 			for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-				auto source = table_columns->second.find(columns[col_idx].field_index);
-				if (source == table_columns->second.end() || !IsFoldableScalarType(source->second.column_type)) {
+				auto source = table_columns.find(columns[col_idx].field_index);
+				if (source == table_columns.end() || !IsFoldableScalarType(source->second.column_type)) {
 					return false;
 				}
 				sources[col_idx] = source->second;
@@ -4721,9 +4716,9 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
 		}
 		vector<DuckLakeInlinedValueCheck> checks;
 		for (auto &column_id : columns) {
-			// a nested field is checked as a whole row
+			// a nested field and a table without known columns are checked as a whole row
 			Identifier column_name;
-			if (top_level_columns.count(column_id)) {
+			if (top_level_columns.count(column_id) && !table.second.empty()) {
 				auto held = table.second.find(column_id);
 				if (held == table.second.end() && null_default_columns.count(column_id)) {
 					// the rows were written before the column, they read its NULL default

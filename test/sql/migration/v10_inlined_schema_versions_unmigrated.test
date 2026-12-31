@@ -9,6 +9,25 @@ require parquet
 # written by DuckDB 1.5.6, m and r got inlined rows in the commit of their ALTER, t after its ALTER
 unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_schema_versions_unmigrated.db
 
+unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_schema_versions_deletes.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_deletes.db' AS deletes (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_deletes', OVERRIDE_DATA_PATH TRUE)
+
+# the inlined table of r has the columns of snapshot 7
+query I
+SELECT a FROM deletes.r AT (VERSION => 6)
+----
+
+statement ok
+DELETE FROM deletes.m WHERE b = 5
+
+query IIII
+SELECT snapshot_id, change_type, a, b FROM deletes.table_changes('m', 7, 8) ORDER BY ALL
+----
+7	insert	100	5
+8	delete	100	5
+
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
 
@@ -21,11 +40,6 @@ query I
 SELECT b FROM lake.r
 ----
 5
-
-query II
-SELECT a, b FROM lake.table_changes('m', 7, 7)
-----
-100	5
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
@@ -58,24 +72,46 @@ SELECT a FROM lake.t WHERE b = 'B'
 ----
 x
 
-# a commit that drops a data file reads the bounds of the inlined rows again
+# a commit that drops a data file leaves the bounds of m unknown, its inlined rows can have the columns of two changes
 statement ok
-DELETE FROM lake.r WHERE b = 6
+DELETE FROM lake.m WHERE b = 6
 
-query II
-SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
+query I
+SELECT a FROM lake.m WHERE b = 5
 ----
-5	5
+100
 
-# the inlined rows of t and n are older than these changes
+# the inlined row of t is older than this change, so its columns are known
 statement ok
-ALTER TABLE lake.t DROP COLUMN b
-
-statement ok
-ALTER TABLE lake.t ADD COLUMN b VARCHAR
+ALTER TABLE lake.t RENAME b TO c
 
 statement ok
-ALTER TABLE lake.n ALTER COLUMN a TYPE BIGINT
+DELETE FROM lake.t WHERE c = 'C'
+
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1 ORDER BY ALL
+----
+1	x	x
+2	B	B
+
+# the column a of n is another one with the same name and type from this commit on
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.n ADD COLUMN b INTEGER
+
+statement ok
+ALTER TABLE lake.n DROP COLUMN a
+
+statement ok
+ALTER TABLE lake.n ADD COLUMN a INTEGER
+
+statement ok
+ALTER TABLE lake.n DROP COLUMN b
+
+statement ok
+COMMIT
 
 statement ok
 DETACH lake
@@ -91,37 +127,40 @@ statement ok con1
 BEGIN
 
 query II con1
-SELECT a, b FROM lake.t ORDER BY a
+SELECT a, c FROM lake.t
 ----
-x	NULL
-y	NULL
+x	B
 
 # the empty inlined tables stay in the catalog
 statement ok
 CALL ducklake_flush_inlined_data('lake2')
 
 query II
-SELECT a, b FROM lake.m ORDER BY a
+SELECT a, b FROM lake.m
 ----
 100	5
-101	6
 
 query I
-SELECT b FROM lake.r
+SELECT b FROM lake.r ORDER BY b
 ----
 5
+6
 
 query I
 SELECT a FROM lake.n
 ----
-1
+NULL
 
-# an older transaction still reads the inlined row
+# an older transaction still reads the inlined rows
 query II con1
-SELECT a, b FROM lake.m ORDER BY a
+SELECT a, b FROM lake.m
 ----
 100	5
-101	6
+
+query I con1
+SELECT a FROM lake.n
+----
+NULL
 
 statement ok con1
 COMMIT
@@ -131,18 +170,18 @@ statement ok
 CALL lake.set_option('data_inlining_row_limit', 10)
 
 statement ok
-INSERT INTO lake.r VALUES (6)
+INSERT INTO lake.r VALUES (7)
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
 
 statement ok
-INSERT INTO lake.r VALUES (7)
+INSERT INTO lake.r VALUES (8)
 
 statement ok
-DELETE FROM lake.r WHERE b = 7
+DELETE FROM lake.r WHERE b = 8
 
 query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3
 ----
-5	6
+5	7
