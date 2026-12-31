@@ -35,6 +35,8 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
 
@@ -575,6 +577,14 @@ DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
 
+//! The bytes of a row group that every thread can hold in memory a few times, to write it or to read it again
+static idx_t GetMaxRowGroupBytes(ClientContext &context) {
+	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
+	auto thread_memory = BufferManager::GetBufferManager(context).GetMaxMemory() /
+	                     MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
+	return MaxValue<idx_t>(thread_memory / MAX_MEMORY_FRACTION, 1);
+}
+
 unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
     ClientContext &context, Binder &binder, DuckLakeTableEntry &table, DuckLakeCopyInput &copy_input,
     bool write_snapshot_id,
@@ -597,6 +607,9 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 	copy_input.get_table_index = table_idx.index;
 	auto copy_options = DuckLakeInsert::GetCopyOptions(context, copy_input);
 	copy = std::move(copy_options.copy);
+	if (!copy->batch_size_bytes.IsValid()) {
+		copy->batch_size_bytes = GetMaxRowGroupBytes(context);
+	}
 
 	auto ducklake_scan =
 	    make_uniq<LogicalGet>(table_idx, BoundTableFunction(std::move(scan_function)), std::move(bind_data),
