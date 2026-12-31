@@ -7,6 +7,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
@@ -1162,7 +1163,8 @@ static Value GetAddedInitialDefault(ClientContext &context, const RESTAlteration
 
 //! Whether a cast can depend on the time zone of the session, the fields of structs are cast by name
 static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
-	if (source == target || source.id() == LogicalTypeId::SQLNULL) {
+	if (source == target || source.id() == LogicalTypeId::SQLNULL || target.id() == LogicalTypeId::VARIANT) {
+		// a VARIANT keeps the type of the value
 		return false;
 	}
 	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
@@ -1180,7 +1182,9 @@ static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &
 		// a TIMESTAMPTZ is the same instant in another precision
 		return false;
 	}
-	return DuckLakeUtil::DependsOnTimeZone(source) || DuckLakeUtil::DependsOnTimeZone(target);
+	// a VARIANT can hold a value with a time zone
+	return TypeVisitor::Contains(source, LogicalTypeId::VARIANT) || DuckLakeUtil::DependsOnTimeZone(source) ||
+	       DuckLakeUtil::DependsOnTimeZone(target);
 }
 
 //! Refuses to cast inserted rows in the time zone of the server
@@ -1212,8 +1216,8 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 		auto table_id = GetTableId(parameters.entry_id);
 		if (change.column_path.size() == 1 && transaction.HasTransactionInlinedData(table_id)) {
 			// the rows of the requests before this one are cast to the new type
-			auto &column =
-			    transaction.GetLatestEntryById(table_id)->Cast<DuckLakeTableEntry>().GetColumn(change.column_path[0]);
+			auto &table = transaction.GetLatestEntryById(table_id)->Cast<DuckLakeTableEntry>();
+			auto &column = table.GetColumn(table.GetColumnIndex(change.column_path[0]));
 			VerifyCastOfRows(column.Name(), column.Type(), change.target_type);
 		}
 	}
