@@ -470,14 +470,14 @@ static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLake
 	}
 }
 
-//! Fails where a flush by DuckDB 1.4 or older can be behind the commit, it drops deleted rows and may not be listed
-static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                 const DuckLakeTableEntry &table, bool listed) {
-	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId(), listed)) {
+//! Fails where a flush by DuckDB 1.5 or older can have dropped inlined rows of the commit, it may not be listed
+static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit) {
+	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
+	// a pick takes the rows that a commit lists, a revert has to bring back every row
+	if ((commit.revert || !changes.tables_inserted_inlined.empty() || !changes.tables_deleted_inlined.empty()) &&
+	    transaction.GetMetadataManager().CanPrecedeOldFlush(commit)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit, StringUtil::Format("a flush by DuckDB 1.4 or older can have dropped inlined rows of table \"%s\" "
-		                               "that it changed",
-		                               table.name.GetIdentifierName()));
+		    commit, "a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed");
 	}
 }
 
@@ -873,6 +873,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		    AddPickedTables(transaction, later, true, inserted_tables, tables_inserted_inlined, deleted_tables);
 		changes.tables_deleted_inlined.merge(later_changes.tables_deleted_inlined);
 	}
+	// each commit of a range is asked by its own list
+	for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
+		CheckInlinedRowsKept(transaction, commit->At(id));
+	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
 	auto &removed_tables = commit->revert ? inserted_tables : deleted_tables;
@@ -896,16 +900,6 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (commit->revert && (inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0)) {
 			// the scans of a pick list the inlined data tables of its chain themselves
 			CheckInlinedDataTables(transaction, *commit, table);
-		}
-		// each commit of a range is asked by its own list
-		for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
-			auto own = SnapshotChangeInformation::ParseChangesMade(commit->At(id).changes_made);
-			if (own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0) {
-				CheckInlinedRowsKept(transaction, commit->At(id), table, true);
-			} else if (commit->revert &&
-			           (own.inserted_tables.count(table_id) > 0 || own.tables_deleted_from.count(table_id) > 0)) {
-				CheckInlinedRowsKept(transaction, commit->At(id), table, false);
-			}
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                !commit->revert && inserts_inlined, removed_tables.count(table_id) > 0, steps);
