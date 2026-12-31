@@ -471,10 +471,8 @@ static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLake
 
 //! Fails where a flush by DuckDB 1.5 or older can have dropped inlined rows of the commit, it may not be listed
 static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit) {
-	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
-	// a pick takes the rows that a commit lists, a revert has to bring back every row
-	if ((commit.revert || !changes.tables_inserted_inlined.empty() || !changes.tables_deleted_inlined.empty()) &&
-	    transaction.GetMetadataManager().CanPrecedeOldFlush(commit)) {
+	// a revert has to bring back every row
+	if (commit.revert && transaction.GetMetadataManager().CanPrecedeOldFlush(commit)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, "a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed");
 	}
