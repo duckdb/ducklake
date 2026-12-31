@@ -183,7 +183,8 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 		};
 		auto row_id_column = add_metadata_column(col_names.row_id);
 		vector<column_t> order_columns;
-		if (read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+		// the server of a REST catalog orders the rows of every schema version
+		if (read_info.scan_type == DuckLakeScanType::SCAN_TABLE && !transaction->GetCatalog().IsREST()) {
 			order_columns = {row_id_column};
 		} else if (read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH && read_info.flush_sort_order_sql.empty()) {
 			order_columns = {row_id_column, add_metadata_column(col_names.begin_snapshot)};
