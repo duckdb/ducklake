@@ -1,0 +1,25 @@
+# name: benchmark/micro/read/list_files_paths.benchmark
+# description: List both paths of 10000 files, five times
+# group: [read]
+
+name List File Paths
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work list_files_paths_work
+
+include benchmark/micro/fixtures/inlined_deletion_files.benchmark.in
+
+run
+@for k in range(5)
+SELECT data_file, delete_file FROM ducklake_list_files('lake', 't');
+@end
+
+result_query II
+SELECT count(data_file), count(delete_file) FROM __answer
+----
+10000	0
