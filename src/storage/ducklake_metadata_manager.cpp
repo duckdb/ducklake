@@ -7312,16 +7312,16 @@ string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table
 		return source;
 	}
 	// the versions born on the branch with its end, at most one per version, under the end column name of 1.x
+	// a LEFT JOIN can load the whole rows into its hash table, a subquery always loads the ends
 	auto kind = InlinedRowKind(inlined_table_name, col_names);
-	return StringUtil::Format(R"((SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
+	return StringUtil::Format(R"((SELECT inlined_data.*, (SELECT inlined_data_end.end_snapshot
+    FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+    WHERE inlined_data_end.branch_id = %d AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
+          AND inlined_data_end.row_snapshot = inlined_data.%s) AS %s
 FROM %s inlined_data
-LEFT JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
-    ON inlined_data_end.branch_id = %d AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
-       AND inlined_data_end.row_snapshot = inlined_data.%s
 WHERE inlined_data.%s = %d))",
-	                          col_names.end_snapshot, source, branch_id,
-	                          KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-	                          col_names.begin_snapshot, col_names.branch_id, branch_id);
+	                          branch_id, KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
+	                          col_names.begin_snapshot, col_names.end_snapshot, source, col_names.branch_id, branch_id);
 }
 
 string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id) const {
