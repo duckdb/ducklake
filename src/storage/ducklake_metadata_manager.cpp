@@ -4422,7 +4422,8 @@ string DuckLakeMetadataManager::StoredColumnAs(const string &column, const Logic
 	    storage_type.id() == LogicalTypeId::BLOB || (storage_type.id() == LogicalTypeId::VARCHAR && !is_native);
 	if (read_as_blob && !is_native && stored_type.id() == LogicalTypeId::VARCHAR) {
 		// a text column took the bytes as a hex literal, DuckLake 0.3 stored strings as they are
-		return StringUtil::Format("CASE WHEN starts_with(%s, '\\x') THEN unhex(substring(%s, 3)) ELSE encode(%s) END",
+		return StringUtil::Format("CASE WHEN regexp_full_match(%s, '\\\\x([0-9a-f]{2})*') "
+		                          "THEN unhex(substring(%s, 3)) ELSE encode(%s) END",
 		                          column, column, column);
 	}
 	if (read_as_blob) {

@@ -134,7 +134,7 @@ statement ok
 ALTER TABLE dl.extended ADD COLUMN b VARCHAR
 
 statement ok
-INSERT INTO dl.extended VALUES (1, 'y')
+INSERT INTO dl.extended VALUES (1, '\xy')
 
 statement ok
 ALTER TABLE dl.empty ADD COLUMN b VARCHAR
@@ -180,7 +180,7 @@ x
 query II
 SELECT i, b FROM dl.extended
 ----
-1	y
+1	\xy
 
 query II
 SELECT i, b FROM dl.empty
@@ -201,7 +201,7 @@ x
 query II
 SELECT i, b FROM dl.extended
 ----
-1	y
+1	\xy
 
 statement ok
 DETACH dl
