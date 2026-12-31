@@ -94,3 +94,44 @@ FROM ducklake.test
 42	84	NULL	42	NULL
 100	200	300	42	NULL
 500	600	700	800	hello
+
+# SET NOT NULL checks a column that was added after the rows
+statement ok
+CREATE TABLE ducklake.not_null(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.not_null VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.not_null ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.not_null ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.not_null
+----
+1	7
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.not_null VALUES (2, 8)
+
+statement ok
+ALTER TABLE ducklake.not_null ADD COLUMN k INTEGER
+
+statement error
+ALTER TABLE ducklake.not_null ALTER k SET NOT NULL
+----
+the column has NULL values
+
+statement ok
+ROLLBACK
