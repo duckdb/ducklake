@@ -1,0 +1,40 @@
+# name: benchmark/micro/read/inlined_updated_tables.benchmark
+# description: Scan 100 inlined tables of 10 rows each, one row of every table was updated
+# group: [read]
+
+name Inlined Updated Tables
+group micro
+subgroup read
+
+require ducklake
+
+cache_file inlined_updated_tables_ready.marker
+
+init
+SET VARIABLE updated_tables = (SELECT list('lake.t_' || i ORDER BY i) FROM range(100) t(i));
+
+# The new version of an updated row is stored behind the rows that follow it
+load
+@create inlined_updated_tables
+@attach inlined_updated_tables AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_updated_tables_files')
+CALL lake.set_option('data_inlining_row_limit', 10);
+@for n in range(100)
+CREATE TABLE lake.t_@{n} AS SELECT i FROM range(10) r(i);
+UPDATE lake.t_@{n} SET i = 10 WHERE i = 5;
+@end
+DETACH lake;
+@seal inlined_updated_tables
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/inlined_updated_tables_ready.marker' (FORMAT CSV);
+@attach inlined_updated_tables AS lake (READ_ONLY)
+
+reload
+@attach inlined_updated_tables AS lake (READ_ONLY)
+
+# A sum reads the inlined rows instead of answering from the table stats
+run
+SELECT count(*), sum(i) FROM query_table(getvariable('updated_tables'));
+
+result_query II
+SELECT * FROM __answer
+----
+1000	5000
