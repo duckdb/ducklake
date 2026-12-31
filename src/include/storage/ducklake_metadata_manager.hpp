@@ -673,8 +673,8 @@ public:
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
-	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one, and the
-	//! snapshot of the next change of the table, whose columns the rows can also have
+	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one, and
+	//! before 2.0 the snapshot of the next change of the columns, which the rows can also have
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
 	//! The inserts of the given rows, in batches
@@ -1683,9 +1683,10 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> own_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
-	//! Splits each inlined data table by the columns of its rows, by position those of the last change of the table up
-	//! to the snapshot of the row. Before 2.0 that change can come after the one of the inlined data table, as DuckDB
-	//! 1.5 can register one below the version row of its own commit and can write rows into it after another change
+	//! Splits each inlined data table by the columns of its rows, by position those of the last change of the columns
+	//! up to the snapshot of the row. Before 2.0 that change can come after the one of the inlined data table, as
+	//! DuckDB 1.5 can register one below the version row of its own commit and can write rows into it after another
+	//! change
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTables(TableIndex table_id,
 	                                                    const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 
@@ -1698,8 +1699,11 @@ private:
 	                                               const DuckLakeInlinedTableInfo &inlined_table,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
+	//! The changes of the columns of a table that have a version row, as schema versions by snapshot
+	map<idx_t, idx_t> GetColumnChanges(TableIndex table_id);
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTable(TableIndex table_id,
-	                                                   const DuckLakeInlinedTableInfo &inlined_table);
+	                                                   const DuckLakeInlinedTableInfo &inlined_table,
+	                                                   const map<idx_t, idx_t> &column_changes);
 	//! The rows of an inlined data table under the columns of the table by position, NULL without a stored column
 	string InlinedRowsByPosition(const Identifier &inlined_table_name, optional_ptr<QueryResult> stored_columns,
 	                             const DuckLakeTableEntry &table, const string &filter);

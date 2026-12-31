@@ -1,0 +1,131 @@
+# name: test/sql/migration/inlined_rows_migrated_version_rows.test
+# description: only a change of the columns gives inlined rows other columns, version rows migrated from 0.3 can have none
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.changed (a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE ducklake.unchanged (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.ended_late (b INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO ducklake.changed VALUES (1, 10)
+
+statement ok
+ALTER TABLE ducklake.changed DROP COLUMN a
+
+statement ok
+INSERT INTO ducklake.changed VALUES (20)
+
+statement ok
+ALTER TABLE ducklake.changed ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO ducklake.unchanged VALUES (5)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.ended_late RENAME b TO c
+
+statement ok
+INSERT INTO ducklake.ended_late VALUES (7, 8)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE ducklake.ended_late DROP COLUMN c
+
+# DuckDB 1.3 can have ended a column only after its next change and registered the inlined table below its version row
+statement ok
+UPDATE meta.ducklake_column SET end_snapshot = end_snapshot + 1 WHERE table_id = 3 AND column_name = 'b'
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 3 WHERE table_id = 3
+
+# DuckDB 1.5.1 gave all version rows of a table the snapshot of its creation
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
+
+# DuckDB 1.5.6 also gave a table the versions from the changes of other tables
+statement ok
+INSERT INTO meta.ducklake_schema_versions (begin_snapshot, schema_version, table_id)
+SELECT min(snapshot_id), schema_version, 2 FROM meta.ducklake_snapshot WHERE schema_version > 2 GROUP BY schema_version
+
+query III
+SELECT column_name, begin_snapshot, end_snapshot FROM meta.ducklake_column WHERE table_id = 3 ORDER BY ALL
+----
+a	3	NULL
+b	3	10
+c	9	10
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query II
+SELECT b, c FROM ducklake.changed ORDER BY b
+----
+10	NULL
+20	NULL
+
+query I
+SELECT a FROM ducklake.ended_late
+----
+8
+
+# a commit that drops a data file reads the bounds from the inlined row
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO ducklake.unchanged VALUES (6)
+
+statement ok
+DELETE FROM ducklake.unchanged WHERE i = 6
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 2
+----
+5	5
+
+# DuckDB 1.5 writes the row by position into the inlined table from before this change
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.changed DROP COLUMN b
+
+statement ok
+ALTER TABLE ducklake.changed ADD COLUMN d INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_5 SELECT 2, max(snapshot_id), NULL, 30, 300 FROM meta.ducklake_snapshot
+
+query II
+SELECT c, d FROM ducklake.changed ORDER BY c NULLS FIRST
+----
+NULL	NULL
+NULL	NULL
+30	300

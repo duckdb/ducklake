@@ -4174,6 +4174,14 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
+	// from 2.0 on every change of a table has an inlined table of its own
+	string next_change = row_visibility ? "NULL" : R"((
+	SELECT MIN(CASE WHEN changed.begin_snapshot > inlined.snapshot_id THEN changed.begin_snapshot
+		ELSE changed.end_snapshot END)
+	FROM {METADATA_CATALOG}.ducklake_column changed
+	WHERE changed.table_id = inlined.table_id AND
+		(changed.begin_snapshot > inlined.snapshot_id OR changed.end_snapshot > inlined.snapshot_id)
+))";
 	// each inlined table supplies the read snapshot of its columns, the begin of the latest change up to its version
 	return StringUtil::Format(
 	    R"(
@@ -4186,16 +4194,14 @@ WITH inlined AS (
 		ON sv.table_id = idt.table_id AND sv.schema_version <= idt.schema_version%s%s
 	GROUP BY idt.table_id, idt.table_name, idt.schema_version
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, (
-	SELECT MIN(sv.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions sv
-	WHERE sv.table_id = inlined.table_id AND sv.begin_snapshot > inlined.snapshot_id
-) AS next_change
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, %s AS next_change
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
 	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
-	    table_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+	    table_filter, next_change, column_filter,
+	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
 
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,
@@ -4274,6 +4280,7 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 	for (auto &inlined_table : inlined_tables) {
 		newest_version = MaxValue(newest_version, inlined_table.schema_version);
 	}
+	map<idx_t, idx_t> column_changes;
 	vector<DuckLakeInlinedTableInfo> result;
 	for (auto &inlined_table : inlined_tables) {
 		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
@@ -4282,7 +4289,10 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 		}
 		vector<DuckLakeInlinedTableInfo> parts;
 		if (!catalog.TryGetSplitInlinedTable(transaction, inlined_table.table_name, parts)) {
-			parts = SplitInlinedTable(table_id, inlined_table);
+			if (column_changes.empty()) {
+				column_changes = GetColumnChanges(table_id);
+			}
+			parts = SplitInlinedTable(table_id, inlined_table, column_changes);
 			if (!transaction.ChangesMade()) {
 				// DuckDB 1.5 only writes rows into the newest inlined data table of a table
 				bool superseded = inlined_table.schema_version < newest_version;
@@ -4294,28 +4304,46 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 	return result;
 }
 
+map<idx_t, idx_t> DuckLakeMetadataManager::GetColumnChanges(TableIndex table_id) {
+	// the later begins of a column are left out, DuckDB 1.3 can have kept its older row until the next change
+	auto result = Query(StringUtil::Format(R"(
+SELECT begin_snapshot, MIN(schema_version)
+FROM {METADATA_CATALOG}.ducklake_schema_versions
+WHERE table_id = %d AND begin_snapshot IN (
+	SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_column WHERE table_id = %d GROUP BY column_id
+	UNION ALL
+	SELECT end_snapshot FROM {METADATA_CATALOG}.ducklake_column WHERE table_id = %d
+)
+GROUP BY begin_snapshot)",
+	                                       table_id.index, table_id.index, table_id.index));
+	result->ThrowIfError("Failed to get the column changes of a table from DuckLake: ");
+	map<idx_t, idx_t> column_changes;
+	for (auto &row : *result) {
+		column_changes[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
+	}
+	return column_changes;
+}
+
 vector<DuckLakeInlinedTableInfo>
-DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table) {
+DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
+                                           const map<idx_t, idx_t> &column_changes) {
 	auto &table_name = inlined_table.table_name;
 	auto begin_snapshot = SQLIdentifier::ToString(InlinedColNames().begin_snapshot);
-	auto result = Query(StringUtil::Format(R"(
-SELECT schema_version, MIN(begin_snapshot) AS first_snapshot
-FROM (
-	SELECT inlined_rows.begin_snapshot, COALESCE(MAX(sv.schema_version), %d) AS schema_version
-	FROM (SELECT DISTINCT %s AS begin_snapshot FROM {METADATA_CATALOG}.%s) inlined_rows
-	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
-		ON sv.table_id = %d AND sv.schema_version > %d AND sv.begin_snapshot <= inlined_rows.begin_snapshot
-	GROUP BY inlined_rows.begin_snapshot
-) row_versions
-GROUP BY schema_version
-ORDER BY first_snapshot ASC)",
-	                                       inlined_table.schema_version, begin_snapshot, table_name, table_id.index,
-	                                       inlined_table.schema_version));
+	auto result = Query(
+	    StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s ORDER BY ALL", begin_snapshot, table_name));
 	CheckInlinedDataReadError(*result, table_name);
 	// the schema versions of the rows, each with its first snapshot
 	vector<pair<idx_t, idx_t>> versions;
 	for (auto &row : *result) {
-		versions.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+		auto row_snapshot = row.GetValue<idx_t>(0);
+		auto schema_version = inlined_table.schema_version;
+		auto change = column_changes.upper_bound(row_snapshot);
+		if (change != column_changes.begin()) {
+			schema_version = MaxValue(schema_version, std::prev(change)->second);
+		}
+		if (versions.empty() || versions.back().first != schema_version) {
+			versions.emplace_back(schema_version, row_snapshot);
+		}
 	}
 	if (versions.size() == 1 && versions[0].first == inlined_table.schema_version) {
 		return {inlined_table};
