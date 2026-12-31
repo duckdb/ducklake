@@ -42,6 +42,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 
@@ -580,6 +581,18 @@ void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, const Duc
 	}
 }
 
+void DuckLakeInsert::LimitRowGroupToMemory(ClientContext &context, const DuckLakeCatalog &catalog,
+                                           const DuckLakeOptionScope &scope, optional_idx &row_group_size_bytes) {
+	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
+	string row_group_size;
+	if (row_group_size_bytes.IsValid() || catalog.TryGetConfigOption("parquet_row_group_size", row_group_size, scope)) {
+		return;
+	}
+	auto thread_memory = BufferManager::GetBufferManager(context).GetMaxMemory() /
+	                     MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
+	row_group_size_bytes = MaxValue<idx_t>(thread_memory / MAX_MEMORY_FRACTION, 1);
+}
+
 //! The field ids of a column as its file holds them, in the form the parquet writer takes, and the type to write
 static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefinition &column,
                           const DuckLakeMergedDataFile &data_file, LogicalType &written_type) {
@@ -697,10 +710,11 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, file_name);
 	CopyFunctionFileStatistics stats;
 	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
-	// a row group is written when it holds the rows or the bytes its table sets
+	// a row group is written when it holds the rows or the bytes its table sets, or those that fit in memory
 	idx_t row_group_size;
 	optional_idx row_group_size_bytes;
 	GetRowGroupLimits(transaction.GetCatalog(), scope, row_group_size, row_group_size_bytes);
+	LimitRowGroupToMemory(context, transaction.GetCatalog(), scope, row_group_size_bytes);
 	auto row_group = make_uniq<ColumnDataCollection>(context, written_types);
 	CopyBatchSlicer row_group_slicer(written_types, row_group_size_bytes);
 	auto write_row_group = [&]() {

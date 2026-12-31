@@ -137,6 +137,9 @@ public:
 	//! The rows and the bytes of a row group that a catalog, a schema or a table sets
 	static void GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
 	                              idx_t &row_group_size, optional_idx &row_group_size_bytes);
+	//! Limits row groups whose size is not set to bytes that every thread can hold in memory a few times
+	static void LimitRowGroupToMemory(ClientContext &context, const DuckLakeCatalog &catalog,
+	                                  const DuckLakeOptionScope &scope, optional_idx &row_group_size_bytes);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
 	//! Write a committed data file again with the snapshots of its rows above the fork moved
 	static DuckLakeDataFile MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,
