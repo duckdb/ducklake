@@ -1,0 +1,217 @@
+# name: test/sql/branches/branch_revert_later_commits.test
+# description: a revert is refused whole when a later commit changed or removed a row its commit wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table for each case with the row ids 0 to 3
+statement ok
+BEGIN
+
+foreach t c02 c03 c16 c15 c06 c06b c07 c08 c20 c18
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT * FROM (VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c'), (4, 40, 'd')) r(i, a, v)
+
+endloop
+
+statement ok
+COMMIT
+
+# the snapshots 2 to 4 insert a row each, snapshot 5 inserts two rows
+foreach t c02 c03 c16
+
+statement ok
+INSERT INTO lake.{t} VALUES (5, 50, 'e')
+
+endloop
+
+statement ok
+INSERT INTO lake.c15 VALUES (5, 50, 'e'), (6, 60, 'f')
+
+# the snapshots 6 to 9 update a row each
+foreach t c06 c06b c07 c08
+
+statement ok
+UPDATE lake.{t} SET a = 300 WHERE i = 3
+
+endloop
+
+# snapshot 10 inserts a row and deletes another
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.c20 VALUES (5, 50, 'e')
+
+statement ok
+DELETE FROM lake.c20 WHERE i = 4
+
+statement ok
+COMMIT
+
+# snapshot 11 inserts a row that snapshot 12 deletes
+statement ok
+INSERT INTO lake.c18 VALUES (5, 50, 'e')
+
+statement ok
+DELETE FROM lake.c18 WHERE i = 5
+
+# snapshot 13 is a later commit, it updates the inserted row of c02 and c20 and deletes that of c03 and c16
+statement ok
+BEGIN
+
+foreach t c02 c20
+
+statement ok
+UPDATE lake.{t} SET a = 51 WHERE i = 5
+
+endloop
+
+foreach t c03 c16
+
+statement ok
+DELETE FROM lake.{t} WHERE i = 5
+
+endloop
+
+# of the two inserted rows of c15 it updates the first and deletes the second
+statement ok
+UPDATE lake.c15 SET a = 51 WHERE i = 5
+
+statement ok
+DELETE FROM lake.c15 WHERE i = 6
+
+# it updates the updated row of c06 again, another column of that of c06b, deletes that of c07 and sets c08 back
+statement ok
+UPDATE lake.c06 SET a = 301 WHERE i = 3
+
+statement ok
+UPDATE lake.c06b SET v = 'later' WHERE i = 3
+
+statement ok
+DELETE FROM lake.c07 WHERE i = 3
+
+statement ok
+UPDATE lake.c08 SET a = 30 WHERE i = 3
+
+statement ok
+COMMIT
+
+# snapshot 14 inserts the values that c16 lost, they stand under a new row id
+statement ok
+INSERT INTO lake.c16 VALUES (5, 50, 'e')
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.c16 WHERE i = 5
+----
+5	5	50	e
+
+include test/template/branch_lake_state.test_template
+
+# an inserted row that a later commit updated
+statement error
+CALL ducklake_revert('lake', 2)
+----
+revert snapshot 2 of branch "main": it inserted row 4 of table "c02", which the attached branch holds with other values
+
+# an inserted row that a later commit deleted
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": it inserted row 4 of table "c03", which the attached branch does not hold
+
+# an inserted row that a later commit deleted, the row of the same values that a third commit inserted is another row
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": it inserted row 4 of table "c16", which the attached branch does not hold
+
+# two inserted rows, the first updated and the second deleted, the text names the lowest row id
+statement error
+CALL ducklake_revert('lake', 5)
+----
+revert snapshot 5 of branch "main": it inserted row 4 of table "c15", which the attached branch holds with other values
+
+# an updated row that a later commit updated again
+statement error
+CALL ducklake_revert('lake', 6)
+----
+revert snapshot 6 of branch "main": it updated row 2 of table "c06", which the attached branch holds with other values
+
+# an updated row of which a later commit updated another column, whole rows are compared
+statement error
+CALL ducklake_revert('lake', 7)
+----
+revert snapshot 7 of branch "main": it updated row 2 of table "c06b", which the attached branch holds with other values
+
+# an updated row that a later commit deleted
+statement error
+CALL ducklake_revert('lake', 8)
+----
+Cannot revert snapshot 8 of branch "main": it updated row 2 of table "c07", which the attached branch does not hold
+
+# an updated row that a later commit set back to its old values, the row is as the revert would leave it
+statement error
+CALL ducklake_revert('lake', 9)
+----
+revert snapshot 9 of branch "main": it updated row 2 of table "c08", which the attached branch holds with other values
+
+# an inserted row that a later commit updated refuses the commit whole
+statement error
+CALL ducklake_revert('lake', 10)
+----
+revert snapshot 10 of branch "main": it inserted row 4 of table "c20", which the attached branch holds with other values
+
+# a commit whose inserted row a later commit deleted
+statement error
+CALL ducklake_revert('lake', 11)
+----
+Cannot revert snapshot 11 of branch "main": it inserted row 4 of table "c18", which the attached branch does not hold
+
+include test/template/branch_lake_state.test_template
+
+# the refused calls wrote no row of the metadata catalog and no file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# the row that snapshot 10 deleted stays gone behind its refused revert
+query IIIT
+SELECT rowid, i, a, v FROM lake.c20 ORDER BY rowid
+----
+0	1	10	a
+1	2	20	b
+2	3	30	c
+4	5	51	e
+
+# the revert of the delete of snapshot 12 lands, the row stands again under another row id
+query TTIII
+CALL ducklake_revert('lake', 12)
+----
+main	c18	1	0	0
+
+query IIIT
+SELECT rowid, i, a, v FROM lake.c18 WHERE i = 5
+----
+5	5	50	e
+
+# so the revert of the snapshot that inserted the row stays refused
+statement error
+CALL ducklake_revert('lake', 11)
+----
+Cannot revert snapshot 11 of branch "main": it inserted row 4 of table "c18", which the attached branch does not hold
+
+statement ok
+DETACH lake

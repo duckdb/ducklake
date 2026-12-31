@@ -1,0 +1,265 @@
+# name: test/sql/branches/branch_revert_types.test
+# description: a revert writes nested values, NULL, NaN, partitions and defaults and compares text by the collation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# the snapshots 1 to 3 create a table that is partitioned by its first column and holds four rows
+statement ok
+CREATE TABLE lake.p (k INTEGER, v VARCHAR)
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO lake.p VALUES (1, 'a'), (1, 'b'), (2, 'c'), (2, 'd')
+
+# snapshot 4 inserts into two partitions, updates a row and deletes a row, snapshot 5 inserts a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.p VALUES (1, 'x'), (3, 'y')
+
+statement ok
+UPDATE lake.p SET v = 'C' WHERE v = 'c'
+
+statement ok
+DELETE FROM lake.p WHERE v = 'a'
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.p VALUES (2, 'later')
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	p	1	1	2
+
+query IIT
+SELECT rowid, k, v FROM lake.p ORDER BY rowid
+----
+1	1	b
+2	2	c
+3	2	d
+7	2	later
+9	1	a
+
+# the files of the revert lie in the partitions of their rows
+query IIT
+SELECT f.record_count, f.row_id_start, (SELECT v.partition_value FROM meta.ducklake_file_partition_value v
+                                        WHERE v.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f JOIN meta.ducklake_file_visibility e USING (data_file_id)
+WHERE e.snapshot_id = 6 AND NOT e.is_delete ORDER BY f.data_file_id
+----
+1	8	2
+1	9	1
+
+query I
+SELECT not_inverse('p', 4, 6)
+----
+0
+
+# snapshot 7 creates a table of a struct, a list and a double with NULL, an empty list and NaN
+statement ok
+CREATE TABLE lake.n AS SELECT * FROM (VALUES
+    (1, {'a': 1, 'b': 'one'}, [1, 2], 1.5::DOUBLE), (2, NULL, [], 'NaN'::DOUBLE),
+    (3, {'a': NULL, 'b': NULL}, NULL, NULL)) r(id, s, l, f)
+
+# snapshot 8 inserts NULL, NaN and a list of a NULL, sets a struct and deletes a row of NULLs, snapshot 9 inserts a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.n VALUES (10, NULL, NULL, 'NaN'), (11, {'a': 11, 'b': NULL}, [NULL], NULL)
+
+statement ok
+UPDATE lake.n SET s = {'a': 2, 'b': 'two'} WHERE id = 2
+
+statement ok
+DELETE FROM lake.n WHERE id = 3
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.n VALUES (20, NULL, NULL, 2.5)
+
+# NULL equals NULL and NaN equals NaN for the check, the old struct and the deleted row are written as they were
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	n	1	1	2
+
+query IITTR
+SELECT rowid, id, s, l, f FROM lake.n ORDER BY rowid
+----
+0	1	{'a': 1, 'b': one}	[1, 2]	1.5
+1	2	NULL	[]	nan
+6	20	NULL	NULL	2.5
+8	3	{'a': NULL, 'b': NULL}	NULL	NULL
+
+# the revert of the revert writes the values of snapshot 8 again
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	n	2	1	1
+
+query IITTR
+SELECT rowid, id, s, l, f FROM lake.n ORDER BY rowid
+----
+0	1	{'a': 1, 'b': one}	[1, 2]	1.5
+1	2	{'a': 2, 'b': two}	[]	nan
+6	20	NULL	NULL	2.5
+10	10	NULL	NULL	nan
+11	11	{'a': 11, 'b': NULL}	[NULL]	NULL
+
+query II
+SELECT not_inverse('n', 8, 10), not_inverse('n', 10, 11)
+----
+0	0
+
+# a later change of one field of a struct is another value, the revert of the commit that wrote the row is refused
+statement ok
+UPDATE lake.n SET s = {'a': 11, 'b': 'changed'} WHERE id = 11
+
+statement error
+CALL ducklake_revert('lake', 11)
+----
+Cannot revert snapshot 11 of branch "main": it inserted row 11 of table "n", which the attached branch holds with
+
+# snapshot 13 creates a table with a NULL, snapshot 14 deletes that row, snapshot 15 sets the column NOT NULL
+statement ok
+CREATE TABLE lake.nn AS SELECT * FROM (VALUES (1, NULL), (2, 20)) r(id, a)
+
+statement ok
+DELETE FROM lake.nn WHERE id = 1
+
+statement ok
+ALTER TABLE lake.nn ALTER a SET NOT NULL
+
+# the constraint passes the column rule, the write of the row that would stand again fails on it
+statement error
+CALL ducklake_revert('lake', 14)
+----
+Constraint Error: NOT NULL constraint failed: nn.a
+
+query II
+SELECT id, a FROM lake.nn ORDER BY id
+----
+2	20
+
+# without the constraint the row stands again
+statement ok
+ALTER TABLE lake.nn ALTER a DROP NOT NULL
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	nn	1	0	0
+
+query III
+SELECT rowid, id, a FROM lake.nn ORDER BY rowid
+----
+1	2	20
+2	1	NULL
+
+# snapshot 18 creates a table, snapshot 19 adds a column whose initial default the three rows read
+statement ok
+CREATE TABLE lake.d AS SELECT * FROM (VALUES (1), (2), (3)) r(i)
+
+statement ok
+ALTER TABLE lake.d ADD COLUMN c INTEGER DEFAULT 7
+
+# snapshot 20 updates a row that reads the default, deletes another and inserts a row
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.d SET i = 20 WHERE i = 2
+
+statement ok
+DELETE FROM lake.d WHERE i = 3
+
+statement ok
+INSERT INTO lake.d VALUES (4, 40)
+
+statement ok
+COMMIT
+
+# the old version and the row that stands again are written with the value of the default
+query TTIII
+CALL ducklake_revert('lake', 20)
+----
+main	d	1	1	1
+
+query III
+SELECT rowid, i, c FROM lake.d ORDER BY rowid
+----
+0	1	7
+1	2	7
+6	3	7
+
+query I
+SELECT not_inverse('d', 20, 21)
+----
+0
+
+# snapshot 22 creates a table, snapshot 23 updates its row and inserts one, snapshot 24 sets both texts in capitals
+statement ok
+CREATE TABLE lake.c AS SELECT * FROM (VALUES (1, 'old')) r(i, v)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.c SET v = 'new' WHERE i = 1
+
+statement ok
+INSERT INTO lake.c VALUES (2, 'x')
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.c SET v = upper(v)
+
+# text is compared under the collation of the session that reverts, a letter in the other case is distinct by default
+statement error
+CALL ducklake_revert('lake', 23)
+----
+revert snapshot 23 of branch "main": it updated row 0 of table "c", which the attached branch holds with other values
+
+# under a collation that ignores case it is not, the revert lands over the values of snapshot 24
+statement ok
+SET default_collation = 'nocase'
+
+query TTIII
+CALL ducklake_revert('lake', 23)
+----
+main	c	0	1	1
+
+statement ok
+RESET default_collation
+
+query IIT
+SELECT rowid, i, v FROM lake.c ORDER BY rowid
+----
+0	1	old
+
+statement ok
+DETACH lake

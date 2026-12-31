@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_revert_inlined_flush.test
+# description: a revert reads the rows of its commit in the files a flush of main moved them into
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_revert_checks.test_template
+
+# snapshot 1 creates t with twenty rows in a file, snapshot 2 inlines four rows
+statement ok
+CREATE TABLE lake.t AS SELECT i::INTEGER AS id, (i * 10)::INTEGER AS a, 'r' || i AS s FROM range(1, 21) r(i)
+
+statement ok
+INSERT INTO lake.t VALUES (21, 210, 'r21'), (22, 220, 'r22'), (23, 230, 'r23'), (24, 240, 'r24')
+
+# snapshot 3 inserts a row, updates a row of the file and an inlined row, deletes a row of the file and an inlined row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (31, 310, 'r31')
+
+statement ok
+UPDATE lake.t SET a = a + 1000 WHERE id IN (5, 22)
+
+statement ok
+DELETE FROM lake.t WHERE id IN (6, 23)
+
+statement ok
+COMMIT
+
+# snapshot 4 inlines a row behind it, snapshot 5 flushes the inlined rows and the inlined deletions of the table
+statement ok
+INSERT INTO lake.t VALUES (41, 410, 'r41')
+
+query TTI
+CALL ducklake_flush_inlined_data('lake')
+----
+main	t	8
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id BETWEEN 3 AND 5
+ORDER BY snapshot_id
+----
+3	inlined_insert:1,inlined_delete:1
+4	inlined_insert:1
+5	deleted_from_table:1,inline_flush:1
+
+# the rows of snapshot 3 stand in a file, its feed reads what it read
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_data_file)
+----
+0	2
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, s FROM lake.table_changes('t', 3, 3) ORDER BY rowid, change_type
+----
+3	4	update_postimage	5	1050	r5
+3	4	update_preimage	5	50	r5
+3	5	delete	6	60	r6
+3	21	update_postimage	22	1220	r22
+3	21	update_preimage	22	220	r22
+3	22	delete	23	230	r23
+3	24	insert	31	310	r31
+
+# the revert of snapshot 3 behind the flush lands whole
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	2	2	1
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
+----
+inlined_insert:1,inlined_delete:1,reverted_snapshot:3
+
+query I
+SELECT not_inverse('t', 3, 6)
+----
+0
+
+# the updated rows read their old values under their row ids, the deleted rows stand again under the new ids 26 and 27
+query IIII
+SELECT (SELECT list((rowid, a) ORDER BY id) FROM lake.t WHERE id IN (5, 22)), count(*), min(rowid), max(rowid)
+FROM lake.t WHERE id IN (6, 23)
+----
+[(4, 50), (21, 220)]	2	26	27
+
+# by value the table reads snapshot 2 and the row of snapshot 4
+query II
+SELECT (SELECT count(*) FROM (SELECT * FROM lake.t WHERE id <> 41 EXCEPT ALL SELECT * FROM lake.t AT (VERSION => 2))),
+       (SELECT count(*) FROM (SELECT * FROM lake.t AT (VERSION => 2) EXCEPT ALL SELECT * FROM lake.t WHERE id <> 41))
+----
+0	0
+
+# snapshot 7 creates flushed, 8 inlines four rows, 9 changes three rows, 10 sets a column NOT NULL, 11 inlines a row
+statement ok
+CREATE TABLE lake.flushed (id INTEGER, a INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.flushed VALUES (1, 10, 'r1'), (2, 20, 'r2'), (3, 30, 'r3'), (4, 40, 'r4')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.flushed VALUES (11, 110, 'r11')
+
+statement ok
+UPDATE lake.flushed SET a = a + 1000 WHERE id = 2
+
+statement ok
+DELETE FROM lake.flushed WHERE id = 3
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.flushed ALTER a SET NOT NULL
+
+statement ok
+INSERT INTO lake.flushed VALUES (801, 8010, 'r801')
+
+# snapshot 12 flushes the table, the rows of both inlined data tables stand in files, the superseded table is gone
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'flushed')
+
+query IT
+SELECT (SELECT count(*) FROM meta.ducklake_data_file WHERE table_id = 2),
+       (SELECT list(table_name ORDER BY schema_version) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2)
+----
+2	[ducklake_inlined_data_2_3]
+
+# the revert of snapshot 9 reads its rows in the file the flush wrote for the superseded table
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	flushed	1	1	1
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.flushed ORDER BY rowid
+----
+0	1	10	r1
+1	2	20	r2
+3	4	40	r4
+5	801	8010	r801
+6	3	30	r3
+
+query I
+SELECT not_inverse('flushed', 9, 13)
+----
+0
+
+statement ok
+DETACH lake

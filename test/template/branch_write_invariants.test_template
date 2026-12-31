@@ -66,7 +66,7 @@ SELECT (SELECT count(*) FROM (SELECT id FROM file_ids GROUP BY id HAVING count(*
 ----
 0	0	0	0	0
 
-# Counts registrations misnamed, doubled, at or below the fork or not raised, raises without one, wrong ends and deletes
+# Counts wrong registrations (name, count, date, version), raises without one outside a merge, wrong ends and deletes
 query IIIIIIII
 WITH RECURSIVE chain(branch_id, member, cap) AS (
     SELECT branch_id, branch_id, CAST(NULL AS BIGINT) FROM meta.ducklake_branch WHERE branch_id <> 0
@@ -96,7 +96,8 @@ SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables
                               FROM meta.ducklake_snapshot WHERE branch_id <> 0) s
         WHERE v IS NOT NULL AND (schema_version < v OR (schema_version > v AND NOT EXISTS (SELECT 1 FROM
             meta.ducklake_inlined_data_tables r WHERE r.branch_id = s.branch_id AND r.begin_snapshot =
-            s.snapshot_id)))),
+            s.snapshot_id) AND NOT EXISTS (SELECT 1 FROM meta.ducklake_snapshot_remap m WHERE m.branch_id = s.branch_id
+            AND m.new_snapshot_id = s.snapshot_id)))),
        (SELECT count(*)
         FROM meta.ducklake_inlined_data_tables r
         LEFT JOIN meta.ducklake_snapshot s ON s.branch_id = r.branch_id AND s.snapshot_id = r.begin_snapshot

@@ -1,0 +1,24 @@
+# Macros that count the rows by which the feed of a revert is not the inverse of the feed of its commit, needs lake
+
+# the feed of snapshot x with every change turned around, a row it deleted gets a new row id when it stands again
+statement ok
+CREATE MACRO inverse_of(tbl, x) AS TABLE
+    SELECT CASE change_type WHEN 'insert' THEN 'delete' WHEN 'delete' THEN 'insert'
+                WHEN 'update_preimage' THEN 'update_postimage' ELSE 'update_preimage' END AS change_type,
+           CASE WHEN change_type = 'delete' THEN NULL ELSE rowid END AS rowid,
+           COLUMNS(* EXCLUDE (snapshot_id, rowid, change_type))
+    FROM ducklake_table_changes('lake', 'main', tbl, x, x)
+
+# the feed of snapshot y without the row ids of the rows it inserted
+statement ok
+CREATE MACRO written_by(tbl, y) AS TABLE
+    SELECT change_type, CASE WHEN change_type = 'insert' THEN NULL ELSE rowid END AS rowid,
+           COLUMNS(* EXCLUDE (snapshot_id, rowid, change_type))
+    FROM ducklake_table_changes('lake', 'main', tbl, y, y)
+
+# the rows of one of the two that the other does not hold, each feed is read once
+statement ok
+CREATE MACRO not_inverse(tbl, x, y) AS (
+    WITH inverse AS MATERIALIZED (FROM inverse_of(tbl, x)), written AS MATERIALIZED (FROM written_by(tbl, y))
+    SELECT (SELECT count(*) FROM (FROM inverse EXCEPT ALL FROM written))
+           + (SELECT count(*) FROM (FROM written EXCEPT ALL FROM inverse)))

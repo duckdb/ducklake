@@ -1,0 +1,406 @@
+# name: test/sql/branches/branch_revert_statement.test
+# description: a revert is a table function of two arguments that its statement holds once and runs once
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates a table with the row ids 0 to 2, snapshot 2 inserts a row, snapshot 3 updates one and inserts one
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) r(i, v)
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'B' WHERE i = 2
+
+statement ok
+INSERT INTO lake.t VALUES (11, 'y')
+
+statement ok
+COMMIT
+
+# snapshot 4 creates a branch, whose snapshot 4 inserts a row
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12, 'z')
+
+statement ok
+DETACH dev
+
+# the function returns a row for each table of the commit
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_revert('lake', 2))
+----
+schema_name	VARCHAR
+table_name	VARCHAR
+rows_inserted	BIGINT
+rows_updated	BIGINT
+rows_deleted	BIGINT
+
+# it takes the catalog and the number of the snapshot by position and no other argument
+statement error
+CALL ducklake_revert('lake')
+----
+Binder Error: No function matches the given name and argument types 'ducklake_revert(STRING_LITERAL)'
+
+statement error
+CALL ducklake_revert('lake', 'main', 2)
+----
+No function matches the given name and argument types 'ducklake_revert(STRING_LITERAL, STRING_LITERAL, INTEGER_LITERAL)'
+
+statement error
+CALL ducklake_revert('lake', 2, dry_run => true)
+----
+Binder Error: Invalid named parameter "dry_run" for function ducklake_revert
+
+statement error
+CALL ducklake_revert(catalog => 'lake', snapshot_id => 2)
+----
+Binder Error: Invalid named parameter "catalog" for function ducklake_revert
+
+# the catalog names an attached DuckLake
+statement error
+CALL ducklake_revert(NULL, 2)
+----
+Binder Error: Catalog cannot be NULL
+
+statement error
+CALL ducklake_revert('nolake', 2)
+----
+Binder Error: Failed to find attached database "nolake"
+
+statement error
+CALL ducklake_revert('meta', 2)
+----
+Binder Error: Attached database "meta" does not refer to a DuckLake database
+
+# the number is a snapshot id
+statement error
+CALL ducklake_revert('lake', NULL)
+----
+Binder Error: Snapshot identifier cannot be NULL
+
+statement error
+CALL ducklake_revert('lake', -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+statement error
+CALL ducklake_revert('lake', 'two')
+----
+Could not convert string 'two' to INT64
+
+# the plans show the operators of a revert, a commit that only inserted has a check and no update step
+statement ok
+SET explain_output = 'optimized_only'
+
+query II
+EXPLAIN CALL ducklake_revert('lake', 2)
+----
+logical_opt	<REGEX>:.*Ducklake Revert .*Ducklake Revert Check.*
+
+query II
+EXPLAIN CALL ducklake_revert('lake', 2)
+----
+logical_opt	<!REGEX>:.*(Revert Update|Cherry Pick).*
+
+# a commit that updated has the update step of a revert
+query II
+EXPLAIN CALL ducklake_revert('lake', 3)
+----
+logical_opt	<REGEX>:.*Ducklake Revert Check.*Ducklake Revert Update.*
+
+statement ok
+SET explain_output = 'all'
+
+# no plan of a revert names a cherry pick
+query II
+EXPLAIN CALL ducklake_revert('lake', 3)
+----
+logical_plan	<!REGEX>:.*Cherry Pick.*
+logical_opt	<!REGEX>:.*Cherry Pick.*
+physical_plan	<!REGEX>:.*Cherry Pick.*
+
+statement ok
+SET explain_output = 'physical_only'
+
+query II
+EXPLAIN CALL ducklake_revert('lake', 3)
+----
+physical_plan	<REGEX>:.*Ducklake Revert .*Ducklake Revert Check.*Ducklake Delete.*Ducklake Insert.*
+
+statement error
+EXPLAIN (SQL) SELECT * FROM ducklake_revert('lake', 2)
+----
+The extension operator does not implement SQL reconstruction
+
+# a statement that asks for no row of the call drops it from its plan and does not run it
+query I
+SELECT count(*) FROM (SELECT * FROM ducklake_revert('lake', 2) LIMIT 0)
+----
+0
+
+# a call that is described, explained or not run writes nothing
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+4	5
+
+# a statement holds one call, a second call is refused where it is planned and the first writes nothing
+statement error
+SELECT * FROM ducklake_revert('lake', 2) UNION ALL SELECT * FROM ducklake_revert('lake', 3)
+----
+Binder Error: ducklake_revert: one call per statement, call it again for the next commit
+
+# beside a cherry pick the text names the function that is planned second
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT * FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: one call per statement, call it again for the next commit
+
+statement error
+SELECT * FROM ducklake_revert('lake', 2) UNION ALL SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4)
+----
+Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
+
+# the check of the snapshot of a second call stands at its bind and answers first
+statement error
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 4) UNION ALL SELECT * FROM ducklake_revert('lake', 99)
+----
+Invalid Input Error: No snapshot found at version 99 of branch "main"
+
+# a statement that deletes, updates or merges rows of the lake scans its target, so it holds no revert
+statement error
+DELETE FROM lake.t USING ducklake_revert('lake', 2) r WHERE lake.t.i = 1
+----
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+UPDATE lake.t SET v = 'x' FROM ducklake_revert('lake', 2) r WHERE lake.t.i = 1
+----
+ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+MERGE INTO lake.t USING ducklake_revert('lake', 2) r ON lake.t.i = 9 WHEN NOT MATCHED THEN INSERT VALUES (9, 'm')
+----
+ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement error
+WITH d AS (DELETE FROM lake.t WHERE i = 1) SELECT * FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+# a flush, a compaction and a removal of files share no statement with a revert, in either order
+statement error
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+UNION ALL SELECT table_name, rows_deleted FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside ducklake_flush_inlined_data, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_revert('lake', 2)
+UNION ALL SELECT table_name FROM ducklake_rewrite_data_files('lake', 't')
+----
+Binder Error: ducklake_revert: not beside ducklake_rewrite_data_files, call it in a statement of its own
+
+statement error
+SELECT table_name FROM ducklake_merge_adjacent_files('lake')
+UNION ALL SELECT table_name FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside ducklake_merge_adjacent_files, call it in a statement of its own
+
+statement ok
+SET VARIABLE first_file = (SELECT filename FROM lake.t WHERE i = 1)
+
+statement error
+SELECT filename FROM ducklake_remove_data_files('lake', 't', getvariable('first_file'))
+UNION ALL SELECT table_name FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside ducklake_remove_data_files, call it in a statement of its own
+
+# a join with a compaction that finds no file to write has no row, its plan holds neither call and nothing is reverted
+query T
+SELECT r.table_name FROM ducklake_revert('lake', 2) r, ducklake_rewrite_data_files('lake', 't') w
+----
+
+query T
+SELECT r.table_name FROM ducklake_merge_adjacent_files('lake') m, ducklake_revert('lake', 2) r
+----
+
+# a statement runs the call once, below the recursive term of a recursive CTE the call ends the statement as it starts
+statement error
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, ducklake_revert('lake', 2) WHERE n < 3)
+SELECT * FROM r
+----
+Invalid Input Error: ducklake_revert: a statement runs the call once, call it in a statement of its own
+
+# none of these statements wrote to the lake
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
+----
+4	5
+
+# a scan of a table of the lake beside the call is refused, a scan at a snapshot shares the statement with it
+statement error
+SELECT table_name, rows_deleted, (SELECT list(i ORDER BY i) FROM lake.t) FROM ducklake_revert('lake', 2)
+----
+Binder Error: ducklake_revert: not beside a scan of a table of the same DuckLake, call it in a statement of its own
+
+statement ok
+BEGIN
+
+query TIT
+SELECT table_name, rows_deleted, (SELECT list(i ORDER BY i) FROM lake.t AT (VERSION => 4))
+FROM ducklake_revert('lake', 2)
+----
+t	1	[1, 2, 3, 10, 11]
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 11]
+
+statement ok
+ROLLBACK
+
+# an INSERT into the lake and a CREATE TABLE AS take their rows from a call
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.log AS SELECT table_name, rows_deleted FROM ducklake_revert('lake', 2)
+
+statement ok
+INSERT INTO lake.log SELECT table_name, rows_updated FROM ducklake_revert('lake', 3)
+
+query TI
+SELECT * FROM lake.log ORDER BY ALL
+----
+t	1
+t	1
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	b
+3	c
+
+statement ok
+ROLLBACK
+
+# a read only transaction on the writable attach reverts no commit
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# a prepared revert binds again at each EXECUTE, its second run meets the first one of the transaction
+statement ok
+PREPARE undo AS SELECT * FROM ducklake_revert(?, ?)
+
+statement ok
+BEGIN
+
+query TTIII
+EXECUTE undo('lake', 2)
+----
+main	t	0	0	1
+
+statement error
+EXECUTE undo('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": this transaction has reverted snapshot 2 already
+
+statement ok
+ROLLBACK
+
+# a revert that a statement prepared or explained leaves the later statements of its transaction free to revert
+statement ok
+BEGIN
+
+statement ok
+PREPARE fixed AS SELECT * FROM ducklake_revert('lake', 2)
+
+statement ok
+EXPLAIN CALL ducklake_revert('lake', 2)
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	1
+
+query TTIII
+EXECUTE fixed
+----
+main	t	0	0	1
+
+statement ok
+ROLLBACK
+
+# on a lake that requires a commit message a revert in autocommit is refused whatever its commit holds
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Commit Information for the snapshot is required but has not been provided
+
+# in a transaction that sets a message it lands
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'pdet', 'undo the load')
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	deleted_from_table:1,reverted_snapshot:2	pdet	undo the load
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	a
+2	B
+3	c
+11	y
+
+statement ok
+DETACH lake

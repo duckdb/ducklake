@@ -159,7 +159,7 @@ void DuckLakeViewEntry::BindView(ClientContext &context, BindViewAction action) 
 		ViewCatalogEntry::BindView(context, action);
 	} catch (const std::exception &ex) {
 		if (DuckLakeTransaction::IsRefusedBesidePick(ex)) {
-			// the scan or call is refused beside a cherry pick alone, the view keeps its columns
+			// the scan or call is refused beside a cherry pick or a revert alone, the view keeps its columns
 			throw;
 		}
 		// If binding fails, we reset the view

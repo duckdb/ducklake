@@ -46,6 +46,19 @@ optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindBranch(const vec
 	return result;
 }
 
+optional_ptr<const DuckLakeBranchInfo> DuckLakeBranchChain::FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
+                                                                            const DuckLakeBranchInfo &branch) {
+	auto parent_id = branch.parent_id;
+	for (idx_t step = 0; step < branches.size() && parent_id.IsValid(); step++) {
+		auto parent = FindBranch(branches, parent_id.GetIndex());
+		if (!parent || parent->branch_id == 0 || !parent->name.empty()) {
+			return parent;
+		}
+		parent_id = parent->parent_id;
+	}
+	return nullptr;
+}
+
 DuckLakeBranchChain DuckLakeBranchChain::Resolve(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id) {
 	vector<DuckLakeBranchSegment> segments;
 	// the cap of a parent is the fork snapshot of its child, clamped by the caps below it
@@ -125,8 +138,14 @@ DuckLakeBranchChain DuckLakeBranchChain::OwnSegment() const {
 	return OfBranch(BranchId());
 }
 
-DuckLakeBranchChain DuckLakeBranchChain::AboveRoot() const {
-	vector<DuckLakeBranchSegment> above(segments.begin() + 1, segments.end());
+DuckLakeBranchChain DuckLakeBranchChain::Above(idx_t branch_id) const {
+	vector<DuckLakeBranchSegment> above;
+	for (auto &segment : segments) {
+		above.push_back(segment);
+		if (segment.branch_id == branch_id) {
+			above.clear();
+		}
+	}
 	return DuckLakeBranchChain(std::move(above));
 }
 

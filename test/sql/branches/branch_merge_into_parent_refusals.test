@@ -1,0 +1,356 @@
+# name: test/sql/branches/branch_merge_into_parent_refusals.test
+# description: what a merge of a branch that continues from a branch other than main refuses
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# main inlines an insert of one row, so the table of its inlined rows exists from the creation of t on
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# dev has the id 1, continues from snapshot 2 of main and commits its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2, continues from snapshot 3 of dev and commits its snapshot 4, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+# side continues from snapshot 4 of main and commits its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'side')
+
+statement ok
+INSERT INTO at_side.t VALUES (30)
+
+statement ok
+DETACH at_side
+
+include test/template/branch_lake_state.test_template
+
+# the option as null is refused when the call is bound
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => NULL)
+----
+The dry_run option must be a non-null boolean
+
+# so is an empty name of the branch to merge into
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => '')
+----
+The into_branch option cannot be empty
+
+# a call without the option means main
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid')
+----
+Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
+
+# the name compares without case
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'DEV', dry_run => true)
+----
+4	5
+
+# a merge is called on an attach of main, the attach of the branch it lands on and the attach of kid refuse it
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_dev', 'kid', into_branch => 'dev')
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('at_kid', 'kid', into_branch => 'dev', dry_run => true)
+----
+A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+
+# a read only attach of main refuses the call
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1, READ_ONLY)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot write to "dl", which is attached in read-only mode
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1)
+
+# a branch this transaction creates from dev is not merged in it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', from_branch => 'dev')
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'pending', into_branch => 'dev')
+----
+Cannot merge branch "pending", this transaction created it
+
+statement ok
+ROLLBACK
+
+# nor is a branch this transaction resets
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'kid', version => 3)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid", this transaction reset it
+
+statement ok
+ROLLBACK
+
+# inside a transaction that resets dev the call answers for the row the reset leaves without a name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, it continues from the commits a reset kept and not from main
+
+statement ok
+ROLLBACK
+
+# the transaction that merges kid plans it once, a dry run of kid inside it is refused
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Cannot merge branch "kid", this transaction merges it already
+
+statement ok
+ROLLBACK
+
+# a merge is the one change of its transaction, behind an insert of main the call is refused
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+# a refused call ends its transaction, not even a dry run answers in it
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK
+
+# an insert of main behind the call fails the commit
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+INSERT INTO dl.t VALUES (4), (5)
+
+statement error
+COMMIT
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+# an expiry of main is a change as well, ahead of the call it refuses the call
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# behind the call it fails the commit of both
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	5
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement error
+COMMIT
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+# a transaction merges one branch, the call of kid behind the call of side is refused
+statement ok
+BEGIN
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'side')
+----
+5	6
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+statement ok
+ROLLBACK
+
+# a statement that joins two calls shares one transaction between them, the call it holds first is refused
+statement error
+SELECT a.source_snapshot, b.source_snapshot
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev') a, ducklake_merge_branch('dl', 'side') b
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+statement error
+SELECT a.source_snapshot, b.source_snapshot
+FROM ducklake_merge_branch('dl', 'side') a, ducklake_merge_branch('dl', 'kid', into_branch => 'dev') b
+----
+Cannot merge branch "side", a branch is merged in a transaction of its own
+
+# by hand a table of main holds an inlined row of kid, its merge has no rule yet
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (100, 4, 100, 2)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, an inlined data table of main holds rows of the branch
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_branch_id = 2
+
+include test/template/branch_lake_state.test_template
+
+# no refused call and no refused commit wrote a row of the metadata catalog or left a file
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+# a dry run is no change, in one statement the plan of kid stands beside the call that merges side into main
+query IIII
+SELECT a.source_snapshot, a.snapshot, b.source_snapshot, b.snapshot
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true) a, ducklake_merge_branch('dl', 'side') b
+----
+4	5	5	6
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	kid	1	3
+
+# kid inlines a row through an attach of its own, its merge is refused
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (21)
+
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, it holds inlined rows
+
+# a flush of kid moves with it, the creation of kid is a commit of dev above the fork
+statement ok
+CALL ducklake_flush_inlined_data('at_kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev') ORDER BY ALL
+----
+4	5
+5	6
+6	7
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 2, 3, 10, 20, 21]
+
+include test/template/branch_write_invariants.test_template

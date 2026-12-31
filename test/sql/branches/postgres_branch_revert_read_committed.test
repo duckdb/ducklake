@@ -1,0 +1,301 @@
+# name: test/sql/branches/postgres_branch_revert_read_committed.test
+# description: a revert is refused before it reads its commit where its metadata catalog reads at READ COMMITTED
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# lake names the level, shared names none and reads at the level lake opened the metadata catalog at
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# own opens a metadata catalog of its own at the default level, late names READ COMMITTED on it afterwards
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta_own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta_own', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the attach that opens a metadata catalog decides the level of every attach that names it
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_own', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# snapshot 2 inserts four rows, snapshot 3 inserts a row, updates a row and deletes a row, snapshot 4 inserts a row
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'e')
+
+# the state of the lake is recorded here and behind the refused statements
+include test/template/branch_lake_state.test_template
+
+# the attach that names the level is refused the revert, the text ends in the way out
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support reverting snapshots
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+# so is the attach that names no level on the metadata catalog lake opened
+statement error
+CALL ducklake_revert('shared', 3)
+----
+A DuckLake whose metadata catalog reads at READ COMMITTED does not support reverting snapshots yet: attach it with
+
+statement error
+CALL ducklake_revert('shared', 4)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+# the refusal answers ahead of the check of the snapshot
+statement error
+CALL ducklake_revert('lake', NULL)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement error
+CALL ducklake_revert('shared', -1)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement error
+CALL ducklake_revert('lake', 99)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+# also for a call that is explained or described and in a transaction that cannot write
+statement error
+EXPLAIN CALL ducklake_revert('lake', 3)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement error
+DESCRIBE SELECT * FROM ducklake_revert('shared', 3)
+----
+attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement ok
+ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# what a statement of a call reads, the statement itself when it is none of the two reads
+statement ok
+CREATE MACRO call_read(query) AS CASE
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    ELSE query END
+
+# own loads its catalog ahead of the calls it logs
+query I
+SELECT count(*) FROM own.t
+----
+5
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement error
+CALL ducklake_revert('shared', 3)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('own', 3)
+----
+main	t	1	1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+# a refused call reads the head of main for its transaction and no row of its commit
+query TT
+SELECT catalog, (list(call_read(query) ORDER BY timestamp))[1:2] FROM duckdb_logs_parsed('DuckLakeMetadata')
+GROUP BY catalog ORDER BY catalog
+----
+lake	[head of main]
+own	[head of main, commit]
+shared	[head of main]
+
+# a refused call ends its transaction, as every error does
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (6, 'f')
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted
+
+# its COMMIT lands neither the insert ahead of the call nor a row of the inverse
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT id FROM lake.current_snapshot())
+----
+[1, 2, 3, 5, 10]	4
+
+include test/template/branch_lake_state.test_template
+
+# the metadata catalog and the data path held the same behind every statement above
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+3	1
+
+# an attach with a metadata catalog of its own that names no level reverts the commit beside the two
+query TTIII
+CALL ducklake_revert('own', 3)
+----
+main	t	1	1	1
+
+# the attach at READ COMMITTED reads what the revert wrote as snapshot 5 of main
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+2	3	c
+6	5	e
+8	4	d
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tables_inserted_into=[1]}
+5	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[3]}
+
+# an attach that names READ COMMITTED on a metadata catalog opened at the default level reads at that level and reverts
+query TTIII
+CALL ducklake_revert('late', 4)
+----
+main	t	0	0	1
+
+query I
+SELECT list(i ORDER BY i) FROM shared.t
+----
+[1, 2, 3, 4]
+
+# the metadata catalog stays open at its level behind a detach of the attach that named it, shared is refused still
+statement ok
+DETACH lake
+
+query T
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+read committed
+
+statement error
+CALL ducklake_revert('shared', 2)
+----
+<REGEX>:.*snapshots yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to revert\n
+
+# snapshot 7 inlines a row and snapshot 8 the deletion of a row of a file, through the metadata catalog own opened
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own_inlining (METADATA_CATALOG 'meta_own', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO own_inlining.t VALUES (7, 'g')
+
+statement ok
+DELETE FROM own_inlining.t WHERE i = 1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY snapshot_id
+----
+7	inlined_insert:1
+8	inlined_delete:1
+
+# late names READ COMMITTED on a metadata catalog that reads one state, a revert through it takes inlined rows
+query TTIII
+CALL ducklake_revert('late', 7)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('late', 8)
+----
+main	t	1	0	0
+
+# the inlined row is gone and the row of the file stands again under a new row id
+query IIT
+SELECT rowid, i, v FROM own.t ORDER BY rowid
+----
+1	2	b
+2	3	c
+8	4	d
+10	1	a
+
+# late writes files, its reverts end the inlined row and write the row that stands again to a file
+query IT
+SELECT snapshot_id, changes_made FROM meta_own.ducklake_snapshot_changes WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	inlined_delete:1,reverted_snapshot:7
+10	inserted_into_table:1,reverted_snapshot:8

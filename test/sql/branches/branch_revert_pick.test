@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_revert_pick.test
+# description: a pick behind a revert on its rows is refused, a revert undoes a pick and a change of picked rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# snapshot 1 creates a table with the row ids 0 to 3, snapshot 2 creates dev, which continues from snapshot 1
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')) r(i, v)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 of dev updates a row
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+# snapshot 3 of dev inserts a row, updates a row and deletes a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'C' WHERE i = 3
+
+statement ok
+DELETE FROM dev.t WHERE i = 4
+
+statement ok
+COMMIT
+
+# snapshot 4 of dev adds a file of two rows by its name
+statement ok
+COPY (SELECT i::INTEGER AS i, 'ext' || i AS v FROM range(100, 102) r(i))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet' (FORMAT PARQUET)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_ext.parquet')
+
+# snapshot 3 of main deletes the row that snapshot 2 of dev updates, its revert writes the row under a new row id
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	1	0	0
+
+# so the pick of the update is refused, it names the row by the row id it had
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+Cannot cherry pick snapshot 2 of branch "dev": it updates row 1 of table "t", which the attached branch does not hold
+
+# snapshot 5 of main is a pick of a commit that inserts, updates and deletes, its revert undoes the three
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	1	1
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	1	1	1
+
+# the updated row reads its old value under its row id, the deleted row stands again under a new one
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+2	3	c
+9	2	b
+13	4	d
+
+query I
+SELECT not_inverse('t', 5, 6)
+----
+0
+
+# so a second pick of the commit is refused by its delete
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Cannot cherry pick snapshot 3 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold
+
+# snapshot 7 of main is a pick of the added file, snapshot 8 updates one of its rows and is reverted
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	2	0	0
+
+statement ok
+UPDATE lake.t SET v = 'later' WHERE i = 101
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i > 99 ORDER BY rowid
+----
+14	100	ext100
+15	101	ext101
+
+# the revert of the pick removes both rows from main, dev keeps them
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	2
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 10, 100, 101]
+
+query II
+SELECT not_inverse('t', 8, 9), not_inverse('t', 7, 10)
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

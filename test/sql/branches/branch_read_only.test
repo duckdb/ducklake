@@ -100,6 +100,17 @@ CALL ducklake_cherry_pick('dev', 'dev', 3, end_snapshot => 2)
 ----
 Cannot write to "dev", which is attached in read-only mode
 
+# nor does it revert one, the refusal answers ahead of the branch attach and of the check of the snapshot
+statement error
+CALL ducklake_revert('dev', 1)
+----
+Invalid Input Error: Cannot write to "dev", which is attached in read-only mode
+
+statement error
+CALL ducklake_revert('dev', NULL)
+----
+Cannot write to "dev", which is attached in read-only mode
+
 # the listing shows every branch of the catalog
 query IIII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dev')
@@ -135,6 +146,11 @@ CALL ducklake_cherry_pick('ro', 'dev', 1)
 ----
 Cannot write to "ro", which is attached in read-only mode
 
+statement error
+CALL ducklake_revert('ro', 1)
+----
+Invalid Input Error: Cannot write to "ro", which is attached in read-only mode
+
 statement ok
 DETACH ro
 
@@ -159,6 +175,11 @@ Cannot write to "at_one", which is attached in read-only mode
 
 statement error
 CALL ducklake_cherry_pick('at_one', 'dev', 1)
+----
+Cannot write to "at_one", which is attached in read-only mode
+
+statement error
+CALL ducklake_revert('at_one', 1)
 ----
 Cannot write to "at_one", which is attached in read-only mode
 
