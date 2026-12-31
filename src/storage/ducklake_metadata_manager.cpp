@@ -5070,13 +5070,15 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
-		auto outer_requirement = requirement;
+		auto outer_stats = referenced_stats;
+		const auto outer_list_count = requirement.lookups.lists.size();
 		for (auto &child : conjunction.GetChildren()) {
 			auto child_str = GenerateFilterFromExpression(*child, type, requirement, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
 					// the other branches are left out as well and need nothing
-					requirement = std::move(outer_requirement);
+					referenced_stats = std::move(outer_stats);
+					requirement.lookups.lists.resize(outer_list_count);
 					return string();
 				}
 				complete = false;
