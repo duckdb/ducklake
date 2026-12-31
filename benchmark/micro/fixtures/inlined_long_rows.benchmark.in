@@ -1,5 +1,5 @@
 # name: benchmark/micro/fixtures/inlined_long_rows.benchmark.in
-# description: Lake with 100000 inlined rows of 1 KB, a tenth of them updated and so stored behind the others
+# description: Lake with 100000 inlined rows of 1 KB and older versions of a tenth of them, stored in random order
 # group: [fixtures]
 
 argument lake inlined_long_rows
@@ -12,6 +12,10 @@ load
 CALL lake.set_option('data_inlining_row_limit', 100000);
 CREATE TABLE lake.long AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body FROM range(100000) t(i);
 UPDATE lake.long SET i = -i WHERE i % 10 = 0;
+CREATE TABLE stored AS FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1;
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1;
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_1_1 FROM stored ORDER BY hash(stored);
+DROP TABLE stored;
 SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'long')) > 0
 THEN error('the rows must be inlined') END;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);

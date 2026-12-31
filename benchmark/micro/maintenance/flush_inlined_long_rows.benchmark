@@ -1,5 +1,5 @@
 # name: benchmark/micro/maintenance/flush_inlined_long_rows.benchmark
-# description: Flush 100000 inlined rows of 1 KB, a tenth of them updated, with a low memory limit and with commit
+# description: Flush 100000 inlined rows of 1 KB, stored in random order, with a low memory limit and with commit
 # group: [maintenance]
 
 name Flush Inlined Long Rows

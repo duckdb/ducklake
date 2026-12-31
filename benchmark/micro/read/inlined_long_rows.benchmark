@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/inlined_long_rows.benchmark
-# description: Scan 100000 inlined rows of 1 KB, a tenth of them updated and so stored behind the others
+# description: Scan 100000 inlined rows of 1 KB, stored in random order
 # group: [read]
 
 name Inlined Long Rows
