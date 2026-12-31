@@ -116,42 +116,7 @@ endloop
 statement ok
 UPDATE lake.t SET v = 'a' || i WHERE i < 10
 
-# every file under the data path is one that a row of the catalog names, also as scheduled for its removal
-statement ok
-CREATE MACRO file_rows() AS ((SELECT count(*) FROM meta.ducklake_data_file)
-    + (SELECT count(*) FROM meta.ducklake_delete_file)
-    + (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion))
-
-query I
-SELECT count(*) - file_rows() FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
-----
-0
-
-# the rows of t, the file rows and the files of the schema main in front of the calls
-statement ok
-CREATE TABLE rows_before AS SELECT rowid AS row_id, i, v FROM lake.t
-
-statement ok
-CREATE MACRO rows_changed() AS (
-    (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.t EXCEPT SELECT * FROM rows_before))
-    + (SELECT count(*) FROM (SELECT * FROM rows_before EXCEPT SELECT rowid, i, v FROM lake.t)))
-
-statement ok
-SET VARIABLE file_rows_before = file_rows()
-
-statement ok
-SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**'))
-
-statement ok
-CREATE MACRO new_files() AS (
-    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/**')) - getvariable('files_before'))
-
-# the snapshot of main, its changed rows, its new file rows and its new files, read outside a transaction
-statement ok
-CREATE MACRO main_state() AS TABLE SELECT
-    (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0) AS snapshot,
-    rows_changed() AS changed_rows, file_rows() - getvariable('file_rows_before') AS new_file_rows,
-    new_files() AS new_files
+include test/template/branch_failed_call_state.test_template
 
 query IIII
 FROM main_state()

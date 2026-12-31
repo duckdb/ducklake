@@ -1,0 +1,170 @@
+# name: test/sql/branches/branch_revert_merged_branch.test
+# description: a revert undoes a commit that a merge of a branch gave main and refuses the record of a merge or a creation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+# t is table 1 and u is table 2, snapshot 3 inserts two rows into t
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b')
+
+# dev is branch 1 and continues from snapshot 3 of main, it commits through an attach of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 4 of dev inserts a row, 5 updates a row, 6 inserts into u beside a delete on t that matches no row
+statement ok
+INSERT INTO dev.t VALUES (10, 'x')
+
+statement ok
+UPDATE dev.t SET v = 'B' WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.u VALUES (5)
+
+statement ok
+DELETE FROM dev.t WHERE i = 99
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# the merge gives main a snapshot for each commit of dev with the list of that commit and one that records the merge
+query IITTI
+CALL ducklake_merge_branch('lake', 'dev')
+----
+4	5	{tables_inserted_into=[1]}	NULL	0
+5	6	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	0
+6	7	{tables_inserted_into=[2], tables_delete_attempted=[1]}	NULL	0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
+ORDER BY snapshot_id
+----
+5	inserted_into_table:1
+6	inserted_into_table:1,deleted_from_table:1
+7	inserted_into_table:2,delete_attempted_on_table:1
+8	merged_branch:"dev"
+
+# the snapshot that records the merge is refused by its kind
+statement error
+CALL ducklake_revert('lake', 8)
+----
+<REGEX>:.*revert snapshot 8 of branch "main": it holds the change merged_branch:"dev", only inserts.*reverted.*
+
+# a snapshot the merge gave main is reverted as a commit of main, also the one that lists a delete its branch tried
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	deleted_from_table:2,reverted_snapshot:7
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:6
+11	deleted_from_table:1,reverted_snapshot:5
+
+# main reads the rows it held at the fork under their row ids
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY rowid
+----
+0	1	a
+1	2	b
+
+query I
+SELECT count(*) FROM lake.u
+----
+0
+
+# the feed of each revert is the feed of its snapshot turned around, row for row
+query III
+SELECT not_inverse('u', 7, 9), not_inverse('t', 6, 10), not_inverse('t', 5, 11)
+----
+0	0	0
+
+# a branch created beside a revert continues from the snapshot ahead of it, the revert of their shared commit is refused
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('lake', 'beside')
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+----
+12	deleted_from_table:1,created_branch:"beside",reverted_snapshot:3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'beside')
+
+query I
+SELECT count(*) FROM beside.t
+----
+2
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+<REGEX>:.*revert snapshot 12 of branch "main": it holds the change created_branch:"beside", only inserts.*reverted.*
+
+include test/template/branch_write_invariants.test_template
+
+foreach attached beside lake
+
+statement ok
+DETACH {attached}
+
+endloop

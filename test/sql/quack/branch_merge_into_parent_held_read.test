@@ -1,0 +1,252 @@
+# name: test/sql/quack/branch_merge_into_parent_held_read.test
+# description: on Quack a merge into a parent is told a reset of the parent that lands while a read of its plan waits
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/gate_wait.test_template
+
+# the merges come from dl, the commits of a parent and the resets from attaches with a server session of their own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_other')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# dev has the id 1, continues from snapshot 2 of main and inserts as its snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid has the id 2, continues from snapshot 3 of dev and inserts as its snapshot 4, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_kid', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+statement ok
+DETACH at_kid
+
+# dev deletes as its snapshot 5, which the insert of kid meets
+statement ok
+DELETE FROM at_dev.t WHERE i = 10
+
+statement ok
+DETACH at_dev
+
+# mid has the id 3, continues from snapshot 4 of main and inserts two rows into one file as its snapshot 5
+statement ok
+CALL ducklake_create_branch('dl', 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_mid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_mid', BRANCH 'mid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_mid.t VALUES (30), (31)
+
+# low has the id 4, continues from snapshot 5 of mid and inserts as its snapshot 6, its creation is snapshot 6 of mid
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'mid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_low', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (40)
+
+statement ok
+DETACH at_low
+
+# the read that waits is the first one behind an arming
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+# a plan reads the data files behind the listing of the branches and ahead of its conflict, no commit here writes them
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_data_file RENAME TO ducklake_data_file_rows;
+    CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.ducklake_data_file_rows WHERE ' || gated() || '; COMMIT')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the call of a merge of kid lists kid and dev and waits at the data files, then a reset of dev to its snapshot 3 lands
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+# the row of the branch the merge lands on lost its name, the call is told the reset ahead of the conflict of its plan
+onlyif threadid=0
+statement error
+SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+attempting to merge branch with name kid - but another transaction has removed the branch it continues from
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 3)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the refused call listed the branches twice, read the head of kid once and queued nothing
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 2;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	0
+
+# the commit of a merge of low reads a delete of mid and waits at the data files, then a reset of mid lands
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'low', into_branch => 'mid')
+----
+6	7
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv', 1, {wait})
+
+endloop
+
+# the plan meets the delete of mid, the second listing shows the reset, which is told ahead of the conflict
+onlyif threadid=0
+statement error
+COMMIT
+----
+attempting to merge branch with name low - but another transaction has removed the branch it continues from
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv', 1, {wait})
+
+endloop
+
+# mid deletes one of its two rows as its snapshot 7 behind the call, which the insert of low meets
+onlyif threadid=1
+statement ok
+DELETE FROM at_mid.t WHERE i = 30
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'mid', version => 6)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the one attempt of the commit listed the branches twice, read the head of low once and sent no batch
+query III
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
+    count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 4;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	1	0
+
+statement ok
+DETACH at_mid
+
+# kid and low stand under the rows that lost their names, dev and mid continue from them under the ids 5 and 6
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	kid	1	3
+3	(empty)	0	4
+4	low	3	5
+5	dev	1	3
+6	mid	3	6
+
+statement ok
+DETACH other
+
+# no id stands twice, no counter lies below an id in use and no record falls along a lineage behind the refused merges
+include test/template/branch_write_invariants.test_template

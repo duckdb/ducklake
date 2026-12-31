@@ -1,0 +1,230 @@
+# name: test/sql/branches/branch_revert_inlined.test
+# description: a revert of a commit whose rows are inlined ends them and writes inlined rows, for every kind of commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_revert_checks.test_template
+
+include test/template/branch_revert_commit_kinds.test_template
+
+# every commit lists inlined kinds alone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id BETWEEN 5 AND 8
+ORDER BY snapshot_id
+----
+5	inlined_insert:1
+6	inlined_delete:2
+7	inlined_insert:3,inlined_delete:3
+8	inlined_insert:4,inlined_delete:4
+
+# the seven entries of snapshot 9 are three inlined inserts and four inlined deletes, no row of the lake is in a file
+query IIII
+SELECT count(*), count(*) FILTER (WHERE kind = 'inlined_insert'), count(*) FILTER (WHERE kind = 'inlined_delete'),
+       (SELECT count(*) FROM meta.ducklake_data_file)
+FROM (SELECT split_part(unnest(string_split(changes_made, ',')), ':', 1) AS kind
+      FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9)
+----
+7	3	4	0
+
+# the row counter of the table, its record count and the file counter of the lake
+query III
+SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+9	9	10
+
+# a commit that only inserted is undone by the ends of its two rows, the commit takes no id
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	k1	0	0	2
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10
+----
+inlined_delete:1,reverted_snapshot:5
+
+query II
+SELECT row_id, row_snapshot FROM meta.ducklake_inlined_data_visibility WHERE table_id = 1 AND end_snapshot = 10
+ORDER BY row_id
+----
+6	5
+7	5
+
+query III
+SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 1
+----
+9	9	10
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+8	21	210	later
+
+# a commit that only deleted is undone by two inlined rows under new row ids, the commit takes a file id
+query III
+SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+6	7	10
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	k2	2	0	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
+----
+inlined_insert:2,reverted_snapshot:6
+
+query III
+SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 2
+----
+8	9	11
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid
+----
+0	1	10	r1
+3	4	40	r4
+4	5	50	r5
+5	6	60	later
+6	2	20	r2
+7	3	30	r3
+
+# a commit that only updated is undone by the ends of its versions and the old versions under their row ids
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	k3	0	2	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
+----
+inlined_insert:3,inlined_delete:3,reverted_snapshot:7
+
+query II
+SELECT row_id, row_snapshot FROM meta.ducklake_inlined_data_visibility WHERE table_id = 3 AND end_snapshot = 12
+ORDER BY row_id
+----
+3	7
+4	7
+
+# the old versions keep the row ids 3 and 4, the row counter of the table stays
+query III
+SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
+FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+6	10	12
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+4	5	50	r5
+5	6	60	r6
+
+# a commit that inserted, updated and deleted is undone whole
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	k4	1	1	1
+
+statement ok
+CALL disable_logging()
+
+# the call reads the inlined data tables registered for its table once
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SELECT DISTINCT table_name')
+----
+1
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
+----
+inlined_insert:4,inlined_delete:4,reverted_snapshot:8
+
+# the updated row reads its old values under row id 5, the deleted row stands again under the new row id 8
+query IIIT
+SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+5	6	60	r6
+7	21	210	later
+8	5	50	r5
+
+# the feed of every revert is the inverse of the feed of its commit
+query IIII
+SELECT not_inverse('k1', 5, 10), not_inverse('k2', 6, 11), not_inverse('k3', 7, 12), not_inverse('k4', 8, 13)
+----
+0	0	0	0
+
+# the snapshots below the reverts read what they read
+query IIIT
+SELECT rowid, id, a, s FROM lake.k4 AT (VERSION => 9) ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+5	6	6000	r6
+6	13	130	x4a
+7	21	210	later
+
+# a revert that inlined is undone by a revert, the table reads the values of snapshot 9 again
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	k4	1	1	1
+
+query IIIT
+SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
+----
+1	2	20	r2
+2	3	30	r3
+3	4	40	r4
+5	6	6000	r6
+7	21	210	later
+9	13	130	x4a
+
+query III
+SELECT not_inverse('k4', 13, 14),
+       (SELECT count(*) FROM (SELECT * FROM lake.k4 EXCEPT ALL SELECT * FROM lake.k4 AT (VERSION => 9))),
+       (SELECT count(*) FROM (SELECT * FROM lake.k4 AT (VERSION => 9) EXCEPT ALL SELECT * FROM lake.k4))
+----
+0	0	0
+
+# no revert wrote a file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_data_file) + (SELECT count(*) FROM meta.ducklake_delete_file),
+       (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+----
+0	0
+
+statement ok
+DETACH lake

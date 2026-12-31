@@ -1,0 +1,311 @@
+# name: test/sql/branches/branch_revert_concurrent_inlined.test
+# description: a revert on a lake that inlines rows beside another commit lands or ends by the rules of a commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the catalog holds up to ten rows of a commit inlined, a commit of eleven rows writes them into a file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# 1 creates a table, 2 to 5 insert two rows each into it
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30), (4, 40)) v(id, a)
+
+foreach i,j 11,12 21,22 31,32 41,42
+
+statement ok
+INSERT INTO lake.t VALUES ({i}, {i} * 10), ({j}, {j} * 10)
+
+endloop
+
+# 6 creates a table and 7 deletes two rows of it, 8 creates a table and 9 updates a row of it
+statement ok
+CREATE TABLE lake.d AS FROM range(1, 6) r(id)
+
+statement ok
+DELETE FROM lake.d WHERE id IN (2, 3)
+
+statement ok
+CREATE TABLE lake.u AS SELECT * FROM (VALUES (1, 10), (2, 20)) v(id, a)
+
+statement ok
+UPDATE lake.u SET a = 200 WHERE id = 2
+
+# the revert of an insert ends beside every delete of inlined rows of the table, of a row it deletes and of another one
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 2)
+----
+main	t	0	0	2
+
+statement ok con2
+DELETE FROM lake.t WHERE id = 11
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has deleted from it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+statement ok con2
+DELETE FROM lake.t WHERE id = 1
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has deleted from it
+
+# so does the later one of two reverts of the insert
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+query TTIII con2
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	0	2
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 3 of branch main - but another transaction has reverted snapshot 3
+
+# a revert that deletes inlined rows ends beside a flush of them
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 4)
+----
+main	t	0	0	2
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has flushed the inlined data
+
+# the revert of a delete ends beside a delete of another row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 7)
+----
+main	d	2	0	0
+
+statement ok con2
+DELETE FROM lake.d WHERE id = 1
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "2" - but another transaction has deleted inlined data from it
+
+# the later one of two reverts of an update ends, and the revert of the first one ends beside an update of its row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 9)
+----
+main	u	0	1	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 9)
+----
+main	u	0	1	0
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 9 of branch main - but another transaction has reverted snapshot 9
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 15)
+----
+main	u	0	1	0
+
+statement ok con2
+UPDATE lake.u SET a = 222 WHERE id = 2
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "3" - but another transaction has deleted inlined data from it
+
+# a revert that commits first ends the open transaction of a writer
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.t VALUES (51, 510)
+
+query TTIII con1
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	2
+
+statement error con2
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+# 18 inserts a row, its revert ends beside another insert into the table and beside a new column of the table
+statement ok
+INSERT INTO lake.t VALUES (61, 610)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	t	0	0	1
+
+statement ok con2
+INSERT INTO lake.t VALUES (71, 710)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 18)
+----
+main	t	0	0	1
+
+statement ok con2
+ALTER TABLE lake.t ADD COLUMN b INTEGER
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has altered it
+
+# 21 writes eleven rows into a file, its revert ends beside a delete of ten of them, which the catalog holds inlined
+statement ok
+INSERT INTO lake.d FROM range(100, 111)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 21)
+----
+main	d	0	0	11
+
+statement ok con2
+DELETE FROM lake.d WHERE id > 100
+
+statement error con1
+COMMIT
+----
+attempting to delete from file with index "14" - but another transaction has deleted from it
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inlined_delete:1
+11	inlined_delete:1
+12	inlined_delete:1,reverted_snapshot:3
+13	inline_flush:1
+14	inlined_delete:2
+15	inlined_insert:3,inlined_delete:3,reverted_snapshot:9
+16	inlined_insert:3,inlined_delete:3
+17	inlined_delete:1,reverted_snapshot:5
+18	inlined_insert:1
+19	inlined_insert:1
+20	altered_table:1
+21	inserted_into_table:2
+22	inlined_delete:2
+
+query TT
+SELECT 't', list((rowid, id) ORDER BY rowid) FROM lake.t UNION ALL
+SELECT 'd', list((rowid, id) ORDER BY rowid) FROM lake.d UNION ALL
+SELECT 'u', list((rowid, a) ORDER BY rowid) FROM lake.u ORDER BY 1
+----
+d	[(3, 4), (4, 5), (5, 100)]
+t	[(1, 2), (2, 3), (3, 4), (5, 12), (8, 31), (9, 32), (12, 61), (13, 71)]
+u	[(0, 10), (1, 222)]
+
+# 23 writes eleven rows into a file, its revert ends beside an insert of a row that the catalog holds inlined
+statement ok
+INSERT INTO lake.d FROM range(200, 211)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 23)
+----
+main	d	0	0	11
+
+statement ok con2
+INSERT INTO lake.d VALUES (300)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "2" - but another transaction has inserted into it
+
+# 25 inserts a row inlined, its revert ends beside an insert of eleven rows into a file
+statement ok
+INSERT INTO lake.d VALUES (400)
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 25)
+----
+main	d	0	0	1
+
+statement ok con2
+INSERT INTO lake.d FROM range(500, 511)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "2" - but another transaction has inserted into it
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 22 ORDER BY snapshot_id
+----
+23	inserted_into_table:2
+24	inlined_insert:2
+25	inlined_insert:2
+26	inserted_into_table:2
+
+statement ok
+DETACH lake

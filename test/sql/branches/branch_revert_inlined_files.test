@@ -1,0 +1,125 @@
+# name: test/sql/branches/branch_revert_inlined_files.test
+# description: a revert undoes a commit that lists kinds of files beside inlined kinds, over two tables and in one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/branch_revert_checks.test_template
+
+# the snapshots 1 to 3 create a table each with twenty rows in a file under the row ids 0 to 19
+foreach t a b c
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT i::INTEGER AS id, (i * 10)::INTEGER AS a, 'r' || i AS s FROM range(1, 21) r(i)
+
+endloop
+
+# the snapshots 4 and 5 inline four rows into b and into c
+foreach t b c
+
+statement ok
+INSERT INTO lake.{t} VALUES (21, 210, 'r21'), (22, 220, 'r22'), (23, 230, 'r23'), (24, 240, 'r24')
+
+endloop
+
+# snapshot 6 writes a file and a delete file of a and inlines an insert, an update and two deletes of b
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.a SELECT i::INTEGER, (i * 10)::INTEGER, 'r' || i FROM range(101, 113) r(i)
+
+statement ok
+DELETE FROM lake.a WHERE id <= 11
+
+statement ok
+INSERT INTO lake.b VALUES (31, 310, 'r31'), (32, 320, 'r32')
+
+statement ok
+UPDATE lake.b SET a = a + 1000 WHERE id = 7
+
+statement ok
+DELETE FROM lake.b WHERE id IN (6, 23)
+
+statement ok
+COMMIT
+
+# snapshot 7 writes a file and a delete file of c and inlines an insert and a delete of the same table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.c SELECT i::INTEGER, (i * 10)::INTEGER, 'r' || i FROM range(101, 113) r(i)
+
+statement ok
+INSERT INTO lake.c VALUES (31, 310, 'r31')
+
+statement ok
+DELETE FROM lake.c WHERE id <= 11 OR id = 23
+
+statement ok
+COMMIT
+
+# all four kinds of snapshot 6 are undone, the file of a ends and its eleven rows stand again
+query TTIII
+SELECT * FROM ducklake_revert('lake', 6) ORDER BY table_name
+----
+main	a	11	0	12
+main	b	2	1	2
+
+# the list of snapshot 7 names a file kind and an inlined kind of one table and is undone whole
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	c	12	0	13
+
+# the reverts inline what they write, the eleven rows of a and the twelve of c that stand again are files
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+6	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2
+7	inserted_into_table:3,deleted_from_table:3,inlined_insert:3,inlined_delete:3
+8	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2,reverted_snapshot:6
+9	inserted_into_table:3,deleted_from_table:3,inlined_delete:3,reverted_snapshot:7
+
+# the row of b that was updated keeps row id 6, the two rows that stand again have the new row ids 26 and 27
+query IIII
+SELECT (SELECT rowid FROM lake.b WHERE id = 7), count(*), min(rowid), max(rowid) FROM lake.b WHERE id IN (6, 23)
+----
+6	2	26	27
+
+# every table reads the values of the snapshot before its commit again
+query III
+SELECT (SELECT count(*) FROM (SELECT * FROM lake.a EXCEPT ALL SELECT * FROM lake.a AT (VERSION => 5)))
+       + (SELECT count(*) FROM (SELECT * FROM lake.a AT (VERSION => 5) EXCEPT ALL SELECT * FROM lake.a)),
+       (SELECT count(*) FROM (SELECT * FROM lake.b EXCEPT ALL SELECT * FROM lake.b AT (VERSION => 5)))
+       + (SELECT count(*) FROM (SELECT * FROM lake.b AT (VERSION => 5) EXCEPT ALL SELECT * FROM lake.b)),
+       (SELECT count(*) FROM (SELECT * FROM lake.c EXCEPT ALL SELECT * FROM lake.c AT (VERSION => 6)))
+       + (SELECT count(*) FROM (SELECT * FROM lake.c AT (VERSION => 6) EXCEPT ALL SELECT * FROM lake.c))
+----
+0	0	0
+
+# the feed of every revert is the inverse of the feed of its commit
+query III
+SELECT not_inverse('a', 6, 8), not_inverse('b', 6, 8), not_inverse('c', 7, 9)
+----
+0	0	0
+
+# the snapshots below the reverts read what they read
+query II
+SELECT (SELECT count(*) FROM lake.a AT (VERSION => 6)), (SELECT count(*) FROM lake.c AT (VERSION => 7))
+----
+21	25
+
+statement ok
+DETACH lake

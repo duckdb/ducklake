@@ -1,0 +1,206 @@
+# name: test/sql/branches/branch_revert_undated_cumulative.test
+# description: a revert brings back the rows of its commit alone, each once, over undated cumulative delete files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+# u has the data files 0 and 2, t has the data file 1
+statement ok
+CREATE TABLE lake.u AS SELECT k FROM range(1, 5) r(k)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+
+statement ok
+INSERT INTO lake.u VALUES (5), (6), (7)
+
+# the snapshots 5 and 6 update a row of t each, 7 and 8 delete a row of each data file of u
+statement ok
+UPDATE lake.t SET v = 'A' WHERE i = 1
+
+statement ok
+UPDATE lake.t SET v = 'B' WHERE i = 2
+
+statement ok
+DELETE FROM lake.u WHERE k IN (1, 5)
+
+statement ok
+DELETE FROM lake.u WHERE k IN (2, 6)
+
+# DuckLake 0.3 wrote a new delete file for each of them, with every row removed so far and no snapshot id in it
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+loop n 1 3
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos FROM range({n}) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + 10 * data_file_id + {n}, table_id, data_file_id,
+    '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet', false, 'parquet', {n}, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet'),
+    (VALUES (2, 0), (1, 1), (2, 2)) f(table_id, data_file_id)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1011, 5, false), (0, 1, 1011, 6, true), (0, 1, 1012, 6, false),
+    (0, 2, 1001, 7, false), (0, 2, 1001, 8, true), (0, 2, 1002, 8, false),
+    (0, 2, 1021, 7, false), (0, 2, 1021, 8, true), (0, 2, 1022, 8, false)
+
+# the files of 8 name the rows that 7 deleted as well, the revert of 8 leaves them deleted
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	u	2	0	0
+
+query I
+SELECT list(k ORDER BY k) FROM lake.u
+----
+[2, 3, 4, 6, 7]
+
+statement ok
+ROLLBACK
+
+# 9 writes the file of 6 again with a snapshot id for each row, the row that 5 updated has the id 6 there
+statement ok
+UPDATE lake.t SET v = 'C' WHERE i = 3
+
+# 10 does the same to the file of 8 on data file 0, the one on data file 2 stays
+statement ok
+DELETE FROM lake.u WHERE k = 3
+
+# the revert of 6 leaves the row alone that 5 updated
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	A
+1	2	b
+2	3	C
+3	4	d
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	C
+3	4	d
+
+# the file that 9 wrote begins at 6 and dates the row of 9 itself
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+
+# the revert of 8 writes back one row of each data file, under new row ids
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	u	2	0	0
+
+query II
+SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
+----
+[2, 4, 6, 7]	[3, 6, 7, 8]
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	u	2	0	0
+
+query II
+SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
+----
+[1, 2, 4, 5, 6, 7]	[3, 6, 7, 8, 9, 10]
+
+query TTIII
+CALL ducklake_revert('lake', 10)
+----
+main	u	1	0	0
+
+query II
+SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
+----
+[1, 2, 3, 4, 5, 6, 7]	[3, 6, 7, 8, 9, 10, 11]
+
+# 17 deletes a row of each data file inlined, each of them has two delete files
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.u WHERE k IN (4, 7)
+
+query III
+SELECT snapshot_id, rowid, k FROM ducklake_table_deletions('lake', 'main', 'u', 17, 17) ORDER BY ALL
+----
+17	3	4
+17	6	7
+
+query TTIII
+CALL ducklake_revert('lake', 17)
+----
+main	u	2	0	0
+
+query II
+SELECT list(k ORDER BY k), list(rowid ORDER BY rowid) FROM lake.u
+----
+[1, 2, 3, 4, 5, 6, 7]	[7, 8, 9, 10, 11, 12, 13]
+
+# 19 updates the row that is left in data file 1, it has two delete files as well
+statement ok
+UPDATE lake.t SET v = 'D' WHERE i = 4
+
+query TTIII
+CALL ducklake_revert('lake', 19)
+----
+main	t	0	1	0
+
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
+----
+0	1	a
+1	2	b
+2	3	c
+3	4	d

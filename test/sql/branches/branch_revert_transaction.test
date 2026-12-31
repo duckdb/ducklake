@@ -1,0 +1,415 @@
+# name: test/sql/branches/branch_revert_transaction.test
+# description: in one transaction an expiry ahead of a revert refuses the call, an expiry behind it keeps its snapshots
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/branch_revert_checks.test_template
+
+include test/template/branch_revert_nine_snapshots.test_template
+
+# what a statement of a call reads, the statement itself when it is none of these
+statement ok
+CREATE MACRO call_read(query) AS CASE
+    WHEN query LIKE '%SELECT tag.tag_name, tag.snapshot_id, NULL, tag.begin_snapshot, tag.expires_at,%' THEN 'tags'
+    WHEN query LIKE '%SELECT EXISTS (SELECT 1 FROM %ducklake_branch WHERE branch_id <> 0)%' THEN 'branch test'
+    WHEN query LIKE '%SELECT snapshot_id, snapshot_time, schema_version, changes_made, author, commit_message,%'
+        THEN 'expirable snapshots'
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
+    WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %'
+        THEN 'snapshot rows ' || array_to_string(regexp_extract_all(query, 'snapshot_id = (\d+)', 1), ' ')
+    WHEN query LIKE '%SELECT schema_id, schema_uuid::VARCHAR, schema_name,%'
+        OR query LIKE '%SELECT schema_id, tbl.table_id, table_uuid::VARCHAR, table_name,%'
+        OR query LIKE '%SELECT view_id, view_uuid, schema_id, view_name,%'
+        OR query LIKE '%SELECT schema_id, ducklake_macro.macro_id, macro_name,%'
+        OR query LIKE '%SELECT partition_id, part.table_id, partition_key_index,%'
+        OR query LIKE '%SELECT sort.sort_id, sort.table_id, sort_expr.sort_key_index,%' THEN 'catalog load'
+    ELSE query END
+
+# an expiry of the snapshot before the reverted one ahead of the call in its transaction refuses the call
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+3
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+# the refused call ended the transaction, its commit answers and lands nothing, the expiry neither
+statement ok
+COMMIT
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# so does an expiry of the reverted snapshot
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+statement ok
+COMMIT
+
+# and an expiry by time, which removes both, the reverted snapshot is told first
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('lake', older_than => now())
+----
+9
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+statement ok
+COMMIT
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]	bCxefghi	0
+
+# a call refused for its own snapshot selects the expiry of its transaction once and reads no commit
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4])
+----
+4
+
+# the transaction loads its catalog behind the expiry, ahead of the call it logs
+query I
+SELECT count(*) FROM lake.t
+----
+8
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Invalid Input Error: Cannot revert snapshot 4 of branch "main": the snapshot is expired by this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query T
+SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[tags, branch test, expirable snapshots]
+
+# a call refused for the snapshot before it selects the expiry twice around its commit and reads no snapshot row
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+3
+
+query I
+SELECT count(*) FROM lake.t
+----
+8
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 3, the snapshot before it, is expired by this transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query T
+SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+[tags, branch test, expirable snapshots, commit, tags, branch test, expirable snapshots]
+
+# an expiry of the snapshot before the reverted one behind the call keeps it, it returns no row and the commit lands
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	1	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3])
+----
+
+statement ok
+COMMIT
+
+# the two snapshots stand, the commit expired nothing and its feed is the inverse of the feed of the reverted snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id
+----
+10	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	bcefghid	0
+
+query I
+SELECT not_inverse('t', 4, 10)
+----
+0
+
+# a second revert of the snapshot reads its two rows and is refused by the first one
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": snapshot 10 has reverted snapshot 4 already
+
+# an expiry of the reverted snapshot behind the call keeps it as well
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [9])
+----
+
+statement ok
+COMMIT
+
+query I
+SELECT not_inverse('t', 9, 11)
+----
+0
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Cannot revert snapshot 9 of branch "main": snapshot 11 has reverted snapshot 9 already
+
+# an expiry that names the two and another snapshot returns that one alone and shares the commit
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [2, 7, 8])
+----
+2
+
+statement ok
+COMMIT
+
+# an expiry behind two reverts keeps the snapshots before both
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [4, 6])
+----
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
+----
+11	deleted_from_table:1,reverted_snapshot:9
+12	deleted_from_table:1,expired_snapshot:2,reverted_snapshot:8
+13	deleted_from_table:1,reverted_snapshot:7,reverted_snapshot:5
+
+query TTI
+FROM lake_state()
+----
+[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]	bcfd	0
+
+# a dry run of the expiry behind a call answers what that expiry would remove, the two snapshots of the call are kept
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [3, 5, 6], dry_run => true)
+----
+3
+
+statement ok
+ROLLBACK
+
+# snapshot 14 inserts a row and is the head, an expiry of the head selects nothing ahead of its revert
+statement ok
+INSERT INTO lake.t VALUES (11, 'k')
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [14])
+----
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	t	0	0	1
+
+statement ok
+COMMIT
+
+# nor behind it, snapshot 16 inserts a row and is the head
+statement ok
+INSERT INTO lake.t VALUES (12, 'l')
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 16)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [16])
+----
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 13 ORDER BY snapshot_id
+----
+14	inserted_into_table:1
+15	deleted_from_table:1,reverted_snapshot:14
+16	inserted_into_table:1
+17	deleted_from_table:1,reverted_snapshot:16
+
+# an expiry by time behind a call removes every snapshot but the head and the two of the call
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	0	0	1
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', older_than => now()) ORDER BY snapshot_id
+----
+0
+1
+3
+4
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, '(,expired_snapshot:\d+)+', ',expired')
+FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 17
+----
+18	deleted_from_table:1,expired,reverted_snapshot:6
+
+query TTI
+FROM lake_state()
+----
+[5, 6, 17, 18]	bcd	0
+
+# a second revert of the snapshot still reads its two rows
+statement error
+CALL ducklake_revert('lake', 6)
+----
+Cannot revert snapshot 6 of branch "main": snapshot 18 has reverted snapshot 6 already
+
+# snapshot 19 deletes a row, its revert writes the row to a file
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# on a lake that requires a commit message a call refused at its commit leaves no file and no snapshot
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CALL ducklake_revert('lake', 19)
+----
+Commit Information for the snapshot is required but has not been provided
+
+query TTI
+FROM lake_state()
+----
+[5, 6, 17, 18, 19]	cd	0
+
+statement ok
+DETACH lake
