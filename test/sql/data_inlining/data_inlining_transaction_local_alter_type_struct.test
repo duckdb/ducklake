@@ -191,3 +191,32 @@ query I
 SELECT count(*) FROM glob('{DATA_PATH}/inlining_alter_type_struct/**')
 ----
 0
+
+# the bounds of the inlined rows are merged with those of a data file that has the new type
+statement ok
+CREATE TABLE ducklake.decimals(v DECIMAL(4,1))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.decimals VALUES (1.3)
+
+statement ok
+ALTER TABLE ducklake.decimals ALTER v TYPE DECIMAL(9,2)
+
+statement ok
+INSERT INTO ducklake.decimals SELECT 1.25 FROM range(20)
+
+statement ok
+COMMIT
+
+query I
+SELECT v FROM ducklake.decimals WHERE v = 1.3
+----
+1.30
+
+query II
+SELECT min(v), max(v) FROM ducklake.decimals
+----
+1.25	1.30
