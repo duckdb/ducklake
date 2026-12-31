@@ -14,7 +14,6 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/sql_identifier.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
@@ -311,10 +310,10 @@ void LocalTableChanges::AddNewInlinedDeletes(TableIndex table_id, const Identifi
 	}
 }
 
-void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table,
+void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                    set<idx_t> new_deletes) {
 	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table.GetTableId());
+	auto table_changes = Find(table_id);
 	if (!table_changes) {
 		throw InternalException("DeleteFromLocalInlinedData called but no transaction-local data exists for table");
 	}
@@ -352,7 +351,7 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	if (new_data->Count() == 0) {
 		table_changes->new_inlined_data.reset();
 		if (table_changes->IsEmpty()) {
-			changes.erase(table.GetTableId());
+			changes.erase(table_id);
 		}
 		return;
 	}
@@ -3898,9 +3897,9 @@ void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identi
 	state->local_changes.AddNewInlinedDeletes(table_id, table_name, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table,
+void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                      set<idx_t> new_deletes) {
-	state->local_changes.DeleteFromLocalInlinedData(context, table, std::move(new_deletes));
+	state->local_changes.DeleteFromLocalInlinedData(context, table_id, std::move(new_deletes));
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> DuckLakeTransaction::GetInlinedDeletes(TableIndex table_id,

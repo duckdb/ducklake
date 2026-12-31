@@ -17,7 +17,7 @@ class DuckLakeFieldData;
 
 struct DuckLakeInlinedData {
 	unique_ptr<ColumnDataCollection> data;
-	//! The fields of the table version that the rows were written for, set for the rows of a transaction
+	//! The fields of the table version that the rows were written for, not set for committed rows and staged rows
 	shared_ptr<const DuckLakeFieldData> fields;
 	//! Explicit row count used when `data` is null.
 	idx_t external_row_count = 0;

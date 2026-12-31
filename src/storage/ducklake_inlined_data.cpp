@@ -76,7 +76,8 @@ static Value MissingFieldValue(const DuckLakeFieldId &field) {
 	return field.GetColumnData().initial_default.DefaultCastAs(field.Type());
 }
 
-//! Collects the arguments of remap_struct: the old name of each child of a nested field, and the values of new children
+//! Collects the arguments of remap_struct, which are the old names of the children of a nested field and the values of
+//! its new children, as the column mapper does for a data file
 static void MapChildren(const DuckLakeFieldData &old_fields, const DuckLakeFieldId &field, child_list_t<Value> &mapping,
                         child_list_t<Value> &defaults) {
 	for (auto &child : field.Children()) {
@@ -157,12 +158,13 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 			continue;
 		}
 		if (old_field->Type().id() == LogicalTypeId::FLOAT && field->Type().id() == LogicalTypeId::DOUBLE) {
-			// the text of a bound reads as another DOUBLE than the FLOAT value of its row
+			// the rows are FLOAT values, so a bound is read as one even when it was written for INTEGER rows
 			entry->second.type = LogicalType::DOUBLE;
 			entry->second.CastBoundsFrom(LogicalType::FLOAT);
 		}
 		entry++;
 	}
+	// a field that is added below a column without statistics reads NULL, which has no bounds to skip
 	auto added_stats = new_fields->GetAddedFieldStats(new_fields->GetNewFields(*fields), data->Count());
 	column_stats.insert(added_stats.begin(), added_stats.end());
 	data = std::move(new_data);
