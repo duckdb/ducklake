@@ -1546,7 +1546,13 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            replayed_branches[0].name, verb);
 	}
-	state->local_changes.FinalizeInlinedData(context, *this);
+	try {
+		state->local_changes.FinalizeInlinedData(context, *this);
+	} catch (...) {
+		// the rows do not fit the new type of a column
+		CleanupFiles();
+		throw;
+	}
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
