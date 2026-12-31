@@ -1,0 +1,63 @@
+# name: test/sql/checkpoint/checkpoint_table_above_memory_limit.test
+# description: A table that runs out of memory fails the CHECKPOINT, which still maintains the other tables
+# group: [checkpoint]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/checkpoint_table_above_memory_limit', DATA_INLINING_ROW_LIMIT 1000)
+
+# the rows are read a vector at a time, and all of these are in one
+statement ok
+CREATE TABLE lake.long_rows AS SELECT rpad(i::VARCHAR, 40000, 'x') AS body FROM range(1000) t(i)
+
+statement ok
+CREATE SCHEMA lake."s.1"
+
+statement ok
+CREATE TABLE lake."s.1"."it's inlined" AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE lake.files AS FROM range(2000) t(i)
+
+statement ok
+INSERT INTO lake.files FROM range(2000)
+
+statement ok
+SET memory_limit = '32MB'
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Out of Memory Error: Failed to perform CHECKPOINT; in DuckLake:  Failed to flush table main.long_rows.*
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY table_name
+----
+files	1
+it's inlined	1
+long_rows	0
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY table_name
+----
+files	1
+it's inlined	1
+long_rows	1
+
+query II
+SELECT count(*), sum(length(body)) FROM lake.long_rows
+----
+1000	40000000
