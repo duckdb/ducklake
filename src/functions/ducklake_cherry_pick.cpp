@@ -873,7 +873,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		    AddPickedTables(transaction, later, true, inserted_tables, tables_inserted_inlined, deleted_tables);
 		changes.tables_deleted_inlined.merge(later_changes.tables_deleted_inlined);
 	}
-	// each commit of a range is asked by its own list
+	// each commit of a range needs a mark of its own
 	for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
 		CheckInlinedRowsKept(transaction, commit->At(id));
 	}

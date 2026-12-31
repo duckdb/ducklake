@@ -42,6 +42,24 @@ CALL ducklake_revert('lake', 2)
 ----
 a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
+# the commit itself can be a revert, which no release before 2.0 lists
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,reverted_snapshot:0' WHERE snapshot_id = 2
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE snapshot_id = 2
+
 # version 2.0 lists these changes ahead of the commit, no older release does
 foreach change created_branch:"dev" expired_snapshot:0 reverted_snapshot:0
 
@@ -61,9 +79,10 @@ ROLLBACK
 
 endloop
 
-# a table can have the name of one
+# the name of a table can hold these words
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."created_branch"' WHERE snapshot_id = 1
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."created_branch_inlined_insert"'
+WHERE snapshot_id = 1
 
 statement error
 CALL ducklake_revert('lake', 2)
@@ -93,7 +112,8 @@ ROLLBACK
 
 # a row was inlined ahead of the commit
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:1' WHERE snapshot_id = 1
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."u",inlined_insert:2'
+WHERE snapshot_id = 1
 
 statement error
 CALL ducklake_revert('lake', 2)

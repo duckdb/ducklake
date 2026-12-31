@@ -10357,7 +10357,7 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	'created_branch|expired_snapshot|reverted_snapshot'))";
 	if (!CreatedByOldRelease(catalog, true)) {
 		// no row was inlined yet where every list up to the commit stands without one, DuckDB 1.3 lists none
-		marks += lists + "COALESCE(changes_made, '') NOT LIKE '%inlined_insert%' HAVING count(*) = {SNAPSHOT_ID} + 1";
+		marks += lists + "COALESCE(changes_made, '') NOT LIKE '%inlined_insert:%' HAVING count(*) = {SNAPSHOT_ID} + 1";
 	}
 	// the migration to 2.0 keeps no inlined data table and no inlined deletion of a row in a file
 	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
