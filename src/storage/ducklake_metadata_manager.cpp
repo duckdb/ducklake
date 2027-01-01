@@ -10342,7 +10342,7 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 
 bool DuckLakeMetadataManager::StoodAtVersion10() {
 	if (!stood_at_version_10.has_value()) {
-		// version 1.0 counts no row groups, and a merge that takes its files away keeps the bounds of their tables
+		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
 		auto result = Query(R"(
 SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
 	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
