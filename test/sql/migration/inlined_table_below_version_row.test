@@ -434,6 +434,38 @@ DELETE FROM meta.ducklake_inlined_data_4_4
 
 endloop
 
+# a flush keeps deleted rows from both sides of the change for the snapshots before the delete
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 2, getvariable('flushed_at'), NULL, 2, 'old', NULL
+UNION ALL SELECT 3, max(snapshot_id), NULL, 2, 'new', NULL FROM meta.ducklake_snapshot
+
+statement ok
+SET VARIABLE live_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+statement ok
+DELETE FROM ducklake.readded WHERE i = 2
+
+foreach deleted_rows inlined flushed
+
+query II
+SELECT i, s FROM ducklake.readded AT (VERSION => getvariable('live_at')) WHERE i = 2 ORDER BY s
+----
+2	new
+2	NULL
+
+query III
+SELECT change_type, i, s FROM ducklake.table_changes('readded', getvariable('live_at') + 1, getvariable('live_at') + 1)
+ORDER BY s
+----
+delete	2	new
+delete	2	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+
+endloop
+
 # a stored value that the type of its column cannot hold fails the read and the flush, which keeps the row
 statement ok
 CREATE TABLE ducklake.unread (i INTEGER)

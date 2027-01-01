@@ -245,14 +245,15 @@ statement ok
 COMMIT
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl', 'INSERT INTO metadata_s2.ducklake_inlined_data_1_1 VALUES (1, (SELECT max(snapshot_id) FROM metadata_s2.ducklake_snapshot), NULL, ''\x6c617465'', ''\x01ab'', ''{''''i'''': 7}'', NULL)')
+CALL postgres_execute('__ducklake_metadata_dl', 'INSERT INTO metadata_s2.ducklake_inlined_data_1_1 VALUES (1, (SELECT max(snapshot_id) FROM metadata_s2.ducklake_snapshot), NULL, ''\x6e61c3af7665'', ''\x01ab'', ''{''''i'''': 7}'', NULL), (2, (SELECT max(snapshot_id) FROM metadata_s2.ducklake_snapshot), NULL, ''\x'', ''\x'', NULL, NULL)')
 
 loop i 0 2
 
 query IIII
 SELECT s, x, st, n FROM dl.late ORDER BY s
 ----
-late	\x01\xAB	{'i': 7}	NULL
+(empty)	(empty)	NULL	NULL
+naïve	\x01\xAB	{'i': 7}	NULL
 NULL	NULL	NULL	NULL
 
 statement ok
