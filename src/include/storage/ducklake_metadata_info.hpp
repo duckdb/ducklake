@@ -98,7 +98,7 @@ struct DuckLakeInlinedTableInfo {
 	idx_t schema_version {};
 	//! The branch that registered the table, 0 for main
 	idx_t branch_id = 0;
-	//! The rows that have the columns of the schema version, empty when all rows of the table have them
+	//! The rows to read under the columns of the schema version, empty when the table is read as it is
 	string row_source;
 };
 
