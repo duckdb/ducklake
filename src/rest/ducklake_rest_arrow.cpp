@@ -1,6 +1,7 @@
 #include "rest/ducklake_rest_arrow.hpp"
 
 #include "rest/ducklake_rest_arrow_ipc.hpp"
+#include "storage/ducklake_inlined_data.hpp"
 
 #include "duckdb/common/arrow/arrow_converter.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
@@ -43,7 +44,7 @@ unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_
 		                            types.size());
 	}
 	auto &result_types = types.empty() ? arrow_types : types;
-	auto result = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), result_types);
+	auto result = DuckLakeInlinedData::CreateCollection(context, result_types);
 	DataChunk scanned;
 	scanned.Initialize(Allocator::DefaultAllocator(), arrow_types);
 	DataChunk converted;

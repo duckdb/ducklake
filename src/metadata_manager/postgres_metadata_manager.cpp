@@ -537,7 +537,7 @@ string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) con
 	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
-unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
+unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query, const shared_ptr<ResultFormat> &format) {
 	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
 		auto &catalog = transaction.GetCatalog();
@@ -551,7 +551,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
 	}
-	return DuckLakeMetadataManager::Query(query);
+	return DuckLakeMetadataManager::Query(query, format);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {

@@ -3736,10 +3736,10 @@ void DuckLakeTransaction::MarkUnlistedFileDeletions(TableIndex table_id) {
 	state->unlisted_file_deletions.insert(table_id);
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query, shared_ptr<ResultFormat> format) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
-	auto result = connection.Query(query);
+	auto result = connection.Query(query, std::move(format));
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }

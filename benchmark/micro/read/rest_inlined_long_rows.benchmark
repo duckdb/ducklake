@@ -1,0 +1,27 @@
+# name: benchmark/micro/read/rest_inlined_long_rows.benchmark
+# description: Read 100000 inlined rows of 1 KB, stored in random order, through a REST client
+# group: [read]
+
+name REST Inlined Long Rows
+group micro
+subgroup read
+
+require ducklake
+
+argument work rest_inlined_long_rows_work
+
+include benchmark/micro/fixtures/inlined_long_rows.benchmark.in
+
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;
+SELECT count(*), sum(length(body)) FROM remote.long;
+
+cleanup
+DETACH DATABASE IF EXISTS remote;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+result_query II
+SELECT * FROM __answer
+----
+100000	102400000

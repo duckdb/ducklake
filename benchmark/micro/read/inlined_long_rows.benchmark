@@ -1,0 +1,21 @@
+# name: benchmark/micro/read/inlined_long_rows.benchmark
+# description: Scan 100000 inlined rows of 1 KB, stored in random order
+# group: [read]
+
+name Inlined Long Rows
+group micro
+subgroup read
+
+require ducklake
+
+argument work inlined_long_rows_read_work
+
+include benchmark/micro/fixtures/inlined_long_rows.benchmark.in
+
+run
+SELECT count(*), sum(length(body)) FROM lake.long;
+
+result_query II
+SELECT * FROM __answer
+----
+100000	102400000

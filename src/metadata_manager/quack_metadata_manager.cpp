@@ -16,7 +16,7 @@ namespace duckdb {
 QuackMetadataManager::QuackMetadataManager(DuckLakeTransaction &transaction) : DuckLakeMetadataManager(transaction) {
 }
 
-unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
+unique_ptr<QueryResult> QuackMetadataManager::Query(string &query, const shared_ptr<ResultFormat> &format) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
 	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
@@ -26,7 +26,7 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
 	                                  SQLString(query));
-	auto result = transaction.ExecuteRaw(std::move(wrapper));
+	auto result = transaction.ExecuteRaw(std::move(wrapper), format);
 	if (result->HasError()) {
 		// cleanup
 		string reset = "ROLLBACK; BEGIN TRANSACTION;";

@@ -36,6 +36,8 @@ public:
 	}
 	void SetParentSchema(DuckLakeSchemaEntry &parent);
 	const string &PathKey() const;
+	//! The name by which a table function finds the schema, plain in a catalog without nested schemas
+	string GetArgumentName() const;
 	static string ChildPathKey(optional_ptr<const DuckLakeSchemaEntry> parent, const Identifier &name);
 	const string &GetSchemaUUID() const {
 		return schema_uuid;

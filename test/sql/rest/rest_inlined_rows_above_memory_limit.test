@@ -1,0 +1,111 @@
+# name: test/sql/rest/rest_inlined_rows_above_memory_limit.test
+# description: A REST client reads and flushes inlined rows that are larger than the memory limit of either side
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake (DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested,
+nested::VARIANT AS variant FROM range(40000) t(i)
+
+statement ok
+UPDATE lake.t SET body = 'u' || body WHERE i < 39000
+
+# the rows are read a vector at a time, and all of these are in one
+statement ok
+CREATE TABLE lake.long_rows AS SELECT rpad(i::VARCHAR, 40000, 'x') AS body FROM range(1000) t(i)
+
+statement ok
+SET threads = 2
+
+statement ok rest_db:rest_server_con
+SET threads = 2
+
+# the rows that the server reads and the rows that it sends both count against its memory limit
+statement ok rest_db:rest_server_con
+SET max_temp_directory_size = '0B'
+
+statement ok rest_db:rest_server_con
+SET memory_limit = '64MB'
+
+foreach rows lake.t ducklake_table_insertions('lake','main','t',0,2) ducklake_table_deletions('lake','main','t',0,2)
+
+statement error
+SELECT count(*), max(length(body)) FROM {rows}
+----
+<REGEX>:Out of Memory Error.*
+
+endloop
+
+statement ok rest_db:rest_server_con
+RESET max_temp_directory_size
+
+statement ok rest_db:rest_server_con
+SET memory_limit = '32MB'
+
+# the rows that the client decodes and the columns that its scan reads count against its memory limit in the same way
+statement ok
+SET max_temp_directory_size = '0B'
+
+statement ok
+SET memory_limit = '64MB'
+
+foreach rows lake.t ducklake_table_insertions('lake','main','t',0,2) ducklake_table_deletions('lake','main','t',0,2)
+
+statement error
+SELECT count(*), max(length(body)) FROM {rows}
+----
+<REGEX>:Out of Memory Error.*
+
+endloop
+
+statement ok
+RESET max_temp_directory_size
+
+statement ok
+SET memory_limit = '32MB'
+
+statement ok
+CREATE VIEW wrong_rows AS SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.t)
+WHERE i <> position - 1 OR body IS DISTINCT FROM CASE WHEN i < 39000 THEN 'u' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
+OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]} OR variant.id::BIGINT IS DISTINCT FROM i
+
+query III
+SELECT count(*), sum(nested.id), (SELECT count(*) FROM wrong_rows) FROM lake.t
+----
+40000	799980000	0
+
+query IIII
+SELECT snapshot_id, count(*), sum(length(body)),
+count(*) FILTER (WHERE right(body, 1024) <> lpad(i::VARCHAR, 1024, '0'))
+FROM ducklake_table_insertions('lake', 'main', 't', 0, 2) GROUP BY ALL ORDER BY ALL
+----
+1	40000	40960000	0
+2	39000	39975000	0
+
+query IIII
+SELECT snapshot_id, count(*), sum(length(body)), count(*) FILTER (WHERE body <> lpad(i::VARCHAR, 1024, '0'))
+FROM ducklake_table_deletions('lake', 'main', 't', 0, 2) GROUP BY ALL ORDER BY ALL
+----
+2	39000	39936000	0
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Out of Memory Error: Failed to perform CHECKPOINT; in DuckLake:  Failed to flush table main.long_rows.*
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY table_name
+----
+long_rows	0
+t	1
+
+query III
+SELECT count(*), sum(nested.id), (SELECT count(*) FROM wrong_rows) FROM lake.t
+----
+40000	799980000	0
+
+include test/template/rest_teardown.test_template

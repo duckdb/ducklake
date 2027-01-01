@@ -597,6 +597,7 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 	copy_input.get_table_index = table_idx.index;
 	auto copy_options = DuckLakeInsert::GetCopyOptions(context, copy_input);
 	copy = std::move(copy_options.copy);
+	DuckLakeInsert::LimitRowGroupToMemory(context, copy_input.catalog, table, copy->batch_size_bytes);
 
 	auto ducklake_scan =
 	    make_uniq<LogicalGet>(table_idx, BoundTableFunction(std::move(scan_function)), std::move(bind_data),

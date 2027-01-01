@@ -28,6 +28,9 @@ public:
 	bool DroppedTablesStayReadable() const override {
 		return false;
 	}
+	bool ScansTakeJoinFilters() const override {
+		return false;
+	}
 	bool ShowsConcurrentCommits() const override;
 	bool InsertsInlinedRowsAfterBatch(idx_t row_count) const override;
 	idx_t MaxIdentifierLength() const override {
@@ -59,7 +62,7 @@ public:
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	using DuckLakeMetadataManager::Query;
-	unique_ptr<QueryResult> Query(string &query) override;
+	unique_ptr<QueryResult> Query(string &query, const shared_ptr<ResultFormat> &format) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;

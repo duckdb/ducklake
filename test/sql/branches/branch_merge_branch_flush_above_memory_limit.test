@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_merge_branch_flush_above_memory_limit.test
+# description: a branch reads and flushes rows that are larger than the memory limit, a merge writes their file again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i BIGINT, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.o (i BIGINT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 20000, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t SELECT i, lpad(i::VARCHAR, 1024, '0') FROM range(20000) r(i)
+
+statement ok
+INSERT INTO dev.t SELECT i, lpad(i::VARCHAR, 1024, '0') FROM range(20000, 40000) r(i)
+
+# main moves on, so the merge moves the snapshots of the rows
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+SET threads = 2
+
+statement ok
+SET memory_limit = '32MB'
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE s <> lpad(i::VARCHAR, 1024, '0')) FROM dev.t
+----
+40000	799980000	0
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+1
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE s <> lpad(i::VARCHAR, 1024, '0')) FROM dl.t
+----
+40000	799980000	0

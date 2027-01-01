@@ -283,6 +283,10 @@ public:
 	virtual bool IsRemote() const {
 		return false;
 	}
+	//! Whether a scan of the metadata catalog takes the key ranges that a join finds while it runs
+	virtual bool ScansTakeJoinFilters() const {
+		return true;
+	}
 	//! Whether the file lists read the row counts and the row group counts of the files, which REST responses hold
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
@@ -400,8 +404,6 @@ public:
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
-	//! The order of the rows in a flushed file
-	string InlinedFlushOrder(const string &sort_order_sql) const;
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
 
@@ -486,6 +488,11 @@ public:
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0);
 	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
+	//! The same for readers of whole rows, which are born from the start to the read snapshot
+	//! Several inlined tables of a table share its ends, then each reads those of its own rows
+	static string InlinedPayloadSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
+	                                   bool row_visibility, bool shares_ends, idx_t start_snapshot = 0,
+	                                   idx_t branch_id = 0);
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -541,7 +548,9 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
-	virtual unique_ptr<QueryResult> Query(string &query);
+	//! The format decides whether the rows of the result count against memory_limit and can spill to disk
+	virtual unique_ptr<QueryResult> Query(string &query, const shared_ptr<ResultFormat> &format);
+	unique_ptr<QueryResult> Query(string &query);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -555,6 +564,8 @@ public:
 	virtual unique_ptr<QueryResult> TryQueryAtHead(string query);
 
 protected:
+	//! Reads inlined rows, which can be larger than the memory limit
+	unique_ptr<QueryResult> QueryInlinedRows(DuckLakeSnapshot snapshot, string query);
 	void SubstituteCatalogPlaceholders(string &query) const;
 	void SubstituteCatalogPlaceholders(string &query, const string &metadata_catalog) const;
 	void SubstituteTransactionPlaceholders(DuckLakeSnapshot snapshot, string &query) const;
@@ -1002,8 +1013,8 @@ public:
 	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
-	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
-	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	static string ReadInlinedDataAggregatesSql(const string &source, const string &select_list,
+	                                           const DuckLakeInlinedColNames &col_names);
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
@@ -1687,9 +1698,13 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The inlined rows for a reader of whole rows, with the query that fits the columns of their table
+	string InlinedPayloadSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
+	                            idx_t start_snapshot = 0, idx_t branch_id = 0) const;
+	string InlinedPayloadSource(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot,
+	                            idx_t start_snapshot = 0) const;
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                               const Identifier &inlined_table_name,
-	                                               const vector<string> &columns_to_read,
+	                                               const string &source, const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;

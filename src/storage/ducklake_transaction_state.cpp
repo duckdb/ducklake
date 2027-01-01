@@ -3865,8 +3865,10 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		}
 		// one aggregate query with the row count and the bounds, count and NaN flag of every column
 		auto select_list = InlinedAggregatesSelectList(sources, context);
-		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
-		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
+		// the caller has found that no row is ended
+		auto rows = DuckLakeMetadataManager::InlinedPayloadSource(inlined_table_name, context.InlinedColNames(),
+		                                                          context.SupportsRowVisibility(), false);
+		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(rows, select_list, context.InlinedColNames());
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {

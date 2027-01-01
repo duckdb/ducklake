@@ -446,7 +446,8 @@
         "test/sql/transactions/test_commit_cleanup_oom_index_retry.test",
         "test/sql/aggregate/aggregates/test_approx_quantile.test",
         "test/sql/storage/partial_blocks/partial_block_tail_memory.test",
-        "test/sql/storage/update/update_out_of_memory_statistics.test"
+        "test/sql/storage/update/update_out_of_memory_statistics.test",
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
       ]
     },
     {

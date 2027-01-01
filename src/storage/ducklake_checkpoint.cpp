@@ -13,6 +13,40 @@
 
 namespace duckdb {
 
+//! Flushes the tables one after another once flushing them together failed with the given error
+//! Returns the first error with the table that failed
+static ErrorData FlushTablesSeparately(Connection &conn, DuckLakeCatalog &catalog, const ErrorData &flush_error) {
+	auto &context = *conn.context;
+	vector<pair<string, string>> flushes;
+	try {
+		context.RunFunctionInTransaction([&]() {
+			for (auto &table_ref :
+			     DuckLakeBaseMetadataFunction::GetTablesInScope(context, catalog, string(), string())) {
+				auto &table = table_ref.get();
+				auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
+				flushes.emplace_back(
+				    StringUtil::Format("%s.%s", schema.GetSchemaName(), SQLIdentifier(table.name)),
+				    StringUtil::Format("CALL ducklake_flush_inlined_data(%s, schema_name => %s, table_name => %s)",
+				                       SQLString(catalog.GetName().GetIdentifierName()),
+				                       SQLString(schema.GetArgumentName()), SQLString(table.name.GetIdentifierName())));
+			}
+		});
+	} catch (const std::exception &) { // LCOV_EXCL_START
+		// without the list of tables only the first failure is left to report
+		return flush_error;
+	} // LCOV_EXCL_STOP
+	ErrorData first_error;
+	for (auto &flush : flushes) {
+		auto res = conn.Query(flush.second);
+		if (res->HasError() && !first_error.HasError()) {
+			auto &error = res->GetErrorObject();
+			first_error = ErrorData(
+			    error.Type(), StringUtil::Format("Failed to flush table %s: %s", flush.first, error.RawMessage()));
+		}
+	}
+	return first_error;
+}
+
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	// The maintenance connection does not inherit the caller's transaction.
 	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
@@ -40,11 +74,31 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 		checkpoint_queries.push_back("CALL ducklake_delete_orphaned_files({CATALOG})");
 	}
 
+	ErrorData first_error;
 	for (const auto &query : checkpoint_queries) {
 		auto checkpoint_query = StringUtil::Replace(
 		    query, "{CATALOG}", SQLString::ToString(ducklake_catalog.GetName().GetIdentifierName()));
 		auto res = conn->Query(checkpoint_query);
-		res->ThrowIfError("Failed to perform CHECKPOINT; in DuckLake:  ");
+		if (!res->HasError()) {
+			continue;
+		}
+		auto &error = res->GetErrorObject();
+		// a commit that runs out of memory fails with a transaction error, which keeps DuckDB's advice to raise the
+		// limit
+		bool out_of_memory = error.Type() == ExceptionType::OUT_OF_MEMORY ||
+		                     StringUtil::Contains(error.RawMessage(), "SET memory_limit");
+		if (query == checkpoint_queries.front() && out_of_memory) {
+			// tables that are flushed at once share the memory, and one that fails holds back the others
+			first_error = FlushTablesSeparately(*conn, ducklake_catalog, error);
+			continue;
+		}
+		if (!first_error.HasError()) {
+			first_error = error;
+		}
+		break;
+	}
+	if (first_error.HasError()) {
+		first_error.Throw("Failed to perform CHECKPOINT; in DuckLake:  ");
 	}
 }
 

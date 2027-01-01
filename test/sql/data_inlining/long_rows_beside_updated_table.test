@@ -1,0 +1,59 @@
+# name: test/sql/data_inlining/long_rows_beside_updated_table.test
+# description: Inlined rows larger than the memory limit are read and flushed when the updates of another table outnumber them
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+CREATE TABLE lake.long AS SELECT i, lpad(i::VARCHAR, 4096, '0') AS body FROM range(20000) t(i)
+
+statement ok
+CREATE TABLE lake.updated AS SELECT i FROM range(40000) t(i)
+
+statement ok
+UPDATE lake.long SET i = -1 WHERE i = 0
+
+# a schema change starts another inlined table, and both share the ends of their rows
+statement ok
+ALTER TABLE lake.long ADD COLUMN version INTEGER
+
+loop n 1 3
+
+statement ok
+UPDATE lake.long SET version = {n} WHERE i <= 1
+
+endloop
+
+loop n 0 3
+
+statement ok
+UPDATE lake.updated SET i = i + 1
+
+endloop
+
+statement ok
+SET threads = 2
+
+statement ok
+SET memory_limit = '32MB'
+
+loop flushed 0 2
+
+query IIIII
+SELECT count(*), sum(i), sum(version), min(length(body)), max(length(body)) FROM lake.long
+----
+20000	199989999	4	4096	4096
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'long')
+
+endloop

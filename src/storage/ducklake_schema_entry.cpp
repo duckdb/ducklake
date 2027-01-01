@@ -61,6 +61,10 @@ const string &DuckLakeSchemaEntry::PathKey() const {
 	return path_key;
 }
 
+string DuckLakeSchemaEntry::GetArgumentName() const {
+	return catalog.SupportsNestedSchemas() ? GetSchemaName() : name.GetIdentifierName();
+}
+
 string DuckLakeSchemaEntry::ChildPathKey(optional_ptr<const DuckLakeSchemaEntry> parent, const Identifier &name) {
 	auto key = SQLQuotedIdentifier::ToString(name);
 	if (!parent) {

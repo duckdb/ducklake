@@ -1,0 +1,70 @@
+# name: test/sql/checkpoint/checkpoint_commit_above_memory_limit.test
+# description: A table whose flush fails in its commit does not hold back the other tables of a CHECKPOINT
+# group: [checkpoint]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the commit of a flush deletes the ends of the rows, in a DuckDB catalog this takes more memory than the flush itself
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{UUID}.db' AS lake (DATA_PATH '{TEST_DIR}/{UUID}', DUCKLAKE_VERSION '2.0-dev1',
+    DATA_INLINING_ROW_LIMIT 400000)
+
+statement ok
+CREATE TABLE lake.inlined AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE lake.updated AS FROM range(400000) t(i)
+
+statement ok
+UPDATE lake.updated SET i = i + 1
+
+statement ok
+SET threads = 1
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+CHECKPOINT lake
+----
+Failed to flush table main.updated: Failed to commit
+
+query I
+SELECT file_count FROM ducklake_table_info('lake') WHERE table_name = 'inlined'
+----
+1
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+CHECKPOINT lake
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'updated')) FROM lake.updated
+----
+400000	80000200000	1
+
+statement ok
+DETACH lake
+
+# a commit that fails for another reason fails for every table, so they are not flushed one by one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.inlined AS SELECT 42 AS i
+
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+CHECKPOINT lake
+----
+Failed to perform CHECKPOINT; in DuckLake:  Failed to commit

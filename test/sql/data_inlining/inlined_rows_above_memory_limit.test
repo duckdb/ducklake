@@ -1,0 +1,282 @@
+# name: test/sql/data_inlining/inlined_rows_above_memory_limit.test
+# description: Inlined rows larger than the memory limit are read, flushed, merged and rewritten
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
+
+# a catalog can store the rows and their versions in any order, the versions of one row are larger than a sort can hold
+statement ok
+CREATE MACRO long_body(i, version) AS
+repeat(i || ',' || version || ' ', CASE WHEN version < 2 THEN 250 ELSE 30000 END)
+
+statement ok
+CREATE TABLE lake.shuffled AS SELECT i, 0 AS version, long_body(i, 0) AS body FROM range(20000) t(i)
+
+statement ok
+UPDATE lake.shuffled SET version = 1, body = long_body(i, 1)
+
+loop version 2 22
+
+statement ok
+UPDATE lake.shuffled SET version = {version}, body = long_body(i, {version}) WHERE i = 2500
+
+endloop
+
+statement ok
+CREATE TABLE stored AS FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_1_1 FROM stored ORDER BY hash(stored)
+
+statement ok
+DROP TABLE stored
+
+statement ok
+CREATE VIEW long_rows AS
+SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested FROM range(40000) t(i)
+
+statement ok
+CREATE TABLE lake.updated AS SELECT *, CASE WHEN i % 100 = 0 THEN nested::VARIANT END AS variant FROM long_rows
+
+statement ok
+CREATE TABLE lake.merged AS FROM long_rows LIMIT 20000
+
+statement ok
+CREATE TABLE lake.parted (part BIGINT, i BIGINT, body VARCHAR)
+
+statement ok
+ALTER TABLE lake.parted SET PARTITIONED BY (part)
+
+statement ok
+INSERT INTO lake.parted SELECT i % 2, i, body FROM long_rows
+
+# the catalog and the result of its query store the strings that these rows share once, a sort stores them for every row
+statement ok
+CREATE TABLE lake.repeated AS SELECT i, repeat((i % 5)::VARCHAR, 2000) AS body FROM range(20000) t(i)
+
+statement ok
+UPDATE lake.repeated SET i = -1 WHERE i = 0
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+SET threads = 2
+
+# the rows count against the memory limit
+statement ok
+SET max_temp_directory_size = '0B'
+
+statement ok
+SET memory_limit = '32MB'
+
+foreach rows lake.updated ducklake_table_insertions('lake','main','shuffled',0,22) ducklake_table_deletions('lake','main','shuffled',0,22)
+
+statement error
+SELECT count(*), sum(i), max(length(body)) FROM {rows}
+----
+<REGEX>:Out of Memory Error.*
+
+endloop
+
+statement ok
+RESET max_temp_directory_size
+
+query III
+SELECT count(*), sum(i), max(length(body)) FROM lake.updated
+----
+40000	799980000	1024
+
+query III
+SELECT count(*), sum(i), sum(length(body)) FROM lake.repeated
+----
+20000	199989999	40000000
+
+loop flushed 0 2
+
+query III
+SELECT count(*), sum(version), count(*) FILTER (WHERE i <> position - 1 OR body <> long_body(i, version))
+FROM (SELECT *, row_number() OVER () AS position FROM lake.shuffled)
+----
+20000	20020	0
+
+query III
+SELECT count(*), sum(version), count(*) FILTER (WHERE body <> long_body(i, version))
+FROM lake.shuffled AT (VERSION => 2)
+----
+20000	20000	0
+
+query III
+SELECT count(*), sum(version), count(*) FILTER (WHERE body <> long_body(i, version) OR snapshot_id <> version + 1)
+FROM ducklake_table_insertions('lake', 'main', 'shuffled', 0, 22)
+----
+40020	20230	0
+
+query III
+SELECT count(*), sum(version), count(*) FILTER (WHERE body <> long_body(i, version) OR snapshot_id <> version + 2)
+FROM ducklake_table_deletions('lake', 'main', 'shuffled', 0, 22)
+----
+20020	210	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'shuffled')
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE position <> version_position)
+FROM (SELECT row_number() OVER () AS position, row_number() OVER (ORDER BY i, version) AS version_position
+      FROM ducklake_table_insertions('lake', 'main', 'shuffled', 0, 22))
+----
+40020	0
+
+# an updated row keeps its row id, but the catalog stores each of its versions behind the other rows
+loop i 0 2
+
+statement ok
+UPDATE lake.updated SET body = 'u' || body WHERE i % 4 = 0
+
+endloop
+
+statement ok
+CREATE VIEW wrong_rows AS
+SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.updated)
+WHERE i <> position - 1 OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]}
+OR variant.id::BIGINT IS DISTINCT FROM CASE WHEN i % 100 = 0 THEN i END
+OR body IS DISTINCT FROM CASE WHEN i % 4 = 0 THEN 'uu' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
+
+query I
+SELECT count(*) FROM wrong_rows
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.updated WHERE i % 4 = 0
+
+loop flushed 0 2
+
+query II
+SELECT count(*), sum(i) FROM lake.updated WHERE length(body) = 1024
+----
+30000	600000000
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'updated')
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.updated
+----
+40000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE part <> i % 2 OR body <> lpad(i::VARCHAR, 1024, '0')) FROM lake.parted
+----
+40000	799980000	0
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY ALL
+----
+merged	1
+parted	2
+repeated	1
+shuffled	1
+updated	1
+
+# the file of the next flush is merged with the file of the first one
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+INSERT INTO lake.merged FROM long_rows LIMIT 20000
+
+statement ok
+SET memory_limit = '32MB'
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'merged')
+----
+1
+
+query III
+SELECT count(*), sum(i), max(length(body)) FROM lake.merged
+----
+40000	399980000	1024
+
+statement ok
+DELETE FROM lake.merged WHERE i % 4 = 0
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 'merged', delete_threshold => 0)
+
+query III
+SELECT count(*), sum(i), max(length(body)) FROM lake.merged
+----
+30000	300000000	1024
+
+# a thread holds a few row groups in memory, unless an option sets their size
+query I
+SELECT max(row_group_bytes) < 4000000 FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/**/*.parquet')
+----
+true
+
+statement ok
+CALL lake.set_option('parquet_row_group_size', 20000, table_name => 'merged')
+
+# older versions store a size in bytes without a limit like this
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata
+SELECT 'parquet_row_group_size_bytes', '18446744073709551615', 'table', table_id
+FROM ducklake_table_info('lake') WHERE table_name = 'repeated'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
+
+statement ok
+SET memory_limit = '128MB'
+
+foreach table merged repeated
+
+statement ok
+INSERT INTO lake.{table} FROM lake.{table} LIMIT 20000
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT max(row_group_num_rows) FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/main/{table}/*.parquet')
+----
+20000
+
+endloop

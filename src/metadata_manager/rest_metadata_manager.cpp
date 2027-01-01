@@ -156,7 +156,7 @@ unique_ptr<QueryResult> RESTMetadataManager::Query(DuckLakeSnapshot snapshot, st
 	return ThrowSQLNotSupported(query);
 }
 
-unique_ptr<QueryResult> RESTMetadataManager::Query(string &query) {
+unique_ptr<QueryResult> RESTMetadataManager::Query(string &query, const shared_ptr<ResultFormat> &format) {
 	return ThrowSQLNotSupported(query);
 }
 // LCOV_EXCL_STOP
@@ -556,7 +556,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 		column.type = types[i];
 		result.columns.push_back(std::move(column));
 	}
-	auto projected_rows = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), types);
+	auto projected_rows = make_uniq<ColumnDataCollection>(context, types);
 	ColumnDataAppendState append_state;
 	projected_rows->InitializeAppend(append_state);
 	DataChunk projected;
