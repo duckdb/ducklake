@@ -13,14 +13,31 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
 
-# the ids of orders and items are the lowest and the highest, so they never load together
+# the id of orders is the lowest, that of visits lies in the middle and that of items is the highest, so they never load
+# together
 statement ok
 CREATE TABLE lake.orders AS SELECT 1 AS id
 
 statement ok
 BEGIN
 
-loop i 0 1100
+loop i 0 550
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.visits (id INTEGER)
+
+statement ok
+BEGIN
+
+loop i 550 1100
 
 statement ok
 CREATE TABLE lake.t{i} (i INTEGER)
@@ -34,7 +51,7 @@ statement ok
 CREATE TABLE lake.items AS SELECT 2 AS id
 
 statement ok
-INSERT INTO lake.t400 VALUES (1)
+INSERT INTO lake.visits VALUES (1)
 
 statement ok
 DETACH lake
@@ -42,7 +59,7 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
 
-# a commit that retries after another one keeps the stats of its table and does not load t400 for its stats
+# a commit that retries after another one keeps the stats of its table and does not load visits for its stats
 statement ok con1
 BEGIN
 
@@ -293,20 +310,20 @@ statement ok
 SET VARIABLE names_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
 
 query I con2
-SELECT count(*) FROM lake.t500 AT (VERSION => getvariable('before_inserts'))
+SELECT count(*) FROM lake.visits AT (VERSION => getvariable('before_inserts'))
 ----
-0
+1
 
 statement ok
 SET VARIABLE tables_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
 
 query I con1
-SELECT count(*) FROM lake.t500 AT (VERSION => getvariable('before_inserts'))
+SELECT count(*) FROM lake.visits AT (VERSION => getvariable('before_inserts'))
 ----
-0
+1
 
 query I
-SELECT memory_usage_bytes - getvariable('tables_memory') < (getvariable('tables_memory') - getvariable('names_memory')) / 2
+SELECT memory_usage_bytes - getvariable('tables_memory') < (getvariable('tables_memory') - getvariable('names_memory')) / 10
 FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
 ----
 true

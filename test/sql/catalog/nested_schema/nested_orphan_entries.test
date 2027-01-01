@@ -109,12 +109,16 @@ endloop
 statement ok
 COMMIT
 
+# a commit gives the ids of its tables in any order, so the last table has a commit of its own
+statement ok
+CREATE TABLE dl.main.newest (i INTEGER)
+
 statement ok
 UPDATE dl_meta.ducklake_schema SET parent_schema_id = 4242 WHERE schema_name = 'b' AND end_snapshot IS NULL
 
-# the last table has two rows, which fail only the statements that read it
+# the last table has two rows, which fail only the statements that load its block
 statement ok
-INSERT INTO dl_meta.ducklake_table SELECT * FROM dl_meta.ducklake_table WHERE table_name = 't999'
+INSERT INTO dl_meta.ducklake_table SELECT * FROM dl_meta.ducklake_table WHERE table_name = 'newest'
 
 statement ok
 DETACH dl
@@ -128,7 +132,7 @@ SELECT k FROM dl.main.keep
 42
 
 statement error
-SELECT * FROM dl.main.t999
+SELECT * FROM dl.main.newest
 ----
 already exists
 

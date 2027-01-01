@@ -25,6 +25,13 @@ INSERT INTO lake.events VALUES (1)
 statement ok
 SET VARIABLE one_table = (SELECT max(snapshot_id) FROM lake.snapshots())
 
+# the ids of visits and logs are low and that of items is the highest one, so items does not load together with them
+statement ok
+CREATE TABLE lake.visits (i INTEGER)
+
+statement ok
+CREATE TABLE lake.logs (i INTEGER)
+
 statement ok
 BEGIN
 
@@ -52,7 +59,7 @@ statement ok
 ALTER TABLE lake.items ADD COLUMN name VARCHAR DEFAULT 'item'
 
 statement ok
-DROP TABLE lake.t0
+DROP TABLE lake.visits
 
 statement ok
 CREATE TABLE lake.returns AS SELECT 3 AS id
@@ -80,11 +87,11 @@ FROM dev.items ORDER BY id
 
 query I
 SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables()
-WHERE database_name = 'dev' AND table_name IN ('t0', 't1', 'returns')
+WHERE database_name = 'dev' AND table_name IN ('visits', 'logs', 'returns')
 ----
-t0 t1
+logs visits
 
-# the lookup loaded one part of the tables and the list the rest
+# the lookup loaded one part of the tables and the list another one
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
 ----
@@ -97,11 +104,11 @@ FROM lake.items
 
 query I
 SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables()
-WHERE database_name = 'lake' AND table_name IN ('t0', 't1', 'returns')
+WHERE database_name = 'lake' AND table_name IN ('visits', 'logs', 'returns')
 ----
-returns t1
+logs returns
 
-# dev at a snapshot with one table reads the later inlined data table of events too, whose schema version has 1102
+# dev at a snapshot with one table reads the later inlined data table of events too, whose schema version has 1104
 statement ok
 DETACH dev
 
