@@ -53,6 +53,13 @@ WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_visibility AS e%'
 ----
 1	1
 
+# only the table with an unreachable version gets a row DELETE
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_% AS r WHERE%'
+----
+1
+
 # no statement deletes an end by its snapshot range
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
