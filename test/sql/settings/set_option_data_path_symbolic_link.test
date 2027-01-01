@@ -1,0 +1,132 @@
+# name: test/sql/settings/set_option_data_path_symbolic_link.test
+# description: A new data path keeps the path of a symbolic link that gives a partition value, unless it has the value too
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_symbolic_link.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH 'data/parquet')
+
+statement ok
+CREATE TABLE lake.partition_value(f FLOAT, p VARCHAR)
+
+statement ok
+CREATE TABLE lake.null_value(f FLOAT, q INTEGER)
+
+statement ok
+CREATE TABLE lake.no_value(f FLOAT)
+
+statement ok
+CREATE TABLE lake.two_values(backlink_count INTEGER, p VARCHAR)
+
+statement ok
+DETACH lake
+
+# data/links has links to the stored data path, such as bucket=1, and p=01 has a link to a file in it
+foreach data_path data/links data/links/bucket=1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{data_path}', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'partition_value', 'data/links/p=*/float16.parquet', allow_missing => true)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'null_value', 'data/links/q=NULL/float16.parquet', allow_missing => true)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'no_value', 'data/links/p=01/float16.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'two_values', 'data/links/p=2/no_null_count/*/*/*.parquet', allow_missing => true, ignore_extra_columns => true)
+
+statement ok
+DETACH lake
+
+endloop
+
+# the new data path gives p the value 01, because its folder has an escaped 0, but an escaped NULL is a text
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/q=%4EULL' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/q=%4EULL/p=%301' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/parquet/float16.parquet')) TO '{DATA_PATH}/q=%4EULL/p=%301/float16.parquet' (FORMAT blob)
+
+statement ok
+COPY (SELECT 1 AS i, 1 AS backlink_count, NULL AS http_status_code) TO '{DATA_PATH}/q=%4EULL/p=%301/no_null_count' (FORMAT parquet, PARTITION_BY (backlink_count, http_status_code))
+
+statement ok
+COPY (SELECT content FROM read_blob('data/parquet/no_null_count/*/*/*')) TO '{DATA_PATH}/q=%4EULL/p=%301/no_null_count/backlink_count=1/http_status_code=__HIVE_DEFAULT_PARTITION__/no_null_count.parquet' (FORMAT blob)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/q=%4EULL/p=%301', OVERRIDE_DATA_PATH true)
+
+statement ok
+FROM lake.no_value
+
+# another branch can add a file with a mapping after this client read all of them
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET mapping_id = mapping_id + 1000
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_column_mapping SET mapping_id = mapping_id + 1000
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_name_mapping SET mapping_id = mapping_id + 1000
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/q=%4EULL/p=%301')
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'The data_path option keeps the path of every added file that would lose a partition value, such as "%data/links/%"'
+----
+1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+SELECT COALESCE(p, 'none'), count(*) FROM lake.partition_value GROUP BY ALL ORDER BY ALL
+----
+(empty)	3
+01	3
+1	3
+2	3
+latest	3
+none	3
+
+query II
+SELECT q, count(*) FROM lake.null_value GROUP BY ALL
+----
+NULL	6
+
+# the new path has the value of backlink_count as well, but not that of p
+query III
+SELECT COALESCE(p, 'none'), backlink_count, count(*) FROM lake.two_values GROUP BY ALL ORDER BY ALL
+----
+2	1	200
+none	1	200
+
+# the file moved for the link p=01 and for both rows without a value
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 'partition_value') WHERE data_file LIKE '%data/links/p=%'),
+       (SELECT count(*) FROM ducklake_list_files('lake', 'no_value') WHERE data_file LIKE '{DATA_PATH}/q=%4EULL/p=%301/float16.parquet')
+----
+4	2

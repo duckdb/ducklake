@@ -20,6 +20,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -271,6 +272,42 @@ string DuckLakeUtil::NormalizeDataPath(string data_path, const string &separator
 	StringUtil::RTrim(data_path, "/\\");
 	data_path += separator;
 	return data_path;
+}
+
+const string &DuckLakeUtil::CanonicalDirectory(FileSystem &fs, const string &directory,
+                                               unordered_map<string, string> &directories) {
+	auto entry = directories.find(directory);
+	if (entry == directories.end()) {
+		entry = directories.emplace(directory, fs.CanonicalizePath(directory)).first;
+	}
+	return entry->second;
+}
+
+//! The path without the case of its letters and, except on Windows, without their Unicode normal form
+static string FoldPath(FileSystem &fs, const string &path) {
+	if (!Utf8Proc::IsValid(path.c_str(), path.size())) {
+		return path;
+	}
+	// StringUtil::Lower changes only the letters of ASCII
+	string lower(LowerLength(path.c_str(), path.size()), '\0');
+	LowerCase(path.c_str(), path.size(), &lower[0]);
+	if (DuckLakeUtil::PathSeparator(fs, path) != "/") {
+		return lower;
+	}
+	auto normalized = Utf8Proc::Normalize(lower.c_str(), lower.size());
+	string result(normalized);
+	free(normalized);
+	return result;
+}
+
+bool DuckLakeUtil::IsSamePath(FileSystem &fs, const string &path, const string &canonical_path) {
+	if (path == canonical_path) {
+		return true;
+	}
+	// a file system that ignores the case finds a canonical path in upper and in lower case
+	return FoldPath(fs, path) == FoldPath(fs, canonical_path) &&
+	       fs.CanonicalizePath(StringUtil::Upper(canonical_path)) == canonical_path &&
+	       fs.CanonicalizePath(StringUtil::Lower(canonical_path)) == canonical_path;
 }
 
 string DuckLakeUtil::JoinPath(FileSystem &fs, const string &a, const string &b) {

@@ -9,9 +9,11 @@
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -83,15 +85,15 @@ struct HivePartition {
 	optional_idx partition_key_index;
 };
 
-static bool IsValidTransformedHivePartitionValue(const HivePartition &hive_partition,
+static bool IsValidTransformedHivePartitionValue(const Value &hive_value,
                                                  const DuckLakePartitionField &partition_field) {
 	if (partition_field.transform.type != DuckLakeTransformType::BUCKET) {
 		return true;
 	}
-	if (hive_partition.hive_value.IsNull()) {
+	if (hive_value.IsNull()) {
 		return true;
 	}
-	auto bucket_value = hive_partition.hive_value.GetValue<int32_t>();
+	auto bucket_value = hive_value.GetValue<int32_t>();
 	if (bucket_value < 0) {
 		return false;
 	}
@@ -119,6 +121,48 @@ struct ParquetFileMetadata {
 	vector<pair<FieldIndex, reference<ParquetColumn>>> variant_columns;
 };
 
+// The absolute path of a file without "." and "..", in which a symbolic link stays the link
+static string GetAbsolutePath(FileSystem &fs, const string &file_path, const string &canonical_path) {
+	if (DuckLakeUtil::IsRemotePath(file_path)) {
+		return canonical_path;
+	}
+	auto path = Path::FromString(fs.ConvertSeparators(file_path));
+	// on Windows "\name" starts at the root of the current drive
+	auto from_root = path.GetBase() == "\\";
+	if (from_root || !path.IsAbsolute()) {
+		auto working_directory = Path::FromString(FileSystem::GetWorkingDirectory());
+		path = (from_root ? Path::FromString(working_directory.GetBase()) : working_directory).Join(path.GetPath());
+	}
+	auto absolute_path = path.ToString();
+	if (DuckLakeUtil::IsSamePath(fs, absolute_path, canonical_path)) {
+		return canonical_path;
+	}
+	// the text misses ".." behind a link, a name with a backslash and "C:name" on another drive
+	return fs.CanonicalizePath(absolute_path) == canonical_path ? absolute_path : canonical_path;
+}
+
+//! The values that the table reads from the hive keys of a path
+struct HivePathValues {
+	map<string, Value> values;
+	//! Whether the table takes these values
+	bool valid = true;
+
+	//! Whether another path gives all of these values as well
+	bool ContainedIn(const HivePathValues &other) const {
+		return std::all_of(values.begin(), values.end(), [&](const pair<const string, Value> &entry) {
+			auto other_value = other.values.find(entry.first);
+			return other_value != other.values.end() && Value::NotDistinctFrom(entry.second, other_value->second);
+		});
+	}
+	//! Whether another path gives another value for one of the keys
+	bool ConflictsWith(const HivePathValues &other) const {
+		return std::any_of(values.begin(), values.end(), [&](const pair<const string, Value> &entry) {
+			auto other_value = other.values.find(entry.first);
+			return other_value != other.values.end() && !Value::NotDistinctFrom(entry.second, other_value->second);
+		});
+	}
+};
+
 struct DuckLakeFileProcessor {
 public:
 	DuckLakeFileProcessor(DuckLakeTransaction &transaction, ClientContext &context,
@@ -138,8 +182,15 @@ public:
 			partition_key_names = DuckLakePartitionUtils::GetPartitionKeyNames(*partition_data, table.GetFieldData());
 			for (idx_t field_idx = 0; field_idx < partition_data->fields.size(); field_idx++) {
 				auto &partition_field = partition_data->fields[field_idx];
+				auto field_id = table.GetFieldData().GetByFieldIndex(partition_field.field_id);
+				auto key_type =
+				    DuckLakePartitionUtils::GetPartitionKeyType(partition_field.transform.type, field_id->Type());
+				partition_key_types.emplace(partition_key_names[field_idx], std::move(key_type));
 				if (partition_field.transform.type == DuckLakeTransformType::IDENTITY) {
 					identity_hive_keys.emplace(partition_field.field_id.index, partition_key_names[field_idx]);
+					if (not_null_columns.count(partition_field.field_id.index)) {
+						not_null_partition_keys.insert(partition_key_names[field_idx]);
+					}
 				}
 			}
 		}
@@ -150,6 +201,14 @@ public:
 private:
 	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
 	void AddFilesFromMetadata(const DataChunk &chunk, vector<DuckLakeDataFile> &result);
+	//! The hive key of a column with its name in the file, or its name in the table if the file does not have it
+	const string &GetHiveKey(const DuckLakeFieldId &field_id, const string &name) const;
+	//! The type of the values of a hive key and whether one can be NULL, if the table reads the key for the file
+	optional_ptr<const LogicalType> GetHiveType(const ParquetFileMetadata &file, const string &hive_key,
+	                                            bool &allows_null) const;
+	HivePathValues GetHiveValues(const ParquetFileMetadata &file, const string &path);
+	string GetStoredPath(FileSystem &fs, const ParquetFileMetadata &file, const string &path,
+	                     const string &canonical_path, const std::function<bool(const ParquetColumn &)> &can_have_null);
 	DuckLakeDataFile AddFileToTable(ParquetFileMetadata &file);
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
 	void CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
@@ -185,13 +244,17 @@ private:
 	bool ignore_extra_columns;
 	map<string, string> hive_partitions;
 	bool hive_partitioning;
-	unordered_set<string> processed_files;
+	//! The hive values of the files that were added, by their canonical path
+	unordered_map<string, vector<HivePathValues>> processed_files;
+	unordered_map<string, string> canonical_directories;
 	unordered_set<idx_t> skipped_fields;
 	//! The types bound from the DuckDB type strings of the files
 	unordered_map<string, LogicalType> bound_types;
 	//! The root columns of the table that do not allow NULL values, by field index
 	unordered_map<idx_t, Identifier> not_null_columns;
 	vector<string> partition_key_names;
+	map<string, LogicalType> partition_key_types;
+	unordered_set<string> not_null_partition_keys;
 	//! The hive keys of the identity partitions by field index
 	unordered_map<idx_t, string> identity_hive_keys;
 };
@@ -250,6 +313,8 @@ void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<D
 	// the stream lasts as long as the mapping, so it takes the time limit of the caller
 	auto time_limit = Settings::Get<MaxExecutionTimeSetting>(context);
 	Settings::Set<MaxExecutionTimeSetting>(*connection->context, SetScope::SESSION, Value::BIGINT(time_limit));
+	// a file that is listed more than once is added by its first path
+	Settings::Set<PreserveInsertionOrderSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(true));
 	auto result = connection->Submit(StringUtil::Format(R"(
 SELECT
     list_transform(parquet_file_metadata, lambda x: struct_pack(
@@ -310,35 +375,7 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 		auto file_entry = file_iter[row_idx].GetChildValue(0);
 		auto filepath = file_entry.GetChildValue<0>().GetValue().GetString();
 
-		// Use canonicalize path to detect duplicate files
-		auto &fs = FileSystem::GetFileSystem(context);
-		auto canonical_filepath = fs.CanonicalizePath(filepath);
-
-		// Check if we've already processed this file (can happen with overlapping globs)
-		if (processed_files.count(canonical_filepath)) {
-			// File already processed in a previous glob, skip
-			continue;
-		}
-		processed_files.insert(canonical_filepath);
-
-		// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
-		// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
-		// The canonical path remains the deduplication key, but the rebased path is persisted.
-		auto persisted_filepath = canonical_filepath;
-		auto &data_path = transaction.GetCatalog().DataPath();
-		if (!data_path.empty()) {
-			auto canonical_data_path = fs.CanonicalizePath(data_path);
-			auto path_separator = fs.PathSeparator(data_path);
-			if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
-				canonical_data_path += path_separator;
-			}
-			if (StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
-				persisted_filepath = data_path + canonical_filepath.substr(canonical_data_path.size());
-			}
-		}
-
 		ParquetFileMetadata file;
-		file.filepath = std::move(persisted_filepath);
 		file.row_count = file_entry.GetChildValue<1>().GetValue();
 		file.file_size_bytes = file_entry.GetChildValue<2>().GetValue();
 		file.footer_size = file_entry.GetChildValue<3>().GetValue();
@@ -411,6 +448,32 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 				child_counts.push_back(child_count);
 			}
 		}
+
+		auto &fs = FileSystem::GetFileSystem(context);
+		auto canonical_filepath = fs.CanonicalizePath(filepath);
+		// a footer can leave the number of NULL values open
+		auto can_have_null = [&](const ParquetColumn &column) {
+			for (auto stats_entry : stats_iter[row_idx].GetChildValues()) {
+				auto column_id = stats_entry.GetChildValue<0>();
+				idx_t null_count;
+				if (column_id.IsValid() && NumericCast<idx_t>(column_id.GetValue()) == column.column_id &&
+				    (!TryGetCount(stats_entry.GetChildValue<3>(), null_count) || null_count > 0)) {
+					return true;
+				}
+			}
+			return false;
+		};
+		file.filepath = GetStoredPath(fs, file, filepath, canonical_filepath, can_have_null);
+		// overlapping globs and links list a file again, which is only added for another value of a hive key
+		auto hive_values = GetHiveValues(file, file.filepath);
+		auto &added_files = processed_files[canonical_filepath];
+		auto is_added = std::any_of(added_files.begin(), added_files.end(), [&](const HivePathValues &added_values) {
+			return !hive_values.ConflictsWith(added_values);
+		});
+		if (is_added) {
+			continue;
+		}
+		added_files.push_back(std::move(hive_values));
 
 		DetermineMapping(file);
 
@@ -595,6 +658,23 @@ static vector<LogicalType> AcceptedSourceTypes(const LogicalType &type) {
 	}
 }
 
+//! Whether a column of the type accepts a column of a file and holds each of its values
+static bool AcceptsEveryValue(const LogicalType &type, const ParquetColumn &column) {
+	auto &source_type = column.duckdb_type;
+	if (type.id() == LogicalTypeId::DECIMAL && source_type.id() == LogicalTypeId::DECIMAL) {
+		return BoundCastExpression::CastIsInvertible(source_type, type);
+	}
+	if (type.id() == LogicalTypeId::GEOMETRY && !StringUtil::StartsWith(column.logical_type, "Geometry")) {
+		// the reader also reads the BLOB columns of GeoParquet v1 files as GEOMETRY
+		return false;
+	}
+	if (!type.IsIntegral()) {
+		return source_type == type;
+	}
+	auto types = AcceptedSourceTypes(type);
+	return std::find(types.begin(), types.end(), source_type) != types.end();
+}
+
 bool DuckLakeParquetTypeChecker::CheckTypes(const vector<LogicalType> &types) {
 	for (auto &type : types) {
 		if (source_type == type) {
@@ -680,6 +760,159 @@ void DuckLakeParquetTypeChecker::CheckMatchingType() {
 		}
 		break;
 	}
+}
+
+const string &DuckLakeFileProcessor::GetHiveKey(const DuckLakeFieldId &field_id, const string &name) const {
+	auto identity_key = identity_hive_keys.find(field_id.GetFieldIndex().index);
+	return identity_key == identity_hive_keys.end() ? name : identity_key->second;
+}
+
+static optional_ptr<const ParquetColumn> FindColumn(const ParquetFileMetadata &file, const Identifier &name) {
+	auto column = std::find_if(file.columns.begin(), file.columns.end(),
+	                           [&](const unique_ptr<ParquetColumn> &column) { return column->name == name; });
+	return column == file.columns.end() ? nullptr : column->get();
+}
+
+optional_ptr<const LogicalType> DuckLakeFileProcessor::GetHiveType(const ParquetFileMetadata &file,
+                                                                   const string &hive_key, bool &allows_null) const {
+	auto partition_key_type = partition_key_types.find(hive_key);
+	if (partition_key_type != partition_key_types.end()) {
+		allows_null = !not_null_partition_keys.count(hive_key);
+		return &partition_key_type->second;
+	}
+	Identifier name(hive_key);
+	auto &columns = table.GetColumns();
+	if (!columns.ColumnExists(name)) {
+		return nullptr;
+	}
+	auto &field_id = table.GetFieldId(columns.GetColumn(name).Physical());
+	allows_null = !not_null_columns.count(field_id.GetFieldIndex().index);
+	auto column = FindColumn(file, name);
+	auto &column_name = column ? column->name : field_id.Name();
+	return GetHiveKey(field_id, column_name.GetIdentifierName()) == hive_key ? &field_id.Type() : nullptr;
+}
+
+HivePathValues DuckLakeFileProcessor::GetHiveValues(const ParquetFileMetadata &file, const string &path) {
+	HivePathValues result;
+	if (!hive_partitioning) {
+		return result;
+	}
+	for (auto &entry : HivePartitioning::Parse(path)) {
+		auto allows_null = true;
+		auto type = GetHiveType(file, entry.first, allows_null);
+		if (!type) {
+			continue;
+		}
+		try {
+			auto value = HivePartitioning::GetValue(context, entry.first, entry.second, *type);
+			result.valid = result.valid && !type->IsNested() && (allows_null || !value.IsNull());
+			result.values.emplace(entry.first, std::move(value));
+		} catch (InvalidInputException &) {
+			result.valid = false;
+		}
+	}
+	if (!partition_key_names.empty()) {
+		// a partitioned table takes a value for each of its keys and for no other column
+		auto &partition_fields = table.GetPartitionData()->fields;
+		result.valid = result.valid && result.values.size() == partition_key_types.size();
+		for (idx_t field_idx = 0; field_idx < partition_fields.size(); field_idx++) {
+			auto value = result.values.find(partition_key_names[field_idx]);
+			result.valid = result.valid && value != result.values.end() &&
+			               IsValidTransformedHivePartitionValue(value->second, partition_fields[field_idx]);
+		}
+	}
+	return result;
+}
+
+string DuckLakeFileProcessor::GetStoredPath(FileSystem &fs, const ParquetFileMetadata &file, const string &path,
+                                            const string &canonical_path,
+                                            const std::function<bool(const ParquetColumn &)> &can_have_null) {
+	auto &catalog = transaction.GetCatalog();
+	auto &data_path = catalog.DataPath();
+	// a canonical directory with a separator at its end
+	auto canonical_folder = [&](const string &folder) {
+		return DuckLakeUtil::JoinPath(fs, DuckLakeUtil::CanonicalDirectory(fs, folder, canonical_directories),
+		                              string());
+	};
+	auto canonical_data_path = data_path.empty() ? string() : canonical_folder(data_path);
+	auto is_in_folder = [&](const string &folder) {
+		return !folder.empty() && StringUtil::StartsWith(canonical_path, canonical_folder(folder));
+	};
+	auto file_in_data_path = is_in_folder(data_path);
+	// a path in the data path begins with it as it is configured, also when the data path leads through a link
+	auto join_data_path = [&](const string &file_path) {
+		// on Windows a URL has another separator than any other path
+		auto slashes = StringUtil::Replace(file_path, DuckLakeUtil::PathSeparator(fs, canonical_path), "/");
+		return data_path + StringUtil::Replace(slashes, "/", catalog.PathSeparator(data_path));
+	};
+	auto own_path =
+	    file_in_data_path ? join_data_path(canonical_path.substr(canonical_data_path.size())) : canonical_path;
+	auto absolute_path = GetAbsolutePath(fs, path, canonical_path);
+	if (absolute_path == canonical_path) {
+		return own_path;
+	}
+	auto link = Path::FromString(absolute_path);
+	auto folder = link.GetBase();
+	auto link_path = folder;
+	// the first folder of the path that lies in the data path, also by another name
+	string lake_folder;
+	idx_t lake_start = 0;
+	for (auto &name : link.GetPathSegments()) {
+		auto name_path = canonical_folder(folder);
+		if (lake_folder.empty() && !data_path.empty() && StringUtil::StartsWith(name_path, canonical_data_path)) {
+			lake_folder = name_path;
+			lake_start = link_path.size();
+		}
+		name_path += name;
+		folder = DuckLakeUtil::JoinPath(fs, folder, name);
+		auto &path_on_disk = folder == absolute_path
+		                         ? canonical_path
+		                         : DuckLakeUtil::CanonicalDirectory(fs, folder, canonical_directories);
+		// only the name of a link stays as it is written
+		auto is_link = !DuckLakeUtil::IsSamePath(fs, name_path, path_on_disk);
+		link_path += is_link ? name : path_on_disk.substr(name_path.size() - name.size());
+		link_path += link.GetSeparator();
+	}
+	link_path.pop_back();
+	auto link_values = GetHiveValues(file, link_path);
+	auto link_in_data_path = false;
+	if (!lake_folder.empty()) {
+		auto lake_path = join_data_path(lake_folder.substr(canonical_data_path.size()) + link_path.substr(lake_start));
+		auto lake_values = GetHiveValues(file, lake_path);
+		// a link in front of the data path only counts for the value that it gives
+		link_in_data_path = StringUtil::StartsWith(link_path, lake_folder) || link_values.ContainedIn(lake_values);
+		if (link_in_data_path) {
+			link_path = std::move(lake_path);
+			link_values = std::move(lake_values);
+		}
+	}
+	// a link elsewhere does not move with the data path
+	if (!link_values.valid || (file_in_data_path && !link_in_data_path)) {
+		return own_path;
+	}
+	auto own_values = GetHiveValues(file, own_path);
+	if (!own_values.valid) {
+		return link_path;
+	}
+	// the table reads a value that the link leaves out from the column of the file, if it takes this column
+	for (auto &entry : own_values.values) {
+		if (link_values.values.count(entry.first)) {
+			continue;
+		}
+		auto allows_null = true;
+		auto type = GetHiveType(file, entry.first, allows_null);
+		auto column = FindColumn(file, Identifier(entry.first));
+		if (!column || !AcceptsEveryValue(*type, *column) || (!allows_null && can_have_null(*column))) {
+			return own_path;
+		}
+	}
+	// set_option of the data path moves the files of the stored one, which OVERRIDE_DATA_PATH hides
+	string stored_data_path;
+	catalog.TryGetConfigOption("data_path", stored_data_path, DuckLakeOptionScope());
+	// the lake owns a link in its data path to a file elsewhere
+	auto is_lake_link = link_in_data_path && !file_in_data_path &&
+	                    (DuckLakeUtil::IsRemotePath(stored_data_path) || !is_in_folder(stored_data_path));
+	return is_lake_link || !link_values.ContainedIn(own_values) ? link_path : own_path;
 }
 
 //! The reader reads a repeated group of a single column without a LIST annotation as that column
@@ -841,8 +1074,7 @@ bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata,
 	if (nested) {
 		return false;
 	}
-	auto identity_key = identity_hive_keys.find(field_id.GetFieldIndex().index);
-	auto &hive_key = identity_key == identity_hive_keys.end() ? name : identity_key->second;
+	auto &hive_key = GetHiveKey(field_id, name);
 	auto hive_entry = hive_partitions.find(hive_key);
 	if (hive_entry == hive_partitions.end()) {
 		return false;
@@ -1157,7 +1389,7 @@ DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file
 					break;
 					// LCOV_EXCL_STOP
 				}
-				if (!IsValidTransformedHivePartitionValue(hive_partition_value, *partition_field)) {
+				if (!IsValidTransformedHivePartitionValue(hive_partition_value.hive_value, *partition_field)) {
 					invalid_partition = true;
 					break;
 				}

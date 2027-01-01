@@ -1,0 +1,72 @@
+# name: test/sql/add_files/add_files_symbolic_link_data_path.test
+# description: ducklake_add_data_files stores the path of a symbolic link in the data path that leads out of it or gives a partition value
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/add_files_symbolic_link_data_path.db
+
+statement ok
+CREATE TABLE stored(data_path VARCHAR, partition_value VARCHAR, no_value VARCHAR)
+
+# data/links holds only the links, data holds the links and the file, data/parquet holds only the file
+# data/links/lake is a link to p=01, but a path in the data path begins with the data path as it is configured
+foreach data_path data/links data data/parquet data/links/lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{data_path}', OVERRIDE_DATA_PATH true)
+
+statement ok
+CREATE OR REPLACE TABLE dl.partition_value(f FLOAT, p INTEGER)
+
+statement ok
+CREATE OR REPLACE TABLE dl.no_value(f FLOAT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'partition_value', ['data/links/p=01/float16.parquet', 'data/links/p=2/float16.parquet'], allow_missing => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'no_value', 'data/links/p=01/float16.parquet')
+
+statement ok
+INSERT INTO stored SELECT '{data_path}', (SELECT string_agg(data_file, ' ' ORDER BY data_file) FROM ducklake_list_files('dl', 'partition_value')), (SELECT data_file FROM ducklake_list_files('dl', 'no_value'))
+
+# the table cannot read "latest" as a number, so it gets the file by its own path
+statement ok
+CALL ducklake_add_data_files('dl', 'partition_value', 'data/links/p=latest/float16.parquet', allow_missing => true)
+
+statement ok
+CREATE OR REPLACE TABLE dl.nested(f FLOAT, p VARIANT)
+
+# a nested column cannot read a partition value either
+statement ok
+CALL ducklake_add_data_files('dl', 'nested', 'data/links/p=2/float16.parquet', allow_missing => true)
+
+# only the path of the file has the month, so the year of the link is not read either
+statement ok
+CREATE OR REPLACE TABLE dl.calendar(id INTEGER, ts TIMESTAMPTZ, year INTEGER, month INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'calendar', 'data/links/year=2021/*/*/*.parquet')
+
+query II
+SELECT year, month FROM dl.calendar
+----
+2020	12
+
+statement ok
+DETACH dl
+
+endloop
+
+query III
+FROM stored ORDER BY ALL
+----
+data	data/links/p=01/float16.parquet data/links/p=2/float16.parquet	data/parquet/float16.parquet
+data/links	data/links/p=01/float16.parquet data/links/p=2/float16.parquet	data/links/p=01/float16.parquet
+data/links/lake	data/links/lake/float16.parquet	data/links/lake/float16.parquet
+data/parquet	data/parquet/float16.parquet	data/parquet/float16.parquet

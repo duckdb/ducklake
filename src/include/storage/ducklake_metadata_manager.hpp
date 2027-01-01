@@ -694,7 +694,7 @@ public:
 	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
 	                                                          CleanupType type);
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
-	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
+	virtual vector<DuckLakeKnownFile> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
@@ -1572,12 +1572,24 @@ protected:
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
-	//! An exact name keeps its case, its backslashes and its query string
+	//! An exact name keeps its case, and that of a remote file its backslashes and its query string
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
 	                         bool exact_name = false);
-	//! The canonical paths of the files the metadata or an open transaction refers to
-	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
-	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Whether a linked folder leads to a local file, the lake does not own such a file
+	bool IsBehindLinkedFolder(const string &path, unordered_map<string, string> &directories);
+	//! The size of a local file, not set when the file is missing or cannot be accessed
+	optional_idx LocalFileSize(const string &path);
+	//! The files the metadata or an open transaction refers to
+	//! A cache of directories leaves the links as they are, their targets are collected separately
+	DuckLakeKnownFiles GetKnownFiles(CleanupType type, const string &older_than,
+	                                 optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Resolves the possible links of the known files, which only a local file with an unknown path needs
+	//! Drops the recorded sizes of the files that are in place
+	void ResolvePossibleLinks(DuckLakeKnownFiles &known_files);
+	//! Whether an added file with the size of this file is missing or changed, it can be a link that lost this file
+	bool HasSizeOfMissingFile(DuckLakeKnownFiles &known_files, const string &path);
+	//! Whether a cleanup keeps a file, resolves the possible links of the known files when it has to
+	bool IsKnownFile(DuckLakeKnownFiles &known_files, const string &path);
 	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
 	void UpdateMovedFilePaths(bool as_spelled = false);
 

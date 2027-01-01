@@ -1,0 +1,37 @@
+# name: benchmark/micro/maintenance/delete_orphaned_files_added.benchmark
+# description: Dry run of ducklake_delete_orphaned_files over 1000 live added files and an orphan
+# group: [maintenance]
+
+name Delete Orphaned Files Added
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+cache_file delete_orphaned_files_added_ready.marker
+
+load
+COPY (SELECT i FROM range(1000 * 2048) t(i)) TO '${BENCHMARK_DIR}/delete_orphaned_files_added_data'
+(FORMAT PARQUET, ROW_GROUPS_PER_FILE 1, ROW_GROUP_SIZE 2048, OVERWRITE);
+@create delete_orphaned_files_added
+@attach delete_orphaned_files_added AS lake (DATA_PATH '${BENCHMARK_DIR}/delete_orphaned_files_added_data')
+CREATE TABLE lake.live (i BIGINT);
+CALL ducklake_add_data_files('lake', 'live', '${BENCHMARK_DIR}/delete_orphaned_files_added_data/*.parquet');
+COPY (SELECT 1 AS i) TO '${BENCHMARK_DIR}/delete_orphaned_files_added_data/orphan.parquet';
+DETACH lake;
+@seal delete_orphaned_files_added
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/delete_orphaned_files_added_ready.marker' (FORMAT CSV);
+@attach delete_orphaned_files_added AS lake
+
+reload
+@attach delete_orphaned_files_added AS lake
+
+run
+SELECT count(*) AS orphans FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true);
+
+result_query I
+SELECT orphans FROM __answer
+----
+1

@@ -744,7 +744,8 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
         "test/sql/data_inlining/flush_failure_removes_delete_files.test",
-        "test/sql/branches/branch_revert_failed_call_beside_pick.test"
+        "test/sql/branches/branch_revert_failed_call_beside_pick.test",
+        "test/sql/cleanup/cleanup_inaccessible_added_file.test"
       ]
     },
     {

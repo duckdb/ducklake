@@ -1,0 +1,163 @@
+# name: test/sql/cleanup/cleanup_symbolic_link.test
+# description: A cleanup of old files deletes a symbolic link and keeps a file that is still read through one
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH 'data/links')
+
+statement ok
+CREATE TABLE dl.link(f FLOAT)
+
+statement ok
+CREATE TABLE dl.file(f FLOAT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'link', 'data/links/p=01/float16.parquet')
+
+# an earlier release stored a path as it was written
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_data_file SET path = 'data/links/./p=01/float16.parquet'
+
+# the link p=2 leads to data/parquet, whose parent is data
+statement ok
+CALL ducklake_add_data_files('dl', 'file', 'data/links/p=2/../parquet/float16.parquet')
+
+# a file is not missing because of the backslash in its name
+statement ok
+COPY (SELECT content FROM read_blob('data/parquet/float16.parquet')) TO '{TEST_DIR}/back\slash.parquet' (FORMAT blob)
+
+statement ok
+CREATE TABLE dl.backslash(f FLOAT)
+
+foreach table link backslash
+
+statement ok
+CALL ducklake_add_data_files('dl', '{table}', '{TEST_DIR}/back\slash.parquet')
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE dl.link(f FLOAT)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+data/links/./p=01/float16.parquet
+
+statement ok
+DROP TABLE dl.file
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT regexp_extract(path, 'data/(links|parquet)/.*') FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true) ORDER BY ALL
+----
+data/links/./p=01/float16.parquet
+data/parquet/float16.parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/cleanup_symbolic_link_orphans.db' AS orphans (DATA_PATH 'data')
+
+statement ok
+CREATE TABLE orphans.link(f FLOAT, p INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('orphans', 'link', 'data/links/p=01/float16.parquet', allow_missing => true)
+
+query I
+SELECT path FROM ducklake_delete_orphaned_files('orphans', cleanup_all => true, dry_run => true) WHERE path LIKE '%/float16.parquet'
+----
+
+# the first release stored the separators of Windows, year=2021 is a link to a folder that the cleanup lists
+statement ok
+UPDATE __ducklake_metadata_orphans.ducklake_data_file SET mapping_id = NULL, path = 'data\links\year=2021\day=31\hour=17\ducklake-01a156c0-a90f-754a-a4cc-eace51785c7d.parquet'
+
+query I
+SELECT path FROM ducklake_delete_orphaned_files('orphans', cleanup_all => true, dry_run => true) WHERE path LIKE '%/ducklake-01a156c0-a90f-754a-a4cc-eace51785c7d.parquet'
+----
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# a name that only ends like one of DuckLake is the name of an added file, and lake is a link to p=01
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion(data_file_id, path, path_is_relative, schedule_start) VALUES (1000, 'lake/t/back\ducklake-01a156c0-a90f-754a-a4cc-eace51785c7d.parquet', true, now())
+
+# a file behind a linked folder is not deleted, only its row is removed
+statement ok
+CREATE TABLE dl.folder(http_status_code INTEGER, backlink_count BIGINT, f VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'folder', ['data/links/backlink_count=2/f=1/no_null_count.parquet', 'data/links/f=latest/*/*.parquet'])
+
+statement ok
+DROP TABLE dl.folder
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true))
+FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+6	2
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'The cleanup does not delete files behind a linked folder, such as "data/links/%.parquet"'
+----
+1
+
+# a row of an open transaction reads the file through both links
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_add_data_files('dl', 'link', 'data/links/ducklake-00000000-0000-0000-0000-000000000000.parquet')
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+
+statement ok con2
+COMMIT
+
+# a row is an added file by its mapping, its name or its place, an early release wrote no mapping and the separators of Windows
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table SET path = 'data/links/', path_is_relative = false WHERE table_name = 'link'
+
+foreach row (mapping_id,'ducklake-00000000-0000-0000-0000-000000000000.parquet',true) (NULL,'p=01/float16.parquet',true) (NULL,'data/links/ducklake-00000000-0000-0000-0000-000000000000.parquet',false) (NULL,'data\links\ducklake-00000000-0000-0000-0000-000000000000.parquet',false)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_data_file SET (mapping_id, path, path_is_relative) = {row} WHERE path NOT LIKE '%slash.parquet'
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+
+endloop
+
+# a later schedule of the link keeps the file before the cutoff
+statement ok
+SET VARIABLE before_the_drop = now()
+
+statement ok
+DROP TABLE dl.link
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('dl', older_than => getvariable('before_the_drop'), dry_run => true)
+----

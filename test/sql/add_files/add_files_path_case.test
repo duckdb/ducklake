@@ -1,0 +1,47 @@
+# name: test/sql/add_files/add_files_path_case.test
+# description: ducklake_add_data_files reads the partition values from the path on disk when it is written in another way
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_path_case')
+
+statement ok
+CREATE TABLE dl.test(http_status_code VARCHAR, backlink_count INTEGER)
+
+# only a file system that ignores the case finds the path in lower case
+statement ok
+SET VARIABLE path = (SELECT max(file) FROM glob(['data/parquet/no_null_count/backlink_count=1/http_status_code=__HIVE_DEFAULT_PARTITION__/no_null_count.parquet', 'data/parquet/no_null_count/backlink_count=1/http_status_code=__hive_default_partition__/no_null_count.parquet']))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'test', getvariable('path'))
+
+query II
+SELECT count(*), count(http_status_code) FROM dl.test
+----
+200	0
+
+# only macOS finds a letter with an accent that is written as one character, the folder has it as two
+statement ok
+COPY (SELECT 1 AS i) TO ('{TEST_DIR}/country=e' || chr(769)) (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+CREATE TABLE dl.form(i INTEGER, country VARCHAR)
+
+statement ok
+SET VARIABLE path = (SELECT max(file) FROM glob(['{TEST_DIR}/country=e' || chr(769) || '/data_0.parquet', '{TEST_DIR}/country=' || chr(233) || '/data_0.parquet']))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'form', getvariable('path'))
+
+query II
+SELECT i, length(country) FROM dl.form
+----
+1	2

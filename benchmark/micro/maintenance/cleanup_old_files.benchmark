@@ -1,0 +1,47 @@
+# name: benchmark/micro/maintenance/cleanup_old_files.benchmark
+# description: Dry run of ducklake_cleanup_old_files over 1000 written and 100 added files next to 100 live added files
+# group: [maintenance]
+
+name Cleanup Old Files
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+cache_file cleanup_old_files_ready.marker
+
+load
+COPY (SELECT i FROM range(100 * 2048) t(i)) TO '${BENCHMARK_DIR}/cleanup_old_files_live'
+(FORMAT PARQUET, ROW_GROUPS_PER_FILE 1, ROW_GROUP_SIZE 2048, OVERWRITE);
+COPY (SELECT i FROM range(100 * 2048) t(i)) TO '${BENCHMARK_DIR}/cleanup_old_files_dropped'
+(FORMAT PARQUET, ROW_GROUPS_PER_FILE 1, ROW_GROUP_SIZE 2048, OVERWRITE);
+@create cleanup_old_files
+@attach cleanup_old_files AS lake (DATA_PATH '${BENCHMARK_DIR}/cleanup_old_files_data')
+CREATE TABLE lake.live (i BIGINT);
+CALL ducklake_add_data_files('lake', 'live', '${BENCHMARK_DIR}/cleanup_old_files_live/*.parquet');
+CREATE TABLE lake.dropped_added (i BIGINT);
+CALL ducklake_add_data_files('lake', 'dropped_added', '${BENCHMARK_DIR}/cleanup_old_files_dropped/*.parquet');
+DROP TABLE lake.dropped_added;
+CREATE TABLE lake.dropped (k INTEGER);
+ALTER TABLE lake.dropped SET PARTITIONED BY (k);
+CALL lake.set_option('data_inlining_row_limit', 0);
+INSERT INTO lake.dropped SELECT i FROM range(1000) t(i);
+DROP TABLE lake.dropped;
+CALL ducklake_expire_snapshots('lake', older_than => now());
+DETACH lake;
+@seal cleanup_old_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/cleanup_old_files_ready.marker' (FORMAT CSV);
+@attach cleanup_old_files AS lake
+
+reload
+@attach cleanup_old_files AS lake
+
+run
+SELECT count(*) AS scheduled FROM ducklake_cleanup_old_files('lake', cleanup_all => true, dry_run => true);
+
+result_query I
+SELECT scheduled FROM __answer
+----
+1100

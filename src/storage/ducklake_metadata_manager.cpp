@@ -1,6 +1,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -11096,34 +11097,48 @@ timestamp_tz_t DuckLakeMetadataManager::GetSnapshotTime(idx_t branch_id, idx_t s
 	return snapshots.empty() ? timestamp_tz_t(0) : snapshots[0].time;
 }
 
+//! Whether a file is named like the files that DuckLake writes
+static constexpr const char *HAS_DUCKLAKE_NAME =
+    "regexp_matches(path, "
+    "'(^|/)ducklake-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}((_[0-9]+)?[.]parquet|-delete[.](parquet|puffin))$')";
+
+//! Whether a scheduled file was added, DuckLake writes its own files below the folders of a schema and a table
+//! A schema of the first release has no folder, so the files of its tables count as added
+static string IsAddedFileSql() {
+	return StringUtil::Format("NOT path_is_relative OR NOT regexp_matches(path, '^[^/=]+/[^/=]+/') OR NOT %s",
+	                          HAS_DUCKLAKE_NAME);
+}
+
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
                                                                               const string &older_than) {
-	string query = R"(
-SELECT data_file_id, path, path_is_relative, schedule_start
+	auto query = StringUtil::Format(R"(
+SELECT data_file_id, path, path_is_relative, schedule_start, %s AS is_added
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-)";
+)",
+	                                IsAddedFileSql());
 	if (!older_than.empty()) {
 		query += StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	unordered_map<string, string> directories;
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
 		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		info.behind_link = row.GetValue<bool>(4) && IsBehindLinkedFolder(info.path, directories);
 		result.push_back(std::move(info));
 	}
 	if (result.empty()) {
 		return result;
 	}
 	// a file that was added more than once stays while another row names it
-	unordered_map<string, string> directories;
 	auto known_files = GetKnownFiles(CleanupType::OLD_FILES, older_than, directories);
 	vector<DuckLakeFileForCleanup> unused_files;
 	for (auto &file : result) {
-		if (!known_files.count(CanonicalFilePath(file.path, directories))) {
+		if (!IsKnownFile(known_files, file.path)) {
 			unused_files.push_back(std::move(file));
 		}
 	}
@@ -11131,7 +11146,8 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 }
 
 string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const {
-	string query = R"(SELECT REPLACE(
+	// an early release added files without a mapping
+	auto query = StringUtil::Format(R"(SELECT
            CASE
                WHEN NOT file_relative THEN file_path
                ELSE CASE
@@ -11141,38 +11157,35 @@ string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, c
                                  ELSE {DATA_PATH} || schema_path || table_path || file_path
                              END
                    END
-           END,
-           '\',
-           '/'
-       ) AS full_path
+           END AS full_path, can_be_link, file_size_bytes
 FROM
   (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path, file_path,
           (s.path IS NULL OR s.path_is_relative) AS schema_relative,
-          (t.path IS NULL OR t.path_is_relative) AS table_relative, file_relative FROM (
-    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id
+          (t.path IS NULL OR t.path_is_relative) AS table_relative, file_relative, can_be_link, file_size_bytes FROM (
+    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id,
+           mapping_id IS NOT NULL OR NOT path_is_relative OR NOT %s AS can_be_link, file_size_bytes
     FROM {METADATA_CATALOG}.ducklake_data_file f
     UNION ALL
-    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id
+    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id, false AS can_be_link, file_size_bytes
     FROM {METADATA_CATALOG}.ducklake_delete_file f
   ) AS f
    JOIN {METADATA_CATALOG}.ducklake_table t ON f.table_id = t.table_id
    JOIN {METADATA_CATALOG}.ducklake_schema s ON t.schema_id = s.schema_id) AS r
-)";
+)",
+	                                HAS_DUCKLAKE_NAME);
 	if (type == CleanupType::OLD_FILES && older_than.empty()) {
 		return query;
 	}
-	query += R"(
+	query += StringUtil::Format(R"(
 UNION ALL
-SELECT REPLACE(
+SELECT
     CASE
         WHEN NOT f.path_is_relative THEN f.path
         ELSE {DATA_PATH} || f.path
-    END ,
-           '\',
-           '/'
-) AS full_path
+    END AS full_path, %s AS can_be_link, CAST(NULL AS BIGINT) AS file_size_bytes
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
-)";
+)",
+	                            IsAddedFileSql());
 	if (type == CleanupType::OLD_FILES) {
 		query += StringUtil::Format("WHERE f.schedule_start::TIMESTAMPTZ >= %s", SQLString::ToString(older_than));
 	}
@@ -11219,13 +11232,13 @@ void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
 	}
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
+vector<DuckLakeKnownFile> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
 	auto query = GetKnownFilesForCleanupQuery(type, older_than);
-	vector<string> result;
+	vector<DuckLakeKnownFile> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 		for (auto &row : *known_files_res) {
-			result.push_back(row.GetValue<string>(0));
+			result.push_back({row.GetValue<string>(0), row.GetValue<bool>(1), OptIdx(row, 2)});
 		}
 	};
 	// the view of the transaction names what it wrote itself
@@ -11282,21 +11295,28 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
                                                   optional_ptr<unordered_map<string, string>> directories,
                                                   bool exact_name) {
-	auto normalized = exact_name ? path : StringUtil::Replace(path, "\\", "/");
+	auto normalized = StringUtil::Replace(path, "\\", "/");
 	auto parsed = Path::FromString(normalized);
-	auto separator = normalized.rfind('/');
-	if (parsed.IsLocal() && directories && separator != string::npos) {
-		auto directory = normalized.substr(0, separator + 1);
-		auto entry = directories->find(directory);
-		if (entry == directories->end()) {
-			entry = directories->emplace(directory, GetFileSystem().CanonicalizePath(directory)).first;
+	if (parsed.IsLocal()) {
+		auto &fs = GetFileSystem();
+		// a name can have a backslash, except on Windows
+		auto separator = DuckLakeUtil::PathSeparator(fs, path);
+		auto file_path = LoadPath(path, separator);
+		if (!directories) {
+			return fs.CanonicalizePath(file_path);
 		}
-		auto canonical_path = entry->second + normalized.substr(separator);
+		auto name_start = file_path.find_last_of("/" + separator) + 1;
+		auto directory = file_path.substr(0, name_start);
+		auto canonical_path =
+		    directory.empty()
+		        ? fs.CanonicalizePath(file_path)
+		        : DuckLakeUtil::JoinPath(fs, DuckLakeUtil::CanonicalDirectory(fs, directory, *directories),
+		                                 file_path.substr(name_start));
 		// a case insensitive file system can spell one file name in two ways
 		return exact_name ? canonical_path : StringUtil::Lower(canonical_path);
 	}
-	if (parsed.IsLocal()) {
-		return GetFileSystem().CanonicalizePath(normalized);
+	if (exact_name) {
+		normalized = path;
 	}
 	// key remote paths by authority and path so scheme aliases and query strings match
 	auto path_start = parsed.GetScheme().size();
@@ -11305,19 +11325,151 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	return normalized.substr(path_start, path_end - path_start);
 }
 
-unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
-                                                             optional_ptr<unordered_map<string, string>> directories) {
+bool DuckLakeMetadataManager::IsBehindLinkedFolder(const string &path, unordered_map<string, string> &directories) {
+	if (DuckLakeUtil::IsRemotePath(path)) {
+		return false;
+	}
+	auto &fs = GetFileSystem();
+	auto &data_path = transaction.GetCatalog().DataPath();
+	auto separators = "/" + DuckLakeUtil::PathSeparator(fs, path);
+	auto canonical_folder = [&](const string &folder) -> const string & {
+		return DuckLakeUtil::CanonicalDirectory(fs, folder, directories);
+	};
+	// a link in front of the data path or of the first partition folder only says where the files are
+	auto start = data_path.size();
+	if (!StringUtil::StartsWith(path, data_path)) {
+		// the path can lead into the data path by another name
+		auto canonical_data_path = DuckLakeUtil::JoinPath(fs, canonical_folder(data_path), string());
+		auto is_in_data_path = [&](const string &folder) {
+			return StringUtil::StartsWith(DuckLakeUtil::JoinPath(fs, canonical_folder(folder), string()),
+			                              canonical_data_path);
+		};
+		auto last_start = path.find_last_of(separators, path.find('=')) + 1;
+		start = Path::FromString(path).GetBase().size();
+		while (start < last_start && !is_in_data_path(path.substr(0, start))) {
+			start = path.find_first_of(separators, start) + 1;
+		}
+	}
+	auto end = path.find_first_of(separators, start);
+	while (end != string::npos) {
+		auto name = path.substr(start, end - start);
+		auto folder = DuckLakeUtil::JoinPath(fs, canonical_folder(path.substr(0, start)), name);
+		auto is_dots = name.empty() || name == "." || name == "..";
+		start = end + 1;
+		if (!is_dots && !DuckLakeUtil::IsSamePath(fs, folder, canonical_folder(path.substr(0, start)))) {
+			return true;
+		}
+		end = path.find_first_of(separators, start);
+	}
+	return false;
+}
+
+optional_idx DuckLakeMetadataManager::LocalFileSize(const string &path) {
+	auto &db = transaction.GetCatalog().GetDatabase();
+	auto &fs = GetFileSystem();
+	auto file_path = LoadPath(path);
+	if (!db.config.CanAccessFile(db.GetContext(), file_path, FileType::FILE_TYPE_REGULAR) ||
+	    !fs.FileExists(file_path)) {
+		return optional_idx();
+	}
+	auto stats = fs.GetStatsIfExists(file_path);
+	return stats ? optional_idx(NumericCast<idx_t>(stats->file_size)) : optional_idx();
+}
+
+DuckLakeKnownFiles DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
+                                                          optional_ptr<unordered_map<string, string>> directories) {
 	vector<string> written_files;
 	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
 	// collected first, a writer that commits meanwhile is found at the head of the catalog
-	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths(type, older_than)) {
-		known_files.insert(CanonicalFilePath(path, directories));
-	}
+	auto files = GetKnownFilePaths(type, older_than);
 	for (auto &path : written_files) {
-		known_files.insert(CanonicalFilePath(path, directories));
+		files.push_back({path, true, optional_idx()});
+	}
+	auto &fs = GetFileSystem();
+	DuckLakeKnownFiles known_files;
+	known_files.directories = directories;
+	for (auto &file : files) {
+		known_files.paths.insert(CanonicalFilePath(file.path, directories));
+		// the first release stored the separators of Windows, which another system reads as a part of the name
+		if (StringUtil::Contains(file.path, "\\") && DuckLakeUtil::PathSeparator(fs, file.path) == "/" &&
+		    !DuckLakeUtil::IsRemotePath(file.path) && !LocalFileSize(file.path).IsValid()) {
+			file.path = StringUtil::Replace(file.path, "\\", "/");
+			known_files.paths.insert(CanonicalFilePath(file.path, directories));
+		}
+		// an object store has no links
+		if (!file.can_be_link || DuckLakeUtil::IsRemotePath(file.path)) {
+			continue;
+		}
+		if (file.file_size_bytes.IsValid()) {
+			known_files.recorded_sizes.emplace(file.file_size_bytes.GetIndex(), file.path);
+		}
+		if (directories) {
+			known_files.possible_links.insert(std::move(file.path));
+		}
 	}
 	return known_files;
+}
+
+void DuckLakeMetadataManager::ResolvePossibleLinks(DuckLakeKnownFiles &known_files) {
+	if (known_files.possible_links.empty()) {
+		return;
+	}
+	for (auto &path : known_files.possible_links) {
+		auto target = CanonicalFilePath(path);
+		// a link and its target can have names that differ only in their case
+		if (target != CanonicalFilePath(path, known_files.directories, true)) {
+			known_files.link_targets.insert(CanonicalFilePath(target, known_files.directories));
+		}
+	}
+	known_files.possible_links.clear();
+	// while every added file is in place, no size of another file has to be read
+	auto &recorded_sizes = known_files.recorded_sizes;
+	for (auto entry = recorded_sizes.begin(); entry != recorded_sizes.end();) {
+		entry = LocalFileSize(entry->second) == entry->first ? recorded_sizes.erase(entry) : std::next(entry);
+	}
+}
+
+bool DuckLakeMetadataManager::HasSizeOfMissingFile(DuckLakeKnownFiles &known_files, const string &path) {
+	auto &recorded_sizes = known_files.recorded_sizes;
+	if (recorded_sizes.empty()) {
+		return false;
+	}
+	auto file_size = LocalFileSize(path);
+	// a broken link has no size and can be on the way of every other link
+	auto entry = recorded_sizes.lower_bound({file_size.IsValid() ? file_size.GetIndex() : 0, string()});
+	while (entry != recorded_sizes.end() && (!file_size.IsValid() || file_size == entry->first)) {
+		if (LocalFileSize(entry->second) == entry->first) {
+			entry = recorded_sizes.erase(entry);
+			continue;
+		}
+		if (!known_files.logged_missing_file) {
+			DUCKDB_LOG_WARNING(
+			    transaction.GetCatalog().GetDatabase(),
+			    "The cleanup keeps every local file with the recorded size of an added file that is missing, "
+			    "changed or inaccessible, such as \"%s\"",
+			    entry->second);
+			known_files.logged_missing_file = true;
+		}
+		return true;
+	}
+	return false;
+}
+
+bool DuckLakeMetadataManager::IsKnownFile(DuckLakeKnownFiles &known_files, const string &path) {
+	if (known_files.paths.count(CanonicalFilePath(path, known_files.directories))) {
+		return true;
+	}
+	if (DuckLakeUtil::IsRemotePath(path)) {
+		return false;
+	}
+	ResolvePossibleLinks(known_files);
+	// another row can read the file through a link
+	if (!known_files.link_targets.empty() &&
+	    known_files.link_targets.count(CanonicalFilePath(CanonicalFilePath(path), known_files.directories))) {
+		return true;
+	}
+	// only the size is known of the file that a broken link led to
+	return HasSizeOfMissingFile(known_files, path);
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
@@ -11341,13 +11493,13 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
 	for (auto &path : written_files) {
-		known_files.insert(CanonicalFilePath(path));
+		known_files.paths.insert(CanonicalFilePath(path));
 	}
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(CanonicalFilePath(path))) {
+		if (IsKnownFile(known_files, path)) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;
@@ -12667,6 +12819,7 @@ static constexpr const char *PATH_TABLES[][2] = {{"ducklake_schema", "schema_id"
                                                  {"ducklake_files_scheduled_for_deletion", "data_file_id"}};
 //! The first tables store the path of a folder, the others the path of a file
 static constexpr idx_t FOLDER_PATH_TABLES = 2;
+static constexpr idx_t DATA_FILES_TABLE = 2;
 static constexpr idx_t SCHEDULED_FILES_TABLE = 4;
 
 //! A row of these tables with the paths that its file can have in the new folder
@@ -12678,6 +12831,21 @@ struct MovedFileRow {
 	int64_t file_size;
 };
 
+//! Whether another path has the same values for these hive keys
+static bool HasSameHiveValues(const vector<string> &hive_keys, const string &path, const string &other_path) {
+	auto values = HivePartitioning::Parse(path);
+	auto other_values = HivePartitioning::Parse(other_path);
+	// two folders can escape the same text in two ways, but a NULL is only read from a name without escapes
+	auto is_same = [](const string &value, const string &other_value) {
+		return value == other_value || (!HivePartitioning::IsNull(value) && !HivePartitioning::IsNull(other_value) &&
+		                                HivePartitioning::Unescape(value) == HivePartitioning::Unescape(other_value));
+	};
+	return std::all_of(hive_keys.begin(), hive_keys.end(), [&](const string &key) {
+		auto other_value = other_values.find(key);
+		return other_value != other_values.end() && is_same(values[key], other_value->second);
+	});
+}
+
 void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	vector<string> absolute_paths;
 	for (auto &table : PATH_TABLES) {
@@ -12685,16 +12853,17 @@ void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 		// a folder has no size, and an older catalog does not store the size of a scheduled file
 		auto has_size = table_index >= FOLDER_PATH_TABLES &&
 		                (table_index != SCHEDULED_FILES_TABLE || transaction.GetCatalog().SchedulesFileSizes());
-		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size "
-		                                            "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
-		                                            table_index, table[1],
-		                                            has_size ? "COALESCE(file_size_bytes, -1)" : "-1", table[0]));
+		absolute_paths.push_back(
+		    StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size, %s AS mapping_id "
+		                       "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
+		                       table_index, table[1], has_size ? "COALESCE(file_size_bytes, -1)" : "-1",
+		                       table_index == DATA_FILES_TABLE ? "mapping_id" : "NULL", table[0]));
 	}
 	auto new_path = StorePath(transaction.GetCatalog().DataPath());
 	// a server can compare text under another default collation
 	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
 	auto query = StringUtil::Format(R"(
-SELECT table_index, row_id, path, old_path, file_size FROM (%s) paths,
+SELECT table_index, row_id, path, old_path, file_size, mapping_id FROM (%s) paths,
 (SELECT %s AS old_path FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL) stored
 WHERE path IS NOT NULL AND old_path <> %s
 )",
@@ -12704,9 +12873,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto &fs = GetFileSystem();
 	unordered_map<string, string> directories;
 	auto canonical_path = [&](const string &path) {
+		auto file_path = CanonicalFilePath(path, directories, true);
 		// the names of one store begin with the same letter, as in s3:// and s3a://
-		auto store = StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
-		return store + StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+		return DuckLakeUtil::IsRemotePath(path) ? StringUtil::Lower(path.substr(0, 1)) + file_path
+		                                        : StorePath(file_path, DuckLakeUtil::PathSeparator(fs, file_path));
 	};
 	// DuckDB writes files to a remote data path without its empty parts, so rows can have it in both forms
 	auto folder_path = [&](const string &path) {
@@ -12715,6 +12885,9 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto new_folder = folder_path(new_path);
 	string old_folder;
 	string canonical_folder;
+	// the keys whose values a table reads from the path of a file, by the mapping of the file
+	unordered_map<idx_t, vector<string>> hive_keys;
+	string kept_path;
 	vector<MovedFileRow> file_rows;
 	for (auto &row : *rows) {
 		auto table_index = row.GetValue<idx_t>(0);
@@ -12725,6 +12898,12 @@ WHERE path IS NOT NULL AND old_path <> %s
 			canonical_folder = DuckLakeUtil::NormalizeDataPath(canonical_path(old_folder), "/");
 			if (!as_spelled && (old_folder != old_path || new_folder != new_path)) {
 				UpdateMovedFilePaths(true);
+			}
+			auto key_rows = Query("SELECT mapping_id, source_name FROM {METADATA_CATALOG}.ducklake_name_mapping "
+			                      "WHERE is_partition");
+			key_rows->ThrowIfError("Failed to read the partition keys of the added files from DuckLake: ");
+			for (auto &key_row : *key_rows) {
+				hive_keys[key_row.GetValue<idx_t>(0)].push_back(key_row.GetValue<string>(1));
 			}
 		}
 		bool in_folder = StringUtil::StartsWith(path, old_folder);
@@ -12737,8 +12916,20 @@ WHERE path IS NOT NULL AND old_path <> %s
 		if (new_paths.empty() || (name != normal_name && !DuckLakeUtil::IsRemotePath(path))) {
 			// the text leads out of the folder, spells it in another way or has parts that a bucket does not resolve
 			auto file = canonical_path(path);
+			// a link can give the table a value that the path of its file does not have
+			auto keys = row.IsNull(5) ? hive_keys.end() : hive_keys.find(row.GetValue<idx_t>(5));
+			auto gives_values = keys != hive_keys.end() && !DuckLakeUtil::IsRemotePath(path);
+			if (gives_values && !StringUtil::StartsWith(file, canonical_folder)) {
+				// the file itself can be the link
+				file = canonical_path(CanonicalFilePath(path));
+			}
 			if (StringUtil::StartsWith(file, canonical_folder)) {
-				new_paths.push_back(new_folder + file.substr(canonical_folder.size()));
+				auto moved_path = new_folder + file.substr(canonical_folder.size());
+				if (!gives_values || HasSameHiveValues(keys->second, path, moved_path)) {
+					new_paths.push_back(std::move(moved_path));
+				} else if (new_paths.empty()) {
+					kept_path = path;
+				}
 			}
 		}
 		if (new_paths.empty()) {
@@ -12763,6 +12954,12 @@ WHERE path IS NOT NULL AND old_path <> %s
 		// ".." behind a link leads to another file when the link did not move
 		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
 		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+	}
+	if (!kept_path.empty() && !as_spelled) {
+		DUCKDB_LOG_WARNING(transaction.GetCatalog().GetDatabase(),
+		                   "The data_path option keeps the path of every added file that would lose a partition value, "
+		                   "such as \"%s\"",
+		                   kept_path);
 	}
 	if (file_rows.empty()) {
 		return;
