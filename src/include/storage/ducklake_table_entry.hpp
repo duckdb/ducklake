@@ -102,7 +102,8 @@ public:
 	unordered_set<idx_t> GetSkippedStatsFields() const;
 	//! Refuses a field added below a skipped column whose statistics cannot be skipped
 	void ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &parent_id, const DuckLakeFieldId &new_field_id) const;
-	//! The statistics of count rows that were written before the given fields were added, without skipped bounds
+	//! The statistics of count rows that were written before the given fields were added, without the bounds of the
+	//! columns in skip_stats_columns
 	map<FieldIndex, DuckLakeColumnStats> GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
 	                                                        idx_t count) const;
 	const ColumnChangeInfo &GetChangedFields() const {

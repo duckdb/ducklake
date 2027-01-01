@@ -1457,7 +1457,7 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
-//! Casts the rows of a client that sends them with the types from before it altered the table
+//! Casts rows that were sent with other types than those of the columns, such as the types from before an ALTER
 static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const ColumnDataCollection &rows,
                                                  const DuckLakeTableEntry &table) {
 	auto types = table.GetTypes();

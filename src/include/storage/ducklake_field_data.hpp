@@ -134,8 +134,8 @@ public:
 	bool HasSameFields(const DuckLakeFieldData &other) const;
 	//! The topmost fields that the previous version does not have
 	set<FieldIndex> GetNewFields(const DuckLakeFieldData &previous) const;
-	//! The statistics of count rows that were written before the given fields were added, with skipped bounds. With a
-	//! context, they are inlined rows of the transaction that added the fields
+	//! The statistics of count rows that were written before the given fields were added, also of the columns in
+	//! skip_stats_columns. With a context, they are inlined rows of the transaction that added the fields
 	map<FieldIndex, DuckLakeColumnStats> GetMissingFieldStats(const set<FieldIndex> &added_fields, idx_t count,
 	                                                          optional_ptr<ClientContext> context = nullptr) const;
 

@@ -400,14 +400,15 @@ set<FieldIndex> DuckLakeFieldData::GetNewFields(const DuckLakeFieldData &previou
 	return result;
 }
 
-static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_level, bool repeated,
-                                   const set<FieldIndex> &added_fields, idx_t count,
-                                   optional_ptr<ClientContext> context, map<FieldIndex, DuckLakeColumnStats> &result) {
+static void CollectMissingFieldStats(const DuckLakeFieldId &field_id, bool top_level, bool repeated,
+                                     const set<FieldIndex> &added_fields, idx_t count,
+                                     optional_ptr<ClientContext> context,
+                                     map<FieldIndex, DuckLakeColumnStats> &result) {
 	if (!added_fields.count(field_id.GetFieldIndex())) {
 		// the elements of a list, array or map do not have one value per row
 		bool child_repeated = repeated || field_id.Type().id() != LogicalTypeId::STRUCT;
 		for (auto &child : field_id.Children()) {
-			CollectAddedFieldStats(*child, false, child_repeated, added_fields, count, context, result);
+			CollectMissingFieldStats(*child, false, child_repeated, added_fields, count, context, result);
 		}
 		return;
 	}
@@ -431,7 +432,7 @@ DuckLakeFieldData::GetMissingFieldStats(const set<FieldIndex> &added_fields, idx
                                         optional_ptr<ClientContext> context) const {
 	map<FieldIndex, DuckLakeColumnStats> result;
 	for (auto &field_id : field_ids) {
-		CollectAddedFieldStats(*field_id, true, false, added_fields, count, context, result);
+		CollectMissingFieldStats(*field_id, true, false, added_fields, count, context, result);
 	}
 	return result;
 }
