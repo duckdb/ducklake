@@ -70,9 +70,16 @@ SELECT a, b FROM dl.t
 statement ok con1
 COMMIT
 
+# the rows are split in the order of their snapshots, whatever the default order of the server
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL default_order = ''DESC''')
+
 query II
 SELECT a, b FROM dl.t ORDER BY ALL
 ----
 1	NULL
 2	20
 3	30
+
+statement ok
+CALL quack_query_by_name('meta', 'RESET GLOBAL default_order')

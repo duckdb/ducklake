@@ -4397,8 +4397,8 @@ DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeIn
 	}
 	auto &table_name = inlined_table.table_name;
 	auto begin_snapshot = SQLIdentifier::ToString(InlinedColNames().begin_snapshot);
-	auto result = Query(
-	    StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s ORDER BY ALL", begin_snapshot, table_name));
+	auto result = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s ORDER BY ALL ASC",
+	                                       begin_snapshot, table_name));
 	CheckInlinedDataReadError(*result, table_name);
 	vector<InlinedRowsVersion> versions;
 	for (auto &row : *result) {
@@ -4406,23 +4406,22 @@ DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeIn
 		auto schema_version = inlined_table.schema_version;
 		auto change = column_changes.upper_bound(row_snapshot);
 		if (change != column_changes.begin() && std::prev(change)->first > registered_snapshot) {
+			// the rows after a change without a version row keep the registered columns
 			schema_version = MaxValue(schema_version, std::prev(change)->second);
 		}
 		if (versions.empty() || versions.back().schema_version != schema_version) {
 			versions.push_back({schema_version, row_snapshot});
 		}
 	}
+	if (versions.empty()) {
+		// an inlined data table without rows is not read, it can have the column names of any change
+		return {};
+	}
 	if (versions.size() == 1 && versions[0].schema_version == inlined_table.schema_version) {
 		return {inlined_table};
 	}
-	unique_ptr<QueryResult> stored_columns;
-	if (versions.empty()) {
-		// an inlined data table without rows can have the names of any change, so its columns are not read
-		versions.push_back({inlined_table.schema_version, 0});
-	} else {
-		stored_columns = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
-		CheckInlinedDataReadError(*stored_columns, table_name);
-	}
+	auto stored_columns = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
+	CheckInlinedDataReadError(*stored_columns, table_name);
 	auto &catalog = transaction.GetCatalog();
 	vector<DuckLakeInlinedTableInfo> parts;
 	for (idx_t i = 0; i < versions.size(); i++) {
@@ -4436,7 +4435,7 @@ DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeIn
 		auto filter = conditions.empty() ? string() : " WHERE " + StringUtil::Join(conditions, " AND ");
 		auto part = inlined_table;
 		part.schema_version = versions[i].schema_version;
-		if (part.schema_version == inlined_table.schema_version && stored_columns) {
+		if (part.schema_version == inlined_table.schema_version) {
 			part.row_source = StringUtil::Format("(SELECT * FROM {METADATA_CATALOG}.%s%s)", table_name, filter);
 		} else {
 			auto table = catalog.GetTableAtSchemaVersion(transaction, table_id, part.schema_version);
@@ -4447,7 +4446,7 @@ DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeIn
 				                            table_name, table_id.index, part.schema_version);
 				// LCOV_EXCL_STOP
 			}
-			part.row_source = InlinedRowsByPosition(table_name, stored_columns, *table, filter);
+			part.row_source = InlinedRowsByPosition(table_name, *stored_columns, *table, filter);
 		}
 		parts.push_back(std::move(part));
 	}
@@ -4455,7 +4454,7 @@ DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeIn
 }
 
 string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_table_name,
-                                                      optional_ptr<QueryResult> stored_columns,
+                                                      const QueryResult &stored_columns,
                                                       const DuckLakeTableEntry &table, const string &filter) {
 	auto col_names = InlinedColNames();
 	vector<string> columns {SQLIdentifier::ToString(col_names.row_id),
@@ -4465,9 +4464,9 @@ string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_
 		// more columns can be stored than the table has, Postgres fills the last ones of a shorter row with NULL
 		auto position = columns.size();
 		string column = "NULL";
-		if (stored_columns && position < stored_columns->ColumnCount()) {
-			column = StoredValueAs(SQLIdentifier::ToString(stored_columns->GetNames()[position]),
-			                       stored_columns->GetTypes()[position], col.Type());
+		if (position < stored_columns.ColumnCount()) {
+			column = StoredValueAs(SQLIdentifier::ToString(stored_columns.GetNames()[position]),
+			                       stored_columns.GetTypes()[position], col.Type());
 		}
 		auto name = SQLIdentifier::ToString(col.Name());
 		if (CastColumnToTarget(name, col.Type()) == name) {

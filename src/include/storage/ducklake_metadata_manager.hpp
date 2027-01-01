@@ -1685,7 +1685,8 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> own_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
-	//! Splits each inlined data table by the columns of its rows, which before 2.0 can be those of a later change
+	//! Splits each inlined data table by the columns of its rows, which before 2.0 can be those of a later change, and
+	//! leaves it out when it has such a change and no rows
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTables(TableIndex table_id,
 	                                                    const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 
@@ -1705,7 +1706,7 @@ private:
 	                                                   const DuckLakeInlinedTableInfo &inlined_table,
 	                                                   const map<idx_t, idx_t> &column_changes);
 	//! The rows of an inlined data table under the columns of the table by position, NULL without a stored column
-	string InlinedRowsByPosition(const Identifier &inlined_table_name, optional_ptr<QueryResult> stored_columns,
+	string InlinedRowsByPosition(const Identifier &inlined_table_name, const QueryResult &stored_columns,
 	                             const DuckLakeTableEntry &table, const string &filter);
 	//! A stored value in the form that the readers expect for the type, its column can have the type of an older change
 	string StoredValueAs(const string &value, const LogicalType &stored_type, const LogicalType &type, idx_t depth = 0);

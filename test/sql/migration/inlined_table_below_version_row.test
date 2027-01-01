@@ -524,6 +524,40 @@ CALL ducklake_flush_inlined_data('ducklake', table_name => 'structs')
 
 endloop
 
+# an emptied inlined table is not read, so a column with the name of an internal one does no harm
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.emptied (i VARCHAR)
+
+statement ok
+INSERT INTO ducklake.emptied VALUES ('x')
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'emptied')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE ducklake.emptied RENAME i TO row_id
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = (SELECT max(schema_version) FROM meta.ducklake_snapshot)
+WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+statement ok
+ALTER TABLE ducklake.emptied RENAME row_id TO i
+
+query I
+SELECT i FROM ducklake.emptied
+----
+x
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'emptied')
+
 # a stored value that the type of its column cannot hold fails the read and the flush, which keeps the row
 statement ok
 CREATE TABLE ducklake.unread (i INTEGER)
