@@ -4,6 +4,7 @@
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -104,6 +105,26 @@ static unique_ptr<FunctionData> DuckLakeCleanupOrphanedFilesBind(ClientContext &
 	return CleanupBind(context, input, return_types, names, CleanupType::ORPHANED_FILES);
 }
 
+//! Deletes a file or a symbolic link, also a link that leads nowhere, which TryRemoveFile does not find
+static void RemoveLocalFile(ClientContext &context, FileSystem &fs, const string &path) {
+	// the access to the file of a link ends with the link, which another row can name as well
+	if (!DBConfig::GetConfig(context).CanAccessFile(context.GetContext(), path, FileType::FILE_TYPE_REGULAR)) {
+		return;
+	}
+	// RemoveFile takes an empty directory as well
+	if (!fs.FileExists(path) && fs.DirectoryExists(path)) {
+		return;
+	}
+	try {
+		fs.RemoveFile(path);
+	} catch (std::exception &) {
+		// a file that somebody else deleted is no error
+		if (fs.FileExists(path)) {
+			throw;
+		}
+	}
+}
+
 void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<CleanupBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
@@ -113,12 +134,19 @@ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, 
 	if (!state.executed && !data.dry_run) {
 		// delete the files
 		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> paths;
-		paths.reserve(data.files.size());
+		vector<string> local_paths;
+		vector<string> remote_paths;
 		for (const auto &file : data.files) {
+			// without the access to one of the files none is deleted
+			fs.VerifyCanAccessFile(file.path);
+			auto &paths = DuckLakeUtil::IsRemotePath(file.path) ? remote_paths : local_paths;
 			paths.push_back(file.path);
 		}
-		fs.RemoveFiles(paths);
+		// fails for a file system that is not available, so no local file is deleted before
+		fs.RemoveFiles(remote_paths);
+		for (auto &path : local_paths) {
+			RemoveLocalFile(context, fs, path);
+		}
 		if (data.type == CleanupType::OLD_FILES) {
 			// If we are removing old files, we need to remove them from the catalog
 			DuckLakeTransaction::Get(context, data.catalog).RemoveFilesScheduledForCleanup(data.files);
