@@ -188,7 +188,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		new_chunk.Reset();
 		executor.Execute(chunk, new_chunk);
 		for (idx_t i = 0; i < new_chunk.ColumnCount(); i++) {
-			// a map with equal keys can neither be cast again nor be read back from the metadata catalog
+			// a map with equal keys can neither be cast again nor be read back from most metadata catalogs
 			if (HasEqualMapKeys(new_chunk.data[i], 0, new_chunk.size())) {
 				throw InvalidInputException(
 				    "Cannot change type of column %s to %s - two keys of a map became equal in an "

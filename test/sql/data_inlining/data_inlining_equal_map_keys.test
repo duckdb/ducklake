@@ -41,6 +41,12 @@ SELECT i, m::VARCHAR FROM ducklake.t ORDER BY i
 10	{{'a': 1}=x, {'a': 0}=y}
 11	{{'a': 1}=x, {'a': 1}=y}
 
+# the updated rows are in a data file too, most metadata catalogs cannot give back equal keys
+query I
+SELECT count(*) > 1 FROM ducklake_list_files('ducklake', 't')
+----
+true
+
 # rows that the transaction inlined before the type change, the map is below other types
 statement ok
 CREATE TABLE ducklake.nested (i INTEGER, s STRUCT(l MAP(STRUCT(a INTEGER, b INTEGER)[], VARCHAR)[]))
@@ -49,7 +55,7 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO ducklake.nested VALUES (1, {'l': [NULL, MAP {[{'a': 1, 'b': 1}]: 'x', [{'a': 1, 'b': 2}]: 'y'}]}), (2, NULL)
+INSERT INTO ducklake.nested VALUES (1, {'l': [NULL]}), (2, {'l': [NULL, MAP {[{'a': 1, 'b': 1}]: 'x', [{'a': 1, 'b': 2}]: 'y'}]})
 
 statement ok
 ALTER TABLE ducklake.nested ALTER s TYPE STRUCT(l MAP(STRUCT(a INTEGER)[], VARCHAR)[])
@@ -63,8 +69,13 @@ COMMIT
 query II
 SELECT i, s::VARCHAR FROM ducklake.nested ORDER BY i
 ----
-11	{'l': [NULL, {[{'a': 1}]=x, [{'a': 1}]=y}]}
-12	NULL
+11	{'l': [NULL]}
+12	{'l': [NULL, {[{'a': 1}]=x, [{'a': 1}]=y}]}
+
+query I
+SELECT count(*) > 0 FROM ducklake_list_files('ducklake', 'nested')
+----
+true
 
 # keys that stay different are committed
 statement ok
