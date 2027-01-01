@@ -19,7 +19,7 @@ load
 @attach inlined_updated_tables AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_updated_tables_files')
 CALL lake.set_option('data_inlining_row_limit', 10);
 @for n in range(100)
-CREATE TABLE lake.t_@{n} AS SELECT i FROM range(10) r(i);
+CREATE TABLE lake.t_@{n} AS SELECT i, i::VARCHAR AS s FROM range(10) r(i);
 UPDATE lake.t_@{n} SET i = 10 WHERE i = 5;
 @end
 DETACH lake;
@@ -32,9 +32,9 @@ reload
 
 # A sum reads the inlined rows instead of answering from the table stats
 run
-SELECT count(*), sum(i) FROM query_table(getvariable('updated_tables'));
+SELECT count(*), sum(i), max(s) FROM query_table(getvariable('updated_tables'));
 
-result_query II
+result_query III
 SELECT * FROM __answer
 ----
-1000	5000
+1000	5000	9

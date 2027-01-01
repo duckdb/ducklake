@@ -14,9 +14,9 @@ load
 @create inlined_updates
 @attach inlined_updates AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_updates_files')
 CALL lake.set_option('data_inlining_row_limit', 1000);
-CREATE TABLE lake.t AS SELECT i, 0 AS version FROM range(1000) r(i);
-@for n in range(100)
-UPDATE lake.t SET version = @{n} + 1;
+CREATE TABLE lake.t AS SELECT i, '0' AS version FROM range(1000) r(i);
+@for n in range(1, 101)
+UPDATE lake.t SET version = '@{n}';
 @end
 DETACH lake;
 @seal inlined_updates
@@ -27,7 +27,7 @@ reload
 @attach inlined_updates AS lake (READ_ONLY)
 
 run
-SELECT count(*), sum(version) FROM (
+SELECT count(*), sum(version::INTEGER) FROM (
 SELECT version FROM ducklake_table_changes('lake', 'main', 't', 101, 101)
 UNION ALL SELECT version FROM lake.t AT (VERSION => 1)
 );
