@@ -246,3 +246,55 @@ UNION ALL
 SELECT k % 10, count(v) FROM lake.readings WHERE v >= 500 GROUP BY ALL
 ----
 analyzed_plan	<!REGEX>:.*Total Files Read.*Total Files Read.*
+
+# the same two ranges on swapped columns leave different files
+statement ok
+CREATE TABLE lake.spans AS SELECT i AS k, i AS low, 200 + i AS high FROM range(100) t(i)
+
+statement ok
+INSERT INTO lake.spans SELECT i, 200 + i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.spans WHERE low = 0
+
+query III
+SELECT count(*), max(low), max(name) FROM lake.spans JOIN lake.names USING (k) WHERE low < 10 AND high >= 5
+UNION ALL
+SELECT count(*), max(low), max(name) FROM lake.spans JOIN lake.names USING (k) WHERE low >= 5 AND high < 10
+ORDER BY ALL
+----
+9	9	name 9
+10	209	name 9
+
+statement ok
+ROLLBACK
+
+# also in a disjunction, which DuckDB pushes into the scan for two fields of one struct
+statement ok
+CREATE TABLE lake.nested_spans AS SELECT i AS k, {'low': i, 'high': 200 + i} AS span FROM range(100) t(i)
+
+statement ok
+INSERT INTO lake.nested_spans SELECT i, {'low': 200 + i, 'high': i} FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.nested_spans WHERE span.low = 0
+
+query III
+SELECT count(*), max(span), max(name) FROM lake.nested_spans JOIN lake.names USING (k)
+WHERE span.low < 10 OR span.high = 150
+UNION ALL
+SELECT count(*), max(span), max(name) FROM lake.nested_spans JOIN lake.names USING (k)
+WHERE span.high < 10 OR span.low = 150
+ORDER BY ALL
+----
+9	{'low': 9, 'high': 209}	name 9
+10	{'low': 209, 'high': 9}	name 9
+
+statement ok
+ROLLBACK
