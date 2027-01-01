@@ -159,6 +159,18 @@ COMMIT
 statement ok
 INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
 
+# a commit that drops a data file keeps this row within the bounds of the table
+statement ok
+INSERT INTO ducklake.shrunk VALUES (5, 5)
+
+statement ok
+DELETE FROM ducklake.shrunk WHERE c = 5
+
+query I
+SELECT c FROM ducklake.shrunk WHERE c = 30
+----
+30
+
 loop i 0 2
 
 statement ok
@@ -180,6 +192,9 @@ ALTER TABLE ducklake.replaced RENAME COLUMN s TO t
 
 statement ok
 BEGIN
+
+statement ok
+ALTER TABLE ducklake.shrunk DROP COLUMN b
 
 statement ok
 ALTER TABLE ducklake.shrunk ADD COLUMN d INTEGER
@@ -214,7 +229,7 @@ INSERT INTO meta.ducklake_inlined_data_4_4
 SELECT 1, max(snapshot_id), NULL, 3, 'it''s late', '11111111-2222-3333-4444-555555555555'::UUID FROM meta.ducklake_snapshot
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 2, max(snapshot_id), NULL, 40, NULL, 60 FROM meta.ducklake_snapshot
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 2, max(snapshot_id), NULL, NULL, 60, NULL FROM meta.ducklake_snapshot
 
 statement ok
 SET VARIABLE late_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
@@ -270,12 +285,12 @@ SELECT i, s, u FROM ducklake.readded ORDER BY i
 1	NULL	NULL
 3	it's late	11111111-2222-3333-4444-555555555555
 
-query III
-SELECT b, c, d FROM ducklake.shrunk ORDER BY b
+query II
+SELECT c, d FROM ducklake.shrunk ORDER BY c
 ----
-2	3	NULL
-20	30	NULL
-40	NULL	60
+3	NULL
+30	NULL
+NULL	60
 
 query III
 SELECT change_type, i, s FROM ducklake.table_changes('readded', 0, getvariable('late_at')) ORDER BY i
@@ -293,6 +308,21 @@ query II
 SELECT i, s FROM ducklake.readded
 ----
 1	NULL
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ducklake.readded SET i = i + 10
+
+query II
+SELECT i, s FROM ducklake.readded ORDER BY i
+----
+11	NULL
+13	it's late
 
 statement ok
 ROLLBACK
@@ -331,7 +361,6 @@ SELECT c FROM ducklake.renamed_twice
 ----
 z
 
-# a commit that drops a data file keeps the inlined rows within the bounds of the table
 statement ok
 INSERT INTO ducklake.renamed VALUES ('y')
 
@@ -360,16 +389,22 @@ SELECT i FROM ducklake.replaced WHERE t = 2
 20
 
 statement ok
-INSERT INTO ducklake.shrunk VALUES (5, 5, 5)
+INSERT INTO ducklake.shrunk VALUES (5, 5)
 
 statement ok
-DELETE FROM ducklake.shrunk WHERE b = 5
+DELETE FROM ducklake.shrunk WHERE c = 5
 
-query I
-SELECT b FROM ducklake.shrunk WHERE c = 30 OR c IS NULL ORDER BY b
+query II
+SELECT c, d FROM ducklake.shrunk WHERE c = 30 OR c IS NULL ORDER BY c
 ----
-20
-40
+30	NULL
+NULL	60
+
+statement ok
+ALTER TABLE ducklake.readded SET SORTED BY (s)
+
+statement ok
+ALTER TABLE ducklake.shrunk SET PARTITIONED BY (d)
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
@@ -398,3 +433,31 @@ statement ok
 DELETE FROM meta.ducklake_inlined_data_4_4
 
 endloop
+
+# a stored value that the type of its column cannot hold fails the read and the flush, which keeps the row
+statement ok
+CREATE TABLE ducklake.unread (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 3, max(snapshot_id), NULL, 2, NULL, 'no UUID'::BLOB FROM meta.ducklake_snapshot
+
+query I
+SELECT i FROM ducklake.readded WHERE i = 2
+----
+2
+
+statement error
+SELECT u FROM ducklake.readded WHERE i = 2
+----
+<REGEX>:.*UUID.*
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+----
+<REGEX>:.*UUID.*
+
+query I
+SELECT i FROM meta.ducklake_inlined_data_4_4
+----
+2

@@ -12,7 +12,18 @@ unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_sch
 unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_schema_versions_deletes.db
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_deletes.db' AS deletes (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_deletes', OVERRIDE_DATA_PATH TRUE)
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_deletes.db' AS deletes (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_deletes', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_deletes')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+# the bounds of a column stay unknown in DuckDB 1.5.6 when its first rows are NULL
+foreach metadata meta_deletes meta
+
+statement ok
+UPDATE {metadata}.ducklake_table_column_stats SET contains_null = true, min_value = NULL, max_value = NULL
+
+endloop
 
 # the inlined table of r has the columns of snapshot 7
 query I
@@ -28,8 +39,20 @@ SELECT snapshot_id, change_type, a, b FROM deletes.table_changes('m', 7, 8) ORDE
 7	insert	100	5
 8	delete	100	5
 
+# the first bounds of a column depend on every inlined table, the emptied one of r has the column by its new name
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+DELETE FROM deletes.r
+
+statement ok
+CALL ducklake_expire_snapshots('deletes', older_than => now())
+
+statement ok
+INSERT INTO deletes.r VALUES (6)
+
+query II
+SELECT min_value, max_value FROM meta_deletes.ducklake_table_column_stats WHERE table_id = 3
+----
+6	6
 
 query II
 SELECT a, b FROM lake.m
@@ -43,10 +66,6 @@ SELECT b FROM lake.r
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
-
-# the bounds of a column stay unknown in DuckDB 1.5.6 when its first rows are NULL
-statement ok
-UPDATE meta.ducklake_table_column_stats SET contains_null = true, min_value = NULL, max_value = NULL
 
 statement ok
 INSERT INTO lake.m VALUES (101, 6)
@@ -227,3 +246,37 @@ SELECT c FROM lake.r AT (VERSION => getvariable('with_seven')) ORDER BY c
 
 statement ok con1
 COMMIT
+
+# a superseded inlined table gets no new rows, so a client looks up the columns of its rows once
+statement ok
+DETACH lake2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake2 (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+loop i 0 2
+
+statement ok
+INSERT INTO lake.n VALUES ({i})
+
+query I
+SELECT c FROM lake2.r ORDER BY c
+----
+5
+6
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT regexp_extract(query, 'ducklake_inlined_data_\w+') AS inlined_table, count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'SELECT DISTINCT \S*begin_snapshot\S* FROM') GROUP BY ALL ORDER BY ALL
+----
+ducklake_inlined_data_3_7	1
+ducklake_inlined_data_3_8	1
