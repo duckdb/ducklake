@@ -95,13 +95,15 @@ public:
 	const DuckLakeFieldData &GetFieldData() const {
 		return *field_data;
 	}
+	shared_ptr<const DuckLakeFieldData> GetSharedFieldData() const {
+		return field_data;
+	}
 	//! Field indexes whose min/max bounds are not recorded, including children of a skipped field
 	unordered_set<idx_t> GetSkippedStatsFields() const;
 	//! Refuses a field added below a skipped column whose statistics cannot be skipped
 	void ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &parent_id, const DuckLakeFieldId &new_field_id) const;
-	//! The topmost fields of this entry that the previous entry does not have
-	duckdb::set<FieldIndex> GetNewFields(const DuckLakeTableEntry &previous) const;
-	//! The statistics of count rows that were written before the given fields were added
+	//! The statistics of count rows that were written before the given fields were added, without the bounds of the
+	//! columns in skip_stats_columns
 	map<FieldIndex, DuckLakeColumnStats> GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
 	                                                        idx_t count) const;
 	const ColumnChangeInfo &GetChangedFields() const {

@@ -495,7 +495,7 @@ void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLak
 	for (auto &column_stats : GetColumnStats(table, data, data.ColumnCount())) {
 		SetFinalStats(column_stats, inlined_data);
 	}
-	inlined_data.outdated_stats_table = nullptr;
+	inlined_data.outdated_stats = false;
 }
 
 //! Refuse VARIANT values that a data file cannot store, such as INTERVAL members, so they never get stuck inlined
@@ -560,6 +560,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	}
 	auto &table = insert_gstate.table;
 	auto result = make_uniq<DuckLakeInlinedData>();
+	result->fields = table.GetSharedFieldData();
 	auto &inlined_data = *gstate.global_inlined_data;
 	// set the insert count to the total number of inlined rows
 	insert_gstate.total_insert_count = inlined_data.Count();

@@ -317,12 +317,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 				                          chunk.data[c])) {
 					break;
 				}
-				if (chunk.data[c].GetType() != scan_chunk.data[column_id].GetType()) {
-					// type was changed, we gotta cast the data
-					VectorOperations::Cast(context, scan_chunk.data[column_id], chunk.data[c], scan_chunk.size());
-				} else {
-					chunk.data[c].Reference(scan_chunk.data[column_id]);
-				}
+				chunk.data[c].Reference(scan_chunk.data[column_id]);
 				break;
 			}
 			case InlinedVirtualColumn::COLUMN_ROW_ID:

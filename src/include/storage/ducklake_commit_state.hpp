@@ -103,13 +103,10 @@ struct DuckLakeCommitState {
 		new_entry_oids.emplace(make_pair(entry.type, id), entry.oid);
 	}
 
-	//! Whether this commit widens a column of the given table from FLOAT to DOUBLE
-	bool WidensFloatColumns(TableIndex table_id) const;
 	//! Drop the bounds of a retyped column of a created table, no version row shows the type its files hold
 	void ClearRetypedCreatedBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
 	//! Widen the FLOAT bounds of a widened column, or clear them when they cannot be widened
-	void PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
-	                        bool can_widen = true) const;
+	void PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
 
 	void RemapIdentifier(SchemaIndex &schema_id) const {
 		auto entry = committed_schemas.find(schema_id);

@@ -578,7 +578,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 		if (!transaction_local_data) {
 			throw InternalException("No transaction local data");
 		}
-		auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(read_info.table.GetFieldData(), true);
+		auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(*transaction_local_data->fields, true);
 		if (transaction_local_data->HasPreservedRowIds()) {
 			// expose the preserved row ids as a row id column, so file row numbers stay positions
 			columns.push_back(*row_id_column);
@@ -676,6 +676,19 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 	return result;
 }
 
+//! Gives the columns that the inlined rows of the transaction lack the defaults that the commit gives them
+static void SetInlinedDefaults(ClientContext &context, const DuckLakeFieldData &row_fields,
+                               const DuckLakeFieldData &table_fields, vector<MultiFileColumnDefinition> &columns) {
+	for (auto &column : columns) {
+		FieldIndex field_index(column.identifier.GetValue<idx_t>());
+		auto field = table_fields.GetByFieldIndex(field_index);
+		if (field && !row_fields.GetByFieldIndex(field_index)) {
+			column.default_expression = ConstantExpression::FromValue(field->GetInlinedDefault(context));
+		}
+		SetInlinedDefaults(context, row_fields, table_fields, column.children);
+	}
+}
+
 // LCOV_EXCL_START
 ReaderInitializeType DuckLakeMultiFileReader::CreateMapping(
     ClientContext &context, MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &global_columns,
@@ -712,6 +725,14 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
+	}
+	auto &field_data = read_info.table.GetFieldData();
+	if (extended_info && extended_info->options.count("transaction_local_data") &&
+	    !transaction_local_data->fields->HasSameFields(field_data)) {
+		auto inlined_columns = global_columns;
+		SetInlinedDefaults(context, *transaction_local_data->fields, field_data, inlined_columns);
+		return MultiFileReader::CreateMapping(context, reader_data, inlined_columns, column_ids_to_use, filters,
+		                                      multi_file_list, bind_data, virtual_columns);
 	}
 	// Check if file columns have field_id identifiers
 	if (!ColumnsHaveFieldIds(reader_data.reader->columns)) {

@@ -833,15 +833,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	new_table.field_data = DuckLakeFieldData::AddColumn(*field_data, new_col, next_col, context, initial_default);
 	new_table.next_column_id = next_col;
 
-	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		if (!transaction.GetMetadataManager().InlinedTableFits(new_table.columns.LogicalColumnCount())) {
-			throw NotImplementedException("Cannot add column %s to a table with rows inlined in this transaction, the "
-			                              "inlined data table would exceed the column limit of the metadata catalog",
-			                              info.new_column.Name());
-		}
-		auto &field_id = new_table.GetFieldData().GetByRootIndex(new_col.Physical());
-		transaction.AddColumnToLocalInlinedData(context, GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
-		                                        field_id.GetColumnData().initial_default);
+	if (transaction.HasTransactionInlinedData(GetTableId()) &&
+	    !transaction.GetMetadataManager().InlinedTableFits(new_table.columns.LogicalColumnCount())) {
+		throw NotImplementedException("Cannot add column %s to a table with rows inlined in this transaction, the "
+		                              "inlined data table would exceed the column limit of the metadata catalog",
+		                              info.new_column.Name());
 	}
 
 	return std::move(new_entry);
@@ -890,9 +886,6 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 				    }
 			    });
 		}
-	}
-	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		transaction.RemoveColumnFromLocalInlinedData(context, GetTableId(), removed_index, field_id);
 	}
 
 	for (idx_t c_idx = 0; c_idx < table_info.constraints.size(); c_idx++) {
@@ -1163,6 +1156,9 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	if (column_data.initial_default.IsNull()) {
 		column_data.initial_default = Value(target);
 	} else {
+		if (DuckLakeUtil::DependsOnTimeZone(target) && !DuckLakeUtil::DependsOnTimeZone(source_type)) {
+			column_data.zoneless_default = column_data.initial_default;
+		}
 		// the catalog stores the default as text and casts it to the type of the column
 		column_data.initial_default = Value(column_data.initial_default.ToString()).DefaultCastAs(target);
 	}
@@ -1728,57 +1724,9 @@ void DuckLakeTableEntry::ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &
 	                              parent_id.Name(), unsupported->Type().ToString(), unsupported->Name());
 }
 
-static void CollectNewFields(const DuckLakeFieldId &field_id, const DuckLakeFieldData &previous,
-                             set<FieldIndex> &result) {
-	if (!previous.GetByFieldIndex(field_id.GetFieldIndex())) {
-		result.insert(field_id.GetFieldIndex());
-		return;
-	}
-	for (auto &child : field_id.Children()) {
-		CollectNewFields(*child, previous, result);
-	}
-}
-
-set<FieldIndex> DuckLakeTableEntry::GetNewFields(const DuckLakeTableEntry &previous) const {
-	duckdb::set<FieldIndex> result;
-	for (auto &field_id : field_data->GetFieldIds()) {
-		CollectNewFields(*field_id, previous.GetFieldData(), result);
-	}
-	return result;
-}
-
-static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_level, bool repeated,
-                                   const set<FieldIndex> &added_fields, idx_t count,
-                                   map<FieldIndex, DuckLakeColumnStats> &result) {
-	if (!added_fields.count(field_id.GetFieldIndex())) {
-		// the elements of a list, array or map do not have one value per row
-		bool child_repeated = repeated || field_id.Type().id() != LogicalTypeId::STRUCT;
-		for (auto &child : field_id.Children()) {
-			CollectAddedFieldStats(*child, false, child_repeated, added_fields, count, result);
-		}
-		return;
-	}
-	auto &initial_default = field_id.GetColumnData().initial_default;
-	if (top_level && !initial_default.IsNull() && !DuckLakeColumnStats(field_id.Type()).extra_stats) {
-		// every older row reads the default of an added column
-		result.emplace(field_id.GetFieldIndex(),
-		               DuckLakeColumnStats::FromConstant(field_id.Type(), initial_default, count));
-		return;
-	}
-	// older rows read NULL, or a default whose statistics are left unknown
-	vector<DuckLakeMissingField> missing_fields;
-	DuckLakeMissingField::Collect(field_id, initial_default.IsNull(), repeated, missing_fields);
-	for (auto &missing : missing_fields) {
-		missing.AddStats(count, result);
-	}
-}
-
 map<FieldIndex, DuckLakeColumnStats> DuckLakeTableEntry::GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
                                                                             idx_t count) const {
-	map<FieldIndex, DuckLakeColumnStats> result;
-	for (auto &field_id : field_data->GetFieldIds()) {
-		CollectAddedFieldStats(*field_id, true, false, added_fields, count, result);
-	}
+	auto result = field_data->GetMissingFieldStats(added_fields, count);
 	auto skipped_fields = GetSkippedStatsFields();
 	for (auto &entry : result) {
 		if (skipped_fields.count(entry.first.index)) {

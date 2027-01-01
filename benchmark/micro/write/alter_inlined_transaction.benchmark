@@ -1,0 +1,33 @@
+# name: benchmark/micro/write/alter_inlined_transaction.benchmark
+# description: One transaction that inlines 10000 rows, adds, retypes and drops a column, and inlines 1000 more rows
+# group: [write]
+
+name Alter Inlined Transaction
+group micro
+subgroup write
+
+require ducklake
+
+argument work alter_inlined_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+BEGIN;
+INSERT INTO lake.t SELECT i, i::INTEGER, i / 7, i / 3, DATE '2000-01-01' + (i % 10000)::INTEGER, 'str' || i
+FROM range(10000) t(i);
+ALTER TABLE lake.t ADD COLUMN g INTEGER DEFAULT 42;
+ALTER TABLE lake.t ALTER COLUMN b TYPE BIGINT;
+ALTER TABLE lake.t DROP COLUMN c;
+INSERT INTO lake.t SELECT i, i, i / 3, DATE '2000-01-01' + (i % 10000)::INTEGER, 'str' || i, 7
+FROM range(10000, 11000) t(i);
+COMMIT;
+
+# A data file means the rows were not inlined
+result_query IIII
+SELECT (SELECT count(*) FROM lake.t), (SELECT sum(b) FROM lake.t), (SELECT sum(g) FROM lake.t),
+(SELECT count(*) FROM ducklake_list_files('lake', 't'))
+----
+11000	60494500	427000	0

@@ -1,0 +1,227 @@
+# name: test/sql/data_inlining/data_inlining_transaction_local_alter_type_struct.test
+# description: the rows that a transaction inlined before a type change are read and committed with the new type
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_alter_type_struct', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, s STRUCT(a INTEGER, b INTEGER), n STRUCT(c VARCHAR), l STRUCT(o STRUCT(a INTEGER, b INTEGER))[], m MAP(INTEGER, STRUCT(c VARCHAR)), f FLOAT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES
+	(1, {'a': 1, 'b': 10}, {'c': 'x'}, [{'o': {'a': 1, 'b': 10}}], MAP {1: {'c': 'x'}}, 0.1),
+	(2, {'a': 2, 'b': 20}, {'c': NULL}, [], MAP {}, 0.2),
+	(3, {'a': 3, 'b': 30}, {'c': 'z'}, [], MAP {}, 0.3),
+	(4, NULL, NULL, NULL, NULL, NULL)
+
+# the first field is dropped
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(b INTEGER)
+
+statement ok
+ALTER TABLE ducklake.t ALTER l TYPE STRUCT(o STRUCT(b INTEGER))[]
+
+# no field is kept
+statement ok
+ALTER TABLE ducklake.t ALTER n TYPE STRUCT(a BIGINT)
+
+statement ok
+ALTER TABLE ducklake.t ALTER m TYPE MAP(BIGINT, STRUCT(a BIGINT))
+
+statement ok
+ALTER TABLE ducklake.t ALTER f TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN g FLOAT DEFAULT 3.14
+
+statement ok
+ALTER TABLE ducklake.t ALTER g TYPE DOUBLE
+
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.20000000298023224	3.14
+3	{'b': 30}	{'a': NULL}	[]	{}	0.30000001192092896	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
+
+query I
+SELECT i FROM ducklake.t WHERE f > 0.1 AND f < 0.2 AND g = 3.14
+----
+1
+
+statement ok
+UPDATE ducklake.t SET f = 0.5 WHERE s.b = 20
+
+statement ok
+DELETE FROM ducklake.t WHERE s.b = 30
+
+statement ok
+INSERT INTO ducklake.t VALUES (5, {'b': 50}, {'a': 5}, [{'o': {'b': 50}}], MAP {5: {'a': 5}}, 1e300, NULL)
+
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	{'a': 5}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
+
+statement ok
+COMMIT
+
+query IIIIIII
+SELECT * REPLACE (f::VARCHAR AS f, g::VARCHAR AS g) FROM ducklake.t ORDER BY i
+----
+1	{'b': 10}	{'a': NULL}	[{'o': {'b': 10}}]	{1={'a': NULL}}	0.10000000149011612	3.14
+2	{'b': 20}	{'a': NULL}	[]	{}	0.5	3.14
+4	NULL	NULL	NULL	NULL	NULL	3.14
+5	{'b': 50}	{'a': 5}	[{'o': {'b': 50}}]	{5={'a': 5}}	1e+300	NULL
+
+query II
+SELECT min(f)::VARCHAR, max(f)::VARCHAR FROM ducklake.t
+----
+0.10000000149011612	1e+300
+
+query I
+SELECT i FROM ducklake.t WHERE f > 0.1 AND f < 0.2 AND g = 3.14
+----
+1
+
+# a table that the transaction created, a field is dropped and added back
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.created(s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO ducklake.created VALUES ({'a': 1, 'b': 10})
+
+statement ok
+ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b INTEGER)
+
+statement ok
+ALTER TABLE ducklake.created ALTER s TYPE STRUCT(b BIGINT, a INTEGER)
+
+query I
+FROM ducklake.created
+----
+{'b': 10, 'a': NULL}
+
+statement ok
+COMMIT
+
+query I
+FROM ducklake.created
+----
+{'b': 10, 'a': NULL}
+
+# the bounds of the inlined rows are kept with those of the committed rows
+statement ok
+CREATE TABLE ducklake.bounds(d DATE, f FLOAT, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO ducklake.bounds VALUES ('2025-01-05', 0.3, {'a': 1, 'b': 10})
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.bounds VALUES ('2025-01-01', 0.1, {'a': 2, 'b': 20})
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER d TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER f TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.bounds ALTER s TYPE STRUCT(a INTEGER)
+
+statement ok
+COMMIT
+
+query I
+SELECT stats(d) FROM ducklake.bounds LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': '2025-01-05 00:00:00', 'min': '2025-01-01 00:00:00'}
+
+query I
+SELECT stats(f) FROM ducklake.bounds LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 0.30000001192092896, 'min': 0.10000000149011612}
+
+# rows that do not fit the new type, the failed commit removes the data file of the transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.texts(v VARCHAR)
+
+statement ok
+INSERT INTO ducklake.texts VALUES ('{')
+
+statement ok
+CREATE TABLE ducklake.files AS FROM range(100)
+
+statement ok
+ALTER TABLE ducklake.texts ALTER v TYPE JSON
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/inlining_alter_type_struct/**')
+----
+1
+
+statement error
+COMMIT
+----
+Malformed JSON
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/inlining_alter_type_struct/**')
+----
+0
+
+# the bounds of the inlined rows are merged with those of a data file that has the new type
+statement ok
+CREATE TABLE ducklake.decimals(v DECIMAL(4,1))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.decimals VALUES (1.3)
+
+statement ok
+ALTER TABLE ducklake.decimals ALTER v TYPE DECIMAL(9,2)
+
+statement ok
+INSERT INTO ducklake.decimals SELECT 1.25 FROM range(20)
+
+statement ok
+COMMIT
+
+query I
+SELECT v FROM ducklake.decimals WHERE v = 1.3
+----
+1.30
+
+query II
+SELECT min(v), max(v) FROM ducklake.decimals
+----
+1.25	1.30

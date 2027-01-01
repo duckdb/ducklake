@@ -154,7 +154,7 @@ statement ok
 COMMIT
 
 query II
-SELECT s.min_value::DOUBLE, s.max_value::DOUBLE
+SELECT s.min_value, s.max_value
 FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'j'
@@ -166,7 +166,7 @@ SELECT count(*) FROM dl.j WHERE v > 0.1
 ----
 1
 
-# inlined rows written before the retype keep matching their own value
+# inlined rows that are written before the retype have the bounds of their DOUBLE values
 statement ok
 CREATE TABLE dl.k (v FLOAT)
 
@@ -201,9 +201,9 @@ FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'k'
 ----
-NULL	NULL
+0.10000000149011612	0.10000000149011612
 
-# an inlined map value, whose literal carries the type it was written with
+# an inlined map value
 statement ok
 CREATE TABLE dl.p (m MAP(INTEGER, FLOAT))
 
@@ -233,7 +233,88 @@ FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'p' AND s.column_id = 3
 ----
-NULL	NULL
+0.10000000149011612	0.10000000149011612
+
+# an inlined INTEGER whose column is FLOAT before it is DOUBLE
+statement ok
+CREATE TABLE dl.q (v INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 100, table_name => 'q')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.q VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN v TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query II
+SELECT s.min_value, s.max_value
+FROM __ducklake_metadata_dl.ducklake_table_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
+WHERE t.table_name = 'q'
+----
+16777219	16777219
+
+# a default of an added FLOAT column, whose rows are inlined too
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 100, table_name => 'r')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.r VALUES (1)
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN v FLOAT DEFAULT 0.1
+
+statement ok
+ALTER TABLE dl.r ALTER COLUMN v TYPE DOUBLE
+
+statement ok
+COMMIT
+
+# the values are the same after a flush
+loop flushed 0 2
+
+query I
+SELECT v::VARCHAR FROM dl.k WHERE v = 0.1::FLOAT::DOUBLE
+----
+0.10000000149011612
+
+query I
+SELECT map_extract_value(m, 1)::VARCHAR FROM dl.p
+----
+0.10000000149011612
+
+query I
+SELECT v::VARCHAR FROM dl.q WHERE v = 16777219
+----
+16777219.0
+
+query I
+SELECT v::VARCHAR FROM dl.r WHERE v = 0.1
+----
+0.1
+
+onlyif flushed=0
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop
 
 # queries in the retyping transaction
 statement ok

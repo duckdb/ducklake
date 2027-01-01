@@ -1,0 +1,158 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_retype.test
+# description: rows of a statement that ends between two type changes of another connection of its transaction
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_retype', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/log_wait_for.test_template
+
+statement ok
+CREATE TABLE ducklake.integers(v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.floats(v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.decimals(v DECIMAL(4,1))
+
+statement ok
+CREATE TABLE ducklake.bigints(v INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.integers VALUES (16777219)
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 5
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+INSERT INTO ducklake.integers SELECT 16777221 WHERE wait_for('altered')
+
+onlyif threadid=1
+statement ok
+INSERT INTO ducklake.floats SELECT 16777219 WHERE wait_for('altered')
+
+onlyif threadid=2
+statement ok
+INSERT INTO ducklake.decimals SELECT 1.3 WHERE wait_for('altered')
+
+onlyif threadid=4
+statement ok
+INSERT INTO ducklake.bigints SELECT 7 WHERE wait_for('altered')
+
+onlyif threadid=3
+statement ok
+SELECT wait_for('waits for altered', times := 4)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.integers ALTER v TYPE FLOAT
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.floats ALTER v TYPE FLOAT
+
+# the row of the other connection is added to a FLOAT row
+onlyif threadid=3
+statement ok
+INSERT INTO ducklake.floats VALUES (NULL)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.decimals ALTER v TYPE DECIMAL(9,2)
+
+onlyif threadid=3
+statement ok
+INSERT INTO ducklake.decimals VALUES (1.25)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE ducklake.bigints ALTER v TYPE BIGINT
+
+onlyif threadid=3
+statement ok
+INSERT INTO ducklake.bigints VALUES (5000000000)
+
+onlyif threadid=3
+statement ok
+SELECT write_log('altered')
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.integers ALTER v TYPE DOUBLE
+
+statement ok
+ALTER TABLE ducklake.floats ALTER v TYPE DOUBLE
+
+statement ok
+COMMIT
+
+# the stored bounds are those of the rows
+query III
+SELECT t.table_name, s.min_value::DOUBLE::VARCHAR, s.max_value::DOUBLE::VARCHAR
+FROM __ducklake_metadata_ducklake.ducklake_table_column_stats s
+JOIN __ducklake_metadata_ducklake.ducklake_table t USING (table_id)
+ORDER BY ALL
+----
+bigints	7.0	5000000000.0
+decimals	1.25	1.3
+floats	16777220.0	16777220.0
+integers	16777219.0	16777221.0
+
+loop flushed 0 2
+
+query I
+SELECT v::VARCHAR FROM ducklake.floats ORDER BY v
+----
+16777220.0
+NULL
+
+# INTEGER rows that no FLOAT row was added to are never rounded
+query I
+SELECT v::VARCHAR FROM ducklake.integers ORDER BY v
+----
+16777219.0
+16777221.0
+
+query I
+SELECT v::VARCHAR FROM ducklake.integers WHERE v = 16777219
+----
+16777219.0
+
+# as DECIMAL(4,1) both values are 1.3
+query I
+SELECT v FROM ducklake.decimals WHERE v = 1.3
+----
+1.30
+
+onlyif flushed=0
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop
+
+statement ok
+CALL disable_logging()

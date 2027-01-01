@@ -1,5 +1,5 @@
-# name: test/sql/data_inlining/data_inlining_transaction_local_field_readd_rejected.test
-# description: a type change that adds back a struct field is rejected while the transaction has inlined rows
+# name: test/sql/data_inlining/data_inlining_transaction_local_field_readd.test
+# description: a struct field that a type change adds back is NULL for the rows that were inlined before it
 # group: [data_inlining]
 
 require ducklake
@@ -11,12 +11,12 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_field_readd_rejected', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_field_readd', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE ducklake.t(k INTEGER, s STRUCT(a INTEGER, b INTEGER))
 
-# the inlined rows still hold the dropped field, so the added field would read its values
+# the inlined rows of the transaction do not keep the value of the dropped field
 statement ok
 BEGIN
 
@@ -31,10 +31,13 @@ SELECT k, s FROM ducklake.t
 ----
 1	{'a': 1}
 
-statement error
+statement ok
 ALTER TABLE ducklake.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+query II
+SELECT k, s FROM ducklake.t
 ----
-ALTER on a table with transaction-local inlined data is not supported when a type change adds back field s.b, commit the rows first
+1	{'a': 1, 'b': NULL}
 
 statement ok
 ROLLBACK
@@ -44,7 +47,7 @@ SELECT count(*) FROM ducklake.t
 ----
 0
 
-# the same changes work once the rows are committed
+# the same changes over committed rows
 statement ok
 INSERT INTO ducklake.t VALUES (1, {'a': 1, 'b': 42})
 
@@ -88,7 +91,7 @@ WHERE c.column_name = 'b' ORDER BY c.begin_snapshot
 1	false	42	42
 3	true	8	8
 
-# rows inlined after the drop never had the field, so adding it back is allowed
+# a row that was inlined after the drop
 statement ok
 BEGIN
 
@@ -115,23 +118,51 @@ SELECT k, s.b FROM ducklake.t ORDER BY k
 3	NULL
 4	9
 
-# a struct inside a list
+# a struct inside a list, and one inside a map that keeps no field
 statement ok
-CREATE TABLE ducklake.l(k INTEGER, l STRUCT(a INTEGER, b INTEGER)[])
+CREATE TABLE ducklake.l(k INTEGER, l STRUCT(a INTEGER, b INTEGER)[], m MAP(INTEGER, STRUCT(c VARCHAR)))
 
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO ducklake.l VALUES (1, [{'a': 1, 'b': 42}])
+INSERT INTO ducklake.l VALUES (1, [{'a': 1, 'b': 42}], MAP {1: {'c': 'x'}})
 
 statement ok
 ALTER TABLE ducklake.l ALTER l TYPE STRUCT(a INTEGER)[]
 
-statement error
+statement ok
 ALTER TABLE ducklake.l ALTER l TYPE STRUCT(a INTEGER, b INTEGER)[]
-----
-ALTER on a table with transaction-local inlined data is not supported when a type change adds back field l.element.b, commit the rows first
 
 statement ok
-ROLLBACK
+ALTER TABLE ducklake.l ALTER m TYPE MAP(INTEGER, STRUCT(d BIGINT))
+
+statement ok
+INSERT INTO ducklake.l VALUES (2, [{'a': 2, 'b': 8}], MAP {2: {'d': 2}})
+
+statement ok
+COMMIT
+
+query III
+FROM ducklake.l ORDER BY k
+----
+1	[{'a': 1, 'b': NULL}]	{1={'d': NULL}}
+2	[{'a': 2, 'b': 8}]	{2={'d': 2}}
+
+query III
+SELECT s.contains_null::BOOLEAN, s.min_value, s.max_value
+FROM ducklake_meta.ducklake_table_column_stats s
+JOIN ducklake_meta.ducklake_table t USING (table_id)
+JOIN ducklake_meta.ducklake_column c USING (table_id, column_id)
+WHERE t.table_name = 'l' AND c.column_name = 'b'
+----
+NULL	8	8
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query III
+FROM ducklake.l ORDER BY k
+----
+1	[{'a': 1, 'b': NULL}]	{1={'d': NULL}}
+2	[{'a': 2, 'b': 8}]	{2={'d': 2}}

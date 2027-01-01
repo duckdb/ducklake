@@ -309,7 +309,8 @@ void DuckLakeColumnStats::MergeStats(const DuckLakeColumnStats &new_stats) {
 	bool types_differ = type != new_stats.type;
 	bool bounds_survive = !types_differ || BoundsSurviveTypePromotion(type, new_stats.type);
 	if (types_differ) {
-		type = new_stats.type;
+		// either of the stats can be from before the promotion, their bounds are compared in the wider type
+		type = bounds_survive ? LogicalType::DefaultForceMaxLogicalType(type, new_stats.type) : new_stats.type;
 	}
 	// a count or the NaN flag stays known only if both stats know it
 	has_null_count = has_null_count && new_stats.has_null_count;

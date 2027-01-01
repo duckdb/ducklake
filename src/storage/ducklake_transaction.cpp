@@ -14,7 +14,6 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/sql_identifier.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
@@ -101,6 +100,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	altered_fields.clear();
 	pending_files.clear();
 	moved_files.clear();
 }
@@ -196,6 +196,7 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 	auto result = make_shared_ptr<DuckLakeInlinedData>();
 	result->data = make_uniq<ColumnDataCollection>(context, inlined.data->Types());
 	result->data->Append(*inlined.data);
+	result->fields = inlined.fields;
 	result->row_ids = inlined.row_ids;
 	return result;
 }
@@ -263,32 +264,6 @@ void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &dat
 	entry.insert(entry.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
 }
 
-//! Cast the rows to the given types, as an ALTER COLUMN TYPE does not cast the rows that are already inlined
-static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined_data,
-                            const vector<LogicalType> &new_types) {
-	auto &existing_types = inlined_data.data->Types();
-	if (existing_types == new_types) {
-		return;
-	}
-	auto casted_data = DuckLakeInlinedData::CreateCollection(context, new_types);
-	ColumnDataAppendState append_state;
-	casted_data->InitializeAppend(append_state);
-	for (auto &chunk : inlined_data.data->Chunks()) {
-		DataChunk casted_chunk;
-		casted_chunk.Initialize(context, new_types);
-		for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
-			if (existing_types[col_idx] != new_types[col_idx]) {
-				VectorOperations::Cast(context, chunk.data[col_idx], casted_chunk.data[col_idx], chunk.size());
-			} else {
-				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
-			}
-		}
-		casted_chunk.SetChildCardinality(chunk.size());
-		casted_data->Append(append_state, casted_chunk);
-	}
-	inlined_data.data = std::move(casted_data);
-}
-
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data) {
 	lock_guard<mutex> guard(lock);
@@ -296,7 +271,12 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 	if (table_changes.new_inlined_data) {
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
-		CastInlinedData(context, existing_data, new_data->data->Types());
+		auto altered = altered_fields.find(table_id);
+		if (altered != altered_fields.end() && !existing_data.fields->HasSameFields(*new_data->fields)) {
+			existing_data.EvolveTo(context, altered->second);
+			// another connection of the transaction can have altered the table while the statement ran
+			new_data->EvolveTo(context, altered->second);
+		}
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining
 		existing_data.MergeRowIds(*new_data, new_data->data->Count());
@@ -304,10 +284,6 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 			auto stats_entry = existing_data.column_stats.find(entry.first);
 			if (stats_entry == existing_data.column_stats.end()) {
 				throw InternalException("Missing stats when merging inlined data");
-			}
-			if (entry.second.type.id() == LogicalTypeId::DOUBLE) {
-				// the rows inserted as FLOAT were cast to DOUBLE above
-				stats_entry->second.WidenFloatBounds();
 			}
 			stats_entry->second.MergeStats(entry.second);
 		}
@@ -334,10 +310,10 @@ void LocalTableChanges::AddNewInlinedDeletes(TableIndex table_id, const Identifi
 	}
 }
 
-void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table,
+void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                    set<idx_t> new_deletes) {
 	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table.GetTableId());
+	auto table_changes = Find(table_id);
 	if (!table_changes) {
 		throw InternalException("DeleteFromLocalInlinedData called but no transaction-local data exists for table");
 	}
@@ -375,7 +351,7 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	if (new_data->Count() == 0) {
 		table_changes->new_inlined_data.reset();
 		if (table_changes->IsEmpty()) {
-			changes.erase(table.GetTableId());
+			changes.erase(table_id);
 		}
 		return;
 	}
@@ -383,126 +359,30 @@ void LocalTableChanges::DeleteFromLocalInlinedData(ClientContext &context, DuckL
 	// override the existing collection and row_ids
 	inlined_data.data = std::move(new_data);
 	inlined_data.row_ids = std::move(new_row_ids);
-	inlined_data.outdated_stats_table = table;
+	inlined_data.outdated_stats = true;
 }
 
-void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table) {
+void LocalTableChanges::SetAlteredFields(TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields) {
 	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table_id);
-	if (table_changes && table_changes->new_inlined_data && table_changes->new_inlined_data->outdated_stats_table) {
-		table_changes->new_inlined_data->outdated_stats_table = table;
-	}
+	altered_fields[table_id] = std::move(fields);
 }
 
-void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
+void LocalTableChanges::FinalizeInlinedData(ClientContext &context, DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		auto &inlined_data = entry.second.new_inlined_data;
-		if (!inlined_data || !inlined_data->outdated_stats_table) {
+		if (!inlined_data) {
 			continue;
 		}
-		auto &table = *inlined_data->outdated_stats_table;
-		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
-		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
-	}
-}
-
-static void RemoveFieldStats(map<FieldIndex, DuckLakeColumnStats> &column_stats, const DuckLakeFieldId &field_id) {
-	column_stats.erase(field_id.GetFieldIndex());
-	for (auto &child_id : field_id.Children()) {
-		RemoveFieldStats(column_stats, *child_id);
-	}
-}
-
-void LocalTableChanges::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                    const LogicalType &new_column_type, FieldIndex new_field_index,
-                                                    const Value &default_value) {
-	lock_guard<mutex> guard(lock);
-	auto entry = Find(table_id);
-	if (!entry) {
-		throw InternalException("AddColumnToLocalInlinedData called but no transaction-local data exists");
-	}
-	auto &table_changes = *entry;
-	if (!table_changes.new_inlined_data) {
-		throw InternalException("AddColumnToLocalInlinedData called but no inlined data exists");
-	}
-
-	auto &existing = *table_changes.new_inlined_data->data;
-
-	// New types: existing + new column
-	auto new_types = existing.Types();
-	new_types.push_back(new_column_type);
-
-	auto new_data = DuckLakeInlinedData::CreateCollection(context, new_types);
-
-	ColumnDataAppendState append_state;
-	new_data->InitializeAppend(append_state);
-
-	bool has_default = !default_value.IsNull();
-
-	for (auto &chunk : existing.Chunks()) {
-		DataChunk new_chunk;
-		new_chunk.Initialize(context, new_types);
-		new_chunk.Reference(chunk);
-
-		// New column: use default value or NULL
-		auto &new_col_vector = new_chunk.data[chunk.ColumnCount()];
-		if (has_default) {
-			new_col_vector.Reference(default_value, count_t(chunk.size()));
-		} else {
-			ConstantVector::SetNull(new_col_vector, count_t(chunk.size()));
+		auto altered = altered_fields.find(entry.first);
+		if (altered != altered_fields.end()) {
+			inlined_data->EvolveTo(context, altered->second);
 		}
-
-		new_chunk.SetChildCardinality(chunk.size());
-		new_data->Append(append_state, new_chunk);
-	}
-
-	// AddFieldsToLocalFiles adds the stats, a default that GetAddedFieldStats omits (a VARIANT) stays unknown
-	if (!default_value.IsNull() && DuckLakeColumnStats(new_column_type).extra_stats) {
-		table_changes.new_inlined_data->column_stats.emplace(new_field_index, DuckLakeColumnStats(new_column_type));
-	}
-	table_changes.new_inlined_data->data = std::move(new_data);
-}
-
-//! The path below field_id of a new field whose name the inlined rows still have
-static string FindReaddedChild(const DuckLakeFieldId &field_id, const LogicalType &inlined_type,
-                               const set<FieldIndex> &new_fields) {
-	if (!field_id.HasChildren() || field_id.Type().id() != inlined_type.id()) {
-		return string();
-	}
-	for (auto &member : LogicalType::GetNamedChildTypes(inlined_type)) {
-		auto child = field_id.GetChildByName(member.first);
-		if (!child) {
-			continue;
-		}
-		auto &name = member.first.GetIdentifierName();
-		if (new_fields.count(child->GetFieldIndex())) {
-			return name;
-		}
-		auto result = FindReaddedChild(*child, member.second, new_fields);
-		if (!result.empty()) {
-			return name + "." + result;
+		if (inlined_data->outdated_stats) {
+			auto &table = transaction.GetLatestEntryById(entry.first)->Cast<DuckLakeTableEntry>();
+			DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
 		}
 	}
-	return string();
-}
-
-//! The path of a new field that the inlined rows, which are cast at the next write, still hold a dropped field under
-static string FindReaddedField(const DuckLakeTableEntry &table, const set<FieldIndex> &new_fields,
-                               const vector<LogicalType> &inlined_types) {
-	auto &root_fields = table.GetFieldData().GetFieldIds();
-	for (idx_t col_idx = 0; col_idx < root_fields.size() && col_idx < inlined_types.size(); col_idx++) {
-		auto &root = *root_fields[col_idx];
-		// the rows hold the default of an added column
-		if (new_fields.count(root.GetFieldIndex())) {
-			continue;
-		}
-		auto result = FindReaddedChild(root, inlined_types[col_idx], new_fields);
-		if (!result.empty()) {
-			return root.Name().GetIdentifierName() + "." + result;
-		}
-	}
-	return string();
 }
 
 void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table,
@@ -517,61 +397,6 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 			file.column_stats.insert(std::move(field_stats));
 		}
 	}
-	// the inlined rows get the same stats per leaf field, which the next inlined write merges into
-	if (entry->new_inlined_data) {
-		auto &inlined_data = *entry->new_inlined_data;
-		// the added field would read the values of the dropped one, which the stats would not cover
-		auto readded = FindReaddedField(table, fields, inlined_data.data->Types());
-		if (!readded.empty()) {
-			throw NotImplementedException("ALTER on a table with transaction-local inlined data is not supported when "
-			                              "a type change adds back field %s, commit the rows first",
-			                              readded);
-		}
-		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count())) {
-			inlined_data.column_stats.insert(std::move(field_stats));
-		}
-	}
-}
-
-void LocalTableChanges::RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                         LogicalIndex removed_column_index,
-                                                         const DuckLakeFieldId &field_id) {
-	lock_guard<mutex> guard(lock);
-	auto entry = Find(table_id);
-	if (!entry) {
-		throw InternalException("RemoveColumnFromLocalInlinedData called but no transaction-local data exists");
-	}
-	auto &table_changes = *entry;
-	if (!table_changes.new_inlined_data) {
-		throw InternalException("RemoveColumnFromLocalInlinedData called but no inlined data exists");
-	}
-
-	auto &existing = *table_changes.new_inlined_data->data;
-
-	// New types: existing minus the removed column
-	vector<column_t> column_ids;
-	vector<LogicalType> new_types;
-	for (idx_t col_idx = 0; col_idx < existing.ColumnCount(); col_idx++) {
-		if (col_idx == removed_column_index.index) {
-			continue;
-		}
-		column_ids.push_back(col_idx);
-		new_types.push_back(existing.Types()[col_idx]);
-	}
-
-	auto new_data = DuckLakeInlinedData::CreateCollection(context, new_types);
-
-	ColumnDataAppendState append_state;
-	new_data->InitializeAppend(append_state);
-
-	for (auto &chunk : existing.Chunks(column_ids)) {
-		new_data->Append(append_state, chunk);
-	}
-
-	// Remove stats for the dropped field and all its children
-	RemoveFieldStats(table_changes.new_inlined_data->column_stats, field_id);
-
-	table_changes.new_inlined_data->data = std::move(new_data);
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> LocalTableChanges::GetInlinedDeletes(TableIndex table_id,
@@ -762,11 +587,13 @@ void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id
 		}
 		changes.erase(table_entry);
 	}
+	altered_fields.erase(table_id);
 }
 
 void LocalTableChanges::Forget(TableIndex table_id) {
 	lock_guard<mutex> guard(lock);
 	changes.erase(table_id);
+	altered_fields.erase(table_id);
 }
 
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
@@ -1705,7 +1532,13 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            replayed_branches[0].name, verb);
 	}
-	state->local_changes.RecomputeOutdatedStats(context);
+	try {
+		state->local_changes.FinalizeInlinedData(context, *this);
+	} catch (...) {
+		// the rows do not fit the new type of a column
+		CleanupFiles();
+		throw;
+	}
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
@@ -4073,22 +3906,9 @@ void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identi
 	state->local_changes.AddNewInlinedDeletes(table_id, table_name, std::move(new_deletes));
 }
 
-void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table,
+void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id,
                                                      set<idx_t> new_deletes) {
-	state->local_changes.DeleteFromLocalInlinedData(context, table, std::move(new_deletes));
-}
-
-void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                      const LogicalType &new_column_type, FieldIndex new_field_index,
-                                                      const Value &default_value) {
-	state->local_changes.AddColumnToLocalInlinedData(context, table_id, new_column_type, new_field_index,
-	                                                 default_value);
-}
-
-void DuckLakeTransaction::RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
-                                                           LogicalIndex removed_column_index,
-                                                           const DuckLakeFieldId &field_id) {
-	state->local_changes.RemoveColumnFromLocalInlinedData(context, table_id, removed_column_index, field_id);
+	state->local_changes.DeleteFromLocalInlinedData(context, table_id, std::move(new_deletes));
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> DuckLakeTransaction::GetInlinedDeletes(TableIndex table_id,
@@ -4429,7 +4249,7 @@ static void HandleRenameOldEntry(DuckLakeCatalogSet &entries, const Identifier &
 
 void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_ptr<CatalogEntry> new_entry) {
 	auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
-	state->local_changes.SetOutdatedStatsTable(table.GetTableId(), new_table);
+	state->local_changes.SetAlteredFields(table.GetTableId(), new_table.GetSharedFieldData());
 	auto &entries = GetOrCreateTransactionLocalEntries(table);
 	entries.CreateEntry(std::move(new_entry));
 	switch (new_table.GetLocalChange().type) {
@@ -4440,7 +4260,7 @@ void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_p
 	}
 	case LocalChangeType::ADD_COLUMN:
 	case LocalChangeType::CHANGE_COLUMN_TYPE: {
-		auto new_fields = new_table.GetNewFields(table);
+		auto new_fields = new_table.GetFieldData().GetNewFields(table.GetFieldData());
 		if (!new_fields.empty()) {
 			state->local_changes.AddFieldsToLocalFiles(table.GetTableId(), new_table, new_fields);
 		}

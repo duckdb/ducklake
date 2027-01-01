@@ -207,6 +207,12 @@ bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
 }
 
 bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
+	// only a DuckDB catalog that is attached directly gives back a map with two equal keys
+	for (auto &column : chunk.data) {
+		if (DuckLakeInlinedData::HasEqualMapKeys(column, 0, chunk.size())) {
+			return false;
+		}
+	}
 	return true;
 }
 

@@ -67,12 +67,8 @@ void DuckLakeCommitState::ClearRetypedCreatedBounds(TableIndex table_id,
 	}
 }
 
-bool DuckLakeCommitState::WidensFloatColumns(TableIndex table_id) const {
-	return float_widened_columns.find(table_id) != float_widened_columns.end();
-}
-
-void DuckLakeCommitState::PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
-                                             bool can_widen) const {
+void DuckLakeCommitState::PrepareFloatBounds(TableIndex table_id,
+                                             map<FieldIndex, DuckLakeColumnStats> &column_stats) const {
 	auto entry = float_widened_columns.find(table_id);
 	if (entry == float_widened_columns.end()) {
 		return;
@@ -88,8 +84,7 @@ void DuckLakeCommitState::PrepareFloatBounds(TableIndex table_id, map<FieldIndex
 			// written with the new type already
 			continue;
 		}
-		bool keep_bounds =
-		    can_widen && (clear_entry == float_bounds_to_clear.end() || !clear_entry->second.count(field_index));
+		bool keep_bounds = clear_entry == float_bounds_to_clear.end() || !clear_entry->second.count(field_index);
 		if (keep_bounds) {
 			stats.WidenFloatBounds();
 		} else {
@@ -4946,14 +4941,7 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			new_inlined_data.table_id = table_id;
 			new_inlined_data.row_id_start = new_stats.next_row_id;
 
-			// each writer decides how the buffered FLOAT values of a retyped column are stored as DOUBLE
-			bool retyped = commit_state.WidensFloatColumns(table_id);
-			map<FieldIndex, DuckLakeColumnStats> retyped_stats;
-			if (retyped) {
-				retyped_stats = inlined_data.column_stats;
-				commit_state.PrepareFloatBounds(table_id, retyped_stats, false);
-			}
-			for (auto &entry : retyped ? retyped_stats : inlined_data.column_stats) {
+			for (auto &entry : inlined_data.column_stats) {
 				new_stats.MergeStats(entry.first, entry.second);
 			}
 

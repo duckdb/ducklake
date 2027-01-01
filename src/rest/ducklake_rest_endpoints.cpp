@@ -7,7 +7,9 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
@@ -27,6 +29,7 @@
 #include <algorithm>
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_inline_data.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -272,27 +275,11 @@ static string MissingFieldExpression(const DuckLakeFieldId &field) {
 	                          field.Type().ToString());
 }
 
-//! Whether a field was written with the type and the (nested) field ids that it has
-static bool SameFields(const DuckLakeFieldId &written, const DuckLakeFieldId &field) {
-	auto &written_children = written.Children();
-	auto &children = field.Children();
-	if (written.GetFieldIndex() != field.GetFieldIndex() || written.Type() != field.Type() ||
-	    written_children.size() != children.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < children.size(); i++) {
-		if (!SameFields(*written_children[i], *children[i])) {
-			return false;
-		}
-	}
-	return true;
-}
-
 //! The expression that turns a value of a field as it was written into a value of the field as it is, matching the
-//! (nested) fields by their field ids
+//! (nested) fields by their field ids, as DuckLakeInlinedData::EvolveTo does for the rows of a transaction
 static string EvolveFieldExpression(const string &expression, const DuckLakeFieldId &written,
                                     const DuckLakeFieldId &field, idx_t depth) {
-	if (SameFields(written, field)) {
+	if (written.HasSameFields(field)) {
 		return expression;
 	}
 	auto &written_children = written.Children();
@@ -1174,6 +1161,43 @@ static Value GetAddedInitialDefault(ClientContext &context, const RESTAlteration
 	}
 }
 
+//! Whether a cast can depend on the time zone of the session, the fields of structs are cast by name
+static bool CastDependsOnTimeZone(const LogicalType &source, const LogicalType &target) {
+	if (source == target || source.id() == LogicalTypeId::SQLNULL || target.id() == LogicalTypeId::VARIANT) {
+		// a VARIANT keeps the type of the value
+		return false;
+	}
+	if (source.id() == target.id() && DuckLakeTypes::IsNested(source)) {
+		identifier_map_t<LogicalType> target_children;
+		for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+			target_children.emplace(target_child.first, target_child.second);
+		}
+		for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
+			auto entry = target_children.find(source_child.first);
+			if (entry != target_children.end() && CastDependsOnTimeZone(source_child.second, entry->second)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (StatsBoundsRequireOffset(source) && StatsBoundsRequireOffset(target)) {
+		// a TIMESTAMPTZ is the same instant in another precision
+		return false;
+	}
+	// a VARIANT can hold a value with a time zone
+	return TypeVisitor::Contains(source, LogicalTypeId::VARIANT) || DuckLakeUtil::DependsOnTimeZone(source) ||
+	       DuckLakeUtil::DependsOnTimeZone(target);
+}
+
+//! Refuses to cast inserted rows in the time zone of the server
+static void VerifyCastOfRows(const Identifier &column, const LogicalType &source, const LogicalType &target) {
+	if (CastDependsOnTimeZone(source, target)) {
+		throw InvalidInputException("The cast of column %s from %s to %s depends on the time zone, send the rows with "
+		                            "the new type",
+		                            column, source, target);
+	}
+}
+
 void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	auto &name = GetEntryName(parameters.entry_id);
 	if (name.type != CatalogType::TABLE_ENTRY && name.type != CatalogType::VIEW_ENTRY) {
@@ -1187,6 +1211,16 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 		auto table_id = GetTableId(parameters.entry_id);
 		if (transaction.ReadNextColumnId(table_id) != parameters.next_column_id.GetIndex()) {
 			DuckLakeTransactionState::ThrowIndexConflict(table_id.index, "alter table", "altered it");
+		}
+	}
+	if (parameters.alter->type == RESTAlterationType::CHANGE_COLUMN_TYPE && name.type == CatalogType::TABLE_ENTRY) {
+		auto &change = info->Cast<ChangeColumnTypeInfo>();
+		auto table_id = GetTableId(parameters.entry_id);
+		if (change.column_path.size() == 1 && transaction.HasTransactionInlinedData(table_id)) {
+			// the rows of the requests before this one are cast to the new type
+			auto &table = transaction.GetLatestEntryById(table_id)->Cast<DuckLakeTableEntry>();
+			auto &column = table.GetColumn(table.GetColumnIndex(change.column_path[0]));
+			VerifyCastOfRows(column.Name(), column.Type(), change.target_type);
 		}
 	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
@@ -1423,14 +1457,67 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+//! Casts rows that were sent with other types than those of the columns, such as the types from before an ALTER
+static unique_ptr<ColumnDataCollection> CastRows(ClientContext &context, const ColumnDataCollection &rows,
+                                                 const DuckLakeTableEntry &table) {
+	auto types = table.GetTypes();
+	for (idx_t c = 0; c < types.size(); c++) {
+		VerifyCastOfRows(table.GetFieldId(PhysicalIndex(c)).Name(), rows.Types()[c], types[c]);
+	}
+	auto result = DuckLakeInlinedData::CreateCollection(context, types);
+	DataChunk result_chunk;
+	result_chunk.Initialize(context, types);
+	for (auto &chunk : rows.Chunks()) {
+		result_chunk.Reset();
+		for (idx_t c = 0; c < types.size(); c++) {
+			VectorOperations::Cast(context, chunk.data[c], result_chunk.data[c], chunk.size());
+		}
+		result_chunk.SetChildCardinality(chunk.size());
+		result->Append(result_chunk);
+	}
+	return result;
+}
+
+//! Whether every field that holds values has stats
+static bool HasStatsOfFields(const map<FieldIndex, DuckLakeColumnStats> &column_stats,
+                             const vector<unique_ptr<DuckLakeFieldId>> &fields) {
+	for (auto &field : fields) {
+		bool has_stats = field->HasChildren() ? HasStatsOfFields(column_stats, field->Children())
+		                                      : column_stats.find(field->GetFieldIndex()) != column_stats.end();
+		if (!has_stats) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto new_data = make_uniq<DuckLakeInlinedData>();
 	// the server reads the rows of a request into a collection of its own
 	D_ASSERT(parameters.rows.owned_rows);
 	new_data->data = std::move(parameters.rows.owned_rows);
+	// the rows have the columns that the requests before this one gave the table
+	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+	new_data->fields = latest_table.GetSharedFieldData();
+	auto types = latest_table.GetTypes();
+	if (new_data->data->ColumnCount() != types.size()) {
+		throw InvalidInputException("insert_rows requires the %llu columns of table %s, but the rows have %llu",
+		                            types.size(), table.name, new_data->data->ColumnCount());
+	}
+	if (!parameters.row_ids.empty() && parameters.row_ids.size() != new_data->data->Count()) {
+		throw InvalidInputException("insert_rows requires no row ids or one for each of the %llu rows, but has %llu",
+		                            new_data->data->Count(), parameters.row_ids.size());
+	}
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
+	bool cast_rows = new_data->data->Types() != types;
+	if (cast_rows) {
+		new_data->data = CastRows(context, *new_data->data, latest_table);
+	}
+	if (cast_rows || !HasStatsOfFields(new_data->column_stats, new_data->fields->GetFieldIds())) {
+		DuckLakeInlineData::RecomputeColumnStats(latest_table, *new_data);
+	}
 	if (table.GetInlinedDataTables().empty() ||
 	    !table.HasCurrentInlinedDataTable(
 	        catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change)) {

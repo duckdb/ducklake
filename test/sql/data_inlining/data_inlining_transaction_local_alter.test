@@ -94,3 +94,76 @@ FROM ducklake.test
 42	84	NULL	42	NULL
 100	200	300	42	NULL
 500	600	700	800	hello
+
+# SET NOT NULL checks a column that was added after the rows
+statement ok
+CREATE TABLE ducklake.not_null(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.not_null VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.not_null ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.not_null ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.not_null
+----
+1	7
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.not_null VALUES (2, 8)
+
+statement ok
+ALTER TABLE ducklake.not_null ADD COLUMN k INTEGER
+
+statement error
+ALTER TABLE ducklake.not_null ALTER k SET NOT NULL
+----
+the column has NULL values
+
+statement ok
+ROLLBACK
+
+# the field of an added STRUCT is renamed before the insert
+statement ok
+CREATE TABLE ducklake.renamed_field(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed_field ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE ducklake.renamed_field RENAME COLUMN s.a TO b
+
+statement ok
+INSERT INTO ducklake.renamed_field VALUES (1, {'b': 10})
+
+statement ok
+ALTER TABLE ducklake.renamed_field ADD COLUMN j INTEGER DEFAULT 7
+
+query III
+FROM ducklake.renamed_field
+----
+1	{'b': 10}	7
+
+statement ok
+COMMIT
+
+query III
+FROM ducklake.renamed_field
+----
+1	{'b': 10}	7

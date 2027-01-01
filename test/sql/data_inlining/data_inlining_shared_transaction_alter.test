@@ -1,0 +1,234 @@
+# name: test/sql/data_inlining/data_inlining_shared_transaction_alter.test
+# description: rows of a statement that ends after another connection of its transaction altered the table keep their fields
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlining_shared_alter')
+
+include test/template/log_wait_for.test_template
+
+# the tables of both schemas read the same, one has its rows inlined and the other one has them in data files
+foreach limit 10 0
+
+statement ok
+CREATE SCHEMA ducklake.limit_{limit}
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', {limit}, schema => 'limit_{limit}')
+
+statement ok
+USE ducklake.limit_{limit}
+
+statement ok
+CREATE TABLE inserted(i INTEGER, j INTEGER, f FLOAT, s STRUCT(a INTEGER, b INTEGER, n STRUCT(x INTEGER, y INTEGER)[]))
+
+statement ok
+CREATE TABLE updated(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+CREATE TABLE deleted(i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO updated VALUES (1, {'a': 1, 'b': 10})
+
+endloop
+
+statement ok
+BEGIN
+
+foreach limit 10 0
+
+statement ok
+INSERT INTO ducklake.limit_{limit}.updated VALUES (2, {'a': 2, 'b': 20})
+
+statement ok
+INSERT INTO ducklake.limit_{limit}.deleted VALUES (1, {'a': 1, 'b': 10}), (2, {'a': 2, 'b': 20})
+
+endloop
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+foreach limit 10 0
+
+statement ok
+USE ducklake.limit_{limit}
+
+onlyif threadid=0
+statement ok
+INSERT INTO inserted SELECT 1, 10, 0.1, {'a': 100, 'b': 1000, 'n': [{'x': 5, 'y': 6}, NULL]} WHERE memory.wait_for('altered at {limit}')
+
+onlyif threadid=1
+statement ok
+UPDATE updated SET i = i + 10 WHERE memory.wait_for('altered at {limit}')
+
+onlyif threadid=2
+statement ok
+DELETE FROM deleted WHERE i = 1 AND memory.wait_for('altered at {limit}')
+
+onlyif threadid=3
+statement ok
+SELECT memory.wait_for('waits for altered at {limit}', times := 3)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted DROP COLUMN j
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ADD COLUMN k INTEGER DEFAULT 7
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted RENAME COLUMN f TO d
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ALTER d TYPE DOUBLE
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted RENAME COLUMN s.a TO c
+
+# b is dropped, and added back as another field
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ALTER s TYPE STRUCT(c BIGINT, n STRUCT(y INTEGER, z INTEGER)[])
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ALTER s TYPE STRUCT(c BIGINT, n STRUCT(y INTEGER, z INTEGER)[], b INTEGER)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ADD COLUMN s.e INTEGER DEFAULT 5
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted ADD COLUMN r STRUCT(u INTEGER)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE inserted RENAME COLUMN r.u TO v
+
+onlyif threadid=3
+statement ok
+INSERT INTO inserted VALUES (2, 0.5, {'c': 200, 'n': [], 'b': 2000, 'e': 50}, 70, {'v': 3})
+
+onlyif threadid=3
+statement ok
+ALTER TABLE updated ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE updated ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif threadid=3
+statement ok
+ALTER TABLE deleted ALTER s TYPE STRUCT(b INTEGER)
+
+onlyif threadid=3
+statement ok
+SELECT write_log('altered at {limit}')
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+loop committed 0 2
+
+foreach limit 10 0
+
+query IIIII
+SELECT * REPLACE (d::VARCHAR AS d) FROM ducklake.limit_{limit}.inserted ORDER BY i
+----
+1	0.10000000149011612	{'c': 100, 'n': [{'y': 6, 'z': NULL}, NULL], 'b': NULL, 'e': 5}	7	NULL
+2	0.5	{'c': 200, 'n': [], 'b': 2000, 'e': 50}	70	{'v': 3}
+
+query II
+FROM ducklake.limit_{limit}.updated ORDER BY i
+----
+11	{'a': 1, 'b': NULL}
+12	{'a': 2, 'b': NULL}
+
+query II
+FROM ducklake.limit_{limit}.deleted
+----
+2	{'b': 20}
+
+endloop
+
+onlyif committed=0
+statement ok
+COMMIT
+
+endloop
+
+# only the tables without a limit have data files
+foreach limit 10 0
+
+foreach table inserted updated deleted
+
+query I
+SELECT (count(*) > 0) = ({limit} = 0) FROM ducklake_list_files('ducklake', '{table}', schema => 'limit_{limit}')
+----
+true
+
+endloop
+
+endloop
+
+# the stats cover the rows of all statements
+query I
+SELECT i FROM ducklake.limit_10.inserted WHERE d = 0.1::FLOAT::DOUBLE AND s.c = 100 AND k = 7
+----
+1
+
+query I
+SELECT i FROM ducklake.limit_10.inserted WHERE s.b = 2000
+----
+2
+
+query I
+SELECT i FROM ducklake.limit_10.inserted WHERE s.e = 5
+----
+1
+
+query I
+SELECT i FROM ducklake.limit_10.updated WHERE s.b IS NULL ORDER BY i
+----
+11
+12
+
+query I
+SELECT i FROM ducklake.limit_10.deleted WHERE s.b = 20
+----
+2
+
+# an updated row keeps its row id
+query II
+SELECT rowid, i FROM ducklake.limit_10.updated ORDER BY i
+----
+0	11
+1	12
+
+statement ok
+CALL disable_logging()
