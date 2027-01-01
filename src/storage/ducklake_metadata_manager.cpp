@@ -4298,7 +4298,10 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 				column_changes = GetColumnChanges(table_id);
 			}
 			parts = SplitInlinedTable(table_id, inlined_table, column_changes);
-			if (!transaction.ChangesMade()) {
+			// on Quack a transaction sees changes after its snapshot, but not the columns that they give a table
+			auto newest_snapshot = transaction.GetNewestVisibleSnapshotId();
+			bool has_newer_change = column_changes.upper_bound(newest_snapshot) != column_changes.end();
+			if (!transaction.ChangesMade() && !has_newer_change) {
 				// DuckDB 1.5 only writes rows into the newest inlined data table of a table
 				bool superseded = inlined_table.schema_version < newest_version;
 				catalog.CacheSplitInlinedTable(transaction, inlined_table.table_name, parts, superseded);
