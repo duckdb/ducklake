@@ -1683,10 +1683,7 @@ public:
 	                         optional_ptr<map<idx_t, unordered_map<idx_t, idx_t>>> own_deletions = nullptr);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)
 	void ClearInlinedTableCaches();
-	//! Splits each inlined data table by the columns of its rows, by position those of the last change of the columns
-	//! up to the snapshot of the row. Before 2.0 that change can come after the one of the inlined data table, as
-	//! DuckDB 1.5 can register one below the version row of its own commit and can write rows into it after another
-	//! change
+	//! Splits each inlined data table by the columns of its rows, which before 2.0 can be those of a later change
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTables(TableIndex table_id,
 	                                                    const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 
@@ -1699,7 +1696,7 @@ private:
 	                                               const DuckLakeInlinedTableInfo &inlined_table,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
-	//! The changes of the columns of a table that have a version row, as schema versions by snapshot
+	//! The snapshots at which columns of a table changed, with the schema version or 0 when the version row is missing
 	map<idx_t, idx_t> GetColumnChanges(TableIndex table_id);
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTable(TableIndex table_id,
 	                                                   const DuckLakeInlinedTableInfo &inlined_table,

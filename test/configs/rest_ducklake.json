@@ -25,6 +25,7 @@
     {
       "reason": "Tests the migration of metadata that the test writes to the metadata catalog directly",
       "paths": [
+        "test/sql/migration/inlined_rows_migrated_version_rows.test",
         "test/sql/migration/inlined_table_below_version_row.test",
         "test/sql/migration/stale_version_after_migration.test",
         "test/sql/migration/table_without_version_row_expired_creation.test",

@@ -52,6 +52,9 @@ COMMIT
 statement ok
 ALTER TABLE ducklake.ended_late DROP COLUMN c
 
+statement ok
+INSERT INTO ducklake.unchanged VALUES (7)
+
 # DuckDB 1.3 can have ended a column only after its next change and registered the inlined table below its version row
 statement ok
 UPDATE meta.ducklake_column SET end_snapshot = end_snapshot + 1 WHERE table_id = 3 AND column_name = 'b'
@@ -59,9 +62,17 @@ UPDATE meta.ducklake_column SET end_snapshot = end_snapshot + 1 WHERE table_id =
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET schema_version = 3 WHERE table_id = 3
 
-# DuckDB 1.5.1 gave all version rows of a table the snapshot of its creation
+# DuckDB 1.5.1 gave the version rows of a table the snapshot of its creation, an expiry of DuckDB 1.3 left only the last
 statement ok
 UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 1 AND schema_version < 5
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 1
+----
+1	5
 
 # DuckDB 1.5.6 also gave a table the versions from the changes of other tables
 statement ok
@@ -92,7 +103,7 @@ SELECT a FROM ducklake.ended_late
 ----
 8
 
-# a commit that drops a data file reads the bounds from the inlined row
+# a commit that drops a data file reads the bounds from the inlined rows
 statement ok
 CALL ducklake.set_option('data_inlining_row_limit', 0)
 
@@ -105,7 +116,17 @@ DELETE FROM ducklake.unchanged WHERE i = 6
 query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 2
 ----
-5	5
+5	7
+
+query III
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'unchanged')
+----
+main	unchanged	2
+
+query I
+SELECT record_count FROM meta.ducklake_data_file WHERE table_id = 2 AND end_snapshot IS NULL
+----
+2
 
 # DuckDB 1.5 writes the row by position into the inlined table from before this change
 statement ok
