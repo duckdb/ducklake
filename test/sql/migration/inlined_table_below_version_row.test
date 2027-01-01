@@ -547,6 +547,15 @@ CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
 ----
 <REGEX>:.*UUID.*
 
+# the flush also writes the deleted rows
+statement ok
+DELETE FROM ducklake.readded WHERE i = 2
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+----
+<REGEX>:.*UUID.*
+
 query I
 SELECT i FROM meta.ducklake_inlined_data_4_4
 ----
