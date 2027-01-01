@@ -249,13 +249,13 @@ COMMIT
 
 # a client looks up the rows of a superseded inlined table once, and no rows when the columns did not change
 statement ok
-CREATE TABLE lake.sorted (i INTEGER)
+CREATE TABLE lake.partitioned (i INTEGER)
 
 statement ok
-INSERT INTO lake.sorted VALUES (1)
+INSERT INTO lake.partitioned VALUES (1)
 
 statement ok
-ALTER TABLE lake.sorted SET SORTED BY (i)
+ALTER TABLE lake.partitioned SET PARTITIONED BY (i)
 
 statement ok
 DETACH lake2
@@ -278,7 +278,7 @@ SELECT c FROM lake2.r ORDER BY c
 6
 
 query I
-SELECT i FROM lake2.sorted
+SELECT i FROM lake2.partitioned
 ----
 1
 
