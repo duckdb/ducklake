@@ -1,0 +1,126 @@
+# name: test/sql/data_inlining/data_inlining_equal_map_keys.test
+# description: A map whose keys become equal because they lose a field is not inlined, its table stays readable
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_equal_map_keys', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE ducklake.t (i INTEGER, m MAP(STRUCT(a INTEGER, b INTEGER), VARCHAR))
+
+# three rows are over the limit
+statement ok
+INSERT INTO ducklake.t SELECT i, MAP {{'a': 1, 'b': 1}: 'x', {'a': i, 'b': 2}: 'y'} FROM range(3) t(i)
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN m.key.b
+
+# the result is compared as text, the cast to a map would refuse equal keys
+query II
+SELECT i, m::VARCHAR FROM ducklake.t ORDER BY i
+----
+0	{{'a': 1}=x, {'a': 0}=y}
+1	{{'a': 1}=x, {'a': 1}=y}
+2	{{'a': 1}=x, {'a': 2}=y}
+
+statement ok
+UPDATE ducklake.t SET i = i + 10 WHERE i < 2
+
+query II
+SELECT i, m::VARCHAR FROM ducklake.t ORDER BY i
+----
+2	{{'a': 1}=x, {'a': 2}=y}
+10	{{'a': 1}=x, {'a': 0}=y}
+11	{{'a': 1}=x, {'a': 1}=y}
+
+# rows that the transaction inlined before the type change, the map is below other types
+statement ok
+CREATE TABLE ducklake.nested (i INTEGER, s STRUCT(l MAP(STRUCT(a INTEGER, b INTEGER)[], VARCHAR)[]))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.nested VALUES (1, {'l': [NULL, MAP {[{'a': 1, 'b': 1}]: 'x', [{'a': 1, 'b': 2}]: 'y'}]}), (2, NULL)
+
+statement ok
+ALTER TABLE ducklake.nested ALTER s TYPE STRUCT(l MAP(STRUCT(a INTEGER)[], VARCHAR)[])
+
+statement ok
+UPDATE ducklake.nested SET i = i + 10
+
+statement ok
+COMMIT
+
+query II
+SELECT i, s::VARCHAR FROM ducklake.nested ORDER BY i
+----
+11	{'l': [NULL, {[{'a': 1}]=x, [{'a': 1}]=y}]}
+12	NULL
+
+# keys that stay different are committed
+statement ok
+CREATE TABLE ducklake.own (m MAP(STRUCT(a INTEGER, b INTEGER), VARCHAR))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.own VALUES (MAP {{'a': 1, 'b': 1}: 'x', {'a': 2, 'b': 1}: 'y'})
+
+statement ok
+ALTER TABLE ducklake.own ALTER m TYPE MAP(STRUCT(a INTEGER, c INTEGER), VARCHAR)
+
+statement ok
+COMMIT
+
+# keys that become equal are refused when the rows are converted
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.own VALUES (MAP {{'a': 1, 'c': 1}: 'x', {'a': 1, 'c': 2}: 'y'})
+
+statement ok
+ALTER TABLE ducklake.own ALTER m TYPE MAP(STRUCT(a INTEGER), VARCHAR)
+
+statement error
+COMMIT
+----
+two keys of a map became equal in an inlined row, commit the rows before the ALTER
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.own VALUES (MAP {{'a': 1, 'c': 1}: 'x', {'a': 1, 'c': 2}: 'y'})
+
+statement ok
+ALTER TABLE ducklake.own ALTER m TYPE MAP(STRUCT(a INTEGER), VARCHAR)
+
+query I
+SELECT m::VARCHAR FROM ducklake.own ORDER BY ALL
+----
+{{'a': 1}=x, {'a': 1}=y}
+{{'a': 1}=x, {'a': 2}=y}
+
+statement error
+INSERT INTO ducklake.own VALUES (MAP {{'a': 3}: 'z'})
+----
+two keys of a map became equal in an inlined row, commit the rows before the ALTER
+
+statement ok
+ROLLBACK
+
+query I
+SELECT m::VARCHAR FROM ducklake.own
+----
+{{'a': 1, 'c': NULL}=x, {'a': 2, 'c': NULL}=y}

@@ -1,5 +1,9 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/map_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/struct_functions.hpp"
@@ -19,6 +23,46 @@ unique_ptr<ColumnDataCollection> DuckLakeInlinedData::CreateCollection(ClientCon
                                                                        vector<LogicalType> types) {
 	// the buffer manager of the context ends with its connection
 	return make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), std::move(types));
+}
+
+bool DuckLakeInlinedData::HasEqualMapKeys(Vector &vector, idx_t offset, idx_t count) {
+	auto &type = vector.GetType();
+	// only a key with fields can lose one
+	auto key_has_fields = [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::MAP &&
+		       TypeVisitor::Contains(MapType::KeyType(child), LogicalTypeId::STRUCT);
+	};
+	if (!TypeVisitor::Contains(type, key_has_fields)) {
+		return false;
+	}
+	vector.Flatten();
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			if (HasEqualMapKeys(child, offset, count)) {
+				return true;
+			}
+		}
+		return false;
+	case LogicalTypeId::MAP:
+		if (MapVector::CheckMapValidity(vector, count, SelectionVector(offset, count)) != MapInvalidReason::VALID) {
+			return true;
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	case LogicalTypeId::LIST: {
+		auto &validity = FlatVector::Validity(vector);
+		auto entries = FlatVector::GetData<list_entry_t>(vector);
+		auto &child = ListVector::GetChildMutable(vector);
+		for (idx_t i = offset; i < offset + count; i++) {
+			if (validity.RowIsValid(i) && HasEqualMapKeys(child, entries[i].offset, entries[i].length)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
 }
 
 idx_t DuckLakeInlinedData::Count() const {
@@ -143,6 +187,15 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 	for (auto &chunk : data->Chunks()) {
 		new_chunk.Reset();
 		executor.Execute(chunk, new_chunk);
+		for (idx_t i = 0; i < new_chunk.ColumnCount(); i++) {
+			// a map with equal keys can neither be cast again nor be read back from the metadata catalog
+			if (HasEqualMapKeys(new_chunk.data[i], 0, new_chunk.size())) {
+				throw InvalidInputException(
+				    "Cannot change type of column %s to %s - two keys of a map became equal in an "
+				    "inlined row, commit the rows before the ALTER",
+				    new_fields->GetFieldIds()[i]->Name(), new_types[i]);
+			}
+		}
 		new_data->Append(append_state, new_chunk);
 	}
 	for (auto entry = column_stats.begin(); entry != column_stats.end();) {

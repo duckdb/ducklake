@@ -340,6 +340,9 @@ static bool ContainsNulByte(Vector &vector, idx_t offset, idx_t count) {
 }
 
 bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk) {
+	if (!DuckLakeMetadataManager::CanInlineValues(chunk)) {
+		return false;
+	}
 	// nested values are stored as text, which cannot hold a NUL byte
 	for (auto &column : chunk.data) {
 		auto &type = column.GetType();

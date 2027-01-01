@@ -29,6 +29,8 @@ struct DuckLakeInlinedData {
 
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
 	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
+	//! Whether two keys of a map became equal because they lost the field in which they differed
+	static bool HasEqualMapKeys(Vector &vector, idx_t offset, idx_t count);
 	//! Row count of the inlined collection.
 	idx_t Count() const;
 	bool HasPreservedRowIds() const;
