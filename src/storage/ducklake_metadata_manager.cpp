@@ -1,6 +1,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -12818,6 +12819,7 @@ static constexpr const char *PATH_TABLES[][2] = {{"ducklake_schema", "schema_id"
                                                  {"ducklake_files_scheduled_for_deletion", "data_file_id"}};
 //! The first tables store the path of a folder, the others the path of a file
 static constexpr idx_t FOLDER_PATH_TABLES = 2;
+static constexpr idx_t DATA_FILES_TABLE = 2;
 static constexpr idx_t SCHEDULED_FILES_TABLE = 4;
 
 //! A row of these tables with the paths that its file can have in the new folder
@@ -12829,6 +12831,21 @@ struct MovedFileRow {
 	int64_t file_size;
 };
 
+//! Whether another path has the same values for these hive keys
+static bool HasSameHiveValues(const vector<string> &hive_keys, const string &path, const string &other_path) {
+	auto values = HivePartitioning::Parse(path);
+	auto other_values = HivePartitioning::Parse(other_path);
+	// two folders can escape the same text in two ways, but a NULL is only read from a name without escapes
+	auto is_same = [](const string &value, const string &other_value) {
+		return value == other_value || (!HivePartitioning::IsNull(value) && !HivePartitioning::IsNull(other_value) &&
+		                                HivePartitioning::Unescape(value) == HivePartitioning::Unescape(other_value));
+	};
+	return std::all_of(hive_keys.begin(), hive_keys.end(), [&](const string &key) {
+		auto other_value = other_values.find(key);
+		return other_value != other_values.end() && is_same(values[key], other_value->second);
+	});
+}
+
 void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	vector<string> absolute_paths;
 	for (auto &table : PATH_TABLES) {
@@ -12836,16 +12853,17 @@ void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 		// a folder has no size, and an older catalog does not store the size of a scheduled file
 		auto has_size = table_index >= FOLDER_PATH_TABLES &&
 		                (table_index != SCHEDULED_FILES_TABLE || transaction.GetCatalog().SchedulesFileSizes());
-		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size "
-		                                            "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
-		                                            table_index, table[1],
-		                                            has_size ? "COALESCE(file_size_bytes, -1)" : "-1", table[0]));
+		absolute_paths.push_back(
+		    StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size, %s AS mapping_id "
+		                       "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
+		                       table_index, table[1], has_size ? "COALESCE(file_size_bytes, -1)" : "-1",
+		                       table_index == DATA_FILES_TABLE ? "mapping_id" : "NULL", table[0]));
 	}
 	auto new_path = StorePath(transaction.GetCatalog().DataPath());
 	// a server can compare text under another default collation
 	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
 	auto query = StringUtil::Format(R"(
-SELECT table_index, row_id, path, old_path, file_size FROM (%s) paths,
+SELECT table_index, row_id, path, old_path, file_size, mapping_id FROM (%s) paths,
 (SELECT %s AS old_path FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL) stored
 WHERE path IS NOT NULL AND old_path <> %s
 )",
@@ -12855,9 +12873,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto &fs = GetFileSystem();
 	unordered_map<string, string> directories;
 	auto canonical_path = [&](const string &path) {
+		auto file_path = CanonicalFilePath(path, directories, true);
 		// the names of one store begin with the same letter, as in s3:// and s3a://
-		auto store = StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
-		return store + StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+		return DuckLakeUtil::IsRemotePath(path) ? StringUtil::Lower(path.substr(0, 1)) + file_path
+		                                        : StorePath(file_path, DuckLakeUtil::PathSeparator(fs, file_path));
 	};
 	// DuckDB writes files to a remote data path without its empty parts, so rows can have it in both forms
 	auto folder_path = [&](const string &path) {
@@ -12866,6 +12885,9 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto new_folder = folder_path(new_path);
 	string old_folder;
 	string canonical_folder;
+	// the keys whose values a table reads from the path of a file, by the mapping of the file
+	unordered_map<idx_t, vector<string>> hive_keys;
+	string kept_path;
 	vector<MovedFileRow> file_rows;
 	for (auto &row : *rows) {
 		auto table_index = row.GetValue<idx_t>(0);
@@ -12876,6 +12898,12 @@ WHERE path IS NOT NULL AND old_path <> %s
 			canonical_folder = DuckLakeUtil::NormalizeDataPath(canonical_path(old_folder), "/");
 			if (!as_spelled && (old_folder != old_path || new_folder != new_path)) {
 				UpdateMovedFilePaths(true);
+			}
+			auto key_rows = Query("SELECT mapping_id, source_name FROM {METADATA_CATALOG}.ducklake_name_mapping "
+			                      "WHERE is_partition");
+			key_rows->ThrowIfError("Failed to read the partition keys of the added files from DuckLake: ");
+			for (auto &key_row : *key_rows) {
+				hive_keys[key_row.GetValue<idx_t>(0)].push_back(key_row.GetValue<string>(1));
 			}
 		}
 		bool in_folder = StringUtil::StartsWith(path, old_folder);
@@ -12888,8 +12916,20 @@ WHERE path IS NOT NULL AND old_path <> %s
 		if (new_paths.empty() || (name != normal_name && !DuckLakeUtil::IsRemotePath(path))) {
 			// the text leads out of the folder, spells it in another way or has parts that a bucket does not resolve
 			auto file = canonical_path(path);
+			// a link can give the table a value that the path of its file does not have
+			auto keys = row.IsNull(5) ? hive_keys.end() : hive_keys.find(row.GetValue<idx_t>(5));
+			auto gives_values = keys != hive_keys.end() && !DuckLakeUtil::IsRemotePath(path);
+			if (gives_values && !StringUtil::StartsWith(file, canonical_folder)) {
+				// the file itself can be the link
+				file = canonical_path(CanonicalFilePath(path));
+			}
 			if (StringUtil::StartsWith(file, canonical_folder)) {
-				new_paths.push_back(new_folder + file.substr(canonical_folder.size()));
+				auto moved_path = new_folder + file.substr(canonical_folder.size());
+				if (!gives_values || HasSameHiveValues(keys->second, path, moved_path)) {
+					new_paths.push_back(std::move(moved_path));
+				} else if (new_paths.empty()) {
+					kept_path = path;
+				}
 			}
 		}
 		if (new_paths.empty()) {
@@ -12914,6 +12954,12 @@ WHERE path IS NOT NULL AND old_path <> %s
 		// ".." behind a link leads to another file when the link did not move
 		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
 		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+	}
+	if (!kept_path.empty() && !as_spelled) {
+		DUCKDB_LOG_WARNING(transaction.GetCatalog().GetDatabase(),
+		                   "The data_path option keeps the path of every added file that would lose a partition value, "
+		                   "such as \"%s\"",
+		                   kept_path);
 	}
 	if (file_rows.empty()) {
 		return;

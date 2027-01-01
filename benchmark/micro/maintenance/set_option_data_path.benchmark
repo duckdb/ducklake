@@ -1,0 +1,47 @@
+# name: benchmark/micro/maintenance/set_option_data_path.benchmark
+# description: Store the data path that 1000 added files moved to, rolled back after each run
+# group: [maintenance]
+
+name Set Option Data Path
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+cache_file set_option_data_path_ready.marker
+
+# The files are added below another spelling of the data path, so only their canonical paths lie in the stored one
+load
+COPY (SELECT i, i AS p FROM range(1000) t(i)) TO '${BENCHMARK_DIR}/set_option_data_path_old'
+(FORMAT PARQUET, PARTITION_BY (p), OVERWRITE);
+COPY (SELECT i, i AS p FROM range(1000) t(i)) TO '${BENCHMARK_DIR}/set_option_data_path_new'
+(FORMAT PARQUET, PARTITION_BY (p), OVERWRITE);
+@create set_option_data_path_pristine
+@attach set_option_data_path_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/set_option_data_path_old')
+CREATE TABLE lake.t (i BIGINT, p BIGINT);
+DETACH lake;
+@attach set_option_data_path_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/./set_option_data_path_old', OVERRIDE_DATA_PATH true)
+CALL ducklake_add_data_files('lake', 't', '${BENCHMARK_DIR}/set_option_data_path_old/*/*.parquet');
+DETACH lake;
+@seal set_option_data_path_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/set_option_data_path_ready.marker' (FORMAT CSV);
+@copy set_option_data_path_pristine TO set_option_data_path_work
+@attach set_option_data_path_work AS lake (DATA_PATH '${BENCHMARK_DIR}/set_option_data_path_new', OVERRIDE_DATA_PATH true)
+
+reload
+@copy set_option_data_path_pristine TO set_option_data_path_work
+@attach set_option_data_path_work AS lake (DATA_PATH '${BENCHMARK_DIR}/set_option_data_path_new', OVERRIDE_DATA_PATH true)
+
+run
+BEGIN;
+CALL lake.set_option('data_path', '${BENCHMARK_DIR}/set_option_data_path_new');
+
+cleanup
+@rollback set_option_data_path_pristine TO set_option_data_path_work
+
+result_query I
+SELECT count(*) FROM ducklake_list_files('lake', 't') WHERE contains(data_file, 'set_option_data_path_new')
+----
+1000

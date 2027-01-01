@@ -759,7 +759,8 @@
         "test/sql/settings/set_option_data_path_moved_files.test",
         "test/sql/settings/set_option_data_path_other_file.test",
         "test/sql/settings/set_option_data_path_other_store.test",
-        "test/sql/settings/set_option_data_path_rollback.test"
+        "test/sql/settings/set_option_data_path_rollback.test",
+        "test/sql/settings/set_option_data_path_symbolic_link.test"
       ]
     },
     {
