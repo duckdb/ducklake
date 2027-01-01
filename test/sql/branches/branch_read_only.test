@@ -230,23 +230,59 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
-# second commits its snapshot 3 through an attach of its own
+# second inlines the row of its snapshot 3 through an attach of its own and commits its snapshot 4 as a file
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'second', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', BRANCH 'second', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO second.t VALUES (2)
 
 statement ok
+INSERT INTO second.t SELECT k FROM range(100, 130) r(k)
+
+statement ok
 DETACH second
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
+----
+3	inlined_insert:1
+4	inserted_into_table:1
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
 
 # a read only transaction on the attach of main picks no commit
 statement ok
 BEGIN TRANSACTION READ ONLY
 
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
 statement error
 CALL ducklake_cherry_pick('dl', 'second', 3)
+----
+transaction is launched in read-only mode
+
+# a Quack catalog refuses the commit for its inlined row ahead of the mode
+onlyif catalog=quack
+statement error
+CALL ducklake_cherry_pick('dl', 'second', 3)
+----
+it holds the change inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+endloop
+
+statement ok
+ROLLBACK
+
+# every catalog refuses the commit of a file for the mode
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_cherry_pick('dl', 'second', 4)
 ----
 transaction is launched in read-only mode
 

@@ -105,7 +105,7 @@ statement ok
 CREATE MACRO rounds(n) AS ([{'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r1'},
     {'held': 'ducklake_branch', 'read': 18, 'rebased': 'r2'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'r3'},
-    {'held': 'ducklake_snapshot', 'read': 19, 'rebased': 'dev4'},
+    {'held': 'ducklake_snapshot', 'read': 32, 'rebased': 'dev4'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'dev5'},
     {'held': 'ducklake_data_file', 'read': 16, 'rebased': 'dev6'},
     {'held': 'ducklake_snapshot_changes', 'read': 1, 'rebased': 'r7'},
@@ -120,6 +120,7 @@ CREATE MACRO kind_of(query) AS CASE
     WHEN regexp_matches(query, 'del\.begin_snapshot = data\.begin_snapshot|WITH main_results AS') THEN 'listing'
     WHEN contains(query, 'SELECT data.data_file_id, ') THEN 'file list'
     WHEN contains(query, 'SELECT changes.snapshot_id') THEN 'rewrites'
+    WHEN contains(query, 'SELECT table_name, schema_version, branch_id, (') THEN 'registrations'
     WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
     WHEN contains(query, 'SELECT c.snapshot_id, c.branch_id, c.changes_made') THEN 'commits'
     WHEN contains(query, 'ducklake_column col') THEN 'columns'
@@ -355,7 +356,7 @@ onlyif round=1
 query TT
 FROM beside_rebase('r1')
 ----
-listing 1	[rewrites, branch rows, snapshot rows, branch rows, branch rows, branch rows]
+listing 1	[rewrites, registrations, branch rows, snapshot rows, branch rows, branch rows, branch rows]
 
 onlyif round=2
 query TT
@@ -384,7 +385,7 @@ id counter 1	[row ids, batch, rollback, head, snapshot rows]
 # the reads that belong to a listing are left out in round 6
 onlyif round=6
 query TT
-SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows', 'table names'))
+SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'registrations', 'branch rows', 'table names'))
 FROM beside_rebase('r6')
 ----
 listing 11	[listing, listing, file list, file list, file list, head, snapshot rows]
@@ -405,7 +406,7 @@ onlyif round=9
 query TT
 FROM beside_rebase('r9')
 ----
-listing 1	[rewrites, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
+listing 1	[rewrites, registrations, branch rows, snapshot rows, branch rows, head, branch rows, head, branch rows]
 
 # the attempts of a commit ran on the loop of the client
 query I

@@ -1,0 +1,304 @@
+# Commits of dev and rst with inlined file deletions, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake 10
+
+# a second attach of main writes its deletes to delete files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake0 (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and e is table 2, each with two data files of forty rows under the row ids 0 to 79
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(40) r(k)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'b' || k FROM range(100, 140) r(k)
+
+statement ok
+CREATE TABLE lake.e (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.e SELECT k, 'c' || k FROM range(40) r(k)
+
+statement ok
+INSERT INTO lake.e SELECT k, 'd' || k FROM range(100, 140) r(k)
+
+# below the forks main writes a delete file on the first file of t at 7 and a deletion row on the first file of e at 8
+statement ok
+DELETE FROM lake0.t WHERE i = 39
+
+statement ok
+DELETE FROM lake.e WHERE i = 39
+
+# dev is branch 1 and rst is branch 2, both continue from snapshot 8 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 8)
+
+statement ok
+CALL ducklake_create_branch('lake', 'rst', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 9 of dev deletes a row of each file of t, 10 updates a row of each file
+query I
+DELETE FROM dev.t WHERE i IN (5, 105)
+----
+2
+
+query I
+UPDATE dev.t SET v = 'upd' WHERE i IN (6, 106)
+----
+2
+
+# 11 deletes one row of the first file and thirteen rows of the second in one transaction
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 7
+----
+1
+
+query I
+DELETE FROM dev.t WHERE i BETWEEN 110 AND 122
+----
+13
+
+statement ok
+COMMIT
+
+# 12 deletes one row and eleven rows of the first file in one transaction
+statement ok
+BEGIN
+
+query I
+DELETE FROM dev.t WHERE i = 8
+----
+1
+
+query I
+DELETE FROM dev.t WHERE i BETWEEN 10 AND 20
+----
+11
+
+statement ok
+COMMIT
+
+# 13 deletes one row beside the delete file of 12, 14 deletes eleven rows, 15 deletes two rows
+query I
+DELETE FROM dev.t WHERE i = 21
+----
+1
+
+query I
+DELETE FROM dev.t WHERE i BETWEEN 22 AND 32
+----
+11
+
+query I
+DELETE FROM dev.t WHERE i IN (33, 34)
+----
+2
+
+# 16 deletes a row of the first file of e
+query I
+DELETE FROM dev.e WHERE i = 20
+----
+1
+
+# snapshot 9 of rst deletes two rows of the first file of e, 10 updates a row of it, 11 deletes a row of it
+query I
+DELETE FROM rst.e WHERE i IN (3, 4)
+----
+2
+
+query I
+UPDATE rst.e SET v = 'upd' WHERE i = 7
+----
+1
+
+query I
+DELETE FROM rst.e WHERE i = 5
+----
+1
+
+# 12 updates the row of 10 again and 13 deletes a row of each file, both above the snapshot the reset names
+query I
+UPDATE rst.e SET v = 'upd again' WHERE i = 7
+----
+1
+
+query I
+DELETE FROM rst.e WHERE i IN (6, 106)
+----
+2
+
+statement ok
+DETACH rst
+
+# the reset to snapshot 11 leaves the row of the id 2 without the name, the name stands under the id 3
+statement ok
+CALL ducklake_reset_branch('lake', 'rst', version => 11)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+1	dev	0	8
+2	NULL	0	8
+3	rst	2	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rst (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'rst', DATA_INLINING_ROW_LIMIT 10)
+
+# under the id 3 the name deletes a row of the second file of e at 12 and updates a row of it at 13
+query I
+DELETE FROM rst.e WHERE i = 108
+----
+1
+
+query I
+UPDATE rst.e SET v = 'new id' WHERE i = 109
+----
+1
+
+# 14 deletes every row the name reads of the first file but the one that stands inlined under the id 2
+query I
+DELETE FROM rst.e WHERE i < 39 AND i <> 7
+----
+35
+
+# behind the forks main writes a delete file on the first file of t and a deletion row on its second file
+statement ok
+DELETE FROM lake0.t WHERE i = 38
+
+statement ok
+DELETE FROM lake.t WHERE i = 139
+
+# a delete above the limit on one file is a file kind, one commit can hold both kinds on one data file
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE snapshot_id > 6 AND changes_made IS NOT NULL ORDER BY ALL
+----
+0	7	deleted_from_table:1
+0	8	inlined_delete:2
+0	9	created_branch:"dev"
+0	10	created_branch:"rst"
+0	11	created_branch:"rst",dropped_branch:"rst"
+0	12	deleted_from_table:1
+0	13	inlined_delete:1
+1	9	inlined_delete:1
+1	10	inlined_insert:1,inlined_delete:1
+1	11	deleted_from_table:1,inlined_delete:1
+1	12	deleted_from_table:1,inlined_delete:1
+1	13	inlined_delete:1
+1	14	deleted_from_table:1
+1	15	inlined_delete:1
+1	16	inlined_delete:2
+2	9	inlined_delete:2
+2	10	inlined_insert:2,inlined_delete:2
+2	11	inlined_delete:2
+2	12	inlined_insert:2,inlined_delete:2
+2	13	inlined_delete:2
+3	12	inlined_delete:2
+3	13	inlined_insert:2,inlined_delete:2
+3	14	deleted_from_table:2
+
+# the deletion rows of the lineages by the first row id of their file
+query IIIIT
+SELECT d.branch_id, d.begin_snapshot, f.row_id_start, count(*), list(d.row_id ORDER BY d.row_id)
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_data_file f ON f.data_file_id = d.file_id
+GROUP BY ALL ORDER BY ALL
+----
+0	13	40	1	[39]
+1	9	0	1	[5]
+1	9	40	1	[5]
+1	10	0	1	[6]
+1	10	40	1	[6]
+1	11	0	1	[7]
+1	12	0	1	[8]
+1	13	0	1	[21]
+1	15	0	2	[33, 34]
+
+query IIIIT
+SELECT d.branch_id, d.begin_snapshot, f.row_id_start, count(*), list(d.row_id ORDER BY d.row_id)
+FROM meta.ducklake_inlined_delete_2 d JOIN meta.ducklake_data_file f ON f.data_file_id = d.file_id
+GROUP BY ALL ORDER BY ALL
+----
+0	8	0	1	[39]
+1	16	0	1	[20]
+2	9	0	2	[3, 4]
+2	10	0	1	[7]
+2	11	0	1	[5]
+2	13	0	1	[6]
+2	13	40	1	[6]
+3	12	40	1	[8]
+3	13	40	1	[9]
+
+# the delete files, main dates a position behind the forks and dev dates its positions up to 14 on the first file of t
+query IIIIII
+SELECT v.branch_id, v.snapshot_id, d.table_id, f.row_id_start, d.delete_count, d.partial_max
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+JOIN meta.ducklake_data_file f USING (data_file_id) WHERE NOT v.is_delete ORDER BY ALL
+----
+0	7	1	0	2	12
+1	11	1	40	13	NULL
+1	12	1	0	23	14
+
+# the first file of e ended for the name, its rows with the deletion rows of main and of the id 2 up to 11 are all
+query IIII
+SELECT v.branch_id, f.table_id, f.row_id_start, v.snapshot_id FROM meta.ducklake_file_visibility v
+JOIN meta.ducklake_data_file f USING (data_file_id) WHERE v.is_delete
+----
+3	2	0	14
+
+# the feeds of attaches of dev and of the name, each table read in a statement of its own
+statement ok
+CREATE TABLE feed_dev AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('t', 9, 16)
+
+statement ok
+CREATE TABLE feed_rst AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM rst.table_changes('e', 9, 14)
+
+query ITIT
+SELECT x, change_type, count(*), list(row_id ORDER BY row_id) FROM feed_dev GROUP BY ALL ORDER BY ALL
+----
+9	delete	2	[5, 45]
+10	update_postimage	2	[6, 46]
+10	update_preimage	2	[6, 46]
+11	delete	14	[7, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62]
+12	delete	12	[8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+13	delete	1	[21]
+14	delete	11	[22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+15	delete	2	[33, 34]
+
+query ITIT
+SELECT x, change_type, count(*), list(row_id ORDER BY row_id) FILTER (x < 14) FROM feed_rst GROUP BY ALL ORDER BY ALL
+----
+9	delete	2	[3, 4]
+10	update_postimage	1	[7]
+10	update_preimage	1	[7]
+11	delete	1	[5]
+12	delete	1	[48]
+13	update_postimage	1	[49]
+13	update_preimage	1	[49]
+14	delete	35	NULL
+
+# what the branches read in front of the picks
+statement ok
+SET VARIABLE dev_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) FROM dev.t)
+
+statement ok
+SET VARIABLE rst_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) FROM rst.e)
+
+statement ok
+SET VARIABLE branch_rows = (SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR))
+    FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0)

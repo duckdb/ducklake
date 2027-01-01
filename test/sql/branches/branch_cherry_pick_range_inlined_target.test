@@ -202,17 +202,70 @@ SELECT next_catalog_id, next_file_id FROM meta.ducklake_id_counter
 statement ok
 INSERT INTO lake.t VALUES (6, 'f')
 
-# a branch refuses the pick of the snapshot of the range by its kind
+# a branch takes the snapshot of the range and a range of main across it, a catalog that commits each statement neither
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+foreach catalog <variable:catalog_type>
+
+onlyif catalog=quack
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 6)
 ----
-<REGEX>:.*snapshot 6 of branch "main".*inlined_insert:1, only inserts, updates and deletes of rows are picked\n
+snapshot 6 of branch "main": it holds the change inlined_insert:1, a commit with inlined rows is not picked on this
 
-# so it refuses a range of main across that snapshot, by that commit
+onlyif catalog=quack
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 7)
 ----
-<REGEX>:.*snapshot 6 of branch "main".*inlined_insert:1, only inserts, updates and deletes of rows are picked\n
+snapshot 6 of branch "main": it holds the change inlined_insert:1, a commit with inlined rows is not picked on this
+
+statement ok
+BEGIN
+
+skipif catalog=quack
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 6)
+----
+main	t	2	1	1
+
+statement ok
+ROLLBACK
+
+# without a sort one thread writes the rows of files first
+statement ok
+SET threads = 1
+
+statement ok
+BEGIN
+
+skipif catalog=quack
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 7)
+----
+main	t	3	1	1
+
+skipif catalog=quack
+query T
+SELECT list((IF(rowid < 11, rowid, NULL), i, v) ORDER BY i) FROM tgt.t
+----
+[(0, 1, a), (1, 2, BB), (2, 3, c), (10, 5, e), (NULL, 6, f), (NULL, 10, x), (NULL, 11, Y)]
+
+# the new row ids follow the order of main, the two rows 6 inlined ahead of the row 7 wrote into a file
+skipif catalog=quack
+query I
+SELECT (SELECT list(i ORDER BY rowid) FILTER (rowid >= 11) FROM tgt.t) =
+    (SELECT list(i ORDER BY rowid) FILTER (rowid >= 11) FROM lake.t)
+----
+true
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET threads
+
+endloop
 
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY rowid) FROM tgt.t)

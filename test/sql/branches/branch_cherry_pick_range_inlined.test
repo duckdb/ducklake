@@ -1,0 +1,25 @@
+# name: test/sql/branches/branch_cherry_pick_range_inlined.test
+# description: a range of commits that inline rows and deletions lands as its net change, also beside a second client
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
+# the first attempt of a commit reads the rows of its call, also behind an expiry
+set variable view_lands 1
+
+include test/template/branch_cherry_pick_range_inlined.test_template
+
+include test/template/branch_write_invariants.test_template

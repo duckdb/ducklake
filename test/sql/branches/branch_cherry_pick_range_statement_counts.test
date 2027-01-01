@@ -14,12 +14,14 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the statements of a logged call by kind, a kind by words that its statements alone hold
+# the statements of a logged call by kind, a kind by words it alone holds or by the inlined table it reads
 statement ok
 CREATE MACRO logged_kinds() AS TABLE SELECT count(*) AS statements,
     count(*) FILTER (contains(query, 'WITH main_results AS (')) AS deletion_listings,
     count(*) FILTER (contains(query, 'SELECT earlier.data_file_id, ')) AS earlier_delete_files,
     count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertion_listings,
+    count(*) FILTER (contains(query, 'SELECT table_name, schema_version, branch_id, (')) AS registrations,
+    count(*) FILTER (contains(query, 'ducklake_inlined_data_4_')) AS inlined_reads,
     count(*) FILTER (contains(query, 'SELECT mapping_id, table_id, type, column_id, source_name,')) AS name_maps,
     count(*) FILTER (contains(query, 'SELECT branch_id, branch_name, parent_id, parent_branch_snapshot'))
         AS branch_rows,
@@ -162,12 +164,12 @@ statement ok
 ROLLBACK
 
 # the statements without the requests for the tables of the server, the listings by kind and those requests by catalog
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 6 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 6 * asks_server()
 FROM logged_kinds()
 ----
-39	6	6	7	0	true
+52	6	6	7	13	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -193,12 +195,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 6 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 6 * asks_server()
 FROM logged_kinds()
 ----
-33	6	0	7	0	true
+46	6	0	7	13	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -225,12 +227,12 @@ statement ok
 ROLLBACK
 
 # on a branch attach Postgres and Quack ask twice more, the branch rows come twice, on Quack behind sixteen listings too
-query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+query IIIIIITT
+SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-48	6	0	7	13	true	true
+61	6	0	7	13	13	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -256,12 +258,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+query IIIIIITT
+SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-35	6	0	7	0	true	true
+48	6	0	7	13	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -295,12 +297,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-13	2	2	0	0	true
+15	2	2	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -326,12 +328,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-13	2	2	0	0	true
+15	2	2	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -357,12 +359,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-11	2	0	0	0	true
+13	2	0	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -388,12 +390,12 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-12	2	0	0	0	true
+14	2	0	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -429,12 +431,68 @@ CALL disable_logging()
 statement ok
 ROLLBACK
 
-query IIIIIT
-SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 2 * asks_server()
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-11	2	0	0	0	true
+13	2	0	0	2	0	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# 14 of dels inlines a row, which registers a table for the inlined rows of u, 15 and 16 write files alone
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dels (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dels', DATA_INLINING_ROW_LIMIT 1)
+
+statement ok
+INSERT INTO dels.u VALUES (8, 'h')
+
+statement ok
+UPDATE dels.u SET v = 'x' WHERE i IN (3, 4)
+
+statement ok
+INSERT INTO dels.u VALUES (9, 'i'), (10, 'j')
+
+statement ok
+DETACH dels
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_insert:4
+15	inserted_into_table:4,deleted_from_table:4
+16	inserted_into_table:4
+
+# each listing of that range comes with the list of registrations and with a read of the one table it holds
+statement ok
+SELECT count(*) FROM lake.u
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dels', 15, end_snapshot => 16)
+----
+main	u	2	2	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query IIIIIIT
+SELECT statements - server_tables, deletion_listings, earlier_delete_files, insertion_listings,
+    registrations, inlined_reads, server_tables = 6 * asks_server()
+FROM logged_kinds()
+----
+59	6	0	7	13	13	true
 
 statement ok
 CALL truncate_duckdb_logs()

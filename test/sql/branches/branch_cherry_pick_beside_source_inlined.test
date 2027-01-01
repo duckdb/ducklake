@@ -1,0 +1,34 @@
+# name: test/sql/branches/branch_cherry_pick_beside_source_inlined.test
+# description: a pick beside commit, flush, drop or reset of a source that inlines, a merge or maintenance lands or ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
+# the attach that picks drops, resets and merges the branches itself
+set variable other lake
+
+# the branches of the first rounds inline, an inlined update takes no row id and eight files await their removal
+set variable limit 10
+
+set variable dev_row 7
+
+set variable old_files 8
+
+include test/template/branch_cherry_pick_beside_source.test_template
+
+include test/template/branch_cherry_pick_beside_source_flush.test_template
+
+include test/template/branch_write_invariants.test_template

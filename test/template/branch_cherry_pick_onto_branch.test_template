@@ -401,11 +401,37 @@ CALL ducklake_cherry_pick('dev', 'main', 17)
 ----
 snapshot 17 of branch "main": it holds the change altered_table:2, only inserts, updates and deletes of rows
 
-# main stored the row of its snapshot 19 inlined
+# main stored the row of its snapshot 19 inlined, a catalog that commits each statement picks no such commit yet
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+foreach catalog <variable:catalog_type>
+
+statement ok
+BEGIN
+
+onlyif catalog=quack
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 19)
 ----
-snapshot 19 of branch "main": it holds the change inlined_insert:1, only inserts, updates and deletes of rows
+snapshot 19 of branch "main": it holds the change inlined_insert:1, a commit with inlined rows is not picked on this
+
+skipif catalog=quack
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 19)
+----
+main	t	1	0	0
+
+skipif catalog=quack
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2, 5, 8, 12, 20, 21]
+
+statement ok
+ROLLBACK
+
+endloop
 
 # a table main created and a column main added behind the fork of dev
 statement error

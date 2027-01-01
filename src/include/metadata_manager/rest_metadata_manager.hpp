@@ -72,12 +72,14 @@ public:
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
-	unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                                  const Identifier &inlined_table_name,
-	                                                  const vector<string> &columns_to_read) override;
-	unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
-	                                                 const Identifier &inlined_table_name,
-	                                                 const vector<string> &columns_to_read) override;
+	unique_ptr<QueryResult>
+	ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                          const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
+	unique_ptr<QueryResult>
+	ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                         const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                         optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
 	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                        const vector<string> &columns_to_read) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;

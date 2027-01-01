@@ -1,0 +1,355 @@
+# Picks the inlined commits of dev, then dev commits, flushes and expires, needs lake, dev and the commits template
+
+# the inlined insert lands with new row ids
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	2	0	0
+
+# the delete of a row dev inlined is refused whole by its row, main holds the row under another row id
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it deletes row 30 of table "t", which the attached branch does not hold
+
+# the inlined deletion of two rows of the file lands through a prepared call
+statement ok
+PREPARE pick_bound AS SELECT * FROM ducklake_cherry_pick(?, ?, ?)
+
+query TTIII
+EXECUTE pick_bound('lake', 'dev', 5)
+----
+main	t	0	0	2
+
+# the update of a row of the file lands inside a transaction, under the row id of the row
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	1	0
+
+query IT
+SELECT rowid, v FROM lake.t WHERE i = 7
+----
+7	upd
+
+statement ok
+COMMIT
+
+# the commit of files lands, and the commit that holds a file kind beside an inlined kind
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	30	0	12
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	30	0	1
+
+# each pick is one commit of main with the kinds of what main wrote under the limit of its attach, 4 wrote none
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	inlined_insert:1
+5	inlined_delete:1
+6	inlined_insert:1,inlined_delete:1
+7	inserted_into_table:1,deleted_from_table:1
+8	inserted_into_table:1,inlined_delete:1
+
+# the feed of main for its five picks is the feed of dev for the five commits
+statement ok
+CREATE TABLE picks AS SELECT * FROM (VALUES (4, 3), (5, 5), (6, 6), (7, 7), (8, 8)) p(s, x)
+
+statement ok
+CREATE TABLE feed_main AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v FROM lake.table_changes('t', 4, 8)
+
+query III
+SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x <> 4),
+    (SELECT count(*) FROM (
+        (SELECT x, change_type, i, v FROM feed_dev WHERE x <> 4
+         EXCEPT SELECT x, change_type, i, v FROM feed_main JOIN picks USING (s))
+        UNION ALL
+        (SELECT x, change_type, i, v FROM feed_main JOIN picks USING (s)
+         EXCEPT SELECT x, change_type, i, v FROM feed_dev)))
+----
+79	79	0
+
+# a row a commit deleted or updated keeps the row id it has on main, an inserted row gets a new one
+query I
+SELECT count(*) FROM (SELECT x, change_type, row_id, i FROM feed_main JOIN picks USING (s)
+    WHERE change_type <> 'insert' EXCEPT SELECT x, change_type, row_id, i FROM feed_dev)
+----
+0
+
+query ITII
+SELECT s, change_type, min(row_id), max(row_id) FROM feed_main WHERE change_type = 'insert' GROUP BY ALL ORDER BY ALL
+----
+4	insert	92	93
+7	insert	94	123
+8	insert	124	153
+
+# no pick wrote a snapshot or a changes row of dev
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+8	6
+
+# dev inlines two rows at 9 and updates a row of the file at 10, its feed for the two is read ahead of its flush
+statement ok
+INSERT INTO dev.t VALUES (400, 'late'), (401, 'late b')
+
+statement ok
+UPDATE dev.t SET v = 'late upd' WHERE i = 8
+
+statement ok
+CREATE TABLE feed_dev_late AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('t', 9, 10)
+
+query ITIIT
+SELECT x, change_type, row_id, i, v FROM feed_dev_late ORDER BY ALL
+----
+9	insert	154	400	late
+9	insert	155	401	late b
+10	update_postimage	8	8	late upd
+10	update_preimage	8	8	a8
+
+# a flush through the attach of dev moves its six inlined rows and its deletion rows into files of dev
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	6
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inlined_insert:1
+10	inlined_insert:1,inlined_delete:1
+11	deleted_from_table:1,inline_flush:1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
+----
+0	0
+
+# behind the flush the two inlined commits land whole, a pick reads their rows in the files of the flush
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+# the commit of the flush is not picked
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+
+# the feed of main for the two picks is the feed dev read ahead of its flush, the inserted rows under new row ids
+query ITIIT
+SELECT snapshot_id, change_type, rowid, i, v FROM lake.table_changes('t', 9, 10) ORDER BY ALL
+----
+9	insert	156	400	late
+9	insert	157	401	late b
+10	update_postimage	8	8	late upd
+10	update_preimage	8	8	a8
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inlined_insert:1
+10	inlined_insert:1,inlined_delete:1
+
+# dev inlines the deletion of a row of the file at 12 and flushes it alone at 13, a list of one file kind
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	inlined_delete:1
+13	deleted_from_table:1
+
+# behind that flush the feed of dev dates the row as its delete did and holds no row of the flush
+query ITIIT
+SELECT snapshot_id, change_type, rowid, i, v FROM dev.table_changes('t', 12, 13) ORDER BY ALL
+----
+12	delete	9	9	a9
+
+# the list of the flush passes, its commit changed no row and a pick of it is refused for that
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+Cannot cherry pick snapshot 13 of branch "dev": it changed no rows
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+10
+
+# the commit of the deletion lands whole, a pick reads its row in the delete file of the flush
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	0	0	1
+
+query ITIIT
+SELECT snapshot_id, change_type, rowid, i, v FROM lake.table_changes('t', 11, 11) ORDER BY ALL
+----
+11	delete	9	9	a9
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+----
+11	inlined_delete:1
+
+# main and dev differ by the row the refused commit deleted
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM lake.t
+----
+78	17100	2
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM dev.t
+----
+77	17000	2
+
+# no data file holds an event of two branches and no refused pick left a file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# dev inlines two rows at 14, deletes one of them at 15, and at 16 inlines a row and the deletion of a row of the file
+statement ok
+INSERT INTO dev.t VALUES (500, 'e'), (501, 'e b')
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (502, 'e c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+statement ok
+COMMIT
+
+# dev expires its snapshot 14 through its attach, the expiry is its snapshot 17
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [14])
+----
+14
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_insert:1
+15	inlined_delete:1
+16	inlined_insert:1,inlined_delete:1
+17	expired_snapshot:14
+
+# the cleanup of the expiry took the row that 15 deleted with its end, the two other rows stand
+query IIIT
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, v FROM meta.ducklake_inlined_data_1_2_1 ORDER BY ALL
+----
+159	14	501	e b
+160	16	502	e c
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_visibility
+----
+0
+
+# the feed of dev for the commit above the expired snapshot, read through its attach
+statement ok
+CREATE TABLE feed_dev_above AS SELECT change_type, rowid AS row_id, i, v FROM dev.table_changes('t', 16, 16)
+
+query TIIT
+SELECT * FROM feed_dev_above ORDER BY ALL
+----
+delete	6	6	a6
+insert	160	502	e c
+
+# the expired commit and the commit behind the expired snapshot are refused
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+Cannot cherry pick snapshot 14 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+Cannot cherry pick snapshot 15 of branch "dev": snapshot 14, the snapshot before it, was expired
+
+# the commit above them lands whole, the commit of the expiry is refused by its kind
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	t	1	0	1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+it holds the change expired_snapshot:14, only inserts, updates and deletes of rows are picked
+
+# the feed of main for the pick is the feed dev read, the deleted row under its row id, the inserted row under a new one
+statement ok
+CREATE TABLE feed_main_above AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('t', 12, 12)
+
+query TIIT
+SELECT * FROM feed_main_above ORDER BY ALL
+----
+delete	6	6	a6
+insert	161	502	e c
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+----
+12	inlined_insert:1,inlined_delete:1
+
+# main and dev differ by the row that 4 deleted and the row of the expired commit, no refused pick left a file
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM lake.t
+----
+78	17596	2
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (v IN ('upd', 'late upd')) FROM dev.t
+----
+78	17997	2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dev

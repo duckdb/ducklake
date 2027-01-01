@@ -1,0 +1,386 @@
+# name: test/sql/quack/branch_cherry_pick_inlined_refusal.test
+# description: on Quack a pick refuses a commit with inlined rows before it reads them, also behind a flush or an expiry
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch commits through a metadata catalog of its own, a session of the server beside the one of lake
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_inlined_refusal.test_template
+
+# the state of the lake is recorded here and behind the refused statements
+include test/template/branch_lake_state.test_template
+
+# an inlined insert is refused, the text names the entry and ends with the reason
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Invalid Input Error: Cannot cherry pick snapshot 3 of branch "dev": it holds the change inlined_insert:1, a commit with
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# so are the delete of an inlined row, the inlined deletion of rows of a file and the update of a row of a file
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# a file kind beside an inlined kind is refused with the first inlined entry of the list
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# a range is refused by its first commit with an inlined kind, also behind a commit of files alone
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 3 of branch "dev": it holds the change inlined_insert:1, a commit with inlined rows is not
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 8 of branch "dev": it holds the change inlined_delete:1, a commit with inlined rows is not
+
+include test/template/branch_lake_state.test_template
+
+# a refused call reads the head of main, the commit and twice the branch rows and its snapshot rows, no row of a table
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (contains(query, 'inlined_data') OR contains(query, 'ducklake_data_file')
+    OR contains(query, 'ducklake_column') OR contains(query, 'inlined_delete'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'lake'
+----
+6	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an explained and a described call are refused
+statement error
+EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5)
+----
+it holds the change inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+# a call prepared with its arguments is refused when it is prepared, one with parameters when it is executed
+statement error
+PREPARE pick_fixed AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3)
+----
+it holds the change inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+statement ok
+PREPARE pick_bound AS SELECT * FROM ducklake_cherry_pick(?, ?, ?)
+
+statement error
+EXECUTE pick_bound('lake', 'dev', 4)
+----
+it holds the change inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+statement error
+EXECUTE pick_bound('lake', 'dev', 6)
+----
+it holds the change inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+include test/template/branch_lake_state.test_template
+
+# a refused call ends its transaction, as every error does
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (500, 'own')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted
+
+# its COMMIT lands neither the insert ahead of the call nor a row of the commit
+statement ok
+COMMIT
+
+query III
+SELECT count(*), max(i), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+30	29	3
+
+# behind a pick that landed in its transaction a refused call ends the transaction as well
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	30	0	12
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), max(i), (SELECT id FROM lake.current_snapshot()) FROM lake.t
+----
+30	29	3
+
+include test/template/branch_lake_state.test_template
+
+# the metadata catalog and the data path held the same behind every statement above
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	1
+
+# the commit of file kinds lands through the prepared call, its source holds inlined rows of other commits
+query TTIII
+EXECUTE pick_bound('lake', 'dev', 7)
+----
+main	t	30	0	12
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+----
+4	inserted_into_table:1,deleted_from_table:1
+
+# the feed of main for the pick is the feed of dev for the commit, a deleted row under its row id
+statement ok
+CREATE TABLE feed_main AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('t', 4, 4)
+
+query III
+SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev WHERE x = 7),
+    (SELECT count(*) FROM (
+        (SELECT change_type, i, v FROM feed_dev WHERE x = 7 EXCEPT SELECT change_type, i, v FROM feed_main)
+        UNION ALL (SELECT change_type, i, v FROM feed_main EXCEPT SELECT change_type, i, v FROM feed_dev WHERE x = 7)
+        UNION ALL (SELECT change_type, i, v FROM feed_main WHERE change_type = 'delete'
+            EXCEPT SELECT change_type, i, v FROM feed_dev WHERE x = 7 AND (change_type, row_id) IN (
+                SELECT change_type, row_id FROM feed_main))))
+----
+42	42	0
+
+# no call wrote a snapshot or a changes row of dev
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1)
+----
+8	6
+
+# dev deletes eleven rows of the file at 9, a commit of files, its feed is read ahead of the flush
+statement ok
+DELETE FROM dev.t WHERE i < 3 OR i BETWEEN 22 AND 29
+
+statement ok
+CREATE TABLE feed_dev_files AS SELECT change_type, rowid AS row_id, i, v FROM dev.table_changes('t', 9, 9)
+
+# a flush through the attach of dev moves its three inlined rows and its deletion rows into files of dev
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	3
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
+----
+0	0
+
+# the flush is snapshot 10 of dev, the lists of the commits whose rows it moved keep their inlined kinds
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inlined_insert:1
+4	inlined_delete:1
+5	inlined_delete:1
+6	inlined_insert:1,inlined_delete:1
+7	inserted_into_table:1,deleted_from_table:1
+8	inserted_into_table:1,inlined_delete:1
+9	deleted_from_table:1
+10	deleted_from_table:1,inline_flush:1
+
+# so behind the flush each of them is refused by its kind as before, though its rows stand in files of dev
+foreach x 3 6
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+foreach x 4 5 8
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# the commit of the flush is refused as on every catalog
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
+
+# the commit of files lands behind the flush that replaced its delete file, with the feed dev read for it
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	0	0	11
+
+query III
+SELECT (SELECT count(*) FROM feed_dev_files), count(*), count(*) FILTER ((change_type, rowid, i, v) NOT IN (
+    SELECT (change_type, row_id, i, v) FROM feed_dev_files)) FROM lake.table_changes('t', 5, 5)
+----
+11	11	0
+
+# dev inlines the deletion of a row of the file at 11 and flushes it alone at 12, a list of one file kind
+statement ok
+DELETE FROM dev.t WHERE i = 6
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	inlined_delete:1
+12	deleted_from_table:1
+
+# the list of that flush passes, its commit changed no row and is refused for that, the deletion by its kind
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it changed no rows
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# dev inlines two rows at 13, deletes one of them at 14, and at 15 inlines a row and the deletion of a row of the file
+statement ok
+INSERT INTO dev.t VALUES (500, 'e'), (501, 'e b')
+
+statement ok
+DELETE FROM dev.t WHERE i = 500
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (502, 'e c')
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+statement ok
+COMMIT
+
+# dev expires its snapshot 13 through its attach, the expiry is its snapshot 16
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [13])
+----
+13
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 12
+ORDER BY snapshot_id
+----
+13	inlined_insert:1
+14	inlined_delete:1
+15	inlined_insert:1,inlined_delete:1
+16	expired_snapshot:13
+
+# the expired commit and the commit behind the expired snapshot are refused as on every catalog
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+Cannot cherry pick snapshot 13 of branch "dev": the snapshot was expired
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+Cannot cherry pick snapshot 14 of branch "dev": snapshot 13, the snapshot before it, was expired
+
+# the commit above them is refused by its kind, the commit of the expiry as on every catalog
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+it holds the change expired_snapshot:13, only inserts, updates and deletes of rows are picked
+
+# main holds the two picks of commits of files alone and no refused call left a file
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
+ORDER BY snapshot_id
+----
+4	inserted_into_table:1,deleted_from_table:1
+5	deleted_from_table:1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

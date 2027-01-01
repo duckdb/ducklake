@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_cherry_pick_range_inlined_plans.test
+# description: the sorts in the plan of a range with inlined rows, the listings it reads and a range of commits of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a deletion listing begins with the first text or the second, an insertion listing with the third
+statement ok
+CREATE MACRO listings() AS TABLE SELECT
+    count(*) FILTER (contains(query, 'WITH main_results AS (')
+        OR contains(query, 'WITH inlined_dels AS (')) AS deletions,
+    count(*) FILTER (contains(query, 'del.begin_snapshot = data.begin_snapshot')) AS insertions
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (k INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT * FROM range(20)
+
+# dev is branch 1 and inlines, tgt is branch 2 and writes files
+foreach name,limit dev,10 tgt,0
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# 4 and 5 of dev write files of t, 6 and 7 inline a deletion of t each, 8 inlines a row of u and 9 writes a file of u
+statement ok
+INSERT INTO dev.t SELECT * FROM range(20, 40)
+
+statement ok
+INSERT INTO dev.t SELECT * FROM range(40, 60)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.u VALUES (1)
+
+statement ok
+INSERT INTO dev.u SELECT * FROM range(20, 40)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY ALL
+----
+4	inserted_into_table:1
+5	inserted_into_table:1
+6	inlined_delete:1
+7	inlined_delete:1
+8	inlined_insert:2
+9	inserted_into_table:2
+
+# a pick or a range of files takes no sort, a table that inlined commits only delete from takes none either
+statement ok
+SET explain_output = 'optimized_only'
+
+foreach last 4 5 7
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => {last})
+----
+logical_opt	<!REGEX>:.*"ORDER_BY".*
+
+endloop
+
+# the table that any commit of the call inlined a row of is sorted, also by its first or its only commit, no other is
+foreach first,last 4,8 8,9 8,8
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_cherry_pick('lake', 'dev', {first}, end_snapshot => {last})
+----
+logical_opt	<REGEX>:.*"ORDER_BY".*
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_cherry_pick('lake', 'dev', {first}, end_snapshot => {last})
+----
+logical_opt	<!REGEX>:.*"ORDER_BY".*"ORDER_BY".*
+
+endloop
+
+statement ok
+RESET explain_output
+
+# a range that only inserts lists no deletion, one that only deletes lists no insertion
+foreach first,last,inserted,deleted,deletion_listings,insertion_listings 4,5,40,0,0,1 8,9,21,0,0,1 6,7,0,2,2,0
+
+statement ok
+BEGIN
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT (rows_inserted, rows_updated, rows_deleted) = ({inserted}, 0, {deleted})
+FROM ducklake_cherry_pick('lake', 'dev', {first}, end_snapshot => {last})
+----
+true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+ROLLBACK
+
+query I
+SELECT (deletions, insertions) = ({deletion_listings}, {insertion_listings}) FROM listings()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# 6 of main inlines two rows of t, 7 deletes one of them and 8 inlines another, tgt takes the two that are left
+statement ok
+INSERT INTO lake.t VALUES (31), (30)
+
+statement ok
+DELETE FROM lake.t WHERE i = 31
+
+statement ok
+INSERT INTO lake.t VALUES (32)
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 8)
+----
+main	t	2	0	0
+
+query T
+SELECT list(i ORDER BY rowid) FROM tgt.t WHERE i > 19
+----
+[30, 32]

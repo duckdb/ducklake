@@ -141,10 +141,17 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_limits_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_refusal_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_target_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_net_change_sqlite.test",
@@ -156,6 +163,7 @@
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_open_transaction_sqlite.test",
@@ -204,6 +212,12 @@
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
+      ]
+    },
+    {
+      "reason": "On Postgres the drop of a branch, which this test expects to land, fails at once beside the open transaction that picked through an inlined data table of the branch, test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined.test"
       ]
     },
     {

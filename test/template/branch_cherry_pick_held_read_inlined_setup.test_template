@@ -1,0 +1,142 @@
+# Branches that inline for picks with a held read, needs lake on meta at limit 10, {branch_meta}, {DATA_PATH}
+
+# t is table 1 with two data files of thirty rows under the row ids 0 to 59, main inlines its row 100
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30, 60) r(k)
+
+statement ok
+INSERT INTO lake.t VALUES (100, 'main small')
+
+# s is table 2, the column main adds at 8 supersedes the inlined data table that holds its row 100
+statement ok
+CREATE TABLE lake.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.s SELECT k, 's' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.s VALUES (100, 'old layout')
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN w INTEGER
+
+# what an attach of a branch reads for its commits on t
+statement ok
+CREATE TABLE feed_src (branch VARCHAR, x BIGINT, change_type VARCHAR, row_id BIGINT, i INTEGER, v VARCHAR)
+
+# dev1 to dev4 are the branches 1 to 4, every branch continues from snapshot 8 of main
+loop k 1 5
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev{k}', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev{k}', DATA_INLINING_ROW_LIMIT 10)
+
+# 9 inlines a row and registers the table of the branch, 10 updates a row of a file, 11 and 12 inline a row each
+statement ok
+INSERT INTO src.t VALUES (200 + {k}, 'small')
+
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i = {k}
+
+statement ok
+INSERT INTO src.t VALUES (210 + {k}, 'above')
+
+statement ok
+INSERT INTO src.t VALUES (220 + {k}, 'head')
+
+statement ok
+INSERT INTO feed_src SELECT 'dev{k}', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 9, 12)
+
+statement ok
+DETACH src
+
+endloop
+
+# dev5 to dev8 are the branches 5 to 8, they register no table
+loop k 5 9
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev{k}', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev{k}', DATA_INLINING_ROW_LIMIT 10)
+
+# 9 deletes a row of a file, 10 a row of each file, 11 and 12 a row each
+statement ok
+DELETE FROM src.t WHERE i = 10 + {k}
+
+statement ok
+DELETE FROM src.t WHERE i IN (20 + {k}, 40 + {k})
+
+statement ok
+DELETE FROM src.t WHERE i = 50 + {k}
+
+statement ok
+DELETE FROM src.t WHERE i = 30 + {k}
+
+statement ok
+INSERT INTO feed_src SELECT 'dev{k}', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 9, 12)
+
+statement ok
+DETACH src
+
+endloop
+
+# dev is branch 9, it stays attached and commits beside the picks of its commits
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 9 inlines a row and registers the table of dev, 10 to 12 update a row of a file each
+statement ok
+INSERT INTO dev.t VALUES (300, 'small')
+
+loop k 5 8
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = {k}
+
+endloop
+
+# 13 and 14 delete a row of each file
+loop k 8 10
+
+statement ok
+DELETE FROM dev.t WHERE i IN ({k}, 30 + {k})
+
+endloop
+
+# 15 to 19 update a row of each file
+loop k 10 15
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i IN ({k}, 30 + {k})
+
+endloop
+
+# 20 updates a row of the file of s
+statement ok
+UPDATE dev.s SET v = 'upd' WHERE i = 3
+
+statement ok
+INSERT INTO feed_src SELECT 'dev', snapshot_id, change_type, rowid, i, v FROM dev.table_changes('t', 9, 19)
+
+# behind the forks main updates the rows 40 to 44 there and back, their versions of now stand inlined
+statement ok
+UPDATE lake.t SET v = 'tmp' WHERE i BETWEEN 40 AND 44
+
+statement ok
+UPDATE lake.t SET v = 'a' || i WHERE i BETWEEN 40 AND 44

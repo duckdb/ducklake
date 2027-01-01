@@ -1,0 +1,480 @@
+# name: test/sql/quack/branch_cherry_pick_failed_call.test
+# description: on Quack a pick of files that a drop, reset or sweep of its source ends behind its delete lands nothing
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1 with two data files of thirty rows under the row ids 0 to 59, main inlines its row 100
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30, 60) r(k)
+
+statement ok
+INSERT INTO lake.t VALUES (100, 'main small')
+
+# dev1 to dev6 are the branches 1 to 6, every branch continues from snapshot 4 of main
+loop k 1 7
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev{k}', version => 4)
+
+# a branch commits through a metadata catalog of its own, a session of the server beside the one of lake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_branches', BRANCH 'dev{k}', DATA_INLINING_ROW_LIMIT 10)
+
+# 5 inlines a row and registers the table of the branch, 6 updates eleven rows of a file as files
+statement ok
+INSERT INTO src.t VALUES (200 + {k}, 'small')
+
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i BETWEEN {k} AND {k} + 10
+
+statement ok
+DETACH src
+
+endloop
+
+query ITI
+SELECT snapshot_id, changes_made, count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
+GROUP BY ALL ORDER BY ALL
+----
+5	inlined_insert:1	6
+6	inserted_into_table:1,deleted_from_table:1	6
+
+# the rows of main in front of the calls
+statement ok
+CREATE TABLE rows_before AS SELECT rowid AS row_id, i, v FROM lake.t
+
+statement ok
+CREATE MACRO rows_changed() AS (
+    (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.t EXCEPT SELECT * FROM rows_before))
+    + (SELECT count(*) FROM (SELECT * FROM rows_before EXCEPT SELECT rowid, i, v FROM lake.t)))
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# a call that nothing disturbs reads the inlined data table of its branch seven times and updates the rows of its commit
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_1'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev1', 6)
+----
+main	t	0	11	0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+7
+
+# dev1 is dropped inside read 4 of its inlined data table, behind the delete of the call
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev1', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_1 does not exist.*
+
+# under the policy of the engine the error of the call ends the transaction, the commit behind it is a rollback
+onlyif threadid=0
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# the drop takes the table of the branch, which stands under its name again
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_1'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev1')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev2 is reset to its fork inside read 4
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_2'))
+
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev2', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_2 does not exist.*
+
+onlyif threadid=0
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_2'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev2', version => 4)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev3 is reset to its snapshot 5 and dropped inside read 4, the drop sweeps the retired row
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_3'))
+
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev3', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_3 does not exist.*
+
+onlyif threadid=0
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_3'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev3', version => 5)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev3')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# an error of the catalog leaves a transaction open under this policy
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# dev4 is dropped inside read 4
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_4'))
+
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev4', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_4 does not exist.*
+
+# the transaction stays open, it holds the delete of the eleven rows and no new version
+onlyif threadid=0
+query II
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
+----
+0	50
+
+# the commit is refused and takes back what the call wrote
+onlyif threadid=0
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_4'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev4')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev5 is reset to its fork inside read 4
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_5'))
+
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev5', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_5 does not exist.*
+
+onlyif threadid=0
+query II
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
+----
+0	50
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_5'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev5', version => 4)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev6 is reset to its snapshot 5 and dropped inside read 4
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_2_6'))
+
+statement ok
+FROM on_server(arm_read(4))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev6', 6)
+----
+<REGEX>:Catalog Error: Failed to read inlined data from DuckLake: Table with name \S+_1_2_6 does not exist.*
+
+onlyif threadid=0
+query II
+SELECT count(*) FILTER (v = 'upd'), count(*) FROM lake.t
+----
+0	50
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Failed to commit: Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_2_6'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev6', version => 5)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev6')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# main holds the drops and the resets alone, no call and no refused commit left a snapshot
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+ORDER BY snapshot_id
+----
+11	dropped_branch:"dev1"
+12	created_branch:"dev2",dropped_branch:"dev2"
+13	created_branch:"dev3",dropped_branch:"dev3"
+14	dropped_branch:"dev3"
+15	dropped_branch:"dev4"
+16	created_branch:"dev5",dropped_branch:"dev5"
+17	created_branch:"dev6",dropped_branch:"dev6"
+18	dropped_branch:"dev6"
+
+# main reads the rows it read in front of the calls under their row ids, its feed holds no change
+query III
+SELECT count(*), count(DISTINCT rowid), rows_changed() FROM lake.t
+----
+61	61	0
+
+query I
+SELECT count(*) FROM lake.table_changes('t', 5, 18)
+----
+0
+
+# the server holds the inlined row of main alone and no table of inlined deletions
+query I
+SELECT rows FROM on_server('SELECT count(*) AS rows FROM main.ducklake_inlined_data_1_1')
+----
+1
+
+query I
+FROM on_server('SELECT count(*) FROM duckdb_tables() WHERE table_name = ''ducklake_inlined_delete_1''')
+----
+0
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query III
+SELECT getvariable('data_files'), getvariable('delete_files'), count(*) - getvariable('data_files')
+    - getvariable('delete_files') - getvariable('scheduled_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+2	0	0
+
+# a drop and a reset to the fork took their row, the server holds the table of main alone
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+7	dev2	0	4
+9	dev5	0	4
+
+query T
+SELECT table_name FROM on_server('SELECT table_name FROM duckdb_tables()
+    WHERE regexp_matches(table_name, ''^ducklake_inlined_data_[0-9]'') ORDER BY table_name')
+----
+ducklake_inlined_data_1_1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+----
+0
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id > 0
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

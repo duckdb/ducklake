@@ -535,9 +535,57 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	return result;
 }
 
+//! The fields that the column rows hold below a parent, the columns of the table where it is unset
+static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, DuckLakeColumnRow> &rows,
+                                                            optional_idx parent_column = optional_idx()) {
+	vector<unique_ptr<DuckLakeFieldId>> field_ids;
+	for (auto &entry : rows) {
+		auto &row = entry.second;
+		if (row.parent_column != parent_column) {
+			continue;
+		}
+		DuckLakeColumnData column_data;
+		column_data.id = FieldIndex(entry.first);
+		column_data.initial_default = row.initial_default;
+		auto type = row.type;
+		vector<unique_ptr<DuckLakeFieldId>> children;
+		if (DuckLakeTypes::IsNested(type)) {
+			children = FieldIdsFromRows(rows, entry.first);
+			const idx_t child_count = type.id() == LogicalTypeId::MAP ? 2 : 1;
+			if (children.size() < child_count ||
+			    (type.id() != LogicalTypeId::STRUCT && children.size() > child_count)) {
+				throw InvalidInputException("Column \"%s\" has the nested type \"%s\" but %d child columns",
+				                            row.name.GetIdentifierName(), EnumUtil::ToString(type.id()),
+				                            children.size());
+			}
+			if (type.id() == LogicalTypeId::MAP &&
+			    rows.at(children[0]->GetFieldIndex().index).place > rows.at(children[1]->GetFieldIndex().index).place) {
+				// the key of a map comes first
+				std::swap(children[0], children[1]);
+			}
+			type = GetNewNestedType(type, children);
+		}
+		field_ids.push_back(
+		    make_uniq<DuckLakeFieldId>(std::move(column_data), row.name, std::move(type), std::move(children)));
+	}
+	return field_ids;
+}
+
 vector<MultiFileColumnDefinition>
 DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
                                                 const DuckLakeInlinedTableInfo &inlined_table) {
+	if (read_info.chain && inlined_table.schema_version != DConstants::INVALID_INDEX) {
+		// the attached branch may not read the version, and the number of a table of main names a version of main
+		auto chain = inlined_table.branch_id == 0 ? DuckLakeBranchChain::Main() : *read_info.chain;
+		auto transaction = read_info.GetTransaction();
+		auto rows = transaction->GetMetadataManager().GetTableColumnRowsAtVersion(read_info.table.GetTableId(),
+		                                                                          inlined_table.schema_version, chain);
+		vector<MultiFileColumnDefinition> columns {RowIdColumn(), SnapshotIdColumn()};
+		for (auto &field_id : FieldIdsFromRows(rows)) {
+			columns.push_back(CreateColumnFromFieldId(*field_id, true));
+		}
+		return columns;
+	}
 	reference<DuckLakeTableEntry> schema_table = read_info.table;
 	if (inlined_table.schema_version != DConstants::INVALID_INDEX) {
 		// read the table at the specified version
@@ -551,9 +599,9 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 			    inlined_table.table_name, read_info.table.name, inlined_table.schema_version);
 		}
 		schema_table = *entry;
-	} else {
+	} else if (!read_info.chain) {
 		// the inlined data is in the schema of the table at the snapshot of the scan, without the changes of the
-		// transaction
+		// transaction, a read with a chain is given that schema with its table entry
 		auto transaction = read_info.GetTransaction();
 		auto entry =
 		    transaction->GetCatalog().GetEntryById(*transaction, read_info.snapshot, read_info.table.GetTableId());

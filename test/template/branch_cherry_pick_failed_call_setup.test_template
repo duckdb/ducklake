@@ -1,0 +1,51 @@
+# Two tables and two commits of a branch dev on both, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, lake on meta at limit 10
+
+# t is table 1 in the schema main and s is table 3 in the schema far, each holds one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.far
+
+statement ok
+CREATE TABLE lake.far.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.far.s SELECT k, 's' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 5 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# 6 updates a row of each table as inlined rows
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = 7
+
+statement ok
+UPDATE dev.far.s SET v = 'upd' WHERE i = 7
+
+statement ok
+COMMIT
+
+# 7 updates eleven rows of the file of t as files and a row of s as inlined rows
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'big' WHERE i BETWEEN 10 AND 20
+
+statement ok
+UPDATE dev.far.s SET v = 'upd' WHERE i = 8
+
+statement ok
+COMMIT

@@ -1,0 +1,211 @@
+# name: test/sql/quack/branch_cherry_pick_failed_call_inlined_read.test
+# description: on Quack a transaction cannot commit behind a pick of files that a read of a missing inlined table ended
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and far.s hold a data file each, dev updates a row of both at 6 and eleven rows of t with a row of s at 7
+include test/template/branch_cherry_pick_failed_call_setup.test_template
+
+# 8 updates sixteen rows of t and eleven of s as files, dev holds an inlined data table of both
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET v = 'files' WHERE i < 7 OR i > 20
+
+statement ok
+UPDATE dev.far.s SET v = 'files' WHERE i BETWEEN 10 AND 20
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY ALL
+----
+6	inlined_insert:1,inlined_insert:3,inlined_delete:1,inlined_delete:3
+7	inserted_into_table:1,deleted_from_table:1,inlined_insert:3,inlined_delete:3
+8	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3
+
+query II
+SELECT table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_4_1
+3	ducklake_inlined_data_3_5_1
+
+# on this catalog the two commits that hold an inlined kind are refused, the calls below pick the commit of files
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+<REGEX>:.*inlined_insert:3, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# the rows of the two tables and the files of the lake in front of the calls
+statement ok
+CREATE TABLE t_before AS SELECT rowid AS row_id, i, v FROM lake.t
+
+statement ok
+CREATE TABLE s_before AS SELECT rowid AS row_id, i, v FROM lake.far.s
+
+statement ok
+CREATE MACRO rows_changed() AS (
+    (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.t EXCEPT SELECT * FROM t_before))
+    + (SELECT count(*) FROM (SELECT * FROM t_before EXCEPT SELECT rowid, i, v FROM lake.t))
+    + (SELECT count(*) FROM (SELECT rowid, i, v FROM lake.far.s EXCEPT SELECT * FROM s_before))
+    + (SELECT count(*) FROM (SELECT * FROM s_before EXCEPT SELECT rowid, i, v FROM lake.far.s)))
+
+statement ok
+CREATE MACRO new_files() AS (
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) - getvariable('files_before'))
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+# the inlined data table of dev for s is renamed by hand, a read of it ends with the error of the catalog
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_3_5_1 RENAME TO hidden_s
+
+# the steps of t run ahead of the steps of s, whose first read of the table ends the call
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_3_5_1 does not exist.*
+
+# under the policy of the engine the error ends the transaction and the commit behind it is a rollback
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+6
+
+query II
+SELECT rows_changed(), new_files()
+----
+0	0
+
+# the engine counts a catalog error as syntactic, under this policy it leaves the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+<REGEX>:.*Failed to read inlined data from DuckLake: Table with name ducklake_inlined_data_3_5_1 does not exist.*
+
+# the transaction holds the data file and the delete file the steps of t wrote and nothing of s
+query II
+SELECT count(*) FILTER (v = 'files'), new_files() FROM lake.t
+----
+16	2
+
+query I
+SELECT count(*) FILTER (v = 'files') FROM lake.far.s
+----
+0
+
+# the commit is refused and takes back what the call wrote
+statement error
+COMMIT
+----
+ducklake_cherry_pick ended with an error in this transaction, which was rolled back
+
+query II
+SELECT rows_changed(), new_files()
+----
+0	0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+6
+
+# with the table back under its name the call lands whole
+statement ok
+ALTER TABLE meta.hidden_s RENAME TO ducklake_inlined_data_3_5_1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	0	16	0
+far	s	0	11	0
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
+ORDER BY snapshot_id
+----
+6	created_branch:"dev"
+7	inserted_into_table:1,inserted_into_table:3,deleted_from_table:1,deleted_from_table:3
+
+# the feed of main for the pick is the feed of dev for the commit, each feed is read on its own
+statement ok
+CREATE TABLE feed_main_t AS SELECT change_type, rowid AS row_id, i, v
+    FROM ducklake_table_changes('lake', 'main', 't', 7, 7)
+
+statement ok
+CREATE TABLE feed_dev_t AS SELECT change_type, rowid AS row_id, i, v
+    FROM ducklake_table_changes('dev', 'main', 't', 8, 8)
+
+statement ok
+CREATE TABLE feed_main_s AS SELECT change_type, rowid AS row_id, i, v
+    FROM ducklake_table_changes('lake', 'far', 's', 7, 7)
+
+statement ok
+CREATE TABLE feed_dev_s AS SELECT change_type, rowid AS row_id, i, v
+    FROM ducklake_table_changes('dev', 'far', 's', 8, 8)
+
+query IIII
+SELECT (SELECT count(*) FROM feed_main_t), (SELECT count(*) FROM feed_main_s),
+    (SELECT count(*) FROM (SELECT * FROM feed_main_t EXCEPT SELECT * FROM feed_dev_t))
+    + (SELECT count(*) FROM (SELECT * FROM feed_dev_t EXCEPT SELECT * FROM feed_main_t)),
+    (SELECT count(*) FROM (SELECT * FROM feed_main_s EXCEPT SELECT * FROM feed_dev_s))
+    + (SELECT count(*) FROM (SELECT * FROM feed_dev_s EXCEPT SELECT * FROM feed_main_s))
+----
+32	22	0	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

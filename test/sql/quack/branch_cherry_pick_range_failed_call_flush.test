@@ -131,7 +131,7 @@ include test/template/branch_cherry_pick_quack_read_gate.test_template
 
 include test/template/branch_cherry_pick_range_quack_log.test_template
 
-# a range that nothing disturbs lists the inlined data tables of b, c and d for its plan, then twice for each table
+# a range that nothing disturbs lists the tables of dev 52 times, those of b, c and d for its plan and then twice each
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
@@ -155,7 +155,7 @@ ROLLBACK
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-9
+61
 
 statement ok
 FROM on_server(free_reads('ducklake_inlined_data_tables'))
@@ -177,15 +177,15 @@ FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 # the listing of the check of the flushed table waits, the steps of the tables ahead of it are written by then
 onlyif flushed=b
 statement ok
-FROM on_server(arm_read(4))
+FROM on_server(arm_read(56))
 
 onlyif flushed=c
 statement ok
-FROM on_server(arm_read(6))
+FROM on_server(arm_read(58))
 
 onlyif flushed=d
 statement ok
-FROM on_server(arm_read(8))
+FROM on_server(arm_read(60))
 
 statement ok
 CALL truncate_duckdb_logs()

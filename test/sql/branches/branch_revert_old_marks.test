@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_old_marks.test
-# description: the look for a write of a later release in a lake of DuckDB 1.3 runs on every metadata catalog
+# description: the look for inlined rows and later releases in a lake of DuckDB 1.3 to 1.5 runs on every metadata catalog
 # group: [branches]
 
 require ducklake
@@ -20,7 +20,7 @@ CREATE TABLE lake.t AS SELECT i FROM range(10) r(i)
 statement ok
 DELETE FROM lake.t WHERE i = 1
 
-# DuckDB 1.3.2 counts no row groups and takes the time of a snapshot in whole milliseconds
+# DuckDB 1.3.2 counts no row groups and lists no row that it inlined
 statement ok
 UPDATE meta.ducklake_metadata SET value = 'DuckDB 0b83e5d2f6' WHERE key = 'created_by'
 
@@ -32,9 +32,6 @@ UPDATE meta.ducklake_{kind}_file SET row_group_count = NULL
 endloop
 
 statement ok
-UPDATE meta.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001+00' WHERE snapshot_id = 2
-
-statement ok
 DETACH lake
 
 statement ok
@@ -43,11 +40,98 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-a flush by DuckDB 1.4 or older can have dropped inlined rows of table "t" that it changed
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
-# a later release takes it in microseconds
+# the commit itself can be a revert, which no release before 2.0 lists
 statement ok
-UPDATE meta.ducklake_snapshot SET snapshot_time = '2026-12-30 12:00:00.001001+00' WHERE snapshot_id = 2
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,reverted_snapshot:0' WHERE snapshot_id = 2
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE snapshot_id = 2
+
+# version 2.0 lists these changes ahead of the commit, no older release does
+foreach change created_branch:"dev" expired_snapshot:0 reverted_snapshot:0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{change}' WHERE snapshot_id = 1
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+endloop
+
+# the name of a table can hold these words
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."created_branch_inlined_insert"'
+WHERE snapshot_id = 1
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# DuckDB 1.5.6 lists each row that it inlines
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+# a row was inlined ahead of the commit
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."u",inlined_insert:2'
+WHERE snapshot_id = 1
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# or its list is gone with an expiry
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 1
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# a file whose row groups are counted
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = 1
 
 query TTIII
 CALL ducklake_revert('lake', 2)

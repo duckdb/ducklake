@@ -1,0 +1,108 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_inlined_refusal_read_committed.test
+# description: beside attaches that name READ COMMITTED a cherry pick takes the inlined commits a Quack catalog refuses
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# main is attached at READ COMMITTED and opens meta, which the reads by hand name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# the attach that picks opens a metadata catalog of its own at the default level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta_pick', DATA_INLINING_ROW_LIMIT 10)
+
+# late names READ COMMITTED on the metadata catalog lake opened, which stays at its level
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta_pick', DATA_INLINING_ROW_LIMIT 10,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# a statement through a metadata catalog runs under the level it was opened at
+query TT
+SELECT (SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('meta_pick', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# the attach at READ COMMITTED is refused a pick with the whole text, the template picks through lake
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 3)
+----
+Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
+
+statement error
+CALL ducklake_cherry_pick('rc', 'dev', 7)
+----
+<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+
+# the branch commits through a metadata catalog of its own, which reads at the default level
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_inlined_refusal.test_template
+
+# the attach that names the level on the metadata catalog of lake picks the commits with inlined rows as lake does
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 3)
+----
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 5)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 6)
+----
+main	t	0	1	0
+
+# it picks the commit of files and the commit that holds both kinds, its transaction is rolled back
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 7)
+----
+main	t	30	0	12
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'dev', 8)
+----
+main	t	30	0	1
+
+statement ok
+ROLLBACK
+
+# the delete of a row dev inlined is refused by its row and by no kind
+statement error
+CALL ducklake_cherry_pick('late', 'dev', 4)
+----
+Cannot cherry pick snapshot 4 of branch "dev": it deletes row 30 of table "t", which the attached branch does not hold
+
+# no call through it wrote a snapshot of main
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+3
+
+# lake picks the commits that late picked and rolled back, through the same metadata catalog
+include test/template/branch_cherry_pick_inlined_refusal_picks.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH late
+
+statement ok
+DETACH lake

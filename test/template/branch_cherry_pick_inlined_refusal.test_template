@@ -1,0 +1,81 @@
+# Commits of dev of every inlined kind, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake inlining 10
+
+# t is table 1 with a data file of thirty rows under the row ids 0 to 29
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'a' || k FROM range(30) r(k)
+
+# dev is branch 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 3 of dev inlines two rows, 4 deletes one of them, 5 deletes two rows of the file, 6 updates a row of the file
+statement ok
+INSERT INTO dev.t VALUES (100, 'small'), (101, 'small b')
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 4)
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i = 7
+
+# 7 writes a data file and a delete file, 8 writes a data file and inlines the deletion of a row
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT k, 'f' || k FROM range(200, 230) r(k)
+
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 10 AND 21
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t SELECT k, 'g' || k FROM range(300, 330) r(k)
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+3	inlined_insert:1
+4	inlined_delete:1
+5	inlined_delete:1
+6	inlined_insert:1,inlined_delete:1
+7	inserted_into_table:1,deleted_from_table:1
+8	inserted_into_table:1,inlined_delete:1
+
+# the feed of an attach of dev for its commits
+statement ok
+CREATE TABLE feed_dev AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v FROM dev.table_changes('t', 3, 8)
+
+query ITIIIII
+SELECT x, change_type, count(*), min(row_id), max(row_id), min(i), max(i) FROM feed_dev GROUP BY ALL ORDER BY ALL
+----
+3	insert	2	30	31	100	101
+4	delete	1	30	30	100	100
+5	delete	2	3	4	3	4
+6	update_postimage	1	7	7	7	7
+6	update_preimage	1	7	7	7	7
+7	delete	12	10	21	10	21
+7	insert	30	32	61	200	229
+8	delete	1	5	5	5	5
+8	insert	30	62	91	300	329

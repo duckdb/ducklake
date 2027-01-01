@@ -13,6 +13,7 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -687,6 +688,9 @@ public:
 	//! the tables that another attach dropped
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
+	//! The inlined data tables of a table in the view of a chain, only the superseded ones come with a schema version
+	vector<DuckLakeInlinedTableInfo> ListInlinedDataTables(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                                       const DuckLakeBranchChain &chain);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
 	//! The files in the data path that are not referenced by the metadata
@@ -967,25 +971,31 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
-	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
-	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
+	//! Whether the lake shows that it stood at version 1.0, where DuckDB 1.5.2 to 1.5.6 can have written to it
+	bool StoodAtVersion10();
+	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
+	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
+	//! The same at a schema version of the chain, whichever table changed at it
+	map<idx_t, DuckLakeColumnRow> GetTableColumnRowsAtVersion(TableIndex table_id, idx_t schema_version,
+	                                                          const DuckLakeBranchChain &chain);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
-	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-	                                                          DuckLakeSnapshot end_snapshot,
-	                                                          const Identifier &inlined_table_name,
-	                                                          const vector<string> &columns_to_read);
-	virtual unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
-	                                                         DuckLakeSnapshot end_snapshot,
-	                                                         const Identifier &inlined_table_name,
-	                                                         const vector<string> &columns_to_read);
+	//! The inlined change readers read the chain they are given, the attached chain when they are given none
+	virtual unique_ptr<QueryResult>
+	ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                          const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	virtual unique_ptr<QueryResult>
+	ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+	                         const Identifier &inlined_table_name, const vector<string> &columns_to_read,
+	                         optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
 	                                                           const Identifier &inlined_table_name,
 	                                                           const DuckLakeTableEntry &table,
@@ -1700,6 +1710,8 @@ private:
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog
 	set<TableIndex> expired_file_tables;
+	//! Whether the lake stood at version 1.0, read once a transaction
+	optional<bool> stood_at_version_10;
 
 protected:
 	DuckLakeTransaction &transaction;

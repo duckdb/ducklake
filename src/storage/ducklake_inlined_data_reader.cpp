@@ -198,12 +198,12 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_INSERTIONS:
-				query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
-				                                                          table_name, columns_to_read);
+				query_result = metadata_manager.ReadInlinedDataInsertions(
+				    *read_info.start_snapshot, read_info.snapshot, table_name, columns_to_read, read_info.chain.get());
 				break;
 			case DuckLakeScanType::SCAN_DELETIONS:
-				query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
-				                                                         table_name, columns_to_read);
+				query_result = metadata_manager.ReadInlinedDataDeletions(
+				    *read_info.start_snapshot, read_info.snapshot, table_name, columns_to_read, read_info.chain.get());
 				break;
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
 				if (read_info.flush_row_ends) {

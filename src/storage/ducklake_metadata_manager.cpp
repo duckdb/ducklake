@@ -4286,6 +4286,37 @@ identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_
 	return table_names;
 }
 
+vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::ListInlinedDataTables(TableIndex table_id,
+                                                                                DuckLakeSnapshot snapshot,
+                                                                                const DuckLakeBranchChain &chain) {
+	// the registrations the chain reads at the snapshot, each with the last schema change of the table in that view
+	auto result = Query(snapshot, StringUtil::Format(R"(
+SELECT table_name, schema_version, branch_id, (
+	SELECT MAX(schema_version)
+	FROM {METADATA_CATALOG}.ducklake_schema_versions
+	WHERE table_id = %d AND begin_snapshot <= {SNAPSHOT_ID} AND %s
+) AS last_schema_change
+FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
+WHERE table_id = %d AND %s)",
+	                                                 table_id.index, VersionRowsInLineage(chain, ""), table_id.index,
+	                                                 ChainView(chain, "", "begin_snapshot", "{SNAPSHOT_ID}")));
+	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
+	vector<DuckLakeInlinedTableInfo> tables;
+	for (auto &row : *result) {
+		DuckLakeInlinedTableInfo table;
+		table.table_name = row.GetValue<Identifier>(0);
+		table.schema_version = row.GetValue<idx_t>(1);
+		table.branch_id = row.GetValue<idx_t>(2);
+		VerifyInlinedTableName(table.table_name, table_id, table.branch_id, table.schema_version);
+		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(table.schema_version, OptIdx(row, 3))) {
+			// the table entry of the reader holds the columns of a current table
+			table.schema_version = DConstants::INVALID_INDEX;
+		}
+		tables.push_back(std::move(table));
+	}
+	return tables;
+}
+
 DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	return BuildCatalogForSnapshot(
@@ -8818,35 +8849,32 @@ WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
 	                                              start_snapshot.snapshot_id, snapshot_column));
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-                                                                           DuckLakeSnapshot end_snapshot,
-                                                                           const Identifier &inlined_table_name,
-                                                                           const vector<string> &columns_to_read) {
-	auto &catalog = transaction.GetCatalog();
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
-	if (catalog.OnBranch()) {
+	if (chain.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
 		return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s AND inlined_data.%s >= %d;)",
 		                                              GetProjection(columns_to_read), inlined_table_name,
-		                                              InlinedBirthView(catalog.AttachedChain(), col_names),
-		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
+		                                              InlinedBirthView(chain, col_names), col_names.begin_snapshot,
+		                                              start_snapshot.snapshot_id));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.begin_snapshot);
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
-                                                                          DuckLakeSnapshot end_snapshot,
-                                                                          const Identifier &inlined_table_name,
-                                                                          const vector<string> &columns_to_read) {
-	auto &catalog = transaction.GetCatalog();
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	auto &chain = ReadChain(read_chain);
 	auto col_names = InlinedColNames();
-	if (catalog.OnBranch()) {
+	if (chain.OnBranch()) {
 		// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
-		auto &chain = catalog.AttachedChain();
 		auto kind = InlinedRowKind(inlined_table_name, col_names);
 		return Query(end_snapshot,
 		             StringUtil::Format(R"(
@@ -10276,6 +10304,14 @@ static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = 
 	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
 }
 
+//! Whether DuckDB 1.5.0 to 1.5.6 created the lake
+static bool CreatedByRelease15(const DuckLakeCatalog &catalog) {
+	static const unordered_set<string> SOURCES {"DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
+	                                            "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd",
+	                                            "DuckDB 069cc9f9b5"};
+	return SOURCES.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+}
+
 map<idx_t, SnapshotChangeInformation>
 DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -10304,32 +10340,46 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
-bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
-	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
+bool DuckLakeMetadataManager::StoodAtVersion10() {
+	if (!stood_at_version_10.has_value()) {
+		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
+		auto result = Query(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
+	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
+		WHERE min_value IS NOT NULL AND min_is_exact IS NULL);)");
+		result->ThrowIfError("Failed to look for traces of version 1.0 in DuckLake: ");
+		stood_at_version_10 = result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	}
+	return *stood_at_version_10;
+}
+
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit) {
+	auto &catalog = transaction.GetCatalog();
+	// no release before 2.0 commits to a branch
+	if (commit.snapshot.branch_id != 0 ||
+	    (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog) && !StoodAtVersion10())) {
 		return false;
 	}
-	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
-	auto marks = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
-	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
-	             R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
-	'inline_flush|merge_adjacent|rewrite_delete')
-UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
+	auto lists = "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") + " AND ";
+	// DuckDB 1.5 and older list no change of these kinds and open no catalog that counts the row groups of a file
+	auto marks = R"(SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
 	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
 UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
-	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
-	if (!listed) {
-		// DuckDB 1.3 lists no change of inlined rows as one, its clock counts whole milliseconds
-		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
-		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
-		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";
+	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})" +
+	             lists + R"(regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	'created_branch|expired_snapshot|reverted_snapshot'))";
+	if (!CreatedByOldRelease(catalog, true)) {
+		// no row was inlined yet where every list up to the commit stands without one, DuckDB 1.3 lists none
+		marks += lists + "COALESCE(changes_made, '') NOT LIKE '%inlined_insert:%' HAVING count(*) = {SNAPSHOT_ID} + 1";
 	}
-	// the migration to 2.0 keeps no inlined data table
+	// the migration to 2.0 keeps no inlined data table and no inlined deletion of a row in a file
 	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
-	// DuckDB 1.4 inlines no deletion of a row in a file
-	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
-	if (!file_deletions.empty()) {
-		inlined_tables.push_back(file_deletions);
+	for (auto &table_id : SnapshotChangeInformation::ParseChangesMade(commit.changes_made).tables_deleted_inlined) {
+		auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
+		if (!file_deletions.empty()) {
+			inlined_tables.push_back(file_deletions);
+		}
 	}
 	for (auto &inlined_table : inlined_tables) {
 		marks += StringUtil::Format("\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table,
@@ -10356,7 +10406,35 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 			// the catalog stores the default as text and casts it to the type of a column that holds no fields
 			column.initial_default = Value(row.GetValue<string>(4)).DefaultCastAs(column.type);
 		}
+		column.place = columns.size();
 		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
+	}
+	return columns;
+}
+
+map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRowsAtVersion(TableIndex table_id,
+                                                                                   idx_t schema_version,
+                                                                                   const DuckLakeBranchChain &chain) {
+	// the table is as of its latest version row up to the version, or as created where it has none
+	auto result = Query(StringUtil::Format(R"(
+SELECT COALESCE(MAX(sv.begin_snapshot), (
+	SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = %d AND %s
+))
+FROM {METADATA_CATALOG}.ducklake_schema_versions sv
+WHERE sv.table_id = %d AND sv.schema_version <= %d AND %s)",
+	                                       table_id.index, ChainConjunct(chain, "t", "begin_snapshot"), table_id.index,
+	                                       schema_version, VersionRowsInLineage(chain, "sv")));
+	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
+	map<idx_t, DuckLakeColumnRow> columns;
+	for (auto &row : *result) {
+		if (!row.IsNull(0)) {
+			DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), schema_version, 0, 0);
+			columns = GetTableColumnRows(table_id, snapshot, chain);
+		}
+	}
+	if (columns.empty()) {
+		throw InvalidInputException("Corrupt DuckLake - table %d has no columns at schema version %d", table_id.index,
+		                            schema_version);
 	}
 	return columns;
 }

@@ -1,0 +1,75 @@
+# name: test/sql/branches/branch_cherry_pick_flushed_with_changes.test
+# description: a cherry pick is refused where a flush by DuckDB 1.5 can have dropped inlined rows of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, whose flush drops the inlined rows that its own transaction deletes or updates
+unzip data/old_ducklake/flushed_with_changes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH 'data/old_ducklake/flushed_with_changes',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH 'data/old_ducklake/flushed_with_changes',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+# 6 and 8 updated the rows that 7 and 9 deleted, a pick would delete them, 10 and 11 would change no row
+foreach snapshot 6 8 9 10 11
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', {snapshot})
+----
+<REGEX>:.*snapshot [0-9]+ of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed\n
+
+endloop
+
+# a range names its commit
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 4, end_snapshot => 6)
+----
+snapshot 6 of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# 5 inlined a deletion ahead of the first inlined row, 13 lists rows of a file alone
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+main	c	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 13)
+----
+main	c	4	0	0
+
+# this version keeps the inlined rows that it changes
+statement ok
+INSERT INTO lake.c VALUES (13, 130)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+main	c	1	0	0
+
+query TT
+SELECT 'a', list((i, v) ORDER BY i) FROM dev.a UNION ALL
+SELECT 'b', list((i, v) ORDER BY i) FROM dev.b UNION ALL
+SELECT 'c', list((i, v) ORDER BY i) FROM dev.c ORDER BY 1
+----
+a	[(1, 10), (2, 20), (3, 30), (4, 40)]
+b	[(1, 10), (2, 20), (3, 30), (4, 40)]
+c	[(2, 20), (3, 30), (4, 40), (9, 90), (10, 100), (11, 110), (12, 120), (13, 130)]
+
+# a branch holds the commits of main ahead of its fork
+statement ok
+CALL ducklake_create_branch('lake', 'qa', version => 8)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'qa', 6)
+----
+snapshot 6 of branch "qa": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed

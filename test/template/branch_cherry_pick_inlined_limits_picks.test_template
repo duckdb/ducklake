@@ -1,0 +1,266 @@
+# Picks under the inlining limits of main, needs lake, lake0, dev, dev0 and the tables of the commits template
+
+# the delete of a row main changed and of a row main deleted are refused whole, so is the update of a row main changed
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+snapshot 8 of branch "dev": it deletes row 7 of table "t", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it deletes row 8 of table "t", which the attached branch does not hold
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+snapshot 11 of branch "dev": it updates row 10 of table "t", which the attached branch holds with other values
+
+# through the attach of main at the limit 0 the commits of u are refused the same way
+statement error
+CALL ducklake_cherry_pick('lake0', 'dev', 15)
+----
+snapshot 15 of branch "dev": it deletes row 8 of table "u", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake0', 'dev', 16)
+----
+Cannot cherry pick snapshot 16 of branch "dev": it updates row 9 of table "u", which the attached branch does not hold
+
+# a refused pick wrote no snapshot and no row
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+11
+
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('main_rows') FROM lake.t
+----
+true
+
+# the delete of a row main holds inlined with the values of the file and of a row of the file lands, so does the update
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+# through the attach of main at the limit 0 the commits of u land and are written as that attach writes
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 12)
+----
+main	u	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 13)
+----
+main	u	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 14)
+----
+main	u	0	1	0
+
+# the limit k stores decides what a pick writes ahead of the limit of the attach of main as well
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 17)
+----
+main	k	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 19)
+----
+main	k	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 20)
+----
+main	k	0	0	12
+
+# the delete file of 18 lands as a deletion row through the attach of main at the limit 10 and 21 as a delete file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 21)
+----
+main	u	0	0	1
+
+# each pick is one commit of main with the kinds of what main wrote under the limit of the attach or of the table
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	inlined_delete:1
+13	inlined_insert:1,inlined_delete:1
+14	deleted_from_table:2,inlined_delete:2
+15	inserted_into_table:2
+16	inserted_into_table:2,deleted_from_table:2
+17	inlined_delete:3
+18	inlined_insert:3
+19	deleted_from_table:3
+20	inlined_delete:2
+21	deleted_from_table:2
+
+# main ended the rows it held inlined, the new version of the row 9 of t stands inlined and that of 7 of u in a file
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id = 0 AND end_snapshot > 11 ORDER BY ALL
+----
+1	5	0	8	0	12
+1	9	0	8	0	13
+2	5	0	9	0	14
+
+# main row by row around the rows of the picks, through both of its attaches
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i BETWEEN 4 AND 11 ORDER BY ALL
+----
+4	4	r4
+7	7	main
+9	9	dev
+10	10	main
+11	11	r11
+
+query IIT
+SELECT rowid, i, v FROM lake0.u WHERE i BETWEEN 4 AND 14 OR i > 29 ORDER BY ALL
+----
+4	4	u4
+7	7	dev
+8	8	main
+10	10	u10
+11	11	u11
+12	12	u12
+31	100	small
+
+query IIT
+SELECT rowid, i, v FROM lake.u WHERE i BETWEEN 4 AND 14 OR i > 29 ORDER BY ALL
+----
+4	4	u4
+7	7	dev
+8	8	main
+10	10	u10
+11	11	u11
+12	12	u12
+31	100	small
+
+query IIT
+SELECT rowid, i, v FROM lake0.k WHERE i < 5 OR i > 21 ORDER BY ALL
+----
+0	0	k0
+1	1	k1
+2	2	k2
+4	4	k4
+22	22	k22
+23	23	k23
+24	24	k24
+25	25	k25
+26	26	k26
+27	27	k27
+28	28	k28
+29	29	k29
+31	100	small k
+
+# the feed of main for its picks is the feed of dev for the ten commits that landed
+statement ok
+CREATE TABLE picks AS SELECT * FROM (VALUES (12, 7), (13, 10), (14, 12), (15, 13), (16, 14), (17, 17), (18, 19),
+    (19, 20), (20, 18), (21, 21)) p(s, x)
+
+statement ok
+CREATE TABLE feed_main_t AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 12, 21)
+
+statement ok
+CREATE TABLE feed_main_u AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('u', 12, 21)
+
+statement ok
+CREATE TABLE feed_main_k AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('k', 12, 21)
+
+query III
+SELECT (SELECT count(*) FROM feed_main_t), (SELECT count(*) FROM feed_dev_t WHERE x IN (7, 10)),
+    (SELECT count(*) FROM (
+        (SELECT x, change_type, i, v FROM feed_dev_t WHERE x IN (7, 10)
+         EXCEPT SELECT x, change_type, i, v FROM feed_main_t JOIN picks USING (s))
+        UNION ALL
+        (SELECT x, change_type, i, v FROM feed_main_t JOIN picks USING (s)
+         EXCEPT SELECT x, change_type, i, v FROM feed_dev_t)))
+----
+4	4	0
+
+query III
+SELECT (SELECT count(*) FROM feed_main_u), (SELECT count(*) FROM feed_dev_u WHERE x NOT IN (15, 16)),
+    (SELECT count(*) FROM (
+        (SELECT x, change_type, i, v FROM feed_dev_u WHERE x NOT IN (15, 16)
+         EXCEPT SELECT x, change_type, i, v FROM feed_main_u JOIN picks USING (s))
+        UNION ALL
+        (SELECT x, change_type, i, v FROM feed_main_u JOIN picks USING (s)
+         EXCEPT SELECT x, change_type, i, v FROM feed_dev_u)))
+----
+7	7	0
+
+query III
+SELECT (SELECT count(*) FROM feed_main_k), (SELECT count(*) FROM feed_dev_k),
+    (SELECT count(*) FROM (
+        (SELECT x, change_type, i, v FROM feed_dev_k
+         EXCEPT SELECT x, change_type, i, v FROM feed_main_k JOIN picks USING (s))
+        UNION ALL
+        (SELECT x, change_type, i, v FROM feed_main_k JOIN picks USING (s)
+         EXCEPT SELECT x, change_type, i, v FROM feed_dev_k)))
+----
+14	14	0
+
+# a row a commit deleted or updated keeps the row id it has on main
+query I
+SELECT count(*) FROM (
+    (SELECT x, change_type, row_id, i FROM feed_main_t JOIN picks USING (s) WHERE change_type <> 'insert'
+     EXCEPT SELECT x, change_type, row_id, i FROM feed_dev_t)
+    UNION ALL
+    (SELECT x, change_type, row_id, i FROM feed_main_u JOIN picks USING (s) WHERE change_type <> 'insert'
+     EXCEPT SELECT x, change_type, row_id, i FROM feed_dev_u)
+    UNION ALL
+    (SELECT x, change_type, row_id, i FROM feed_main_k JOIN picks USING (s) WHERE change_type <> 'insert'
+     EXCEPT SELECT x, change_type, row_id, i FROM feed_dev_k))
+----
+0
+
+# no pick wrote a snapshot or a changes row of dev
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 6
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+1	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('branch_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0
+----
+true
+
+# no data file holds an event of two branches and no refused pick left a file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dev0
+
+statement ok
+DETACH lake0

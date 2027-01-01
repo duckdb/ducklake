@@ -1,0 +1,145 @@
+# A pick beside a flush of its source, needs {DATA_PATH}, lake, con1 and the beside source template at an inlining limit
+
+# dev, gone, own and low, the branches 1 to 4, hold inlined kinds alone, the branches 7 to 10 write files
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id <> 0 AND changes_made IS NOT NULL ORDER BY ALL
+----
+1	3	inlined_insert:1,inlined_delete:1
+1	4	inlined_delete:1
+1	5	inlined_insert:1
+1	6	inlined_delete:1
+2	3	inlined_insert:1
+3	3	inlined_insert:1
+3	4	inlined_delete:1
+4	3	inlined_insert:1
+7	3	inserted_into_table:1
+7	4	deleted_from_table:1
+8	3	inserted_into_table:1
+8	4	deleted_from_table:1
+9	18	inserted_into_table:1
+10	21	inserted_into_table:1
+10	22	inserted_into_table:1
+10	23	inserted_into_table:1,deleted_from_table:1
+10	24	deleted_from_table:1
+10	25	merge_adjacent:1
+10	26	rewrite_delete:1
+10	27	expired_snapshot:22
+
+# the feed dev reads for its commits 5 and 6 ahead of its flush
+statement ok
+CREATE TABLE feed_dev AS SELECT change_type, rowid AS row_id, id, a FROM dev.table_changes('t', 5, 6)
+
+query TIII
+SELECT * FROM feed_dev ORDER BY ALL
+----
+delete	0	1	1
+insert	7	11	11
+
+# main gives its row 0 the value dev deleted it with, which the pick of the update of tidy changed
+statement ok
+UPDATE lake.t SET a = 1 WHERE id = 1
+
+# where the pick of the expired snapshot of tidy landed main stands one snapshot and one row id further
+statement ok
+SET VARIABLE landed = (SELECT count(*) FROM lake.t WHERE id = 71)
+
+# a transaction picks 6, dev flushes its inlined rows and its deletion rows into files, the transaction picks 5
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	0	0	1
+
+query TTI
+CALL ducklake_flush_inlined_data('dev')
+----
+main	t	2
+
+# the call behind the flush reads the inlined row of 5 in the state its transaction read ahead of the flush
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	1	0	0
+
+statement ok con1
+COMMIT
+
+# both picks landed whole in one snapshot of main
+query IT
+SELECT snapshot_id - getvariable('landed'), changes FROM ducklake_snapshots('lake')
+WHERE snapshot_id - getvariable('landed') > 24 ORDER BY snapshot_id
+----
+25	{tables_inserted_into=[1], tables_deleted_from=[1]}
+
+# main lost the deleted row and holds the inserted row under a new row id, its other rows stand as they stood
+query III
+SELECT rowid - getvariable('landed') * (id = 11)::INTEGER, id, a FROM lake.t WHERE id <> 71 ORDER BY rowid
+----
+1	2	21
+9	40	40
+12	60	60
+13	80	80
+18	70	70
+22	11	11
+
+# the row of the pick of the expired snapshot stands once under its row id where that pick landed
+query II
+SELECT count(*) = getvariable('landed'), count(*) FILTER (rowid = 21) = getvariable('landed')
+FROM lake.t WHERE id = 71
+----
+true	true
+
+# its feed is the feed dev read ahead of the flush, the inserted row under a new row id
+statement ok
+CREATE TABLE feed_main AS SELECT change_type, rowid AS row_id, id, a
+    FROM lake.table_changes('t', 25 + getvariable('landed'), 25 + getvariable('landed'))
+
+query III
+SELECT (SELECT count(*) FROM feed_main), (SELECT count(*) FROM feed_dev),
+    (SELECT count(*) FROM (
+        (SELECT change_type, row_id + (15 + getvariable('landed')) * (change_type = 'insert')::INTEGER, id, a
+         FROM feed_dev EXCEPT SELECT * FROM feed_main)
+        UNION ALL
+        (SELECT * FROM feed_main EXCEPT
+         SELECT change_type, row_id + (15 + getvariable('landed')) * (change_type = 'insert')::INTEGER, id, a
+         FROM feed_dev)))
+----
+2	2	0
+
+# the flush is the commit 7 of dev, behind it dev holds no inlined row and no deletion row and reads what it read
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 6
+----
+7	deleted_from_table:1,inline_flush:1
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1),
+    (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1)
+----
+0	0
+
+query III
+SELECT rowid, id, a FROM dev.t ORDER BY rowid
+----
+1	2	20
+3	4	4
+7	11	11
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query I
+SELECT count(*) - getvariable('data_files') - getvariable('delete_files') - getvariable('scheduled_files')
+FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

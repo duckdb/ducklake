@@ -1,0 +1,146 @@
+# Commits and reset of ins, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake 10 behind the commits template
+
+# ins is branch 4 and continues from snapshot 13 of main
+statement ok
+CALL ducklake_create_branch('lake', 'ins', version => 13)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 14 of ins inlines two rows of t into a table it registers and deletes a row of the second file of e
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ins.t VALUES (200, 'small'), (201, 'pair')
+
+query I
+DELETE FROM ins.e WHERE i = 110
+----
+1
+
+statement ok
+COMMIT
+
+# 15 updates a row of 14, which ends a row the id 4 inlined itself
+query I
+UPDATE ins.t SET v = 'again' WHERE i = 201
+----
+1
+
+# the feed of the two commits as the id 4 reads it, each table read in a statement of its own
+statement ok
+CREATE TABLE feed_ins AS SELECT snapshot_id AS x, 't' AS tbl, change_type, rowid AS row_id, i, v
+    FROM ins.table_changes('t', 14, 15)
+
+statement ok
+INSERT INTO feed_ins SELECT snapshot_id, 'e', change_type, rowid, i, v FROM ins.table_changes('e', 14, 15)
+
+# above it 16 inlines a row of t, 17 ends a row of 14 and 18 inlines a row of e into a table it registers
+statement ok
+INSERT INTO ins.t VALUES (202, 'above')
+
+query I
+DELETE FROM ins.t WHERE i = 200
+----
+1
+
+statement ok
+INSERT INTO ins.e VALUES (300, 'above')
+
+statement ok
+DETACH ins
+
+# the reset to snapshot 15 leaves the row of the id 4 without the name, the name stands under the id 5
+statement ok
+CALL ducklake_reset_branch('lake', 'ins', version => 15)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 3
+ORDER BY branch_id
+----
+4	NULL	0	13
+5	ins	4	15
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ins (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'ins', DATA_INLINING_ROW_LIMIT 10)
+
+# under the id 5 the name inlines a row of t at 16 into a table of its own and deletes a row of a file of t at 17
+statement ok
+INSERT INTO ins.t VALUES (203, 'new id')
+
+query I
+DELETE FROM ins.t WHERE i = 35
+----
+1
+
+# the feed of those two commits as the id 5 reads it
+statement ok
+INSERT INTO feed_ins SELECT snapshot_id, 't', change_type, rowid, i, v FROM ins.table_changes('t', 16, 17)
+
+statement ok
+DETACH ins
+
+query ITTIIT
+SELECT * FROM feed_ins ORDER BY ALL
+----
+14	e	delete	50	110	d110
+14	t	insert	80	200	small
+14	t	insert	81	201	pair
+15	t	update_postimage	81	201	again
+15	t	update_preimage	81	201	pair
+16	t	insert	83	203	new id
+17	t	delete	35	35	a35
+
+# the id 4 keeps its three commits above 15, the id 5 holds its own under the numbers 16 and 17
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id > 3 AND changes_made IS NOT NULL ORDER BY ALL
+----
+4	14	inlined_insert:1,inlined_delete:2
+4	15	inlined_insert:1,inlined_delete:1
+4	16	inlined_insert:1
+4	17	inlined_delete:1
+4	18	inlined_insert:2
+5	16	inlined_insert:1
+5	17	inlined_delete:1
+
+# the id 4 registered the table of e above 15, the id 5 a table of its own for t
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id > 3 ORDER BY begin_snapshot
+----
+4	14	1	ducklake_inlined_data_1_3_4	3
+5	16	1	ducklake_inlined_data_1_4_5	4
+4	18	2	ducklake_inlined_data_2_4_4	4
+
+# above 15 the id 4 holds a row in each of its tables, the row of t under the number at which the id 5 inlined its row
+query TIII
+SELECT '1_3_4', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_1_3_4
+UNION ALL
+SELECT '1_4_5', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_1_4_5
+UNION ALL
+SELECT '2_4_4', _ducklake_branch_id, _ducklake_begin_snapshot, _ducklake_row_id FROM meta.ducklake_inlined_data_2_4_4
+ORDER BY ALL
+----
+1_3_4	4	14	80
+1_3_4	4	14	81
+1_3_4	4	15	81
+1_3_4	4	16	82
+1_4_5	5	16	83
+2_4_4	4	18	80
+
+# the id 4 ended a row of 14 at 15 and the other at 17, the number at which the id 5 deleted a row of a file
+query IIIIII
+SELECT table_id, row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+WHERE branch_id > 3 ORDER BY end_snapshot
+----
+1	81	4	14	4	15
+1	80	4	14	4	17
+
+# the changes rows of the ids 4 and 5 as they stand in front of the picks
+statement ok
+SET VARIABLE ins_rows = (SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR))
+    FROM meta.ducklake_snapshot_changes c WHERE branch_id > 3)

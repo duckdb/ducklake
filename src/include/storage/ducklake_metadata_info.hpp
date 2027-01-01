@@ -1028,6 +1028,8 @@ struct DuckLakeColumnRow {
 	optional_idx parent_column;
 	//! The value a scan fills in for the rows of a file that does not hold it
 	Value initial_default;
+	//! The place among the rows in the order of the catalog, which can differ from the one of the ids
+	idx_t place = 0;
 };
 
 struct DuckLakeConfigOption {

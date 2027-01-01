@@ -1,0 +1,175 @@
+# name: test/sql/branches/branch_cherry_pick_flush_at_1_0.test
+# description: a pick and a revert are refused where DuckDB 1.5.6 flushed in a lake of version 1.0 by DuckDB 2.0.1
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.t SELECT range, 'old' FROM range(12)
+
+# snapshot 3 inlines the new versions of two rows
+statement ok
+UPDATE dl.t SET v = 'new' WHERE i < 2
+
+# what DuckDB 1.5.6 leaves of BEGIN, DELETE FROM dl.t WHERE i = 0, CALL ducklake_flush_inlined_data('dl'), COMMIT
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_1 WHERE _ducklake_row_id = 0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,inlined_delete:1,inline_flush:1'
+WHERE snapshot_id = 4
+
+# no file counts its row groups at version 1.0, and the migration to 2.0 keeps no inlined data table
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 8d78114e90' WHERE key = 'created_by'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 3)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+statement error
+CALL ducklake_revert('dl', 3)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# a merge by this version takes the files of version 1.0 away, no bound of their table says whether it is exact
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merged.db' AS merged (METADATA_CATALOG 'merged_meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_merged_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE merged.t (i INTEGER)
+
+statement ok
+INSERT INTO merged.t FROM range(12)
+
+# snapshot 3 inlines two rows, the flush of snapshot 4 drops one of them
+statement ok
+INSERT INTO merged.t VALUES (12), (13)
+
+statement ok
+DELETE FROM merged_meta.ducklake_inlined_data_1_1 WHERE _ducklake_row_id = 12
+
+statement ok
+CALL ducklake_flush_inlined_data('merged')
+
+statement ok
+UPDATE merged_meta.ducklake_data_file SET row_group_count = NULL
+
+statement ok
+UPDATE merged_meta.ducklake_table_column_stats SET min_is_exact = NULL, max_is_exact = NULL
+
+statement ok
+DELETE FROM merged_meta.ducklake_inlined_data_tables
+
+statement ok
+UPDATE merged_meta.ducklake_metadata SET value = 'DuckDB 8d78114e90' WHERE key = 'created_by'
+
+statement ok
+DETACH merged
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merged.db' AS merged (METADATA_CATALOG 'merged_meta')
+
+statement ok
+CALL ducklake_merge_adjacent_files('merged')
+
+query II
+SELECT count(*), count(row_group_count) FROM merged_meta.ducklake_data_file
+----
+1	1
+
+statement error
+CALL ducklake_revert('merged', 3)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# DuckDB 2.0.1 creates a lake at version 1.1 and keeps every row, its flush behind a delete needs no mark
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later (METADATA_CATALOG 'later_meta', DUCKLAKE_VERSION '1.1',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_later_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE later.t (i INTEGER, empty INTEGER, long_text VARCHAR)
+
+statement ok
+INSERT INTO later.t (i) VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO later.t (i, long_text) SELECT range, repeat('x', 300) FROM range(10, 30)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM later.t WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('later')
+
+statement ok
+COMMIT
+
+query I
+SELECT changes_made FROM later_meta.ducklake_snapshot_changes WHERE snapshot_id = 4
+----
+inlined_delete:1,inline_flush:1
+
+statement ok
+CALL ducklake_flush_inlined_data('later')
+
+statement ok
+DETACH later
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later (METADATA_CATALOG 'later_meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_merge_adjacent_files('later')
+
+# the bound of the long text says that it is not exact, the empty column has none
+query III
+SELECT count(*), count(min_value), count(*) FILTER (NOT min_is_exact) FROM later_meta.ducklake_table_column_stats
+----
+3	2	1
+
+query IIIII
+CALL ducklake_revert('later', 3)
+----
+main	t	0	0	20

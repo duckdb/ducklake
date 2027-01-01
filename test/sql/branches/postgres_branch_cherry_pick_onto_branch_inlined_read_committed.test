@@ -1,0 +1,29 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_onto_branch_inlined_read_committed.test
+# description: under READ COMMITTED of main a cherry pick of inlined rows onto a branch commits at repeatable read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# an attach of a branch writes on a metadata catalog of its own, which reads at the default level
+set variable branch_meta meta_branch
+
+include test/template/branch_cherry_pick_onto_branch_inlined.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

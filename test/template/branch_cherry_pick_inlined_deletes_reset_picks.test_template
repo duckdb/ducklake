@@ -1,0 +1,107 @@
+# Picks of the commits of ins behind its reset, needs lake behind the picks template, feed_ins and the reset template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of the id 4 below the reset snapshot lands through the name, its small insert and its deletion row
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 14)
+----
+main	t	2	0	0
+main	e	0	0	1
+
+statement ok
+CALL disable_logging()
+
+# its scans read the table the id 4 registered for t at 14, none names the table it registered for e at 18
+query II
+SELECT count(*) FILTER (contains(query, 'ducklake_inlined_data_1_3_4')) > 0,
+    count(*) FILTER (contains(query, 'ducklake_inlined_data_2_4_4'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the commit at the reset snapshot ends a row the id 4 inlined, main holds no row of that row id and refuses it whole
+statement error
+CALL ducklake_cherry_pick('lake', 'ins', 15)
+----
+Cannot cherry pick snapshot 15 of branch "ins": it updates row 81 of table "t", which the attached branch does not hold
+
+# 16 and 17 are the commits of the id 5, not the row and the end the id 4 holds under the same numbers
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 16)
+----
+main	t	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'ins', 17)
+----
+main	t	0	0	1
+
+# the last commit of the id 4 above the reset snapshot is no snapshot of the name
+statement error
+CALL ducklake_cherry_pick('lake', 'ins', 18)
+----
+No snapshot found at version 18 of branch "ins"
+
+# the creation, the reset and the three picks that landed are the snapshots of main behind the older picks
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 26
+ORDER BY snapshot_id
+----
+27	created_branch:"ins"
+28	created_branch:"ins",dropped_branch:"ins"
+29	inlined_insert:1,inlined_delete:2
+30	inlined_insert:1
+31	inlined_delete:1
+
+# main holds the rows of 14 as that commit wrote them and the row of the id 5, no row of the id 4 above 15
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i > 199 ORDER BY rowid
+----
+84	200	small
+85	201	pair
+86	203	new id
+
+query III
+SELECT (SELECT count(*) FROM lake.t WHERE i = 35), count(*) FILTER (i = 110), count(*) FILTER (i > 199) FROM lake.e
+----
+0	0	0
+
+# the feed of main for its three picks, each table read in a statement of its own
+statement ok
+CREATE TABLE feed_main_ins AS SELECT snapshot_id AS x, 't' AS tbl, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 29, 31)
+
+statement ok
+INSERT INTO feed_main_ins SELECT snapshot_id, 'e', change_type, rowid, i, v FROM lake.table_changes('e', 29, 31)
+
+# 29 to 31 hold the feed of ins for 14, 16 and 17, an inserted row under a new row id in the order of that feed
+query ITTIIT
+SELECT * FROM feed_main_ins ORDER BY ALL
+----
+29	e	delete	50	110	d110
+29	t	insert	84	200	small
+29	t	insert	85	201	pair
+30	t	insert	86	203	new id
+31	t	delete	35	35	a35
+
+# no call wrote a snapshot, a changes row, a registration, an inlined row or an end of the ids 4 and 5
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('ins_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id > 3
+----
+true
+
+query IIIIIII
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 4),
+    (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 5),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id > 3),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_1_3_4), (SELECT count(*) FROM meta.ducklake_inlined_data_1_4_5),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_2_4_4),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id > 3)
+----
+5	2	3	4	1	1	2

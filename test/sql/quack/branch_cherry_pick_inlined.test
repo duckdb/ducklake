@@ -1,0 +1,279 @@
+# name: test/sql/quack/branch_cherry_pick_inlined.test
+# description: on Quack a cherry pick takes the commits of files of a branch that inlines and refuses the inlined ones
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch commits through a metadata catalog of its own, a session of the server beside the one of lake
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_inlined.test_template
+
+# on this catalog a commit that holds an inlined kind is refused with the first inlined entry of its list
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+foreach x 11 18 19
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_insert:2, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# no refused pick wrote a snapshot, main holds the picks of the six commits of files alone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
+ORDER BY snapshot_id
+----
+18	inserted_into_table:1
+19	deleted_from_table:1
+20	inserted_into_table:1,deleted_from_table:1
+21	inserted_into_table:2,deleted_from_table:2
+22	inserted_into_table:2,deleted_from_table:2
+23	inserted_into_table:2
+
+# no call wrote a snapshot or a changes row of dev
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 9
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+1	[10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('dev_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id = 1
+----
+true
+
+# and none registered a table, for main or for dev
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND schema_version <> 3 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+2	ducklake_inlined_data_2_4	4
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY table_id
+----
+1	10	1	ducklake_inlined_data_1_5_1	5
+1	11	2	ducklake_inlined_data_2_4_1	4
+
+# no data file holds an event of two branches and no refused pick left a file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# dev reads what it read
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (v = 'upd'), count(*) FILTER (i IN (50, 100)) FROM dev.t
+----
+50	6954	12	2
+
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50, 51, 100)) FROM dev.s
+----
+81	16440	12	3
+
+# main reaches the schema version 5, which the table of dev for t carries, by a change of its own
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+# the attach that picked reads t with the column
+query III
+SELECT count(*), sum(i), count(w) FROM lake.t
+----
+49	6855	0
+
+# the columns of t on main are not those of the commits of dev, the column check refuses a pick ahead of every read
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (contains(query, 'ducklake_column')) > 0, count(*) FILTER (contains(query, 'inlined_data'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO lake.t VALUES (400, 'behind the change', 7)
+
+# and the schema version 6 of the snapshots of dev
+statement ok
+ALTER TABLE lake.s RENAME COLUMN vv TO v
+
+query IIT
+SELECT i, w, v FROM lake.s WHERE i IN (12, 52, 200, 300) ORDER BY i
+----
+12	NULL	upd
+52	2	main s
+200	3	g200
+300	4	h300
+
+# the rename changed the columns of s on main, a commit of files into s is refused the same way
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+of branch "dev": the columns of table "s" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+INSERT INTO lake.s VALUES (400, 'behind the change', 8)
+
+# main and dev each hold a table of t under the number 5
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id = 0 AND schema_version > 4 ORDER BY ALL
+----
+1	ducklake_inlined_data_1_5	5
+2	ducklake_inlined_data_2_6	6
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake.t
+----
+50	7255	1	12
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake.s
+----
+82	16798	64	12
+
+# a second attach of main reads what the attach that picked reads, through a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake2 (METADATA_CATALOG 'meta_second', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake2.t
+----
+50	7255	1	12
+
+query IIII
+SELECT count(*), sum(i), count(w), count(*) FILTER (v = 'upd') FROM lake2.s
+----
+82	16798	64	12
+
+statement ok
+DETACH lake2
+
+# main drops the column of t again, behind the fork of dev the table then has two schema changes of main
+statement ok
+ALTER TABLE lake.t DROP COLUMN w
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id > 23
+ORDER BY snapshot_id
+----
+24	5
+25	5
+26	6
+27	6
+28	7
+
+# dev commits nine files into t, the last as its snapshot 28, the number under which main dropped the column
+loop k 0 9
+
+statement ok
+INSERT INTO dev.t SELECT 1000 + 100 * {k} + j, 'late' FROM range(30) r(j)
+
+endloop
+
+query III
+SELECT branch_id, begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 1 ORDER BY ALL
+----
+0	1	1
+0	24	5
+0	28	7
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id > 27
+----
+28	inserted_into_table:1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the commit of files lands behind the two schema changes of main
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 28)
+----
+main	t	30	0	0
+
+statement ok
+CALL disable_logging()
+
+# a change of main behind the fork supersedes no table in the view of the chain of dev, the pick reads each once
+query TI
+SELECT regexp_extract(query, 'ducklake_inlined_data_1_\d+(_\d+)?') AS table_name, count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
+GROUP BY ALL ORDER BY ALL
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_5_1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+80	61690
+
+# main renames a column of t behind the fork of dev and back, dev takes the commit of files behind that
+foreach old,new v,x x,v
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+INSERT INTO lake.t SELECT 5000 + j, 'back' FROM range(30) r(j)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 32)
+----
+main	t	30	0	0
+
+statement ok
+DETACH dev
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

@@ -1,0 +1,184 @@
+# Commits of dev at two limits, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, {pick_meta}, lake inlining 10
+
+# t is table 1 and u is table 2, k is table 3 and stores the limit 10, each with one data file of thirty rows
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'r' || k FROM range(30) r(k)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.u SELECT k, 'u' || k FROM range(30) r(k)
+
+statement ok
+CREATE TABLE lake.k (i INTEGER, v VARCHAR) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO lake.k SELECT k, 'k' || k FROM range(30) r(k)
+
+# a second attach of main inlines nothing but where a table stores a limit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake0 (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 0)
+
+# dev is branch 1 and continues from snapshot 6 of main, one attach of it names the limit 10 and one the limit 0
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev0 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 7 of dev deletes the rows 5 and 6 of t, 8 deletes the row 7, 9 deletes the row 8, 10 and 11 update 9 and 10
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 6)
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 8
+
+statement ok
+UPDATE dev.t SET v = 'dev' WHERE i = 9
+
+statement ok
+UPDATE dev.t SET v = 'dev' WHERE i = 10
+
+# 12 deletes the rows 5 and 6 of u, 13 inlines a row of u, 14 updates the row 7, 15 deletes the row 8, 16 updates 9
+statement ok
+DELETE FROM dev.u WHERE i IN (5, 6)
+
+statement ok
+INSERT INTO dev.u VALUES (100, 'small')
+
+statement ok
+UPDATE dev.u SET v = 'dev' WHERE i = 7
+
+statement ok
+DELETE FROM dev.u WHERE i = 8
+
+statement ok
+UPDATE dev.u SET v = 'dev' WHERE i = 9
+
+# through the attach at the limit 0, 17 deletes a row of k, 18 deletes a row of u, 19 inserts a row into k
+statement ok
+DELETE FROM dev0.k WHERE i = 3
+
+statement ok
+DELETE FROM dev0.u WHERE i = 13
+
+statement ok
+INSERT INTO dev0.k VALUES (100, 'small k')
+
+# 20 deletes twelve rows of k through that attach, 21 deletes a row of u through the attach at the limit 10
+statement ok
+DELETE FROM dev0.k WHERE i BETWEEN 10 AND 21
+
+statement ok
+DELETE FROM dev.u WHERE i = 14
+
+# the limit k stores decides ahead of the limit 0 of the attach, the limit of the attach decides for u
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+7	inlined_delete:1
+8	inlined_delete:1
+9	inlined_delete:1
+10	inlined_insert:1,inlined_delete:1
+11	inlined_insert:1,inlined_delete:1
+12	inlined_delete:2
+13	inlined_insert:2
+14	inlined_insert:2,inlined_delete:2
+15	inlined_delete:2
+16	inlined_insert:2,inlined_delete:2
+17	inlined_delete:3
+18	deleted_from_table:2
+19	inlined_insert:3
+20	deleted_from_table:3
+21	inlined_delete:2
+
+# behind the fork main writes the rows 5 and 9 of t and the row 5 of u again with their values, they stand inlined
+statement ok
+UPDATE lake.t SET v = v WHERE i IN (5, 9)
+
+statement ok
+UPDATE lake.u SET v = v WHERE i = 5
+
+# it changes the rows 7 and 10 of t and the row 8 of u and deletes the row 8 of t and the row 9 of u
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET v = 'main' WHERE i IN (7, 10)
+
+statement ok
+UPDATE lake.u SET v = 'main' WHERE i = 8
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i = 8
+
+statement ok
+DELETE FROM lake.u WHERE i = 9
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
+ORDER BY snapshot_id
+----
+7	created_branch:"dev"
+8	inlined_insert:1,inlined_delete:1
+9	inlined_insert:2,inlined_delete:2
+10	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
+11	inlined_delete:1,inlined_delete:2
+
+# the rows main holds inlined under the row ids of the file rows
+query IIITI
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, v, _ducklake_branch_id FROM meta.ducklake_inlined_data_1_1
+ORDER BY ALL
+----
+5	8	5	r5	0
+7	10	7	main	0
+9	8	9	r9	0
+10	10	10	main	0
+
+query IIITI
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, i, v, _ducklake_branch_id FROM meta.ducklake_inlined_data_2_2
+ORDER BY ALL
+----
+5	9	5	u5	0
+8	10	8	main	0
+
+# the feed of an attach of dev for its commits, each table read in a statement of its own
+statement ok
+CREATE TABLE feed_dev_t AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('t', 7, 21)
+
+statement ok
+CREATE TABLE feed_dev_u AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('u', 7, 21)
+
+statement ok
+CREATE TABLE feed_dev_k AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('k', 7, 21)
+
+statement ok
+SET VARIABLE branch_rows = (SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR))
+    FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0)
+
+statement ok
+SET VARIABLE main_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) FROM lake.t)

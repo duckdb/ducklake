@@ -1,0 +1,27 @@
+# name: test/sql/branches/branch_cherry_pick_inlined_kinds.test
+# description: a cherry pick takes the commits of a branch whose change lists hold inlined inserts and inlined deletes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branches attach with the metadata catalog of lake
+set variable branch_meta meta
+
+include test/template/branch_cherry_pick_inlined_kinds.test_template
+
+include test/template/branch_cherry_pick_inlined_kinds_picks.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

@@ -1,0 +1,203 @@
+# Picks of the inlined file deletions of dev and rst, needs lake, lake0, dev, rst and the tables of the commits template
+
+# the deletion rows of one commit on two data files land, the delete file of main on one of them is no deletion of dev
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	2	0
+
+# the commit of a delete file on one file and a deletion row on the other lands whole
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	0	14
+
+# so does the commit of both kinds on one data file, the row of its deletion row and the eleven of its delete file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	0	0	12
+
+# the deletion row beside the delete file of dev, the eleven rows of 14 and the two rows above its positions
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	t	0	0	11
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	t	0	0	2
+
+# the commits of the id 2 at or below the reset snapshot land through the name
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 9)
+----
+main	e	0	0	2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 10)
+----
+main	e	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 11)
+----
+main	e	0	0	1
+
+# 12 and 13 are the commits of the id 3, not those the id 2 holds under the same numbers
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 12)
+----
+main	e	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 13)
+----
+main	e	0	1	0
+
+# the commit that ended the file lands with the rows the name read, not the rows the id 2 deleted up to 11
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rst', 14)
+----
+main	e	0	0	35
+
+statement ok
+SET VARIABLE main_rows = (SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) FROM lake.e)
+
+# the row dev deleted of that file is gone from main, the pick of that commit is refused whole
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+Cannot cherry pick snapshot 16 of branch "dev": it deletes row 20 of table "e", which the attached branch does not hold
+
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+26
+
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('main_rows') FROM lake.e
+----
+true
+
+# main row by row, e holds the row the id 2 deleted above the reset snapshot and the first update of the other
+query IT
+SELECT count(*), list(i ORDER BY i) FILTER (i < 100) FROM lake.t
+----
+35	[0, 1, 2, 3, 4, 6, 9, 35, 36, 37]
+
+query IIT
+SELECT rowid, i, v FROM lake.t WHERE i > 100 AND v NOT LIKE 'b%' ORDER BY ALL
+----
+46	106	upd
+
+query IIT
+SELECT rowid, i, v FROM lake.e WHERE i < 100 OR i BETWEEN 105 AND 110 ORDER BY ALL
+----
+7	7	upd
+45	105	d105
+46	106	d106
+47	107	d107
+49	109	new id
+50	110	d110
+
+# each pick is one commit of main with the kinds of what main wrote under the limit of its attach
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
+ORDER BY snapshot_id
+----
+14	inlined_delete:1
+15	inlined_insert:1,inlined_delete:1
+16	deleted_from_table:1,inlined_delete:1
+17	deleted_from_table:1
+18	inlined_delete:1
+19	deleted_from_table:1
+20	inlined_delete:1
+21	inlined_delete:2
+22	inlined_insert:2,inlined_delete:2
+23	inlined_delete:2
+24	inlined_delete:2
+25	inlined_insert:2,inlined_delete:2
+26	deleted_from_table:2
+
+# the feed of main for its picks is the feed of the two sources for the thirteen commits, with the row ids
+statement ok
+CREATE TABLE feed_main_t AS SELECT snapshot_id - 5 AS x, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 14, 20)
+
+statement ok
+CREATE TABLE feed_main_e AS SELECT snapshot_id - 12 AS x, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('e', 21, 26)
+
+query III
+SELECT (SELECT count(*) FROM feed_main_t), (SELECT count(*) FROM feed_dev),
+    (SELECT count(*) FROM ((SELECT * FROM feed_dev EXCEPT SELECT * FROM feed_main_t)
+        UNION ALL (SELECT * FROM feed_main_t EXCEPT SELECT * FROM feed_dev)))
+----
+46	46	0
+
+query III
+SELECT (SELECT count(*) FROM feed_main_e), (SELECT count(*) FROM feed_rst),
+    (SELECT count(*) FROM ((SELECT * FROM feed_rst EXCEPT SELECT * FROM feed_main_e)
+        UNION ALL (SELECT * FROM feed_main_e EXCEPT SELECT * FROM feed_rst)))
+----
+43	43	0
+
+# dev and the name read what they read
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('dev_rows') FROM dev.t
+----
+true
+
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('rst_rows') FROM rst.e
+----
+true
+
+# no pick wrote a snapshot or a changes row of a branch
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 8
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+1	[9, 10, 11, 12, 13, 14, 15, 16]
+2	[9, 10, 11, 12, 13]
+3	[12, 13, 14]
+
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('branch_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0
+----
+true
+
+# the one file event of a branch is the end of the first file of e, no pick wrote one and the refused pick left no file
+query IIII
+SELECT v.branch_id, v.snapshot_id, f.table_id, count(*) FILTER (v.is_delete) FROM meta.ducklake_file_visibility v
+JOIN meta.ducklake_data_file f USING (data_file_id) WHERE v.branch_id <> 0 GROUP BY ALL
+----
+3	14	2	1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH rst
+
+statement ok
+DETACH lake0

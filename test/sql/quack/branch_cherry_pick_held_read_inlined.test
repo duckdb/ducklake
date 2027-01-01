@@ -1,0 +1,128 @@
+# name: test/sql/quack/branch_cherry_pick_held_read_inlined.test
+# description: on Quack a pick of an inlined commit of a branch is refused ahead of every read it would wait in
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a branch commits through a metadata catalog of its own, a session of the server beside the one of lake
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_held_read_inlined_setup.test_template
+
+# on this catalog a commit with inlined rows is refused ahead of its reads, here the updates of a row of a file
+foreach branch,x dev1,10 dev2,10 dev3,10 dev4,10 dev,10 dev,11 dev,15 dev,16 dev,17 dev,18 dev,19
+
+statement error
+CALL ducklake_cherry_pick('lake', '{branch}', {x})
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# the deletion rows of dev5 to dev8 and of dev
+foreach branch,x dev5,10 dev6,10 dev7,10 dev8,10 dev,13
+
+statement error
+CALL ducklake_cherry_pick('lake', '{branch}', {x})
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# the update of a row of the file of s
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+<REGEX>:.*inlined_insert:2, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# a refused call inside a transaction ends it, the commit behind it is a rollback
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+# no call left a snapshot, main holds the creations of the branches and its two updates alone
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 16
+ORDER BY snapshot_id
+----
+17	created_branch:"dev"
+18	inlined_insert:1,inlined_delete:1
+19	inlined_insert:1,inlined_delete:1
+
+# main holds no row of a commit of a branch
+query IT
+SELECT count(*), list(rowid ORDER BY rowid) FILTER (v = 'upd') FROM lake.t
+----
+61	NULL
+
+# no call changed a row of a branch, the feed of dev for its commits is the feed it was
+query II
+SELECT (SELECT count(*) FROM feed_src WHERE branch = 'dev'),
+    (SELECT count(*) FROM (SELECT snapshot_id, change_type, rowid, i, v FROM dev.table_changes('t', 9, 19)
+        EXCEPT SELECT x, change_type, row_id, i, v FROM feed_src WHERE branch = 'dev'))
+----
+31	0
+
+# every branch holds its row and the table it registered
+query II
+SELECT count(*), count(*) FILTER (branch_name IS NULL) FROM meta.ducklake_branch
+----
+10	0
+
+query IIT
+SELECT branch_id, table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+1	1	ducklake_inlined_data_1_4_1
+2	1	ducklake_inlined_data_1_4_2
+3	1	ducklake_inlined_data_1_4_3
+4	1	ducklake_inlined_data_1_4_4
+9	1	ducklake_inlined_data_1_4_9
+9	2	ducklake_inlined_data_2_3_9
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)
+
+statement ok
+SET VARIABLE delete_files = (SELECT count(*) FROM meta.ducklake_delete_file)
+
+statement ok
+SET VARIABLE scheduled_files = (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+
+query II
+SELECT getvariable('data_files'), count(*) - getvariable('data_files') - getvariable('delete_files')
+    - getvariable('scheduled_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+3	0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

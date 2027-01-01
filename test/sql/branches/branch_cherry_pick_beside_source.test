@@ -20,6 +20,13 @@ set variable branch_meta meta
 # the attach that picks makes the commits of main beside an open pick itself
 set variable other lake
 
+# the branches write files, the file of an update takes a row id and twelve files await their removal behind the rounds
+set variable limit 0
+
+set variable dev_row 8
+
+set variable old_files 12
+
 include test/template/branch_cherry_pick_beside_source.test_template
 
 include test/template/branch_write_invariants.test_template

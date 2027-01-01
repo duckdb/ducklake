@@ -1,0 +1,425 @@
+# Picks from a branch that holds inlined rows, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake inlining 10
+
+# main holds a row of t inlined at the fork
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT k, 'r' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.t VALUES (50, 'main a')
+
+# and two rows of s in a table that a rename superseded, a new column then supersedes the empty table of the rename
+statement ok
+CREATE TABLE lake.s (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.s SELECT k, 's' || k FROM range(30) r(k)
+
+statement ok
+INSERT INTO lake.s VALUES (50, 'old layout'), (49, 'old gone')
+
+statement ok
+ALTER TABLE lake.s RENAME COLUMN v TO vv
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN w INTEGER
+
+# snapshot 9 inlines a row under the new column and ends the second row of the superseded table before the fork
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.s VALUES (51, 'new layout', 1)
+
+statement ok
+DELETE FROM lake.s WHERE i = 49
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT row_id, row_branch_id, row_snapshot, branch_id, end_snapshot FROM meta.ducklake_inlined_data_visibility
+----
+31	0	6	0	9
+
+# a DuckDB file drops the empty table of the rename, the other catalogs keep it registered until main flushes
+query ITI
+SELECT table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables WHERE schema_version <> 3
+ORDER BY ALL
+----
+1	ducklake_inlined_data_1_1	1
+2	ducklake_inlined_data_2_2	2
+2	ducklake_inlined_data_2_4	4
+
+# dev has the id 1 and continues from snapshot 9 of main, its creation is snapshot 10 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines a row of t in its snapshot 10 and a row of s in 11, each into a table it registers
+statement ok
+INSERT INTO dev.t VALUES (100, 'small')
+
+statement ok
+INSERT INTO dev.s VALUES (100, 'small s', 2)
+
+# its commits of files write more rows than the limit of the attach that inlined, 12 inserts, 13 deletes, 14 updates
+statement ok
+INSERT INTO dev.t SELECT k, 'f' || k FROM range(200, 230) r(k)
+
+statement ok
+DELETE FROM dev.t WHERE i < 12
+
+statement ok
+UPDATE dev.t SET v = 'upd' WHERE i >= 12 AND i < 24
+
+# 15 inserts into s and deletes from it, 16 updates s, 17 inserts into s
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.s SELECT k, 'g' || k, 3 FROM range(200, 230) r(k)
+
+statement ok
+DELETE FROM dev.s WHERE i < 12
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.s SET vv = 'upd' WHERE i >= 12 AND i < 24
+
+statement ok
+INSERT INTO dev.s SELECT k, 'h' || k, 4 FROM range(300, 330) r(k)
+
+# 18 updates a row of the file of s and 19 updates it again, the versions stand in the table dev registered for s
+statement ok
+UPDATE dev.s SET vv = 'first' WHERE i = 25
+
+statement ok
+UPDATE dev.s SET vv = 'second' WHERE i = 25
+
+query IIT
+SELECT snapshot_id, schema_version, changes_made FROM meta.ducklake_snapshot_changes
+JOIN meta.ducklake_snapshot USING (branch_id, snapshot_id) WHERE branch_id = 1 ORDER BY snapshot_id
+----
+10	5	inlined_insert:1
+11	6	inlined_insert:2
+12	6	inserted_into_table:1
+13	6	deleted_from_table:1
+14	6	inserted_into_table:1,deleted_from_table:1
+15	6	inserted_into_table:2,deleted_from_table:2
+16	6	inserted_into_table:2,deleted_from_table:2
+17	6	inserted_into_table:2
+18	6	inlined_insert:2,inlined_delete:2
+19	6	inlined_insert:2,inlined_delete:2
+
+# the table of t carries the number dev raised to, the table of s the number of the added column
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+WHERE branch_id <> 0 ORDER BY table_id
+----
+1	10	1	ducklake_inlined_data_1_5_1	5
+1	11	2	ducklake_inlined_data_2_4_1	4
+
+# main inlines and ends rows of its own under the numbers 11 to 17 of the commits of dev, in the tables that dev reads
+statement ok
+INSERT INTO lake.s VALUES (52, 'main s', 2)
+
+statement ok
+INSERT INTO lake.t VALUES (51, 'main b')
+
+statement ok
+DELETE FROM lake.t WHERE i = 50
+
+statement ok
+UPDATE lake.t SET v = 'main b again' WHERE i = 51
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.s VALUES (53, 'main s again', 3)
+
+statement ok
+DELETE FROM lake.s WHERE i = 51
+
+statement ok
+COMMIT
+
+# its snapshot 16 ends the row of the superseded table
+statement ok
+DELETE FROM lake.s WHERE i = 50
+
+statement ok
+INSERT INTO lake.s VALUES (54, 'main s last', 5)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	created_branch:"dev"
+11	inlined_insert:2
+12	inlined_insert:1
+13	inlined_delete:1
+14	inlined_insert:1,inlined_delete:1
+15	inlined_insert:2,inlined_delete:2
+16	inlined_delete:2
+17	inlined_insert:2
+
+# the feed of dev for its commits of files, each table read on the attach of dev in a statement of its own
+statement ok
+CREATE TABLE feed_dev_t AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, v
+    FROM dev.table_changes('t', 12, 14)
+
+statement ok
+CREATE TABLE feed_dev_s AS SELECT snapshot_id AS x, change_type, rowid AS row_id, i, vv, w
+    FROM dev.table_changes('s', 15, 17)
+
+query ITI
+SELECT x, change_type, count(*) FROM feed_dev_t GROUP BY ALL ORDER BY ALL
+----
+12	insert	30
+13	delete	12
+14	update_postimage	12
+14	update_preimage	12
+
+query ITI
+SELECT x, change_type, count(*) FROM feed_dev_s GROUP BY ALL ORDER BY ALL
+----
+15	delete	12
+15	insert	30
+16	update_postimage	12
+16	update_preimage	12
+17	insert	30
+
+# the changes rows of dev as they stand in front of the picks
+statement ok
+SET VARIABLE dev_rows = (SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR))
+    FROM meta.ducklake_snapshot_changes c WHERE branch_id = 1)
+
+# main picks the three commits of files into t, the inlined rows of main under their numbers are not rows of dev
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	30	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	0	0	12
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	t	0	12	0
+
+# main holds its own rows and the rows of the three commits, not the row dev inlined and not the row main deleted
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (v = 'upd'), count(*) FILTER (i IN (50, 100)) FROM lake.t
+----
+49	6855	12	0
+
+query IT
+SELECT i, v FROM lake.t WHERE i = 51
+----
+51	main b again
+
+# the snapshots 18 to 20 of main are the picks of 12 to 14, their feed is the feed of dev for its three commits
+statement ok
+CREATE TABLE picks_t AS SELECT * FROM (VALUES (18, 12), (19, 13), (20, 14)) p(s, x)
+
+statement ok
+CREATE TABLE feed_main_t AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 18, 20)
+
+query II
+SELECT (SELECT count(*) FROM feed_main_t), (SELECT count(*) FROM feed_dev_t)
+----
+66	66
+
+query I
+SELECT count(*) FROM (
+    (SELECT x, change_type, i, v FROM feed_dev_t
+     EXCEPT SELECT x, change_type, i, v FROM feed_main_t JOIN picks_t USING (s))
+    UNION ALL
+    (SELECT x, change_type, i, v FROM feed_main_t JOIN picks_t USING (s)
+     EXCEPT SELECT x, change_type, i, v FROM feed_dev_t))
+----
+0
+
+# a row a commit deleted or updated keeps the row id it has on main, an inserted row gets a new one
+query I
+SELECT count(*) FROM (SELECT x, change_type, row_id, i FROM feed_main_t JOIN picks_t USING (s)
+    WHERE change_type <> 'insert' EXCEPT SELECT x, change_type, row_id, i FROM feed_dev_t)
+----
+0
+
+query IIII
+SELECT (SELECT min(row_id) FROM feed_dev_t WHERE x = 12), (SELECT max(row_id) FROM feed_dev_t WHERE x = 12),
+    (SELECT min(row_id) FROM feed_main_t WHERE s = 18), (SELECT max(row_id) FROM feed_main_t WHERE s = 18)
+----
+32	61	75	104
+
+# the commit over s lands, the rows of the superseded table are no rows of it
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	s	30	0	12
+
+# snapshot 16 of dev ends the row of the superseded table in place of main, by hand
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 1 WHERE table_id = 2 AND row_id = 30
+
+query IIT
+SELECT rowid, i, vv FROM lake.s WHERE i = 50
+----
+30	50	old layout
+
+statement ok
+BEGIN
+
+# the pick removes the row it reads under the columns the superseded table has
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	s	0	12	1
+
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (rowid = 30) FROM lake.s
+----
+51	6963	12	0
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 0 WHERE table_id = 2 AND row_id = 30
+
+# the end main wrote on the row of the superseded table under the number 16 is no end of dev
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+main	s	0	12	0
+
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (vv = 'upd'), count(*) FILTER (i IN (50, 51, 100)) FROM lake.s
+----
+51	6963	12	0
+
+# a version of dev born at 17 in the superseded table, by hand as well, lands with the other rows of its commit
+statement ok
+INSERT INTO meta.ducklake_inlined_data_2_2 (_ducklake_row_id, _ducklake_begin_snapshot, i, v, _ducklake_branch_id)
+    VALUES (900, 17, 60, 'born at 17', 1)
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	s	31	0	0
+
+query ITI
+SELECT i, vv, w FROM lake.s WHERE i = 60
+----
+60	born at 17	NULL
+
+statement ok
+ROLLBACK
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_2_2 WHERE _ducklake_row_id = 900
+
+# the listing of a pick checks the name of each table, a registration of dev under another schema version ends it
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 9 WHERE branch_id = 1 AND table_id = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+ducklake_inlined_data_2_4_1 is registered by branch 1 for table 2 and schema version 9, which its name does not carry
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 4 WHERE branch_id = 1 AND table_id = 2
+
+# the superseded tables of s that the chain of dev reads, the empty one among them where the catalog keeps it
+statement ok
+SET VARIABLE superseded = (SELECT count(*) FROM meta.ducklake_inlined_data_tables
+    WHERE table_id = 2 AND schema_version < 4)
+
+# with the rows by hand taken back the commit lands, its pick has one scan
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	s	30	0	0
+
+statement ok
+CALL disable_logging()
+
+# the pick lists the registrations of the chain of dev once for its scan
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_inlined_data_tables') AND contains(query, 'last_schema_change')
+----
+1
+
+# its statements that name an inlined data table of s in the view of the chain of dev
+statement ok
+CREATE TABLE chain_reads AS SELECT regexp_extract(query, 'ducklake_inlined_data_2_\d+(_\d+)?') AS table_name
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '_ducklake_branch_id = 1')
+
+# the superseded table is read once, like the tables main and dev hold for the new column
+query TI
+SELECT table_name, count(*) FROM chain_reads
+WHERE table_name <> 'ducklake_inlined_data_2_3' GROUP BY ALL ORDER BY ALL
+----
+ducklake_inlined_data_2_2	1
+ducklake_inlined_data_2_4	1
+ducklake_inlined_data_2_4_1	1
+
+# the empty table of the rename costs one such statement where the catalog keeps it registered and none elsewhere
+query I
+SELECT count(*) = getvariable('superseded') - 1 FROM chain_reads WHERE table_name = 'ducklake_inlined_data_2_3'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the snapshots 21 to 23 of main are the picks of 15 to 17, their feed is the feed of dev for its three commits
+statement ok
+CREATE TABLE picks_s AS SELECT * FROM (VALUES (21, 15), (22, 16), (23, 17)) p(s, x)
+
+statement ok
+CREATE TABLE feed_main_s AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, vv, w
+    FROM lake.table_changes('s', 21, 23)
+
+query II
+SELECT (SELECT count(*) FROM feed_main_s), (SELECT count(*) FROM feed_dev_s)
+----
+96	96
+
+query I
+SELECT count(*) FROM (
+    (SELECT x, change_type, i, vv, w FROM feed_dev_s
+     EXCEPT SELECT x, change_type, i, vv, w FROM feed_main_s JOIN picks_s USING (s))
+    UNION ALL
+    (SELECT x, change_type, i, vv, w FROM feed_main_s JOIN picks_s USING (s)
+     EXCEPT SELECT x, change_type, i, vv, w FROM feed_dev_s))
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT x, change_type, row_id, i FROM feed_main_s JOIN picks_s USING (s)
+    WHERE change_type <> 'insert' EXCEPT SELECT x, change_type, row_id, i FROM feed_dev_s)
+----
+0

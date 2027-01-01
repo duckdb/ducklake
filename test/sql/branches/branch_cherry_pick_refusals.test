@@ -185,16 +185,41 @@ CALL ducklake_cherry_pick('lake', 'dev', 27)
 ----
 it holds the change rewrite_delete:1, only inserts, updates and deletes of rows are picked
 
+# a Quack catalog refuses a list with an inlined kind where the other catalogs take it
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+foreach catalog <variable:catalog_type>
+
+# the two inlined kinds are taken, a list by hand that names one holds no row of the commit
+skipif catalog=quack
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 28)
 ----
-it holds the change inlined_insert:1, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 28 of branch "dev": it changed no rows
 
+skipif catalog=quack
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 29)
 ----
-it holds the change inlined_delete:1, only inserts, updates and deletes of rows are picked
+Cannot cherry pick snapshot 29 of branch "dev": it changed no rows
 
+# on Quack each list is refused by its inlined entry
+onlyif catalog=quack
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 28)
+----
+it holds the change inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+onlyif catalog=quack
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 29)
+----
+it holds the change inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet
+
+endloop
+
+# the two kinds of a flush are not taken
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 30)
 ----
@@ -236,10 +261,33 @@ CALL ducklake_cherry_pick('lake', 'dev', 37)
 ----
 it holds the change altered_table:1, only inserts, updates and deletes of rows are picked
 
+foreach catalog <variable:catalog_type>
+
+# an inlined entry behind an entry of a file kind is taken as well, the list by hand of 38 holds no row in either table
+skipif catalog=quack
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 38)
 ----
-Cannot cherry pick snapshot 38 of branch "dev": it holds the change inlined_insert:2, only inserts
+Cannot cherry pick snapshot 38 of branch "dev": it changed no rows
+
+# on Quack the list is refused by its inlined entry, the entry of a file kind in front of it is taken
+onlyif catalog=quack
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 38)
+----
+it holds the change inlined_insert:2, a commit with inlined rows is not picked on this metadata catalog yet
+
+endloop
+
+# an inlined entry ahead of an entry that is not taken, every catalog names the entry that no catalog takes
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:1,inline_flush:1'
+WHERE branch_id = 1 AND snapshot_id = 38
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 38)
+----
+it holds the change inline_flush:1, only inserts, updates and deletes of rows are picked
 
 # a snapshot whose row an expiry removed keeps its changes row, 39 has no snapshot row and 40 follows it
 statement ok

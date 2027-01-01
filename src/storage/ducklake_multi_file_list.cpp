@@ -652,11 +652,13 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 
 void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
 	if (read_info.chain) {
-		// the table entry lists the inlined data tables of the attached chain
-		return;
+		// a read with a chain lists the registrations of its chain, the table entry holds those of the attached chain
+		inlined_data_tables = transaction.GetMetadataManager().ListInlinedDataTables(
+		    read_info.table_id, read_info.snapshot, *read_info.chain);
+	} else {
+		inlined_data_tables =
+		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	}
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
 		files.push_back(InlinedDataEntry(table));
 	}

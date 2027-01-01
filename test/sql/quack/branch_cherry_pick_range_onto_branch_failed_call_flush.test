@@ -129,7 +129,7 @@ include test/template/branch_cherry_pick_quack_read_gate.test_template
 
 include test/template/branch_cherry_pick_range_quack_log.test_template
 
-# a range onto a branch that nothing disturbs reads the registrations of the inlined data tables twelve times
+# a range onto a branch that nothing disturbs lists the inlined data tables of dev 52 times and those of tgt 12 times
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
@@ -153,7 +153,7 @@ ROLLBACK
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-12
+64
 
 statement ok
 FROM on_server(free_reads('ducklake_inlined_data_tables'))
@@ -165,12 +165,12 @@ SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# the first eight reads list d, c, b and a twice, the fifth is the first of b, it waits while another attach flushes b
+# behind the 52 reads for dev eight list d, c, b and a twice, the fifth of them waits while another attach flushes b
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 statement ok
-FROM on_server(arm_read(5))
+FROM on_server(arm_read(57))
 
 statement ok
 CALL truncate_duckdb_logs()

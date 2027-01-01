@@ -1,0 +1,1120 @@
+# name: test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test
+# description: a pick of an inlined commit reads one state beside a commit of its branch or main and lands whole or ends
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# the catalog at the isolation level of its attach, which is repeatable read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isolation'')')
+----
+repeatable read
+
+set variable branch_meta meta_branches
+
+include test/template/branch_cherry_pick_held_read_inlined_setup.test_template
+
+# the commits of main beside a pick go through a second attach of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE MACRO on_server(statement) AS TABLE SELECT * FROM postgres_execute('pg', statement, prepare = false)
+
+# the server counts the reads of a held table, an arming names the read that waits for the next release
+foreach counter read_began read_armed read_released
+
+statement ok
+FROM on_server('CREATE SEQUENCE {counter}')
+
+# the first value is taken, every later one moves the counter by one
+statement ok
+FROM on_server('SELECT nextval(''{counter}'')')
+
+endloop
+
+# a statement that reads a row of a held table counts once here, the armed one waits and fails after two minutes
+statement ok
+FROM on_server('CREATE FUNCTION hold_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+DECLARE
+    statement TEXT := statement_timestamp()::TEXT;
+    releases BIGINT := (SELECT last_value FROM read_released);
+BEGIN
+    IF current_setting(''ducklake_test.statement'', true) IS DISTINCT FROM statement THEN
+        PERFORM set_config(''ducklake_test.statement'', statement, false);
+        IF nextval(''read_began'') = (SELECT last_value FROM read_armed) THEN
+            FOR tick IN 1..2400 LOOP
+                IF (SELECT last_value > releases FROM read_released) THEN
+                    RETURN true;
+                END IF;
+                PERFORM pg_sleep(0.05);
+            END LOOP;
+            RAISE EXCEPTION ''the read was never released'';
+        END IF;
+    END IF;
+    RETURN true;
+END $f$')
+
+# a view in the place of a table, a commit that inserts into the view writes the table
+statement ok
+CREATE MACRO hold_reads(tbl) AS 'ALTER TABLE "' || tbl || '" RENAME TO "' || tbl || '_rows";
+    CREATE VIEW "' || tbl || '" WITH (security_barrier) AS SELECT * FROM "' || tbl || '_rows" WHERE hold_read()'
+
+statement ok
+CREATE MACRO free_reads(tbl) AS 'DROP VIEW "' || tbl || '";
+    ALTER TABLE "' || tbl || '_rows" RENAME TO "' || tbl || '"'
+
+statement ok
+CREATE MACRO arm_read(n) AS 'SELECT setval(''read_armed'', (SELECT last_value FROM read_began) + ' || n || ')'
+
+statement ok
+CREATE MACRO reads_begun() AS (SELECT began FROM postgres_query('pg', 'SELECT last_value AS began FROM read_began'))
+
+# one statement that waits in the server until the armed read waits, it fails when none waited within a minute
+statement ok
+SET VARIABLE paused = 'FROM on_server(''DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT began.last_value >= armed.last_value FROM read_began began, read_armed armed) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''''no read waited'''';
+END $w$'')'
+
+set variable paused <variable:paused>
+
+statement ok
+SET VARIABLE release = 'FROM on_server(''SELECT nextval(''''read_released'''')'')'
+
+set variable release <variable:release>
+
+include test/template/branch_cherry_pick_held_read_inlined.test_template
+
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_4_9'))
+
+# dev inlines a row into its table inside the read of the ends of the delete
+statement ok
+FROM on_server(arm_read(3))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+INSERT INTO dev.t VALUES (301, 'beside')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev deletes another row of the data file inside the read of the new version of the updated row
+statement ok
+FROM on_server(arm_read(5))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	0	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query I
+DELETE FROM dev.t WHERE i = 20
+----
+1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_4_9'))
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+# dev deletes another row of the data file inside the deletion listing of a commit that holds deletion rows alone
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	t	0	0	2
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query I
+DELETE FROM dev.t WHERE i = 21
+----
+1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev5 is dropped inside the deletion listing of the check, the transaction reads the rows of its snapshot
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev5', 10)
+----
+main	t	0	0	2
+
+# the first attempt fails on the snapshot of the drop, the next one reads the snapshot rows of the picked commit
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 10 of branch dev5 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev5')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+# dev9 is the branch 14, its snapshot 9 deletes a row of each file and holds deletion rows alone
+statement ok
+CALL ducklake_create_branch('lake', 'dev9', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev9', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM src.t WHERE i IN (29, 49)
+
+statement ok
+DETACH src
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 14
+----
+9	inlined_delete:1
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+# dev9 is reset to its fork inside the deletion listing of the check, the reset drops no table and waits for nothing
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev9', 9)
+----
+main	t	0	0	2
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 9 of branch dev9 - but another transaction has removed the snapshot\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev9', version => 8)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+# dev6 registered no table, its reset to the fork drops none and lands beside the open transaction of a pick
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev6', 10)
+----
+main	t	0	0	2
+
+statement ok
+CALL ducklake_reset_branch('other', 'dev6', version => 8)
+
+statement error pick
+COMMIT
+----
+<REGEX>:.*cherry pick snapshot 10 of branch dev6 - but another transaction has removed the snapshot\n
+
+# the scans of the pick read the table of dev1, which the transaction holds, the drop of dev1 fails at once
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev1', 10)
+----
+main	t	0	1	0
+
+statement error
+CALL ducklake_drop_branch('other', 'dev1')
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+# the pick lands and the drop lands behind it
+statement ok pick
+COMMIT
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev1')
+
+# the reset of dev2 to its fork drops the table of dev2 and fails the same way
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev2', 10)
+----
+main	t	0	1	0
+
+statement error
+CALL ducklake_reset_branch('other', 'dev2', version => 8)
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+statement ok pick
+COMMIT
+
+statement ok
+CALL ducklake_reset_branch('other', 'dev2', version => 8)
+
+# dev4 reads its snapshot 11 through the row its reset left without a name, the drop of dev4 takes that row too
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev4', 11)
+----
+main	t	1	0	0
+
+statement error
+CALL ducklake_drop_branch('other', 'dev4')
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+statement ok pick
+COMMIT
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev4')
+
+# the pick read the superseded table of s, a flush of main gives up on its drop and lands beside the transaction
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	s	0	1	0
+
+query TTI
+CALL ducklake_flush_inlined_data('other', table_name => 's')
+----
+main	s	1
+
+statement error pick
+COMMIT
+----
+<REGEX>:.*delete from table with index "2" - but another transaction has flushed the inlined data.*
+
+# the superseded table stands empty and registered behind that flush
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_2_2'),
+    (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM ducklake_inlined_data_2_2'))
+----
+1	0
+
+# the next flush deletes a registration, which a view refuses, so the listing waits in its read of the schema versions
+statement ok
+FROM on_server(hold_reads('ducklake_schema_versions'))
+
+# the next flush drops it inside the listing that names it, the read of it or a scan beside that read ends the call
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+<REGEX>:.*(relation "public.ducklake_inlined_data_2_2" does not exist|[Cc]urrent transaction is aborted).*
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 's')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_schema_versions'))
+
+# dev10 is the branch 18 and stays attached as src, a flush through src moves its inlined and its deletion rows to files
+statement ok
+CALL ducklake_create_branch('lake', 'dev10', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev10', DATA_INLINING_ROW_LIMIT 10)
+
+# 9 inlines a row and registers the table of dev10, 10 updates a row of a file
+statement ok
+INSERT INTO src.t VALUES (400, 'small')
+
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i = 50
+
+# the feed of each picked commit of dev10 is read ahead of the flush beside its pick
+statement ok
+INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 10, 10)
+
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_1_4_18'))
+
+# dev10 flushes its inlined rows inside the read of the ends of the delete, the reads behind it still find them
+statement ok
+FROM on_server(arm_read(3))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev10', 10)
+----
+main	t	0	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('src')
+----
+main	t	2
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_1_4_18'))
+
+# 11 is that flush, 12 deletes a row of each file and holds deletion rows alone
+statement ok
+DELETE FROM src.t WHERE i IN (22, 52)
+
+statement ok
+INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 12, 12)
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+# dev10 flushes its deletion rows into delete files inside the deletion listing of the check, the flush answers no row
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev10', 12)
+----
+main	t	0	0	2
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('src')
+----
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+# 13 is that flush, 14 updates a row of a file
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i = 53
+
+statement ok
+INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 14, 14)
+
+statement ok
+FROM on_server(hold_reads('ducklake_inlined_data_tables'))
+
+# dev10 flushes inside the last listing of its inlined data tables, ahead of every read of the rows the listing named
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev10', 14)
+----
+main	t	0	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('src')
+----
+main	t	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_inlined_data_tables'))
+
+# 15 is that flush, 16 updates a row of a file
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i = 54
+
+statement ok
+INSERT INTO feed_src SELECT 'dev10', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 16, 16)
+
+# the scans of the pick read the table of dev10, a flush of dev10 drops no table and lands beside the open transaction
+statement ok pick
+BEGIN
+
+query TTIII pick
+CALL ducklake_cherry_pick('lake', 'dev10', 16)
+----
+main	t	0	1	0
+
+query TTI
+CALL ducklake_flush_inlined_data('src')
+----
+main	t	1
+
+statement ok pick
+COMMIT
+
+# each flush is a commit of dev10, behind the last one the server holds no inlined row and no deletion row of dev10
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 18 ORDER BY snapshot_id
+----
+9	inlined_insert:1
+10	inlined_insert:1,inlined_delete:1
+11	deleted_from_table:1,inline_flush:1
+12	inlined_delete:1
+13	deleted_from_table:1
+14	inlined_insert:1,inlined_delete:1
+15	deleted_from_table:1,inline_flush:1
+16	inlined_insert:1,inlined_delete:1
+17	deleted_from_table:1,inline_flush:1
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM ducklake_inlined_data_1_4_18) AS inlined_rows,
+    (SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 18) AS deletion_rows')
+----
+0	0
+
+# behind its flushes dev10 reads the feed of its picked commits as it read it ahead of them
+query II
+SELECT (SELECT count(*) FROM feed_src WHERE branch = 'dev10'),
+    (SELECT count(*) FROM (
+        (SELECT snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 10, 17)
+         EXCEPT SELECT x, change_type, row_id, i, v FROM feed_src WHERE branch = 'dev10')
+        UNION ALL
+        (SELECT x, change_type, row_id, i, v FROM feed_src WHERE branch = 'dev10'
+         EXCEPT SELECT snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 10, 17))))
+----
+8	0
+
+statement ok
+DETACH src
+
+# dev11 is the branch 19, 9 inlines a row and registers its table, 10 updates a row of a file, 11 ends the row of 9
+statement ok
+CALL ducklake_create_branch('lake', 'dev11', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev11', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO src.t VALUES (500, 'small')
+
+statement ok
+UPDATE src.t SET v = 'upd' WHERE i = 55
+
+statement ok
+DELETE FROM src.t WHERE i = 500
+
+statement ok
+INSERT INTO feed_src SELECT 'dev11', snapshot_id, change_type, rowid, i, v FROM src.table_changes('t', 10, 10)
+
+statement ok
+DETACH src
+
+# its reset to its snapshot 10 leaves the row 19 without the name, the name stands under the id 20
+statement ok
+CALL ducklake_reset_branch('lake', 'dev11', version => 10)
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch WHERE branch_id > 18
+ORDER BY branch_id
+----
+19	NULL	0	8
+20	dev11	19	10
+
+# the row 19 holds three snapshots, a registration, two rows in its table, an end and a deletion row
+query IIIII
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM ducklake_snapshot WHERE branch_id = 19) AS snapshots,
+    (SELECT count(*) FROM ducklake_inlined_data_tables WHERE branch_id = 19) AS registrations,
+    (SELECT count(*) FROM ducklake_inlined_data_1_4_19) AS inlined_rows,
+    (SELECT count(*) FROM ducklake_inlined_data_visibility WHERE branch_id = 19) AS ends,
+    (SELECT count(*) FROM ducklake_inlined_delete_1 WHERE branch_id = 19) AS deletion_rows')
+----
+3	1	2	1	1
+
+# a wait in the server until a session holds or awaits a lock on that table, it fails after a minute
+statement ok
+FROM on_server('CREATE FUNCTION table_lock(lock_mode TEXT, held BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = ''relation'' AND relation = to_regclass(''ducklake_inlined_data_1_4_19'')
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND mode = lock_mode AND granted = held) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no session held or awaited the lock'';
+END $f$')
+
+statement ok
+CREATE MACRO table_lock(lock_mode, held) AS TABLE SELECT * FROM postgres_query('pg',
+    'SELECT table_lock(''' || lock_mode || ''', ' || held || ')')
+
+statement ok
+FROM on_server('CREATE SEQUENCE drop_ended')
+
+# a view in the place of that table would end the drop, so a third session holds the first read of it by a lock
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+FROM table_lock('AccessExclusiveLock', true)
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev11', 10)
+----
+main	t	0	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the drop of dev11 sweeps the row 19 inside that read and fails at once
+onlyif threadid=1
+statement ok
+FROM table_lock('AccessShareLock', false)
+
+onlyif threadid=1
+statement error
+CALL ducklake_drop_branch('other', 'dev11')
+----
+<REGEX>:.*Another transaction holds a lock that this commit needs.*canceling statement due to lock timeout.*
+
+onlyif threadid=1
+statement ok
+FROM on_server('SELECT nextval(''drop_ended'')')
+
+onlyif threadid=2
+statement ok
+FROM on_server('DO $w$
+BEGIN
+    LOCK TABLE ducklake_inlined_data_1_4_19 IN ACCESS EXCLUSIVE MODE;
+    FOR tick IN 1..2400 LOOP
+        IF (SELECT is_called FROM drop_ended) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''the drop never ended'';
+END $w$')
+
+endloop
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev11')
+
+# eleven picks landed behind the rounds of the template, the other calls left no row and no snapshot of a pick
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 34
+ORDER BY snapshot_id
+----
+35	inlined_insert:1,inlined_delete:1
+36	inlined_insert:1,inlined_delete:1
+37	inlined_delete:1
+38	dropped_branch:"dev5"
+39	created_branch:"dev9"
+40	created_branch:"dev9",dropped_branch:"dev9"
+41	created_branch:"dev6",dropped_branch:"dev6"
+42	inlined_insert:1,inlined_delete:1
+43	dropped_branch:"dev1"
+44	inlined_insert:1,inlined_delete:1
+45	created_branch:"dev2",dropped_branch:"dev2"
+46	inlined_insert:1
+47	dropped_branch:"dev4"
+48	inline_flush:2
+49	created_branch:"dev10"
+50	inlined_insert:1,inlined_delete:1
+51	inlined_delete:1
+52	inlined_insert:1,inlined_delete:1
+53	inlined_insert:1,inlined_delete:1
+54	created_branch:"dev11"
+55	created_branch:"dev11",dropped_branch:"dev11"
+56	inlined_insert:1,inlined_delete:1
+57	dropped_branch:"dev11"
+
+# the feed of main behind the template is the feed of the branches for ten of the commits that landed here, row ids too
+statement ok
+INSERT INTO picks VALUES (35, 'dev', 10), (36, 'dev', 12), (37, 'dev', 14), (42, 'dev1', 10), (44, 'dev2', 10),
+    (50, 'dev10', 10), (51, 'dev10', 12), (52, 'dev10', 14), (53, 'dev10', 16), (56, 'dev11', 10)
+
+statement ok
+CREATE TABLE feed_own AS SELECT snapshot_id AS s, change_type, rowid AS row_id, i, v
+    FROM lake.table_changes('t', 35, 57)
+
+query III
+SELECT (SELECT count(*) FROM feed_own JOIN picks USING (s)),
+    (SELECT count(*) FROM feed_src JOIN picks USING (branch, x) WHERE s > 34),
+    (SELECT count(*) FROM (
+        (SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x) WHERE s > 34
+         EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s))
+        UNION ALL
+        (SELECT branch, x, change_type, row_id, i, v FROM feed_own JOIN picks USING (s)
+         EXCEPT SELECT branch, x, change_type, row_id, i, v FROM feed_src JOIN picks USING (branch, x))))
+----
+20	20	0
+
+# the row picked from dev4 stands alone beside them
+query ITIT
+SELECT s, change_type, i, v FROM feed_own WHERE s NOT IN (SELECT s FROM picks)
+----
+46	insert	214	above
+
+# main holds the updated rows of the picks that landed under the row ids of their branches and lost the deleted ones
+query IT
+SELECT count(*), list(rowid ORDER BY rowid) FILTER (v = 'upd') FROM lake.t
+----
+51	[1, 2, 3, 4, 5, 6, 7, 13, 14, 43, 44, 50, 53, 54, 55]
+
+query I
+SELECT list(k ORDER BY k) FROM range(60) r(k) WHERE k NOT IN (SELECT i FROM lake.t)
+----
+[8, 9, 22, 27, 28, 38, 39, 41, 47, 48, 52]
+
+query IIT
+SELECT rowid, i, v FROM lake.s WHERE i IN (3, 100) ORDER BY rowid
+----
+3	3	s3
+30	100	old layout
+
+# a drop and a reset to the fork took their row, a reset to an own snapshot left its row without a name
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	NULL	0	8
+7	NULL	0	8
+8	NULL	0	8
+9	dev	0	8
+10	dev3	3	9
+12	dev7	7	9
+13	dev8	8	11
+15	dev9	0	8
+16	dev6	0	8
+17	dev2	0	8
+18	dev10	0	8
+
+# the server holds the tables of main, dev, dev10 and of the row of dev3 without a name, none of a row that is gone
+query T
+SELECT * FROM postgres_query('pg', 'SELECT tablename::VARCHAR FROM pg_tables
+    WHERE schemaname = ''public'' AND tablename ~ ''^ducklake_inlined_data_[0-9]'' ORDER BY tablename')
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_1_4_18
+ducklake_inlined_data_1_4_3
+ducklake_inlined_data_1_4_9
+ducklake_inlined_data_2_3
+ducklake_inlined_data_2_3_9
+
+query IIT
+SELECT branch_id, table_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+3	1	ducklake_inlined_data_1_4_3
+9	1	ducklake_inlined_data_1_4_9
+9	2	ducklake_inlined_data_2_3_9
+18	1	ducklake_inlined_data_1_4_18
+
+# the flush of t left main the deletion rows of its later picks, no row names a branch that is gone
+query II
+SELECT * FROM postgres_query('pg', 'SELECT branch_id, count(*) AS deletion_rows FROM ducklake_inlined_delete_1
+    GROUP BY branch_id ORDER BY branch_id')
+----
+0	12
+3	1
+7	5
+8	5
+9	19
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id IN (1, 2, 4, 5, 6, 11, 14, 19, 20)),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility WHERE branch_id IN (1, 2, 4, 5, 6, 11, 14, 19, 20))
+----
+0	0
+
+# dev12 is the branch 21, 9 inlines two rows, 10 updates one and a row of a file, 11 deletes the other and a file row
+statement ok
+CALL ducklake_create_branch('lake', 'dev12', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'dev12', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO src.t VALUES (600, 'small'), (601, 'small')
+
+statement ok
+UPDATE src.t SET v = 'range' WHERE i IN (45, 600)
+
+statement ok
+DELETE FROM src.t WHERE i IN (46, 601)
+
+# a range lists the inlined data tables of its chain for each of its thirteen scans, a listing reads the schema versions
+statement ok
+FROM on_server(hold_reads('ducklake_schema_versions'))
+
+statement ok
+SET VARIABLE reads_before = reads_begun()
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 11)
+----
+main	t	1	1	1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT reads_begun() - getvariable('reads_before')
+----
+13
+
+# main deletes a row of the range inside the seventh listing
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 11)
+----
+main	t	1	1	1
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+<REGEX>:.*insert into table with index "1" - but another transaction has deleted inlined data from it.*
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+DELETE FROM other.t WHERE i = 46
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# dev12 flushes inside the seventh listing of a range of its first two commits, which lands whole
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 9, end_snapshot => 10)
+----
+main	t	2	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('src')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# 13 inlines a row, 14 updates it and a row of a file, dev12 expires 13 inside a listing, the range lands what it read
+statement ok
+INSERT INTO src.t VALUES (602, 'small')
+
+statement ok
+UPDATE src.t SET v = 'range' WHERE i IN (49, 602)
+
+statement ok
+FROM on_server(arm_read(7))
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev12', 13, end_snapshot => 14)
+----
+main	t	1	1	0
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('src', versions => [13])
+----
+13
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+FROM on_server(free_reads('ducklake_schema_versions'))
+
+# main holds the rows of the two ranges that landed, the updated ones under their row ids, and none of the first
+query TI
+SELECT list((IF(rowid < 60, rowid, NULL), i, v) ORDER BY i), count(DISTINCT rowid) FROM lake.t
+WHERE i IN (45, 46, 49) OR i >= 600
+----
+[(45, 45, range), (49, 49, range), (NULL, 600, range), (NULL, 601, small), (NULL, 602, range)]	5
+
+statement ok
+DETACH src
+
+# every file under the data path is one that a row of the catalog names
+statement ok
+SET VARIABLE file_rows = (SELECT * FROM postgres_query('pg', 'SELECT (SELECT count(*) FROM ducklake_data_file)
+    + (SELECT count(*) FROM ducklake_delete_file) + (SELECT count(*) FROM ducklake_files_scheduled_for_deletion)'))
+
+query I
+SELECT count(*) - getvariable('file_rows') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

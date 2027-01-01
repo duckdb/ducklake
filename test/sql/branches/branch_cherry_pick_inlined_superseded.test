@@ -1,0 +1,423 @@
+# name: test/sql/branches/branch_cherry_pick_inlined_superseded.test
+# description: a cherry pick reads the rows a branch changed in inlined tables that schema changes superseded
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main inlines two rows ahead of each schema change of t and two behind the last, each pair in a table of its own
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO lake.t VALUES (0, 0, {'x': 0}), (1, 1, {'x': 1})
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN b INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO lake.t VALUES (2, 2, {'x': 2}, 2), (3, 3, {'x': 3}, 3)
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN a
+
+statement ok
+INSERT INTO lake.t VALUES (4, {'x': 4}, 4), (5, {'x': 5}, 5)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO c
+
+statement ok
+INSERT INTO lake.t VALUES (6, {'x': 6}, 6), (7, {'x': 7}, 7)
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i TYPE BIGINT
+
+statement ok
+INSERT INTO lake.t VALUES (8, {'x': 8}, 8), (9, {'x': 9}, 9)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.y INTEGER DEFAULT 8
+
+statement ok
+INSERT INTO lake.t VALUES (10, {'x': 10, 'y': 10}, 10), (11, {'x': 11, 'y': 11}, 11)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 13 of dev updates every odd row and deletes every even one, its row ids and its ends are written by hand
+statement ok
+INSERT INTO dev.t SELECT k, {'x': 100 + k, 'y': k}, 10 * k FROM range(1, 12, 2) r(k)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_6_1 SET _ducklake_row_id = i
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_visibility (table_id, row_id, row_branch_id, row_snapshot, branch_id,
+    end_snapshot) SELECT 1, k, 0, k - k % 2 + 2, 1, 13 FROM range(12) r(k)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_insert:1,inlined_delete:1' WHERE branch_id = 1
+
+# a row that main changed since refuses the commit
+statement ok
+UPDATE lake.t SET c = 100 WHERE i = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+snapshot 13 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+# the creation of t has no version row, as in a lake from before they existed
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 1 AND schema_version = 1
+
+# with its old value the commit lands, each removed row is read under the columns of the inlined table that holds it
+statement ok
+UPDATE lake.t SET c = 7 WHERE i = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	t	0	6	6
+
+query IITI
+SELECT rowid, i, s, c FROM lake.t ORDER BY rowid
+----
+1	1	{'x': 101, 'y': 1}	10
+3	3	{'x': 103, 'y': 3}	30
+5	5	{'x': 105, 'y': 5}	50
+7	7	{'x': 107, 'y': 7}	70
+9	9	{'x': 109, 'y': 9}	90
+11	11	{'x': 111, 'y': 11}	110
+
+# main changes u ahead of the fork of low and behind it, its version rows share the begin of the first as 1.x wrote them
+statement ok
+CREATE TABLE lake.u (a INTEGER)
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_create_branch('lake', 'low')
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (a)
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 17 WHERE table_id = 2
+
+query II
+SELECT begin_snapshot, schema_version FROM meta.ducklake_schema_versions WHERE table_id = 2 ORDER BY ALL
+----
+17	7
+17	8
+17	9
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO low.u VALUES (3, 30)
+
+# the change behind the fork supersedes no table of low, its row is read with both columns
+query TTIII
+CALL ducklake_cherry_pick('lake', 'low', 19)
+----
+main	u	1	0	0
+
+query II
+FROM lake.u
+----
+3	30
+
+# main inlines a row into each of two tables behind the fork of later, then changes their columns and inlines again
+foreach change renamed dropped
+
+statement ok
+CREATE TABLE lake.{change} (i INTEGER, a INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'later')
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+INSERT INTO lake.renamed VALUES (1, 10)
+
+statement ok
+INSERT INTO lake.dropped VALUES (1, 10)
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.dropped DROP COLUMN a
+
+statement ok
+INSERT INTO lake.renamed VALUES (2, 20)
+
+statement ok
+INSERT INTO lake.dropped VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'newest')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (METADATA_CATALOG 'meta', BRANCH 'later', DATA_INLINING_ROW_LIMIT 10)
+
+# a pick of the first two rows onto later leaves the inlined tables of the new columns out, also through newest
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', getvariable('fork') + 1)
+----
+main	renamed	1	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('later', 'newest', getvariable('fork') + 2)
+----
+main	dropped	1	0	0
+
+query II
+FROM later.renamed UNION ALL FROM later.dropped
+----
+1	10
+1	10
+
+# older forks where both rows of swapped lie in a data file
+statement ok
+CREATE TABLE lake.swapped (a INTEGER, b INTEGER, s STRUCT(x INTEGER, l INTEGER[], m MAP(INTEGER, VARCHAR)))
+
+statement ok
+INSERT INTO lake.swapped VALUES (1, 2, {'x': NULL, 'l': [2], 'm': MAP {1: 'b'}}),
+    (2, 1, {'x': 1, 'l': [2], 'm': MAP {1: 'b'}})
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'swapped')
+
+statement ok
+CALL ducklake_create_branch('lake', 'older')
+
+# main exchanges the names of a and b and renames x, inlines both rows under these names and takes the old names back
+statement ok
+BEGIN
+
+foreach old,new a,c b,a c,b s.x,z
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.swapped SET a = 1, b = 2, s = {'z': 1, 'l': [2], 'm': MAP {1: 'b'}}
+
+statement ok
+BEGIN
+
+foreach old,new a,c b,a c,b s.z,x
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+COMMIT
+
+query IIT
+FROM lake.swapped
+----
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
+2	1	{'x': 1, 'l': [2], 'm': {1=b}}
+
+statement ok
+SET VARIABLE back = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+# it deletes the first row and updates the second, each in a commit of its own
+statement ok
+DELETE FROM lake.swapped WHERE rowid = 0
+
+statement ok
+UPDATE lake.swapped SET a = 5
+
+# and inlines a row under a third name of a, takes the old one back, forks younger there and commits a file
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN a TO c
+
+statement ok
+INSERT INTO lake.swapped VALUES (6, 6, NULL)
+
+statement ok
+ALTER TABLE lake.swapped RENAME COLUMN c TO a
+
+statement ok
+CALL ducklake_create_branch('lake', 'younger')
+
+statement ok
+INSERT INTO lake.swapped SELECT k, k, NULL FROM range(10, 40) r(k)
+
+foreach branch older younger
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# older holds the first row with other values than main deleted and the second with those that main updated
+statement error
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 1)
+----
+it deletes row 0 of table "swapped", which the attached branch holds with other values
+
+query TTIII
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 2)
+----
+main	swapped	0	1	0
+
+query IIT
+FROM older.swapped ORDER BY a
+----
+1	2	{'x': NULL, 'l': [2], 'm': {1=b}}
+5	1	{'x': 1, 'l': [2], 'm': {1=b}}
+
+# the commit of files and one of younger land beside the table of the third name, which older does not read
+query TTIII
+CALL ducklake_cherry_pick('older', 'main', getvariable('back') + 7)
+----
+main	swapped	30	0	0
+
+statement ok
+INSERT INTO younger.swapped VALUES (7, 7, NULL)
+
+query TTIII
+CALL ducklake_cherry_pick('older', 'younger', getvariable('back') + 6)
+----
+main	swapped	1	0	0
+
+query III
+SELECT count(*), sum(a), sum(b) FROM older.swapped
+----
+33	748	745
+
+# main drops s, its superseded inlined tables still hold it, bare forks there and commits a file
+statement ok
+ALTER TABLE lake.swapped DROP COLUMN s
+
+statement ok
+CALL ducklake_create_branch('lake', 'bare')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS bare (METADATA_CATALOG 'meta', BRANCH 'bare', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO bare.swapped VALUES (2, 2)
+
+statement ok
+SET VARIABLE bare = (SELECT max(snapshot_id) FROM bare.snapshots())
+
+# a type by hand gives s or a field of it a child too many or too few, the call names it and the old type comes back
+foreach field,old,new s,struct,map m,map,list l,list,map element,int32,list element,int32,struct
+
+statement ok
+UPDATE meta.ducklake_column SET column_type = '{new}' WHERE table_id = 6 AND column_name = '{field}'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
+----
+<REGEX>:.*Column "(s.*"MAP" but 3|m.*"LIST" but 2|l.*"MAP" but 1|element.*"(LIST|STRUCT)" but 0) child columns.*
+
+statement ok
+UPDATE meta.ducklake_column SET column_type = '{old}' WHERE table_id = 6 AND column_name = '{field}'
+
+endloop
+
+# version rows that begin ahead of the table leave its superseded tables without columns, the call reads none of them
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 0 WHERE table_id = 6
+
+statement error
+CALL ducklake_cherry_pick('lake', 'bare', getvariable('bare'))
+----
+Corrupt DuckLake - table 6 has no columns at schema version
+
+foreach branch bare younger older later low dev lake
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# the value of a map has a smaller id than its key, as another writer can give it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.maps (a INTEGER, m MAP(INTEGER, VARCHAR))
+
+statement ok
+UPDATE meta.ducklake_column SET column_id = 7 - column_id WHERE column_name IN ('key', 'value')
+    AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO lake.maps VALUES (1, MAP {1: 'x'})
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'maps')
+
+statement ok
+CALL ducklake_create_branch('lake', 'mapped')
+
+# main inlines the row as it was, supersedes its table and updates it there
+statement ok
+UPDATE lake.maps SET a = 1
+
+foreach old,new a,b b,a
+
+statement ok
+ALTER TABLE lake.maps RENAME COLUMN {old} TO {new}
+
+endloop
+
+statement ok
+UPDATE lake.maps SET a = 2
+
+statement ok
+SET VARIABLE updated = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mapped (METADATA_CATALOG 'meta', BRANCH 'mapped')
+
+query TTIII
+CALL ducklake_cherry_pick('mapped', 'main', getvariable('updated'))
+----
+main	maps	0	1	0
+
+query IT
+FROM mapped.maps
+----
+2	{1=x}

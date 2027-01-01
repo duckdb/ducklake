@@ -1,0 +1,423 @@
+# Picks of inlined commits onto branches, needs {DUCKLAKE_CONNECTION}, {DATA_PATH}, {branch_meta}, lake inlining 10
+
+# the setting is global, a commit of any connection is sent again without a wait
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# t and u hold a data file of twelve rows each, main inlines one more row of u ahead of the forks
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s STRUCT(x INTEGER), l INTEGER[])
+
+statement ok
+CREATE TABLE lake.u (a INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, i, {'x': i}, [i] FROM range(12) r(i)
+
+statement ok
+INSERT INTO lake.u SELECT i FROM range(12) r(i)
+
+statement ok
+INSERT INTO lake.u VALUES (12)
+
+# files writes data files, the others inline up to ten rows, the four continue from snapshot 5 of main
+foreach branch,limit dev,10 files,0 sib,10 late,10
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# snapshot 10 of main inserts into t, 11 updates a row of the file and 12 deletes one, 13 does all three in t and in u
+statement ok
+INSERT INTO lake.t VALUES (20, NULL, {'x': 20}, [1, NULL]), (21, 21, NULL, []), (22, 22, {'x': NULL}, NULL)
+
+statement ok
+UPDATE lake.t SET a = 100 WHERE id = 1
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 101, l = NULL WHERE id = 1
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+INSERT INTO lake.t VALUES (23, 23, {'x': 23}, [23])
+
+statement ok
+UPDATE lake.u SET a = NULL WHERE a = 1
+
+statement ok
+DELETE FROM lake.u WHERE a = 3
+
+statement ok
+INSERT INTO lake.u VALUES (23)
+
+statement ok
+COMMIT
+
+# 14 deletes a row main inlined behind the forks, 15 updates a row of the file of t and the row of u from ahead of them
+statement ok
+DELETE FROM lake.t WHERE id = 20
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 104 WHERE id = 4
+
+statement ok
+UPDATE lake.u SET a = 112 WHERE a = 12
+
+statement ok
+COMMIT
+
+# 16 and 17 update a row of the file each, for the picks beside a second client
+statement ok
+UPDATE lake.t SET a = 105 WHERE id = 5
+
+statement ok
+UPDATE lake.t SET a = 106 WHERE id = 6
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
+ORDER BY snapshot_id
+----
+10	inlined_insert:1
+11	inlined_insert:1,inlined_delete:1
+12	inlined_delete:1
+13	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
+14	inlined_delete:1
+15	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
+16	inlined_insert:1,inlined_delete:1
+17	inlined_insert:1,inlined_delete:1
+
+# a branch that inlines and one that writes files take the first four commits alike
+foreach branch dev files
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 10)
+----
+main	t	3	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 11)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 12)
+----
+main	t	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 13)
+----
+main	t	1	1	1
+main	u	1	1	1
+
+query T
+SELECT list((rowid, a) ORDER BY rowid) FROM {branch}.t WHERE rowid < 12
+----
+[(0, 0), (1, 101), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10), (11, 11)]
+
+query IITT
+SELECT id, a, s, l FROM {branch}.t WHERE id = 1 OR rowid >= 12 ORDER BY id
+----
+1	101	{'x': 1}	NULL
+20	NULL	{'x': 20}	[1, NULL]
+21	21	NULL	[]
+22	22	{'x': NULL}	NULL
+23	23	{'x': 23}	[23]
+
+query T
+SELECT list(a ORDER BY rowid) FROM {branch}.u
+----
+[0, NULL, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 23]
+
+# the feed of the branch gives each commit as the feed of main does, an inserted row has a row id of its own there
+query ITIII
+SELECT snapshot_id, change_type, CASE WHEN rowid < 12 THEN rowid END, id, a FROM {branch}.table_changes('t', 6, 9)
+ORDER BY ALL
+----
+6	insert	NULL	20	NULL
+6	insert	NULL	21	21
+6	insert	NULL	22	22
+7	update_postimage	1	1	100
+7	update_preimage	1	1	1
+8	delete	2	2	2
+9	delete	3	3	3
+9	insert	NULL	23	23
+9	update_postimage	1	1	101
+9	update_preimage	1	1	100
+
+endloop
+
+# dev inlined the rows into tables it registered, files wrote data files
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0 ORDER BY ALL
+----
+1	6	inlined_insert:1
+1	7	inlined_insert:1,inlined_delete:1
+1	8	inlined_delete:1
+1	9	inlined_insert:1,inlined_insert:2,inlined_delete:1,inlined_delete:2
+2	6	inserted_into_table:1
+2	7	inserted_into_table:1,deleted_from_table:1
+2	8	deleted_from_table:1
+2	9	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2
+
+query II
+SELECT branch_id, table_id FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY ALL
+----
+1	1
+1	2
+
+# the row that 14 deletes has another row id on the branches
+foreach branch dev files
+
+statement error
+CALL ducklake_cherry_pick('{branch}', 'main', 14)
+----
+it deletes row 12 of table "t", which the attached branch does not hold
+
+# the row of u in 15 is one the branch inherits inlined, the call leaves nothing of what it wrote to t
+statement error
+CALL ducklake_cherry_pick('{branch}', 'main', 15)
+----
+deleting or updating inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of main
+
+query II
+SELECT (SELECT id FROM {branch}.current_snapshot()), (SELECT a FROM {branch}.t WHERE id = 4)
+----
+9	4
+
+endloop
+
+# a second client picks the same commit behind the call, the later commit ends and the row matches no more
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+main	t	0	1	0
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted inlined data from it
+
+statement error con1
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+it updates row 5 of table "t", which the attached branch holds with other values
+
+# a second client flushes the branch behind the call, the commit ends and the call lands when it is sent again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 17)
+----
+main	t	0	1	0
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query TTIII con1
+CALL ducklake_cherry_pick('dev', 'main', 17)
+----
+main	t	0	1	0
+
+# behind that flush dev reads what it read at its older snapshots
+query III
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT a FROM dev.t AT (VERSION => 7) WHERE id = 1),
+    (SELECT count(*) FROM dev.t AT (VERSION => 8) WHERE id = 2)
+----
+12	100	0
+
+# a second client registers the first inlined table of late behind the call, both commits write to it
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('late', 'main', 10)
+----
+main	t	3	0	0
+
+statement ok
+INSERT INTO late.t VALUES (40, 40, NULL, NULL)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE branch_id = 4), list(id ORDER BY id)
+FROM late.t WHERE id > 11
+----
+1	[20, 21, 22, 40]
+
+# main flushes, which moves the row of u to a data file, 15 lands whole then
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+foreach branch dev files
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 15)
+----
+main	t	0	1	0
+main	u	0	1	0
+
+query II
+SELECT (SELECT a FROM {branch}.t WHERE rowid = 4), (SELECT a FROM {branch}.u WHERE rowid = 12)
+----
+104	112
+
+endloop
+
+# dev takes a commit of its sibling, an insert with two updates
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO sib.t VALUES (30, 30, NULL, NULL)
+
+statement ok
+UPDATE sib.t SET a = 10 * id WHERE id IN (7, 8)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 6)
+----
+main	t	1	2	0
+
+# kid continues from that snapshot of dev, its creation leaves snapshot 15 on dev
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+# dev updates a row that kid inherits inlined, kid takes the commit behind a flush of dev and then reads what dev reads
+statement ok
+UPDATE dev.t SET a = 700 WHERE id = 7
+
+statement error
+CALL ducklake_cherry_pick('kid', 'dev', 16)
+----
+inlined rows it inherits yet: flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query TTIII
+CALL ducklake_cherry_pick('kid', 'dev', 16)
+----
+main	t	0	1	0
+
+foreach branch dev kid
+
+query TTI
+SELECT list(id ORDER BY id), list(a ORDER BY id), count(*) - count(DISTINCT rowid) FROM {branch}.t
+----
+[0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 30]	[0, 101, 104, 105, 106, 700, 80, 9, 10, 11, NULL, 21, 22, 23, 30]	0
+
+endloop
+
+# the rows of one insert get their new row ids in the order main gave them
+statement ok
+INSERT INTO lake.u SELECT i FROM range(30, 40) r(i)
+
+foreach branch dev files
+
+query TTIII
+CALL ducklake_cherry_pick('{branch}', 'main', 20)
+----
+main	u	10	0	0
+
+query T
+SELECT list(a ORDER BY rowid) FROM {branch}.u WHERE a BETWEEN 30 AND 39
+----
+[30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+
+endloop
+
+# the rows of sib keep their order too, on PostgreSQL an update by hand moves the first one behind the others
+statement ok
+INSERT INTO sib.t VALUES (50, NULL, NULL, NULL), (51, NULL, NULL, NULL), (52, NULL, NULL, NULL)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_3_3 SET a = 50 WHERE id = 50
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'sib', 7)
+----
+main	t	3	0	0
+
+query T
+SELECT list((id, a) ORDER BY rowid) FROM dev.t WHERE id BETWEEN 50 AND 52
+----
+[(50, 50), (51, NULL), (52, NULL)]
+
+# nine rows inserted beside an updated one keep their order where an ALTER and a flush of main left them in a file since
+statement ok
+CREATE TABLE lake.v AS SELECT i AS a FROM range(1000) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'tip')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tip (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'tip')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.v SET a = NULL WHERE a = 0
+
+statement ok
+INSERT INTO lake.v SELECT i FROM range(1000, 1009) r(i)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.v ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query TTIII
+CALL ducklake_cherry_pick('tip', 'main', 23)
+----
+main	v	9	1	0
+
+query T
+SELECT list(a ORDER BY rowid) FROM tip.v WHERE a >= 1000
+----
+[1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]

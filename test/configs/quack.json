@@ -85,10 +85,17 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_limits_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_inlined_refusal_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_target_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_source_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_concurrent_net_change_sqlite.test",
@@ -100,6 +107,7 @@
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
@@ -216,13 +224,21 @@
         "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_deletes_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_kinds_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_limits_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_inlined_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
+        "test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_expiry_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_source_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_target_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_onto_branch_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_range_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
@@ -674,6 +690,13 @@
       ]
     },
     {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, the test of the same name under test/sql/quack covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_failed_call.test",
+        "test/sql/branches/branch_cherry_pick_failed_call_late_error.test"
+      ]
+    },
+    {
       "reason": "A call of a Quack client reads what is committed when it runs, so a pick onto a branch ends in its first attempt behind a drop of its source, a reset of its source to its fork or an expiry of main, which take no key of its branch, and reads a commit of its branch in its first attempt, test/sql/quack/branch_cherry_pick_onto_branch.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_source.test, test/sql/quack/branch_cherry_pick_onto_branch_beside_target.test and test/sql/quack/branch_cherry_pick_onto_branch_expiry.test cover the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
@@ -704,12 +727,14 @@
         "test/sql/branches/branch_revert_changed_twice.test",
         "test/sql/branches/branch_revert_concurrent_flush.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_flush_of_1_5.test",
         "test/sql/branches/branch_revert_inlined.test",
         "test/sql/branches/branch_revert_inlined_attaches.test",
         "test/sql/branches/branch_revert_inlined_file_rows.test",
         "test/sql/branches/branch_revert_inlined_files.test",
         "test/sql/branches/branch_revert_inlined_flush.test",
         "test/sql/branches/branch_revert_inlined_later_commits.test",
+        "test/sql/branches/branch_revert_inlined_pick.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
         "test/sql/branches/branch_revert_undated_cumulative.test",
         "test/sql/branches/branch_revert_end_snapshot_inlined.test"
@@ -745,6 +770,53 @@
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
         "test/sql/data_inlining/flush_failure_removes_delete_files.test",
         "test/sql/branches/branch_revert_failed_call_beside_pick.test"
+      ]
+    },
+    {
+      "reason": "Picks commits of a branch that hold inlined rows, which a cherry pick refuses on a Quack catalog, the test of the same name under test/sql/quack covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined.test",
+        "test/sql/branches/branch_cherry_pick_inlined_kinds.test",
+        "test/sql/branches/branch_cherry_pick_inlined_deletes.test",
+        "test/sql/branches/branch_cherry_pick_inlined_limits.test",
+        "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
+        "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test"
+      ]
+    },
+    {
+      "reason": "Picks commits that hold inlined rows onto a branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_onto_branch.test covers the refusal",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_flush_at_1_0.test",
+        "test/sql/branches/branch_cherry_pick_flush_of_1_5.test",
+        "test/sql/branches/branch_cherry_pick_onto_branch_inlined.test"
+      ]
+    },
+    {
+      "reason": "Picks commits of a branch that hold inlined rows beside commits of the branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_beside_source_inlined.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined.test",
+        "test/sql/branches/branch_cherry_pick_range_inlined_plans.test",
+        "test/sql/branches/branch_write_inlined_cherry_pick_source.test"
+      ]
+    },
+    {
+      "reason": "Picks a commit of a branch that removes inlined rows, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined.test picks out of a superseded inlined table there",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined_superseded.test",
+        "test/sql/branches/branch_cherry_pick_inlined_superseded_number.test"
+      ]
+    },
+    {
+      "reason": "Picks a commit of a branch that holds inlined rows beside the columns of a view over a flush, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal and test/sql/branches/branch_cherry_pick_flush_view.test the view beside a pick of files",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined_flush_view.test"
+      ]
+    },
+    {
+      "reason": "Picks a commit of a branch that holds inlined rows beside a filter query, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_inlined_refusal.test covers the refusal and test/sql/branches/branch_cherry_pick_filter_query.test the filter query beside a pick of files",
+      "paths": [
+        "test/sql/branches/branch_cherry_pick_inlined_filter_query.test"
       ]
     },
     {

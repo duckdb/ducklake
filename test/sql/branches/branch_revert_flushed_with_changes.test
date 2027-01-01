@@ -1,0 +1,135 @@
+# name: test/sql/branches/branch_revert_flushed_with_changes.test
+# description: a revert is refused where a flush by DuckDB 1.5 can have dropped inlined rows of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, whose flush drops the inlined rows that its own transaction deletes or updates
+unzip data/old_ducklake/flushed_with_changes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the stored files are read where they are, a flush writes new ones to the test directory
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/flushed_with_changes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+# 7, 9 and 12 flushed their table as well, a flush may not be listed where the commit changed every inlined row
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	inserted_into_table:3
+5	inlined_delete:3
+6	inlined_insert:1,inlined_delete:1
+7	deleted_from_table:1,inlined_delete:1,inline_flush:1
+8	inlined_insert:2,inlined_delete:2
+9	deleted_from_table:2,inlined_delete:2
+10	inlined_insert:2
+11	inlined_insert:2
+12	inserted_into_table:2
+13	inserted_into_table:3
+14	deleted_from_table:3
+
+# 6 and 8 would bring back the rows that 7 and 9 deleted, 12 would remove the rows that it updated
+foreach snapshot 6 8 9 10 11 12 13
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*snapshot [0-9]+ of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed\n
+
+endloop
+
+# an inlined deletion of a row in a file is a trace of this version, one table that still holds it is enough
+statement ok
+BEGIN
+
+foreach table a b c
+
+statement ok
+DELETE FROM lake.{table} WHERE i = 3
+
+endloop
+
+statement ok
+COMMIT
+
+foreach table a c
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => '{table}')
+
+endloop
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 15)
+----
+main	a	1	0	0
+main	b	1	0	0
+main	c	1	0	0
+
+# a pick of 6 would delete the rows that 7 deleted, it is refused as well
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+Cannot cherry pick snapshot 6 of branch "main"
+
+# nothing changes where the flush has expired
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [7])
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
+
+# 4 and 5 stand ahead of the first inlined row
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	c	1	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	c	0	0	4
+
+# this version keeps the inlined rows that it changes
+statement ok
+UPDATE lake.a SET v = 0 WHERE i = 2
+
+query TTIII
+CALL ducklake_revert('lake', 23)
+----
+main	a	0	1	0
+
+query TT
+SELECT 'a', list((i, v) ORDER BY i) FROM lake.a UNION ALL
+SELECT 'b', list((i, v) ORDER BY i) FROM lake.b UNION ALL
+SELECT 'c', list((i, v) ORDER BY i) FROM lake.c ORDER BY 1
+----
+a	[(2, 21), (3, 30), (4, 40)]
+b	[(3, 30), (4, 40), (5, 51), (6, 61), (7, 71), (8, 81)]
+c	[(1, 10), (2, 20), (3, 30), (4, 40), (9, 90), (10, 100), (11, 110), (12, 120)]

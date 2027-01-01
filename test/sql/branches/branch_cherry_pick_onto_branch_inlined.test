@@ -1,0 +1,25 @@
+# name: test/sql/branches/branch_cherry_pick_onto_branch_inlined.test
+# description: a cherry pick called on an attach of a branch takes inlined commits of main, a sibling and its parent
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the attaches of the branches share the metadata catalog of main
+set variable branch_meta meta
+
+include test/template/branch_cherry_pick_onto_branch_inlined.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

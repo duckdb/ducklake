@@ -588,18 +588,18 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedData(DuckLakeSnapshot sn
 	                             columns_to_read);
 }
 
-unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-                                                                       DuckLakeSnapshot end_snapshot,
-                                                                       const Identifier &inlined_table_name,
-                                                                       const vector<string> &columns_to_read) {
+unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataInsertions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	D_ASSERT(!read_chain);
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::INSERTIONS, start_snapshot, end_snapshot,
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
 }
 
-unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
-                                                                      DuckLakeSnapshot end_snapshot,
-                                                                      const Identifier &inlined_table_name,
-                                                                      const vector<string> &columns_to_read) {
+unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, optional_ptr<const DuckLakeBranchChain> read_chain) {
+	D_ASSERT(!read_chain);
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::DELETIONS, start_snapshot, end_snapshot,
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
 }

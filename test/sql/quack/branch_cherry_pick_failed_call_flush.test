@@ -113,7 +113,7 @@ SELECT files_of_a()
 # other is a second attach of main, the gate holds an armed read of a table in the server until its release
 include test/template/branch_cherry_pick_quack_read_gate.test_template
 
-# a call that nothing disturbs lists the inlined data tables of its second table three times
+# a call that nothing disturbs lists the inlined data tables seventeen times
 foreach snapshot 11 12
 
 statement ok
@@ -136,19 +136,19 @@ ROLLBACK
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-3
+17
 
 statement ok
 FROM on_server(free_reads('ducklake_inlined_data_tables'))
 
 endloop
 
-# the flush of b lands inside the second listing, the one of the check of b behind the steps of a
+# the flush of b lands inside listing 16, the first one behind the steps of a
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 statement ok
-FROM on_server(arm_read(2))
+FROM on_server(arm_read(16))
 
 concurrentloop threadid 0 2
 
@@ -210,12 +210,12 @@ SELECT rows_changed()
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# the flush of c lands inside the second listing of the call for 12
+# the flush of c lands inside listing 16 of the call for 12
 statement ok
 FROM on_server(hold_reads('ducklake_inlined_data_tables'))
 
 statement ok
-FROM on_server(arm_read(2))
+FROM on_server(arm_read(16))
 
 concurrentloop threadid 0 2
 

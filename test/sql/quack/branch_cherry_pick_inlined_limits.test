@@ -1,0 +1,209 @@
+# name: test/sql/quack/branch_cherry_pick_inlined_limits.test
+# description: on Quack a cherry pick refuses the inlined commits of a branch through both attaches of main
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the branches commit through a metadata catalog of their own, a session of the server beside the one of lake
+set variable branch_meta meta_branches
+
+# the attach of the template at the limit 0 picks with the metadata catalog of lake
+set variable pick_meta meta
+
+include test/template/branch_cherry_pick_inlined_limits.test_template
+
+# on this catalog a commit that holds an inlined kind is refused with the first inlined entry of its list
+foreach x 7 8 9
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_delete:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+foreach x 10 11
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {x})
+----
+<REGEX>:.*inlined_insert:1, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+<REGEX>:.*inlined_delete:3, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+<REGEX>:.*inlined_insert:3, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+# through the attach of main at the limit 0 as well
+foreach x 12 15 21
+
+statement error
+CALL ducklake_cherry_pick('lake0', 'dev', {x})
+----
+<REGEX>:.*inlined_delete:2, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+foreach x 13 14 16
+
+statement error
+CALL ducklake_cherry_pick('lake0', 'dev', {x})
+----
+<REGEX>:.*inlined_insert:2, a commit with inlined rows is not picked on this metadata catalog yet\n
+
+endloop
+
+# no refused pick wrote a snapshot or a row
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
+----
+11
+
+query I
+SELECT md5(string_agg(rowid || ' ' || i || ' ' || v, ',' ORDER BY rowid)) = getvariable('main_rows') FROM lake.t
+----
+true
+
+# the delete file of 18 lands as a deletion row through the attach of main at the limit 10, the one of 20 as a file
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	u	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake0', 'dev', 20)
+----
+main	k	0	0	12
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
+ORDER BY snapshot_id
+----
+12	inlined_delete:2
+13	deleted_from_table:3
+
+# main row by row around the rows of the two picks, through both of its attaches
+query IIT
+SELECT rowid, i, v FROM lake0.u WHERE i BETWEEN 4 AND 14 OR i > 29 ORDER BY ALL
+----
+4	4	u4
+5	5	u5
+6	6	u6
+7	7	u7
+8	8	main
+10	10	u10
+11	11	u11
+12	12	u12
+14	14	u14
+
+query IIT
+SELECT rowid, i, v FROM lake.u WHERE i BETWEEN 4 AND 14 OR i > 29 ORDER BY ALL
+----
+4	4	u4
+5	5	u5
+6	6	u6
+7	7	u7
+8	8	main
+10	10	u10
+11	11	u11
+12	12	u12
+14	14	u14
+
+query IIT
+SELECT rowid, i, v FROM lake0.k WHERE i < 5 OR i > 21 ORDER BY ALL
+----
+0	0	k0
+1	1	k1
+2	2	k2
+3	3	k3
+4	4	k4
+22	22	k22
+23	23	k23
+24	24	k24
+25	25	k25
+26	26	k26
+27	27	k27
+28	28	k28
+29	29	k29
+
+# the feed of main for the two picks is the feed of dev for the two commits, with the row ids
+statement ok
+CREATE TABLE feed_main_u AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('u', 12, 12)
+
+statement ok
+CREATE TABLE feed_main_k AS SELECT change_type, rowid AS row_id, i, v FROM lake.table_changes('k', 13, 13)
+
+query III
+SELECT (SELECT count(*) FROM feed_main_u), (SELECT count(*) FROM feed_dev_u WHERE x = 18),
+    (SELECT count(*) FROM (
+        (SELECT change_type, row_id, i, v FROM feed_dev_u WHERE x = 18 EXCEPT SELECT * FROM feed_main_u)
+        UNION ALL (SELECT * FROM feed_main_u EXCEPT SELECT change_type, row_id, i, v FROM feed_dev_u WHERE x = 18)))
+----
+1	1	0
+
+query III
+SELECT (SELECT count(*) FROM feed_main_k), (SELECT count(*) FROM feed_dev_k WHERE x = 20),
+    (SELECT count(*) FROM (
+        (SELECT change_type, row_id, i, v FROM feed_dev_k WHERE x = 20 EXCEPT SELECT * FROM feed_main_k)
+        UNION ALL (SELECT * FROM feed_main_k EXCEPT SELECT change_type, row_id, i, v FROM feed_dev_k WHERE x = 20)))
+----
+12	12	0
+
+# no call wrote a snapshot or a changes row of dev
+query II
+SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE snapshot_id > 6
+GROUP BY branch_id ORDER BY branch_id
+----
+0	[7, 8, 9, 10, 11, 12, 13]
+1	[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+
+query I
+SELECT md5(string_agg(c::VARCHAR, chr(10) ORDER BY c::VARCHAR)) = getvariable('branch_rows')
+FROM meta.ducklake_snapshot_changes c WHERE branch_id <> 0
+----
+true
+
+# no data file holds an event of two branches and no refused pick left a file
+query I
+SELECT count(*) FROM (SELECT data_file_id FROM meta.ducklake_file_visibility GROUP BY data_file_id
+    HAVING count(DISTINCT branch_id) > 1)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dev0
+
+statement ok
+DETACH lake0
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake
