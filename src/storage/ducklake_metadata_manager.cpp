@@ -7243,7 +7243,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
 	auto source = InlinedPayloadSource(inlined_table_name, col_names, transaction.GetCatalog().SupportsRowVisibility(),
-	                                   table.GetInlinedDataTables().size() > 1, 0, branch_id);
+	                                   SharesInlinedEnds(table), 0, branch_id);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -7363,7 +7363,11 @@ bool DuckLakeMetadataManager::SharesInlinedEnds(const Identifier &inlined_table_
 		return false;
 	}
 	auto table = catalog.GetEntryById(transaction, snapshot, TableIndex(InlinedTableId(inlined_table_name)));
-	return !table || table->Cast<DuckLakeTableEntry>().GetInlinedDataTables().size() > 1;
+	return table && SharesInlinedEnds(table->Cast<DuckLakeTableEntry>());
+}
+
+bool DuckLakeMetadataManager::SharesInlinedEnds(const DuckLakeTableEntry &table) const {
+	return ScansTakeJoinFilters() && table.GetInlinedDataTables().size() > 1;
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {

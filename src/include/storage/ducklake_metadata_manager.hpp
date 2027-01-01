@@ -275,6 +275,10 @@ public:
 	virtual bool IsRemote() const {
 		return false;
 	}
+	//! Whether a scan of the metadata catalog takes the key ranges that a join finds while it runs
+	virtual bool ScansTakeJoinFilters() const {
+		return true;
+	}
 	//! Whether the file lists read the row counts and the row group counts of the files, which REST responses hold
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
@@ -1667,7 +1671,8 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
-	//! Whether the table at the snapshot has inlined tables beside the given one
+	//! Whether the table has several inlined tables and a scan of their ends can skip those of the other tables
+	bool SharesInlinedEnds(const DuckLakeTableEntry &table) const;
 	bool SharesInlinedEnds(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) const;
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const string &source, const vector<string> &columns_to_read,
