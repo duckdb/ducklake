@@ -4344,13 +4344,17 @@ struct InlinedRowsVersion {
 vector<DuckLakeInlinedTableInfo>
 DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
                                            const map<idx_t, idx_t> &column_changes) {
+	// DuckDB 1.5.1 can have moved the last version row of a table to its creation, which is not a later change
+	auto registered_snapshot = GetSchemaVersionRowSnapshot(table_id, inlined_table.schema_version).snapshot_id;
+	if (column_changes.upper_bound(registered_snapshot) == column_changes.end()) {
+		// without a later change all rows have the registered columns
+		return {inlined_table};
+	}
 	auto &table_name = inlined_table.table_name;
 	auto begin_snapshot = SQLIdentifier::ToString(InlinedColNames().begin_snapshot);
 	auto result = Query(
 	    StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s ORDER BY ALL", begin_snapshot, table_name));
 	CheckInlinedDataReadError(*result, table_name);
-	// DuckDB 1.5.1 can have moved the last version row of a table to its creation, which is not a later change
-	auto registered_snapshot = GetSchemaVersionRowSnapshot(table_id, inlined_table.schema_version).snapshot_id;
 	vector<InlinedRowsVersion> versions;
 	for (auto &row : *result) {
 		auto row_snapshot = row.GetValue<idx_t>(0);

@@ -247,7 +247,16 @@ SELECT c FROM lake.r AT (VERSION => getvariable('with_seven')) ORDER BY c
 statement ok con1
 COMMIT
 
-# a superseded inlined table gets no new rows, so a client looks up the columns of its rows once
+# a client looks up the rows of a superseded inlined table once, and no rows when the columns did not change
+statement ok
+CREATE TABLE lake.sorted (i INTEGER)
+
+statement ok
+INSERT INTO lake.sorted VALUES (1)
+
+statement ok
+ALTER TABLE lake.sorted SET SORTED BY (i)
+
 statement ok
 DETACH lake2
 
@@ -267,6 +276,11 @@ SELECT c FROM lake2.r ORDER BY c
 ----
 5
 6
+
+query I
+SELECT i FROM lake2.sorted
+----
+1
 
 endloop
 
