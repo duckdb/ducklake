@@ -90,3 +90,36 @@ query II
 SELECT count(*), max(s) FROM dl.t
 ----
 4	w
+
+# before 2.0 the read of the columns of the inlined data also finds the next change of the columns
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v1.db' AS v1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_v1_files', METADATA_CATALOG 'meta_v1', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE v1.t (i INTEGER)
+
+statement ok
+INSERT INTO v1.t VALUES (1)
+
+statement ok
+ALTER TABLE v1.t ADD COLUMN j INTEGER
+
+statement ok
+CALL v1.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO v1.t VALUES (2, 2)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+DELETE FROM v1.t WHERE i = 2
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'meta_v1\S+ducklake_column changed\s+WHERE changed\.table_id = \d+ AND')
+----
+1
