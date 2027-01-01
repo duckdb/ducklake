@@ -175,12 +175,17 @@ TEST_CASE("test/api/test_cleanup_symbolic_link.cpp", "[ducklake]") {
 	REQUIRE(!PathExists(data_path + "/file.parquet"));
 	REQUIRE(PathExists(file));
 
-	// A link is deleted when it leads nowhere
+	// A link that leads nowhere is deleted, but not while another link can need it
 	REQUIRE(symlink(file.c_str(), link.c_str()) == 0);
+	REQUIRE(symlink(link.c_str(), outer_link.c_str()) == 0);
 	add_file("link", link);
+	add_file("outer_link", outer_link);
 	fs.RemoveDirectory(file_path);
 	drop_and_clean_up({"link"});
+	REQUIRE(PathExists(link));
+	drop_and_clean_up({"outer_link"});
 	REQUIRE(!PathExists(link));
+	REQUIRE(!PathExists(outer_link));
 	result = con.Query("SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 

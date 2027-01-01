@@ -82,6 +82,8 @@
       "paths": [
         "test/sql/add_files/add_files_compaction.test",
         "test/sql/add_files/add_files_cleanup_shared_path.test",
+        "test/sql/cleanup/cleanup_inaccessible_added_file.test",
+        "test/sql/cleanup/cleanup_missing_added_file.test",
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
         "test/sql/cleanup/cleanup_symbolic_link.test",

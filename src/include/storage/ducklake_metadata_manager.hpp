@@ -1584,7 +1584,10 @@ protected:
 	DuckLakeKnownFiles GetKnownFiles(CleanupType type, const string &older_than,
 	                                 optional_ptr<unordered_map<string, string>> directories = nullptr);
 	//! Resolves the possible links of the known files, which only a local file with an unknown path needs
+	//! Drops the recorded sizes of the files that are in place
 	void ResolvePossibleLinks(DuckLakeKnownFiles &known_files);
+	//! Whether an added file with the size of this file is missing or changed, it can be a link that lost this file
+	bool HasSizeOfMissingFile(DuckLakeKnownFiles &known_files, const string &path);
 	//! Whether a cleanup keeps a file, resolves the possible links of the known files when it has to
 	bool IsKnownFile(DuckLakeKnownFiles &known_files, const string &path);
 	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one

@@ -11156,16 +11156,16 @@ string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, c
                                  ELSE {DATA_PATH} || schema_path || table_path || file_path
                              END
                    END
-           END AS full_path, can_be_link
+           END AS full_path, can_be_link, file_size_bytes
 FROM
   (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path, file_path,
           (s.path IS NULL OR s.path_is_relative) AS schema_relative,
-          (t.path IS NULL OR t.path_is_relative) AS table_relative, file_relative, can_be_link FROM (
+          (t.path IS NULL OR t.path_is_relative) AS table_relative, file_relative, can_be_link, file_size_bytes FROM (
     SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id,
-           mapping_id IS NOT NULL OR NOT path_is_relative OR NOT %s AS can_be_link
+           mapping_id IS NOT NULL OR NOT path_is_relative OR NOT %s AS can_be_link, file_size_bytes
     FROM {METADATA_CATALOG}.ducklake_data_file f
     UNION ALL
-    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id, false AS can_be_link
+    SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id, false AS can_be_link, file_size_bytes
     FROM {METADATA_CATALOG}.ducklake_delete_file f
   ) AS f
    JOIN {METADATA_CATALOG}.ducklake_table t ON f.table_id = t.table_id
@@ -11181,7 +11181,7 @@ SELECT
     CASE
         WHEN NOT f.path_is_relative THEN f.path
         ELSE {DATA_PATH} || f.path
-    END AS full_path, %s AS can_be_link
+    END AS full_path, %s AS can_be_link, CAST(NULL AS BIGINT) AS file_size_bytes
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )",
 	                            IsAddedFileSql());
@@ -11237,7 +11237,7 @@ vector<DuckLakeKnownFile> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 		for (auto &row : *known_files_res) {
-			result.push_back({row.GetValue<string>(0), row.GetValue<bool>(1)});
+			result.push_back({row.GetValue<string>(0), row.GetValue<bool>(1), OptIdx(row, 2)});
 		}
 	};
 	// the view of the transaction names what it wrote itself
@@ -11382,7 +11382,7 @@ DuckLakeKnownFiles DuckLakeMetadataManager::GetKnownFiles(CleanupType type, cons
 	// collected first, a writer that commits meanwhile is found at the head of the catalog
 	auto files = GetKnownFilePaths(type, older_than);
 	for (auto &path : written_files) {
-		files.push_back({path, true});
+		files.push_back({path, true, optional_idx()});
 	}
 	auto &fs = GetFileSystem();
 	DuckLakeKnownFiles known_files;
@@ -11396,7 +11396,13 @@ DuckLakeKnownFiles DuckLakeMetadataManager::GetKnownFiles(CleanupType type, cons
 			known_files.paths.insert(CanonicalFilePath(file.path, directories));
 		}
 		// an object store has no links
-		if (directories && file.can_be_link && !DuckLakeUtil::IsRemotePath(file.path)) {
+		if (!file.can_be_link || DuckLakeUtil::IsRemotePath(file.path)) {
+			continue;
+		}
+		if (file.file_size_bytes.IsValid()) {
+			known_files.recorded_sizes.emplace(file.file_size_bytes.GetIndex(), file.path);
+		}
+		if (directories) {
 			known_files.possible_links.insert(std::move(file.path));
 		}
 	}
@@ -11404,6 +11410,9 @@ DuckLakeKnownFiles DuckLakeMetadataManager::GetKnownFiles(CleanupType type, cons
 }
 
 void DuckLakeMetadataManager::ResolvePossibleLinks(DuckLakeKnownFiles &known_files) {
+	if (known_files.possible_links.empty()) {
+		return;
+	}
 	for (auto &path : known_files.possible_links) {
 		auto target = CanonicalFilePath(path);
 		// a link and its target can have names that differ only in their case
@@ -11412,6 +11421,37 @@ void DuckLakeMetadataManager::ResolvePossibleLinks(DuckLakeKnownFiles &known_fil
 		}
 	}
 	known_files.possible_links.clear();
+	// while every added file is in place, no size of another file has to be read
+	auto &recorded_sizes = known_files.recorded_sizes;
+	for (auto entry = recorded_sizes.begin(); entry != recorded_sizes.end();) {
+		entry = LocalFileSize(entry->second) == entry->first ? recorded_sizes.erase(entry) : std::next(entry);
+	}
+}
+
+bool DuckLakeMetadataManager::HasSizeOfMissingFile(DuckLakeKnownFiles &known_files, const string &path) {
+	auto &recorded_sizes = known_files.recorded_sizes;
+	if (recorded_sizes.empty()) {
+		return false;
+	}
+	auto file_size = LocalFileSize(path);
+	// a broken link has no size and can be on the way of every other link
+	auto entry = recorded_sizes.lower_bound({file_size.IsValid() ? file_size.GetIndex() : 0, string()});
+	while (entry != recorded_sizes.end() && (!file_size.IsValid() || file_size == entry->first)) {
+		if (LocalFileSize(entry->second) == entry->first) {
+			entry = recorded_sizes.erase(entry);
+			continue;
+		}
+		if (!known_files.logged_missing_file) {
+			DUCKDB_LOG_WARNING(
+			    transaction.GetCatalog().GetDatabase(),
+			    "The cleanup keeps every local file with the recorded size of an added file that is missing, "
+			    "changed or inaccessible, such as \"%s\"",
+			    entry->second);
+			known_files.logged_missing_file = true;
+		}
+		return true;
+	}
+	return false;
 }
 
 bool DuckLakeMetadataManager::IsKnownFile(DuckLakeKnownFiles &known_files, const string &path) {
@@ -11423,8 +11463,12 @@ bool DuckLakeMetadataManager::IsKnownFile(DuckLakeKnownFiles &known_files, const
 	}
 	ResolvePossibleLinks(known_files);
 	// another row can read the file through a link
-	return !known_files.link_targets.empty() &&
-	       known_files.link_targets.count(CanonicalFilePath(CanonicalFilePath(path), known_files.directories));
+	if (!known_files.link_targets.empty() &&
+	    known_files.link_targets.count(CanonicalFilePath(CanonicalFilePath(path), known_files.directories))) {
+		return true;
+	}
+	// only the size is known of the file that a broken link led to
+	return HasSizeOfMissingFile(known_files, path);
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {

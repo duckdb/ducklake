@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -881,6 +882,8 @@ struct DuckLakeKnownFile {
 	string path;
 	//! An added file can be a symbolic link, DuckLake itself writes none
 	bool can_be_link;
+	//! The recorded size, not set for a scheduled file and a file of an open transaction
+	optional_idx file_size_bytes;
 };
 
 //! The files that a cleanup keeps
@@ -893,6 +896,10 @@ struct DuckLakeKnownFiles {
 	unordered_set<string> possible_links;
 	//! The canonical paths of the files that are read through a symbolic link
 	unordered_set<string> link_targets;
+	//! The recorded sizes of the local files that can be symbolic links, without the files that were found in place
+	set<pair<idx_t, string>> recorded_sizes;
+	//! Whether a warning has named a file that is missing
+	bool logged_missing_file = false;
 };
 
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {

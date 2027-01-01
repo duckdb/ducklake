@@ -1,0 +1,71 @@
+# name: test/sql/cleanup/cleanup_missing_added_file.test
+# description: A cleanup keeps the files with the size of a missing added file, which can be a link that lost its target
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH 'data/parquet')
+
+statement ok
+CREATE TABLE dl.live(f FLOAT)
+
+statement ok
+CREATE TABLE dl.retired(f FLOAT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'live', 'data/parquet/float16.parquet')
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# a link can lead to another file or nowhere now
+foreach path data/parquet/geography data/parquet/missing
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_data_file SET path = '{path}.parquet'
+
+query I
+SELECT parse_filename(path) AS name FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+WHERE name IN ('float16.parquet', 'list_bag.parquet', 'map_swapped_children.parquet') ORDER BY ALL
+----
+list_bag.parquet
+map_swapped_children.parquet
+
+endloop
+
+query I
+SELECT message FROM duckdb_logs WHERE message LIKE '%geography%'
+----
+The cleanup keeps every local file with the recorded size of an added file that is missing, changed or inaccessible, such as "data/parquet/geography.parquet"
+
+# another added file of this size is not missing
+statement ok
+CREATE TABLE dl.in_place(f BLOB)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'in_place', 'data/parquet/float16_one_byte.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'retired', 'data/parquet/float16.parquet')
+
+statement ok
+DROP TABLE dl.retired
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+foreach path data/parquet/geography data/parquet/missing
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_data_file SET path = '{path}.parquet' WHERE path NOT LIKE '%one_byte%'
+
+query I
+SELECT path FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+
+endloop
