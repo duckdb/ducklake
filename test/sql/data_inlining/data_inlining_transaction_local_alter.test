@@ -135,3 +135,35 @@ the column has NULL values
 
 statement ok
 ROLLBACK
+
+# the field of an added STRUCT is renamed before the insert
+statement ok
+CREATE TABLE ducklake.renamed_field(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed_field ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE ducklake.renamed_field RENAME COLUMN s.a TO b
+
+statement ok
+INSERT INTO ducklake.renamed_field VALUES (1, {'b': 10})
+
+statement ok
+ALTER TABLE ducklake.renamed_field ADD COLUMN j INTEGER DEFAULT 7
+
+query III
+FROM ducklake.renamed_field
+----
+1	{'b': 10}	7
+
+statement ok
+COMMIT
+
+query III
+FROM ducklake.renamed_field
+----
+1	{'b': 10}	7

@@ -143,7 +143,9 @@ unique_ptr<ParsedExpression> DuckLakeFieldId::GetInitialDefault() const {
 
 Value DuckLakeFieldId::GetInlinedDefault(ClientContext &context) const {
 	auto &zoneless_default = column_data.zoneless_default;
-	return (zoneless_default.IsNull() ? column_data.initial_default : zoneless_default).CastAs(context, type);
+	auto &value = zoneless_default.IsNull() ? column_data.initial_default : zoneless_default;
+	// a NULL can have the type from before the children of the field were renamed
+	return value.IsNull() ? Value(type) : value.CastAs(context, type);
 }
 
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::FieldIdFromColumn(const ColumnDefinition &col, idx_t &column_id,

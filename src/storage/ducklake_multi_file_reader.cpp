@@ -676,15 +676,16 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 	return result;
 }
 
-//! Gives the columns the defaults that the commit gives the inlined rows of the transaction
-static void SetInlinedDefaults(ClientContext &context, const DuckLakeFieldData &field_data,
-                               vector<MultiFileColumnDefinition> &columns) {
+//! Gives the columns that the inlined rows of the transaction lack the defaults that the commit gives them
+static void SetInlinedDefaults(ClientContext &context, const DuckLakeFieldData &row_fields,
+                               const DuckLakeFieldData &table_fields, vector<MultiFileColumnDefinition> &columns) {
 	for (auto &column : columns) {
-		auto field = field_data.GetByFieldIndex(FieldIndex(column.identifier.GetValue<idx_t>()));
-		if (field) {
+		FieldIndex field_index(column.identifier.GetValue<idx_t>());
+		auto field = table_fields.GetByFieldIndex(field_index);
+		if (field && !row_fields.GetByFieldIndex(field_index)) {
 			column.default_expression = ConstantExpression::FromValue(field->GetInlinedDefault(context));
 		}
-		SetInlinedDefaults(context, field_data, column.children);
+		SetInlinedDefaults(context, row_fields, table_fields, column.children);
 	}
 }
 
@@ -729,7 +730,7 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 	if (extended_info && extended_info->options.count("transaction_local_data") &&
 	    !transaction_local_data->fields->HasSameFields(field_data)) {
 		auto inlined_columns = global_columns;
-		SetInlinedDefaults(context, field_data, inlined_columns);
+		SetInlinedDefaults(context, *transaction_local_data->fields, field_data, inlined_columns);
 		return MultiFileReader::CreateMapping(context, reader_data, inlined_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns);
 	}
