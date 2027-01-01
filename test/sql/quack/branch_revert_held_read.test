@@ -143,7 +143,7 @@ SELECT count(*) FROM lake.t1
 # the last listing of the feed of the commit of t15 waits, a flush moves the inlined row into a file
 set variable held ducklake_data_file
 
-set variable read 10
+set variable read 11
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -194,7 +194,7 @@ id counter, row counter, batch
 # the deletion listing of the commit of t5 waits, a flush folds the inlined deletion into a delete file
 set variable held ducklake_data_file
 
-set variable read 1
+set variable read 2
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -253,7 +253,7 @@ Cannot revert snapshot 29 of branch "main": it inserted row 4 of table "t14", wh
 # the listing of the scan of the check of t14 waits, a flush folds that deletion into a delete file
 set variable held ducklake_data_file
 
-set variable read 4
+set variable read 5
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -296,7 +296,7 @@ table files 1
 # the first listing of the feed of the commit of t10 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
 
-set variable read 1
+set variable read 2
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -346,7 +346,7 @@ conflict read, snapshot rows, id counter, batch
 # the listing of the scan of the delete of t12 waits, a merge takes the file of the commit
 set variable held ducklake_data_file
 
-set variable read 5
+set variable read 6
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -399,7 +399,7 @@ table files 2
 # the second insertion listing of the commit of t9 waits, a merge and a cleanup remove its file
 set variable held ducklake_data_file
 
-set variable read 2
+set variable read 3
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -783,7 +783,7 @@ rewrite markers, insertions, delete map, table files, table files, snapshot rows
 # the listing of the scan of the check of t11 waits, main updates a row the commit inserted
 set variable held ducklake_data_file
 
-set variable read 4
+set variable read 5
 
 include test/template/branch_revert_held_read_round.test_template
 

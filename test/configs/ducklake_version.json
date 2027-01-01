@@ -503,6 +503,7 @@
         "test/sql/branches/branch_cherry_pick_failed_call_inlined_read.test",
         "test/sql/branches/branch_cherry_pick_failed_call_late_error.test",
         "test/sql/branches/branch_cherry_pick_filter_query.test",
+        "test/sql/branches/branch_cherry_pick_flush_at_1_0.test",
         "test/sql/branches/branch_cherry_pick_flush_of_1_5.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_from_branch_files.test",

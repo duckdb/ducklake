@@ -786,6 +786,7 @@
     {
       "reason": "Picks commits that hold inlined rows onto a branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_onto_branch.test covers the refusal",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_flush_at_1_0.test",
         "test/sql/branches/branch_cherry_pick_flush_of_1_5.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_inlined.test"
       ]

@@ -10340,10 +10340,24 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+bool DuckLakeMetadataManager::StoodAtVersion10() {
+	if (!stood_at_version_10.has_value()) {
+		// version 1.0 counts no row groups, and a merge that takes its files away keeps the bounds of their tables
+		auto result = Query(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
+	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
+		WHERE min_value IS NOT NULL AND min_is_exact IS NULL);)");
+		result->ThrowIfError("Failed to look for traces of version 1.0 in DuckLake: ");
+		stood_at_version_10 = result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	}
+	return *stood_at_version_10;
+}
+
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit) {
 	auto &catalog = transaction.GetCatalog();
 	// no release before 2.0 commits to a branch
-	if (commit.snapshot.branch_id != 0 || (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog))) {
+	if (commit.snapshot.branch_id != 0 ||
+	    (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog) && !StoodAtVersion10())) {
 		return false;
 	}
 	auto lists = "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +

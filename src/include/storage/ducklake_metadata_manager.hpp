@@ -13,6 +13,7 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -970,6 +971,8 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
+	//! Whether the lake shows that it stood at version 1.0, which DuckDB 1.5 writes to whichever release created it
+	bool StoodAtVersion10();
 	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
@@ -1707,6 +1710,8 @@ private:
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog
 	set<TableIndex> expired_file_tables;
+	//! Whether the lake stood at version 1.0, read once for the commits of a range
+	optional<bool> stood_at_version_10;
 
 protected:
 	DuckLakeTransaction &transaction;
