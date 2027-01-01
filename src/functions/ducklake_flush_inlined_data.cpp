@@ -667,7 +667,16 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			continue;
 		}
 		// the listing of a branch leaves out the local changes, a flush beside others is refused where it is planned
-		auto inlined_tables = table_entry.GetSplitInlinedTables(transaction, transaction.GetSnapshot(), !on_branch);
+		auto snapshot = transaction.GetSnapshot();
+		auto registered_tables = table_entry.GetInlinedDataTables(transaction, snapshot, !on_branch);
+		auto inlined_tables =
+		    transaction.GetMetadataManager().SplitInlinedTables(table_entry.GetTableId(), registered_tables);
+		if (inlined_tables.empty()) {
+			// the commit of a flush drops the superseded inlined tables, also when there are no rows to read
+			for (auto &inlined_table : registered_tables) {
+				transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, false, {});
+			}
+		}
 		for (auto &inlined_table : inlined_tables) {
 			if (on_branch && inlined_table.branch_id != ducklake_catalog.AttachedBranchId()) {
 				// the rows of a table another branch registered leave by a flush of that branch

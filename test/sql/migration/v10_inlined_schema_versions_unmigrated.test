@@ -350,3 +350,41 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'ducklake_schema_versions\s+WHERE table_id = \d+ AND schema_version <= ')
 ----
 0
+
+# a flush drops the superseded inlined table, also when no inlined table has rows to read
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.emptied (i INTEGER)
+
+statement ok
+INSERT INTO lake.emptied VALUES (1)
+
+statement ok
+ALTER TABLE lake.emptied ADD COLUMN j INTEGER
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE lake.emptied RENAME j TO k
+
+statement ok
+DELETE FROM lake.emptied
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+foreach inlined_tables 2 1
+
+query I
+SELECT count(*) = {inlined_tables} FROM meta.ducklake_inlined_data_tables
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'emptied')
+----
+true
+
+statement ok
+CALL ducklake_flush_inlined_data('lake2', table_name => 'emptied')
+
+endloop
