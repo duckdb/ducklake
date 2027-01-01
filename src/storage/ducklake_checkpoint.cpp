@@ -13,21 +13,28 @@
 
 namespace duckdb {
 
-//! Flushes the tables one after another, returns the first error with the table that failed
-static ErrorData FlushTablesSeparately(Connection &conn, DuckLakeCatalog &catalog) {
+//! Flushes the tables one after another once flushing them together failed with the given error
+//! Returns the first error with the table that failed
+static ErrorData FlushTablesSeparately(Connection &conn, DuckLakeCatalog &catalog, const ErrorData &flush_error) {
 	auto &context = *conn.context;
 	vector<pair<string, string>> flushes;
-	context.RunFunctionInTransaction([&]() {
-		for (auto &table_ref : DuckLakeBaseMetadataFunction::GetTablesInScope(context, catalog, string(), string())) {
-			auto &table = table_ref.get();
-			auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-			flushes.emplace_back(
-			    StringUtil::Format("%s.%s", schema.GetSchemaName(), SQLIdentifier(table.name)),
-			    StringUtil::Format("CALL ducklake_flush_inlined_data(%s, schema_name => %s, table_name => %s)",
-			                       SQLString(catalog.GetName().GetIdentifierName()),
-			                       SQLString(schema.GetArgumentName()), SQLString(table.name.GetIdentifierName())));
-		}
-	});
+	try {
+		context.RunFunctionInTransaction([&]() {
+			for (auto &table_ref :
+			     DuckLakeBaseMetadataFunction::GetTablesInScope(context, catalog, string(), string())) {
+				auto &table = table_ref.get();
+				auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
+				flushes.emplace_back(
+				    StringUtil::Format("%s.%s", schema.GetSchemaName(), SQLIdentifier(table.name)),
+				    StringUtil::Format("CALL ducklake_flush_inlined_data(%s, schema_name => %s, table_name => %s)",
+				                       SQLString(catalog.GetName().GetIdentifierName()),
+				                       SQLString(schema.GetArgumentName()), SQLString(table.name.GetIdentifierName())));
+			}
+		});
+	} catch (const std::exception &) { // LCOV_EXCL_START
+		// without the list of tables only the first failure is left to report
+		return flush_error;
+	} // LCOV_EXCL_STOP
 	ErrorData first_error;
 	for (auto &flush : flushes) {
 		auto res = conn.Query(flush.second);
@@ -80,7 +87,7 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 		bool retry = error_type == ExceptionType::OUT_OF_MEMORY || error_type == ExceptionType::TRANSACTION;
 		if (query == checkpoint_queries.front() && retry) {
 			// tables that are flushed at once share the memory, and one that fails holds back the others
-			first_error = FlushTablesSeparately(*conn, ducklake_catalog);
+			first_error = FlushTablesSeparately(*conn, ducklake_catalog, res->GetErrorObject());
 			continue;
 		}
 		if (!first_error.HasError()) {
