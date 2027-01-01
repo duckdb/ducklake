@@ -33,6 +33,23 @@ static vector<hugeint_t> GetOrderKeys(const DataChunk &chunk, column_t first_col
 	return keys;
 }
 
+//! Sorts the rows of a single chunk, which takes less time than a query
+static unique_ptr<ColumnDataCollection> SortChunk(ClientContext &context, ColumnDataCollection &rows,
+                                                  const vector<column_t> &order_columns) {
+	auto result = make_uniq<ColumnDataCollection>(context, rows.Types());
+	ColumnDataAppendState append_state;
+	result->InitializeAppend(append_state);
+	for (auto &chunk : rows.Chunks()) {
+		auto keys = GetOrderKeys(chunk, order_columns.front(), order_columns.back());
+		vector<sel_t> positions(keys.size());
+		std::iota(positions.begin(), positions.end(), 0);
+		std::sort(positions.begin(), positions.end(),
+		          [&](sel_t left, sel_t right) { return keys[left] < keys[right]; });
+		result->Append(append_state, chunk, SelectionVector(positions.data(), positions.size()), positions.size());
+	}
+	return result;
+}
+
 //! Sorts rows in DuckDB, which holds up to a row group of them in memory
 static unique_ptr<ColumnDataCollection> SortRows(Connection &connection, ColumnDataCollection &rows,
                                                  const vector<column_t> &order_columns) {
@@ -119,7 +136,8 @@ unique_ptr<ColumnDataCollection> DuckLakeInlinedData::OrderRows(Connection &conn
 		return rows;
 	}
 	if (total_bytes <= max_bytes) {
-		return SortRows(connection, *rows, order_columns);
+		return rows->ChunkCount() == 1 ? SortChunk(context, *rows, order_columns)
+		                               : SortRows(connection, *rows, order_columns);
 	}
 	// the last chunks of all parts have to fit in memory, a part that is still too large is split again
 	auto chunk_bytes = MaxValue(total_bytes / rows->Count() * STANDARD_VECTOR_SIZE, buffer_manager.GetBlockAllocSize());

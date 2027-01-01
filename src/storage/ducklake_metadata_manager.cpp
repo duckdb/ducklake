@@ -7355,7 +7355,7 @@ WHERE inlined_data.%s = %d))",
 	                          source, col_names.branch_id, branch_id);
 }
 
-//! Whether every row of the table is small, only values without a fixed size make rows long
+//! Whether the size of the rows is known, DuckDB counts only a few bytes for each string, blob or nested value
 static bool HasFixedSizeRows(const DuckLakeTableEntry &table) {
 	for (auto &col : table.GetColumns().Physical()) {
 		if (!TypeIsConstantSize(col.Type().InternalType())) {
@@ -7369,7 +7369,7 @@ string DuckLakeMetadataManager::InlinedPayloadSource(const Identifier &inlined_t
                                                      const DuckLakeTableEntry &table, idx_t start_snapshot,
                                                      idx_t branch_id) const {
 	if (HasFixedSizeRows(table)) {
-		// the hash table of a join can hold these rows
+		// a join loads the side that DuckDB estimates to be smaller, which is right for these rows
 		return InlinedRowSource(inlined_table_name, branch_id);
 	}
 	bool shares_ends = ScansTakeJoinFilters() && table.GetInlinedDataTables().size() > 1;
