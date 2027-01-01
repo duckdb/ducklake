@@ -125,3 +125,4 @@ benchmark/micro/read/inlined_updated_tables.benchmark
 benchmark/micro/compaction/merge_adjacent_long_rows.benchmark
 benchmark/micro/time_travel/table_changes_inlined_updates.benchmark
 benchmark/micro/read/inlined_updated_schema_versions.benchmark
+benchmark/micro/read/rest_inlined_long_rows.benchmark
