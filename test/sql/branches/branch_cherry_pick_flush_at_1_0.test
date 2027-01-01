@@ -125,13 +125,13 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later (METADATA_CATALO
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_later_files', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE later.t (i INTEGER, empty INTEGER)
+CREATE TABLE later.t (i INTEGER, empty INTEGER, long_text VARCHAR)
 
 statement ok
 INSERT INTO later.t (i) VALUES (1), (2), (3)
 
 statement ok
-INSERT INTO later.t (i) FROM range(10, 30)
+INSERT INTO later.t (i, long_text) SELECT range, repeat('x', 300) FROM range(10, 30)
 
 statement ok
 BEGIN
@@ -162,6 +162,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later (METADATA_CATALO
 
 statement ok
 CALL ducklake_merge_adjacent_files('later')
+
+# the bound of the long text says that it is not exact, the empty column has none
+query III
+SELECT count(*), count(min_value), count(*) FILTER (NOT min_is_exact) FROM later_meta.ducklake_table_column_stats
+----
+3	2	1
 
 query IIIII
 CALL ducklake_revert('later', 3)
