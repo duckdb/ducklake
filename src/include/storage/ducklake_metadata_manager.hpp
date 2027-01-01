@@ -673,10 +673,12 @@ public:
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
-	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one. For one
-	//! table before 2.0 also its nested fields and later columns, with the snapshot of the next change of each
+	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
+	//! The same for one table before 2.0, whose rows can also have the columns of a later change. Lists the later
+	//! columns as well, and for each column whether the version has it and the snapshot of its next change
+	static string GetInlinedTableColumnChangesSql(TableIndex table_id);
 	//! The inserts of the given rows, in batches
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches

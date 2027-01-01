@@ -294,3 +294,10 @@ WHERE regexp_matches(query, 'SELECT DISTINCT \S*begin_snapshot\S* FROM') GROUP B
 ----
 ducklake_inlined_data_3_7	1
 ducklake_inlined_data_3_8	1
+
+# the version rows come with the changes of the columns
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_schema_versions\s+WHERE table_id = \d+ AND schema_version <= ')
+----
+0

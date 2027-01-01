@@ -3740,21 +3740,28 @@ static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
 	map<Identifier, idx_t> next_changes;
-	// a commit runs on a complete layout, which has the lineage columns
-	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
-	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
+	string sql;
+	if (context.SupportsRowVisibility()) {
+		// a commit runs on a complete layout, which has the lineage columns
+		sql =
+		    DuckLakeMetadataManager::GetInlinedTableColumnsSql(table_id.index, true, DuckLakeBranchChain::Main(), true);
+	} else {
+		sql = DuckLakeMetadataManager::GetInlinedTableColumnChangesSql(table_id);
+	}
+	auto columns = context.query_metadata(sql);
 	columns->ThrowIfError("Failed to read the columns of the inlined data tables from DuckLake: ");
 	for (auto &row : *columns) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (context.SupportsRowVisibility()) {
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
-		}
-		if (!row.IsNull(5)) {
-			auto next_change = next_changes.emplace(inlined_table_name, AsIdx(row, 5)).first;
-			next_change->second = MinValue(next_change->second, AsIdx(row, 5));
-		}
-		if (!OptBoolFalse(row, 4)) {
-			continue;
+		} else {
+			if (!row.IsNull(5)) {
+				auto next_change = next_changes.emplace(inlined_table_name, AsIdx(row, 5)).first;
+				next_change->second = MinValue(next_change->second, AsIdx(row, 5));
+			}
+			if (!OptBoolFalse(row, 4)) {
+				continue;
+			}
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),

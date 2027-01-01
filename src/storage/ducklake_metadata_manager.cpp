@@ -4166,51 +4166,58 @@ WHERE table_id = %d%s AND schema_version < (
 string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
                                                           const DuckLakeBranchChain &chain, bool lineage_columns) {
 	string table_filter;
-	// the id of one table is a constant, which plans faster than a correlated subquery and joins on the table
-	string inlined_table_id = "idt.table_id";
-	string column_table_id = "inlined.table_id";
+	string column_filter;
 	if (table_id.IsValid()) {
-		inlined_table_id = to_string(table_id.GetIndex());
-		column_table_id = inlined_table_id;
-		table_filter = "\n\tWHERE idt.table_id = " + inlined_table_id;
+		table_filter = StringUtil::Format("\n\tWHERE idt.table_id = %d", table_id.GetIndex());
+		column_filter = StringUtil::Format(" AND col.table_id = %d", table_id.GetIndex());
 	}
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
 	// from 2.0 on an inlined table has a version row of its own and every change has an inlined table of its own
 	string version_match = row_visibility ? "=" : "<=";
-	string is_column = "true";
-	string next_change = "NULL";
-	string column_filter;
-	if (row_visibility || !table_id.IsValid()) {
-		column_filter = "col.parent_column IS NULL AND " +
-		                LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id");
-	} else {
-		is_column = "col.parent_column IS NULL AND col.begin_snapshot <= inlined.snapshot_id";
-		next_change =
-		    "CASE WHEN col.begin_snapshot > inlined.snapshot_id THEN col.begin_snapshot ELSE col.end_snapshot END";
-		column_filter = "col.end_snapshot IS NULL OR col.end_snapshot > inlined.snapshot_id";
-	}
 	// each inlined table supplies the read snapshot of its columns, the begin of the latest change up to its version
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
 	SELECT idt.table_id, idt.table_name, COALESCE(MAX(sv.begin_snapshot), (
-		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = %s%s
+		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
 	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
-		ON sv.table_id = %s AND sv.schema_version %s idt.schema_version%s%s
+		ON sv.table_id = idt.table_id AND sv.schema_version %s idt.schema_version%s%s
 	GROUP BY idt.table_id, idt.table_name, idt.schema_version
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, %s AS is_column, %s AS next_change
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
 FROM inlined
-JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = %s
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
-	    inlined_table_id, BirthChainFilter(row_visibility, chain, "t"), inlined_table_id, version_match,
-	    BirthChainFilter(row_visibility && lineage_columns, chain, "sv"), table_filter, is_column, next_change,
-	    column_table_id, column_filter);
+	    BirthChainFilter(row_visibility, chain, "t"), version_match,
+	    BirthChainFilter(row_visibility && lineage_columns, chain, "sv"), table_filter, column_filter,
+	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+}
+
+string DuckLakeMetadataManager::GetInlinedTableColumnChangesSql(TableIndex table_id) {
+	// the constant table id plans faster than a correlated subquery
+	return StringUtil::Format(R"(
+WITH inlined AS (
+	SELECT idt.table_id, idt.table_name, COALESCE(MAX(sv.begin_snapshot), (
+		SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table WHERE table_id = %d
+	)) AS snapshot_id
+	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
+		ON sv.table_id = %d AND sv.schema_version <= idt.schema_version
+	WHERE idt.table_id = %d
+	GROUP BY idt.table_id, idt.table_name
+)
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, col.begin_snapshot <= inlined.snapshot_id,
+	CASE WHEN col.begin_snapshot > inlined.snapshot_id THEN col.begin_snapshot ELSE col.end_snapshot END
+FROM inlined
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL AND col.table_id = %d
+WHERE col.end_snapshot IS NULL OR col.end_snapshot > inlined.snapshot_id
+)",
+	                          table_id.index, table_id.index, table_id.index, table_id.index);
 }
 
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,

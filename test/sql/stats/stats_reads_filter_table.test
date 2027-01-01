@@ -120,6 +120,6 @@ statement ok
 CALL disable_logging()
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'meta_v1\S+ducklake_column changed\s+WHERE changed\.table_id = \d+ AND')
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'meta_v1\S+ducklake_column col ON col\.table_id = inlined\.table_id AND col\.parent_column IS NULL AND col\.table_id = \d+\s')
 ----
 1
