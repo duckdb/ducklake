@@ -10,26 +10,26 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
 
+# the commit of a flush deletes the ends of the rows, in a DuckDB catalog this takes more memory than the flush itself
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 40000)
+ATTACH 'ducklake:{TEST_DIR}/{UUID}.db' AS lake (DATA_PATH '{TEST_DIR}/{UUID}', DATA_INLINING_ROW_LIMIT 400000)
 
 statement ok
 CREATE TABLE lake.inlined AS SELECT 42 AS i
 
 statement ok
-CREATE TABLE lake.updated AS FROM range(40000) t(i)
+CREATE TABLE lake.updated AS FROM range(400000) t(i)
 
 statement ok
 UPDATE lake.updated SET i = i + 1
 
-# every thread needs memory to delete the ends of the flushed rows from a DuckDB catalog
 statement ok
-SET threads = 8
+SET threads = 1
 
 statement ok
-SET memory_limit = '28MB'
+SET memory_limit = '24MB'
 
-statement maybe
+statement error
 CHECKPOINT lake
 ----
 Failed to flush table main.updated: Failed to commit
@@ -48,11 +48,17 @@ CHECKPOINT lake
 query III
 SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'updated')) FROM lake.updated
 ----
-40000	800020000	1
+400000	80000200000	1
 
-# without memory pressure the flush of each table fails in its own commit too
 statement ok
-INSERT INTO lake.inlined VALUES (43)
+DETACH lake
+
+# in every catalog a commit can also fail without memory pressure
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.inlined AS SELECT 42 AS i
 
 statement ok
 CALL lake.set_option('require_commit_message', true)

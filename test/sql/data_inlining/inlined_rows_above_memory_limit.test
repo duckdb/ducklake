@@ -161,10 +161,17 @@ BEGIN
 statement ok
 DELETE FROM lake.updated WHERE i % 4 = 0
 
+loop flushed 0 2
+
 query II
 SELECT count(*), sum(i) FROM lake.updated WHERE length(body) = 1024
 ----
 30000	600000000
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'updated')
+
+endloop
 
 statement ok
 ROLLBACK
