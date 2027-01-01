@@ -524,6 +524,9 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		auto &inlined_data_table = inlined_data_tables[inlined_data_index];
 		extended_info->options["table_name"] = inlined_data_table.table_name;
 		extended_info->options["inlined_data"] = Value::BOOLEAN(true);
+		if (!inlined_data_table.row_source.empty()) {
+			extended_info->options["row_source"] = inlined_data_table.row_source;
+		}
 		if (inlined_data_table.schema_version != DConstants::INVALID_INDEX) {
 			extended_info->options["schema_version"] =
 			    Value::BIGINT(NumericCast<int64_t>(inlined_data_table.schema_version));
@@ -656,7 +659,7 @@ void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transactio
 		return;
 	}
 	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	    read_info.table.GetSplitInlinedTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
 		files.push_back(InlinedDataEntry(table));
 	}
@@ -741,8 +744,9 @@ void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinitio
 	}
 }
 
-vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
-    DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
+vector<DuckLakeFileListEntry>
+DuckLakeMultiFileList::ReadCommittedFiles(DuckLakeTransaction &transaction,
+                                          vector<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
@@ -757,7 +761,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
 			inlined_data_tables =
-			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+			    read_info.table.GetSplitInlinedTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
 			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
@@ -770,8 +774,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 				                             }),
 				              columns.end());
 			}
-			inlined_rows[table.table_name] =
-			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
+			inlined_rows.push_back(
+			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table, columns, next_file_id));
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, GetProjection());
@@ -794,14 +798,14 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
-	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
+	vector<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
 	// a remote catalog returns the inlined rows with the file list, so it reads the files first
 	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
 	if (files_first) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	    read_info.table.GetSplitInlinedTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
@@ -818,11 +822,10 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		transaction_row_start += file.row_count;
 		files.emplace_back(std::move(file_entry));
 	}
-	for (auto &table : inlined_data_tables) {
-		auto file_entry = InlinedDataEntry(table);
-		auto rows = inlined_rows.find(table.table_name);
-		if (rows != inlined_rows.end()) {
-			file_entry.inlined_rows = rows->second;
+	for (idx_t i = 0; i < inlined_data_tables.size(); i++) {
+		auto file_entry = InlinedDataEntry(inlined_data_tables[i]);
+		if (i < inlined_rows.size()) {
+			file_entry.inlined_rows = inlined_rows[i];
 		}
 		files.push_back(std::move(file_entry));
 	}

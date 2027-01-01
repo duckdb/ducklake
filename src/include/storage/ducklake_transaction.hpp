@@ -299,6 +299,10 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! The number of the transaction, which grows in the order in which the transactions of the instance start
+	transaction_t GetTransactionNumber() const {
+		return transaction_number;
+	}
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
@@ -736,6 +740,7 @@ private:
 	bool removed_files_after_expiry = false;
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
+	transaction_t transaction_number;
 	DuckLakeSnapshot GetLatestSnapshot();
 	//! The latest snapshot in DuckLake when the transaction first looked, the snapshot of the transaction unless the
 	//! catalog is opened at a fixed snapshot

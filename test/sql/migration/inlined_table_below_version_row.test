@@ -1,0 +1,624 @@
+# name: test/sql/migration/inlined_table_below_version_row.test
+# description: each row of an inlined table is read with the columns of the last change before it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.renamed (a VARCHAR)
+
+statement ok
+CREATE TABLE ducklake.retyped (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.renamed_twice (a VARCHAR)
+
+statement ok
+CREATE TABLE ducklake.readded (i INTEGER, s BLOB, u BLOB)
+
+statement ok
+CREATE TABLE ducklake.swapped (a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE ducklake.widened (i INTEGER)
+
+statement ok
+CREATE TABLE ducklake.replaced (i INTEGER, s INTEGER)
+
+statement ok
+CREATE TABLE ducklake.nested (s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE ducklake.shrunk (a INTEGER, b INTEGER, c INTEGER NOT NULL)
+
+statement ok
+INSERT INTO ducklake.readded VALUES (1, 'old', 'old')
+
+statement ok
+INSERT INTO ducklake.swapped VALUES (1, 10)
+
+statement ok
+INSERT INTO ducklake.widened VALUES (1)
+
+statement ok
+INSERT INTO ducklake.shrunk VALUES (1, 2, 3)
+
+foreach table swapped widened
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => '{table}')
+
+endloop
+
+loop i 0 2
+
+statement ok
+INSERT INTO ducklake.replaced VALUES ({i}, 10)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'replaced')
+
+endloop
+
+statement ok
+SET VARIABLE flushed_at = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+INSERT INTO ducklake.swapped VALUES (2, 20)
+
+statement ok
+INSERT INTO ducklake.widened VALUES (2)
+
+statement ok
+INSERT INTO ducklake.replaced VALUES (2, 20)
+
+# this commit has schema version 10
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME a TO b
+
+statement ok
+ALTER TABLE ducklake.retyped ALTER i SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE ducklake.renamed_twice RENAME a TO b
+
+statement ok
+ALTER TABLE ducklake.nested RENAME s.a TO b
+
+statement ok
+INSERT INTO ducklake.renamed VALUES ('x')
+
+statement ok
+INSERT INTO ducklake.retyped VALUES (3000000000)
+
+statement ok
+INSERT INTO ducklake.renamed_twice VALUES ('z')
+
+statement ok
+INSERT INTO ducklake.nested VALUES ({'b': 1})
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE written_at = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE ducklake.renamed_twice RENAME b TO c
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.readded DROP COLUMN s
+
+statement ok
+ALTER TABLE ducklake.readded DROP COLUMN u
+
+statement ok
+ALTER TABLE ducklake.readded ADD COLUMN s VARCHAR
+
+statement ok
+ALTER TABLE ducklake.readded ADD COLUMN u UUID
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME a TO c
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME b TO a
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME c TO b
+
+statement ok
+ALTER TABLE ducklake.widened ALTER i SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE ducklake.shrunk DROP COLUMN a
+
+statement ok
+COMMIT
+
+# DuckDB 1.5 writes rows by position into an older inlined table after an ALTER without inlining, and Postgres fills the
+# last column of a row that has fewer columns than the inlined table
+statement ok
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
+
+statement ok
+ALTER TABLE ducklake.shrunk ALTER c DROP NOT NULL
+
+# a commit that drops a data file keeps this row between two changes within the bounds of the table
+statement ok
+INSERT INTO ducklake.shrunk VALUES (5, 5)
+
+statement ok
+DELETE FROM ducklake.shrunk WHERE c = 5
+
+query I
+SELECT c FROM ducklake.shrunk WHERE c = 30
+----
+30
+
+loop i 0 2
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.replaced DROP COLUMN i
+
+statement ok
+ALTER TABLE ducklake.replaced ADD COLUMN i BIGINT
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.replaced RENAME COLUMN s TO t
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.shrunk DROP COLUMN b
+
+statement ok
+ALTER TABLE ducklake.shrunk ADD COLUMN d INTEGER
+
+statement ok
+COMMIT
+
+# DuckDB 1.5 counts each new inlined table as a schema version, the version rows of a commit have the last one
+foreach metadata_table ducklake_snapshot ducklake_schema_versions
+
+statement ok
+UPDATE meta.{metadata_table} SET schema_version = schema_version + 1 WHERE schema_version >= 10
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = 8 WHERE table_id BETWEEN 4 AND 6
+
+foreach inlined_table 3_10 5_5 6_6 7_7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_{inlined_table}
+SET begin_snapshot = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 1, max(snapshot_id), NULL, 3, 'it''s late', '11111111-2222-3333-4444-555555555555'::UUID FROM meta.ducklake_snapshot
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 2, max(snapshot_id), NULL, NULL, 60, NULL FROM meta.ducklake_snapshot
+
+statement ok
+SET VARIABLE late_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+# the schema versions of the changes of each table
+query IIII
+SELECT table_id, i.table_name, i.schema_version, string_agg(v.schema_version::VARCHAR, ' ' ORDER BY v.schema_version)
+FROM meta.ducklake_inlined_data_tables i JOIN meta.ducklake_schema_versions v USING (table_id)
+WHERE i.schema_version > 8 OR table_id BETWEEN 4 AND 7 GROUP BY ALL ORDER BY ALL
+----
+1	ducklake_inlined_data_1_10	10	1 11
+2	ducklake_inlined_data_2_10	10	2 11
+3	ducklake_inlined_data_3_10	10	3 11 12
+4	ducklake_inlined_data_4_4	8	4 13
+5	ducklake_inlined_data_5_5	8	5 13
+6	ducklake_inlined_data_6_6	8	6 13
+7	ducklake_inlined_data_7_7	7	7 15 16 17
+8	ducklake_inlined_data_8_10	10	8 11
+9	ducklake_inlined_data_9_9	9	9 13 14 18
+
+foreach rows inlined flushed
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+query I
+SELECT b FROM ducklake.renamed
+----
+x
+
+query II
+SELECT change_type, b FROM ducklake.table_changes('renamed', getvariable('written_at'), getvariable('written_at'))
+----
+insert	x
+
+query I
+SELECT i FROM ducklake.retyped
+----
+3000000000
+
+query I
+SELECT s FROM ducklake.nested
+----
+{'b': 1}
+
+# the inlined tables of readded and shrunk hold rows from before and after the changes
+query III
+SELECT i, s, u FROM ducklake.readded ORDER BY i
+----
+1	NULL	NULL
+3	it's late	11111111-2222-3333-4444-555555555555
+
+query II
+SELECT c, d FROM ducklake.shrunk ORDER BY c
+----
+3	NULL
+30	NULL
+NULL	60
+
+query III
+SELECT change_type, i, s FROM ducklake.table_changes('readded', 0, getvariable('late_at')) ORDER BY i
+----
+insert	1	NULL
+insert	3	it's late
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.readded WHERE s = 'it''s late'
+
+query II
+SELECT i, s FROM ducklake.readded
+----
+1	NULL
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ducklake.readded SET i = i + 10
+
+query II
+SELECT i, s FROM ducklake.readded ORDER BY i
+----
+11	NULL
+13	it's late
+
+statement ok
+ROLLBACK
+
+query II
+SELECT b, a FROM ducklake.swapped ORDER BY b
+----
+1	10
+2	20
+
+query I
+SELECT i FROM ducklake.widened ORDER BY i
+----
+1
+2
+
+query II
+SELECT t, i FROM ducklake.replaced ORDER BY ALL
+----
+2	20
+10	NULL
+10	NULL
+
+# the data files with the schema version of the inlined table keep the columns from before the change
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'replaced')
+
+query II
+SELECT i, s FROM ducklake.replaced AT (VERSION => getvariable('flushed_at')) ORDER BY i
+----
+0	10
+1	10
+
+query I
+SELECT c FROM ducklake.renamed_twice
+----
+z
+
+statement ok
+INSERT INTO ducklake.renamed VALUES ('y')
+
+statement ok
+DELETE FROM ducklake.renamed WHERE b = 'y'
+
+query I
+SELECT b FROM ducklake.renamed WHERE b = 'x'
+----
+x
+
+statement ok
+INSERT INTO ducklake.replaced VALUES (3, 30)
+
+query I
+SELECT t FROM ducklake.replaced WHERE i = 20
+----
+2
+
+statement ok
+DELETE FROM ducklake.replaced WHERE t = 3
+
+query I
+SELECT i FROM ducklake.replaced WHERE t = 2
+----
+20
+
+statement ok
+INSERT INTO ducklake.shrunk VALUES (5, 5)
+
+statement ok
+DELETE FROM ducklake.shrunk WHERE c = 5
+
+query II
+SELECT c, d FROM ducklake.shrunk WHERE c = 30 OR c IS NULL ORDER BY c
+----
+30	NULL
+NULL	60
+
+statement ok
+ALTER TABLE ducklake.readded SET SORTED BY (s)
+
+statement ok
+ALTER TABLE ducklake.shrunk SET PARTITIONED BY (d)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query III
+SELECT i, s, u FROM ducklake.readded ORDER BY i
+----
+1	NULL	NULL
+3	it's late	11111111-2222-3333-4444-555555555555
+
+# DuckDB 1.5 can write into the emptied inlined table in a later snapshot while it is attached here
+statement ok
+CREATE TABLE ducklake.{rows} (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4 SELECT 2, max(snapshot_id), NULL, 2, 'new', NULL FROM meta.ducklake_snapshot
+
+query II
+SELECT i, s FROM ducklake.readded ORDER BY i
+----
+1	NULL
+2	new
+3	it's late
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_4_4
+
+endloop
+
+# a flush keeps deleted rows from both sides of the change for the snapshots before the delete
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 2, getvariable('flushed_at'), NULL, 2, 'old', NULL
+UNION ALL SELECT 3, max(snapshot_id), NULL, 2, 'new', NULL FROM meta.ducklake_snapshot
+
+statement ok
+SET VARIABLE live_at = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+statement ok
+DELETE FROM ducklake.readded WHERE i = 2
+
+foreach deleted_rows inlined flushed
+
+query II
+SELECT i, s FROM ducklake.readded AT (VERSION => getvariable('live_at')) WHERE i = 2 ORDER BY s
+----
+2	new
+2	NULL
+
+query III
+SELECT change_type, i, s FROM ducklake.table_changes('readded', getvariable('live_at') + 1, getvariable('live_at') + 1)
+ORDER BY s
+----
+delete	2	new
+delete	2	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+
+endloop
+
+# DuckDB 1.5 only writes NULL or empty values into a struct that shares no field with the struct after the change
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.structs (s STRUCT(a INTEGER), n STRUCT(k VARCHAR, r STRUCT(a INTEGER)), l STRUCT(a INTEGER)[],
+	m MAP(INTEGER, STRUCT(a INTEGER)), x STRUCT(r STRUCT(a INTEGER)),
+	t STRUCT(a BLOB, l BLOB[], m MAP(BLOB, BLOB), n BLOB[][]), v VARCHAR)
+
+statement ok
+INSERT INTO ducklake.structs VALUES
+	({'a': 1}, {'k': 'old', 'r': {'a': 2}}, [{'a': 3}], MAP {4: {'a': 4}}, {'r': {'a': 5}}, {'a': 'old'}, 'old')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+BEGIN
+
+foreach field s.a n.r.a l.element.a m.value.a
+
+statement ok
+ALTER TABLE ducklake.structs RENAME {field} TO b
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.structs DROP COLUMN x
+
+statement ok
+ALTER TABLE ducklake.structs DROP COLUMN t
+
+statement ok
+ALTER TABLE ducklake.structs DROP COLUMN v
+
+statement ok
+ALTER TABLE ducklake.structs ADD COLUMN x MAP(INTEGER, STRUCT(b INTEGER))
+
+statement ok
+ALTER TABLE ducklake.structs ADD COLUMN t STRUCT(a VARCHAR, l VARCHAR[], m MAP(VARCHAR, VARCHAR), n VARCHAR[][])
+
+statement ok
+ALTER TABLE ducklake.structs ADD COLUMN v INTEGER[]
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_14_23
+SELECT 1, max(snapshot_id), NULL, NULL, '{''k'': ''new'', ''r'': NULL}', '[]', '{}', NULL,
+	'{''a'': ''1"'', ''l'': [''2"'', NULL], ''m'': {''3"''=''4"''}, ''n'': [[''5"''], NULL]}', '[6, 7]'
+FROM meta.ducklake_snapshot
+
+foreach struct_rows inlined flushed
+
+query IIIIIIIIII
+SELECT s, n, l, m, x, t.a, t.l, t.m, t.n, v FROM ducklake.structs ORDER BY n.k DESC
+----
+{'b': 1}	{'k': old, 'r': {'b': 2}}	[{'b': 3}]	{4={'b': 4}}	NULL	NULL	NULL	NULL	NULL	NULL
+NULL	{'k': new, 'r': NULL}	[]	{}	NULL	1"	['2"', NULL]	{'3"'='4"'}	[['5"'], NULL]	[6, 7]
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'structs')
+
+endloop
+
+# an emptied inlined table is not read, so a column with the name of an internal one does no harm
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.emptied (i VARCHAR)
+
+statement ok
+INSERT INTO ducklake.emptied VALUES ('x')
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'emptied')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE ducklake.emptied RENAME i TO row_id
+
+statement ok
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = (SELECT max(schema_version) FROM meta.ducklake_snapshot)
+WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+statement ok
+ALTER TABLE ducklake.emptied RENAME row_id TO i
+
+query I
+SELECT i FROM ducklake.emptied
+----
+x
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'emptied')
+
+# a stored value that the type of its column cannot hold fails the read and the flush, which keeps the row
+statement ok
+CREATE TABLE ducklake.unread (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_4_4
+SELECT 3, max(snapshot_id), NULL, 2, NULL, 'no UUID'::BLOB FROM meta.ducklake_snapshot
+
+query I
+SELECT i FROM ducklake.readded WHERE i = 2
+----
+2
+
+statement error
+SELECT u FROM ducklake.readded WHERE i = 2
+----
+<REGEX>:.*UUID.*
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+----
+<REGEX>:.*UUID.*
+
+# the flush also writes the deleted rows
+statement ok
+DELETE FROM ducklake.readded WHERE i = 2
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
+----
+<REGEX>:.*UUID.*
+
+query I
+SELECT i FROM meta.ducklake_inlined_data_4_4
+----
+2
+
+# the same for a struct that is stored in a column that is a map now
+statement ok
+INSERT INTO meta.ducklake_inlined_data_14_23
+SELECT 2, max(snapshot_id), NULL, NULL, NULL, NULL, NULL, '{''r'': {''a'': 5}}', NULL, NULL FROM meta.ducklake_snapshot
+
+statement error
+SELECT x FROM ducklake.structs
+----
+<REGEX>:.*can't be cast.*MAP.*
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'structs')
+----
+<REGEX>:.*can't be cast.*MAP.*
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_14_23
+----
+1

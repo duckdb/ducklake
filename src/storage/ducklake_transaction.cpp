@@ -870,6 +870,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
+	transaction_number = meta_transaction.global_transaction_id;
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();

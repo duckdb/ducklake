@@ -1818,6 +1818,63 @@ void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t s
 	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
+bool DuckLakeCatalog::TryGetColumnChanges(TableIndex table_id, idx_t last_change, map<idx_t, idx_t> &column_changes) {
+	lock_guard<mutex> guard(split_inlined_tables_lock);
+	auto entry = table_column_changes.find(table_id.index);
+	if (entry == table_column_changes.end() || entry->second.first != last_change) {
+		return false;
+	}
+	column_changes = entry->second.second;
+	return true;
+}
+
+void DuckLakeCatalog::CacheColumnChanges(TableIndex table_id, idx_t last_change,
+                                         const map<idx_t, idx_t> &column_changes) {
+	lock_guard<mutex> guard(split_inlined_tables_lock);
+	auto &entry = table_column_changes[table_id.index];
+	if (entry.first < last_change) {
+		entry = make_pair(last_change, column_changes);
+	}
+}
+
+bool DuckLakeCatalog::TryGetSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+                                              vector<DuckLakeInlinedTableInfo> &parts) {
+	DuckLakeSplitInlinedTable split;
+	{
+		lock_guard<mutex> guard(split_inlined_tables_lock);
+		auto entry = split_inlined_tables.find(inlined_table_name);
+		if (entry == split_inlined_tables.end() || transaction.GetTransactionNumber() < entry->second.valid_from) {
+			return false;
+		}
+		split = entry->second;
+	}
+	if (split.snapshot_id.IsValid() && split.snapshot_id.GetIndex() != transaction.GetNewestVisibleSnapshotId()) {
+		return false;
+	}
+	parts = std::move(split.parts);
+	return true;
+}
+
+void DuckLakeCatalog::CacheSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
+                                             const vector<DuckLakeInlinedTableInfo> &parts, bool superseded) {
+	DuckLakeSplitInlinedTable split;
+	split.parts = parts;
+	split.valid_from = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
+	if (!superseded) {
+		split.snapshot_id = transaction.GetNewestVisibleSnapshotId();
+	}
+	lock_guard<mutex> guard(split_inlined_tables_lock);
+	auto entry = split_inlined_tables.find(inlined_table_name);
+	if (entry != split_inlined_tables.end()) {
+		auto cached_snapshot = entry->second.snapshot_id;
+		if (!cached_snapshot.IsValid() || (!superseded && cached_snapshot.GetIndex() >= split.snapshot_id.GetIndex())) {
+			// rows only come with a newer snapshot, so the older entry holds as well and for more transactions
+			return;
+		}
+	}
+	split_inlined_tables[inlined_table_name] = std::move(split);
+}
+
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {

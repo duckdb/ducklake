@@ -104,3 +104,159 @@ query IIIII
 SELECT id, s, l, m, st FROM dl.nested ORDER BY id
 ----
 1	x	[1, 2]	{a=1}	{'a': 5}
+
+statement ok
+DETACH dl
+
+# the columns of an inlined table without a version row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/issue_843_renamed', METADATA_SCHEMA 'metadata_s1', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.renamed (a VARCHAR)
+
+statement ok
+CREATE TABLE dl.extended (i INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN a TO b
+
+statement ok
+CREATE TABLE dl.empty (i INTEGER)
+
+statement ok
+INSERT INTO dl.renamed VALUES ('x')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.extended ADD COLUMN b VARCHAR
+
+statement ok
+INSERT INTO dl.extended VALUES (1, '\xy')
+
+statement ok
+ALTER TABLE dl.empty ADD COLUMN b VARCHAR
+
+statement ok
+COMMIT
+
+# DuckLake 0.3 counted a new inlined table as a schema version, which has no version row of the table
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.ducklake_inlined_data_tables SET schema_version = 4 WHERE table_name = ''ducklake_inlined_data_1_3''')
+
+foreach metadata_table ducklake_snapshot ducklake_schema_versions
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.{metadata_table} SET schema_version = 6 WHERE schema_version = 5')
+
+endloop
+
+foreach inlined_table 1_3 2_5 3_5
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_inlined_data_{inlined_table} ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
+
+endloop
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE metadata_s1.ducklake_data_file ADD COLUMN partial_file_info VARCHAR')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE metadata_s1.ducklake_metadata SET value = ''0.4-dev1'' WHERE key = ''version''')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'metadata_s1', DUCKLAKE_VERSION '1.0', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT b FROM dl.renamed
+----
+x
+
+query II
+SELECT i, b FROM dl.extended
+----
+1	\xy
+
+query II
+SELECT i, b FROM dl.empty
+----
+
+statement ok
+DETACH dl
+
+# the migration to 1.1 finds the columns of both
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'metadata_s1', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT b FROM dl.renamed
+----
+x
+
+query II
+SELECT i, b FROM dl.extended
+----
+1	\xy
+
+statement ok
+DETACH dl
+
+# DuckDB 1.5 writes rows by position into an older inlined table after an ALTER without inlining
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/issue_843_late', METADATA_SCHEMA 'metadata_s2', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.late (a DATE, b DATE, c VARCHAR, d INTEGER)
+
+statement ok
+INSERT INTO dl.late VALUES (DATE '2026-03-17', DATE '2026-03-18', 'old', 1)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.late ADD COLUMN s VARCHAR
+
+statement ok
+ALTER TABLE dl.late ADD COLUMN x BLOB
+
+statement ok
+ALTER TABLE dl.late ADD COLUMN st STRUCT(i INTEGER)
+
+statement ok
+ALTER TABLE dl.late ADD COLUMN n VARCHAR
+
+foreach old_column a b c d
+
+statement ok
+ALTER TABLE dl.late DROP COLUMN {old_column}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'INSERT INTO metadata_s2.ducklake_inlined_data_1_1 VALUES (1, (SELECT max(snapshot_id) FROM metadata_s2.ducklake_snapshot), NULL, ''\x6e61c3af7665'', ''\x01ab'', ''{''''i'''': 7}'', NULL), (2, (SELECT max(snapshot_id) FROM metadata_s2.ducklake_snapshot), NULL, ''\x'', ''\x'', NULL, NULL)')
+
+loop i 0 2
+
+query IIII
+SELECT s, x, st, n FROM dl.late ORDER BY s
+----
+(empty)	(empty)	NULL	NULL
+naïve	\x01\xAB	{'i': 7}	NULL
+NULL	NULL	NULL	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop

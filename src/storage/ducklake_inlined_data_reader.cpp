@@ -12,8 +12,8 @@
 namespace duckdb {
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
-                                                     Identifier table_name_p)
-    : BaseFileReader(info), read_info(read_info), table_name(std::move(table_name_p)) {
+                                                     DuckLakeInlinedTableInfo inlined_table_p)
+    : BaseFileReader(info), read_info(read_info), inlined_table(std::move(inlined_table_p)) {
 }
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
@@ -64,10 +64,9 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 	type = col.type;
 }
 
-shared_ptr<DuckLakeCommittedInlinedRows>
-DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, const Identifier &table_name,
-                                             const vector<MultiFileColumnDefinition> &columns,
-                                             optional_idx &next_file_id) {
+shared_ptr<DuckLakeCommittedInlinedRows> DuckLakeInlinedDataReader::ReadCommittedRows(
+    DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table,
+    const vector<MultiFileColumnDefinition> &columns, optional_idx &next_file_id) {
 	auto transaction = read_info.GetTransaction();
 	auto &metadata_manager = transaction->GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
@@ -92,8 +91,8 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
 	}
 	types.push_back(LogicalType::BIGINT);
-	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
-	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
+	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, inlined_table, result->columns);
+	result->rows = metadata_manager.TransformInlinedData(*query_result, types, inlined_table.table_name);
 	auto &rows = *result->rows->data;
 	if (rows.Count() > 0) {
 		auto file_counter = rows.GetValue(types.size() - 1, 0);
@@ -195,30 +194,31 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			unique_ptr<QueryResult> query_result;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
-				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
+				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, inlined_table, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_INSERTIONS:
 				query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
-				                                                          table_name, columns_to_read);
+				                                                          inlined_table, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_DELETIONS:
 				query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
-				                                                         table_name, columns_to_read);
+				                                                         inlined_table, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
 				if (read_info.flush_row_ends) {
 					// an expiry between the two reads deletes dead rows with their ends, so the ends are read first
 					auto &row_ends = *read_info.flush_row_ends;
 					row_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(
-					    read_info.table, table_name, read_info.snapshot, row_ends.rehomed_rows);
+					    read_info.table, inlined_table, read_info.snapshot, row_ends.rehomed_rows);
 				}
-				query_result = metadata_manager.ReadAllInlinedDataForFlush(
-				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
+				query_result =
+				    metadata_manager.ReadAllInlinedDataForFlush(read_info.snapshot, inlined_table, read_info.table,
+				                                                read_info.flush_sort_order_sql, columns_to_read);
 				break;
 			default:
 				throw InternalException("Unknown DuckLake scan type");
 			}
-			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			data = metadata_manager.TransformInlinedData(*query_result, expected_types, inlined_table.table_name);
 		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();

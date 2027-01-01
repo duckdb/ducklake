@@ -586,7 +586,10 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 		return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, transaction_local_data, std::move(columns));
 	}
 	// we are reading from a table - set up the inlined data reader that will read this data when requested
-	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)));
+	DuckLakeInlinedTableInfo inlined_table;
+	inlined_table.table_name = Identifier(std::move(inlined_table_name));
+	file.extended_info->TryGetOption("row_source", inlined_table.row_source);
+	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, std::move(inlined_table));
 }
 
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,

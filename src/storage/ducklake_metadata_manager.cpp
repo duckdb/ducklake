@@ -4174,11 +4174,19 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
+	string earlier_version;
+	if (!row_visibility) {
+		// before 2.0 an inlined table without a version row of its own has the columns of the last one before it
+		earlier_version = R"((
+		SELECT MAX(v.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions v
+		WHERE v.table_id = idt.table_id AND v.schema_version < idt.schema_version
+	), )";
+	}
 	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, %s(
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
@@ -4190,8 +4198,31 @@ FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
-	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
-	    table_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+	    earlier_version, BirthChainFilter(row_visibility, chain, "t"),
+	    BirthChainFilter(row_visibility && lineage_columns, chain, "sv"), table_filter, column_filter,
+	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+}
+
+string DuckLakeMetadataManager::GetInlinedTableColumnChangesSql(TableIndex table_id) {
+	// the constant table id plans faster than a correlated subquery
+	return StringUtil::Format(R"(
+WITH inlined AS (
+	SELECT idt.table_id, idt.table_name, COALESCE(MAX(sv.begin_snapshot), (
+		SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table WHERE table_id = %d
+	)) AS snapshot_id
+	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
+		ON sv.table_id = %d AND sv.schema_version <= idt.schema_version
+	WHERE idt.table_id = %d
+	GROUP BY idt.table_id, idt.table_name
+)
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, col.begin_snapshot <= inlined.snapshot_id,
+	CASE WHEN col.begin_snapshot > inlined.snapshot_id THEN col.begin_snapshot ELSE col.end_snapshot END
+FROM inlined
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL AND col.table_id = %d
+WHERE col.end_snapshot IS NULL OR col.end_snapshot > inlined.snapshot_id
+)",
+	                          table_id.index, table_id.index, table_id.index, table_id.index);
 }
 
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,
@@ -4256,6 +4287,278 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		}
 	}
 	return result;
+}
+
+vector<DuckLakeInlinedTableInfo>
+DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
+                                            const vector<DuckLakeInlinedTableInfo> &inlined_tables) {
+	auto &catalog = transaction.GetCatalog();
+	if (inlined_tables.empty() || IsRemote() || catalog.SupportsRowVisibility()) {
+		return inlined_tables;
+	}
+	auto last_change = catalog.GetTableSchemaVersions(transaction, table_id).last_change;
+	idx_t newest_version = 0;
+	for (auto &inlined_table : inlined_tables) {
+		newest_version = MaxValue(newest_version, inlined_table.schema_version);
+	}
+	// the scans of a statement can split their inlined tables in parallel, the lock makes them share one lookup
+	lock_guard<mutex> guard(split_inlined_tables_memo_lock);
+	map<idx_t, idx_t> column_changes;
+	vector<DuckLakeInlinedTableInfo> result;
+	for (auto &inlined_table : inlined_tables) {
+		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
+			result.push_back(inlined_table);
+			continue;
+		}
+		auto memo = split_inlined_tables_memo.find(inlined_table.table_name);
+		if (memo != split_inlined_tables_memo.end()) {
+			result.insert(result.end(), memo->second.begin(), memo->second.end());
+			continue;
+		}
+		vector<DuckLakeInlinedTableInfo> parts;
+		if (!catalog.TryGetSplitInlinedTable(transaction, inlined_table.table_name, parts)) {
+			if (column_changes.empty() &&
+			    !catalog.TryGetColumnChanges(table_id, last_change.GetIndex(), column_changes)) {
+				column_changes = GetColumnChanges(table_id, inlined_tables);
+			}
+			parts = SplitInlinedTable(table_id, inlined_table, column_changes);
+			// on Quack a transaction sees changes after its snapshot, but not the columns that they give a table
+			auto newest_snapshot = transaction.GetNewestVisibleSnapshotId();
+			bool has_newer_change = column_changes.upper_bound(newest_snapshot) != column_changes.end();
+			if (!transaction.ChangesMade() && !has_newer_change) {
+				catalog.CacheColumnChanges(table_id, last_change.GetIndex(), column_changes);
+				// DuckDB 1.5 only writes rows into the newest inlined data table of a table
+				bool superseded = inlined_table.schema_version < newest_version;
+				catalog.CacheSplitInlinedTable(transaction, inlined_table.table_name, parts, superseded);
+			}
+		}
+		result.insert(result.end(), parts.begin(), parts.end());
+		split_inlined_tables_memo.emplace(inlined_table.table_name, std::move(parts));
+	}
+	return result;
+}
+
+map<idx_t, idx_t> DuckLakeMetadataManager::GetColumnChanges(TableIndex table_id,
+                                                            const vector<DuckLakeInlinedTableInfo> &inlined_tables) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT column_id, begin_snapshot, end_snapshot
+FROM {METADATA_CATALOG}.ducklake_column
+WHERE table_id = %d
+UNION ALL
+SELECT NULL, begin_snapshot, schema_version
+FROM {METADATA_CATALOG}.ducklake_schema_versions
+WHERE table_id = %d)",
+	                                       table_id.index, table_id.index));
+	result->ThrowIfError("Failed to get the column changes of a table from DuckLake: ");
+	map<idx_t, idx_t> column_changes;
+	map<idx_t, idx_t> column_begins;
+	set<pair<idx_t, idx_t>> version_rows;
+	for (auto &row : *result) {
+		auto begin_snapshot = row.GetValue<idx_t>(1);
+		if (row.IsNull(0)) {
+			// a version row has no column
+			version_rows.emplace(row.GetValue<idx_t>(2), begin_snapshot);
+			continue;
+		}
+		// the later begins of a column are left out, DuckDB 1.3 can have kept its older row until the next change
+		auto column_begin = column_begins.emplace(row.GetValue<idx_t>(0), begin_snapshot).first;
+		column_begin->second = MinValue(column_begin->second, begin_snapshot);
+		if (!row.IsNull(2)) {
+			column_changes[row.GetValue<idx_t>(2)] = 0;
+		}
+	}
+	for (auto &column_begin : column_begins) {
+		column_changes[column_begin.second] = 0;
+	}
+	for (auto &version_row : version_rows) {
+		auto change = column_changes.find(version_row.second);
+		if (change != column_changes.end() && change->second == 0) {
+			change->second = version_row.first;
+		}
+	}
+	if (transaction.ChangesMade()) {
+		return column_changes;
+	}
+	for (auto &inlined_table : inlined_tables) {
+		auto version_row = version_rows.lower_bound(make_pair(inlined_table.schema_version + 1, idx_t(0)));
+		if (version_row != version_rows.begin()) {
+			--version_row;
+			DuckLakeSnapshot snapshot(version_row->second, version_row->first, 0, 0);
+			transaction.GetCatalog().CacheSchemaVersionRowSnapshot(table_id, inlined_table.schema_version, snapshot);
+		}
+	}
+	return column_changes;
+}
+
+//! The schema version whose columns the rows of an inlined data table have from a snapshot on
+struct InlinedRowsVersion {
+	idx_t schema_version;
+	idx_t first_snapshot;
+};
+
+vector<DuckLakeInlinedTableInfo>
+DuckLakeMetadataManager::SplitInlinedTable(TableIndex table_id, const DuckLakeInlinedTableInfo &inlined_table,
+                                           const map<idx_t, idx_t> &column_changes) {
+	// DuckDB 1.5.1 can have moved the last version row of a table to its creation, which is not a later change
+	auto registered_snapshot = GetSchemaVersionRowSnapshot(table_id, inlined_table.schema_version).snapshot_id;
+	if (column_changes.upper_bound(registered_snapshot) == column_changes.end()) {
+		// without a later change all rows have the registered columns
+		return {inlined_table};
+	}
+	auto &table_name = inlined_table.table_name;
+	auto begin_snapshot = SQLIdentifier::ToString(InlinedColNames().begin_snapshot);
+	auto result = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s ORDER BY ALL ASC",
+	                                       begin_snapshot, table_name));
+	CheckInlinedDataReadError(*result, table_name);
+	vector<InlinedRowsVersion> versions;
+	for (auto &row : *result) {
+		auto row_snapshot = row.GetValue<idx_t>(0);
+		auto schema_version = inlined_table.schema_version;
+		auto change = column_changes.upper_bound(row_snapshot);
+		if (change != column_changes.begin() && std::prev(change)->first > registered_snapshot) {
+			// the rows after a change without a version row keep the registered columns
+			schema_version = MaxValue(schema_version, std::prev(change)->second);
+		}
+		if (versions.empty() || versions.back().schema_version != schema_version) {
+			versions.push_back({schema_version, row_snapshot});
+		}
+	}
+	if (versions.empty()) {
+		// an inlined data table without rows is not read, it can have the column names of any change
+		return {};
+	}
+	if (versions.size() == 1 && versions[0].schema_version == inlined_table.schema_version) {
+		return {inlined_table};
+	}
+	auto stored_columns = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
+	CheckInlinedDataReadError(*stored_columns, table_name);
+	auto &catalog = transaction.GetCatalog();
+	vector<DuckLakeInlinedTableInfo> parts;
+	for (idx_t i = 0; i < versions.size(); i++) {
+		vector<string> conditions;
+		if (i > 0) {
+			conditions.push_back(StringUtil::Format("%s >= %d", begin_snapshot, versions[i].first_snapshot));
+		}
+		if (i + 1 < versions.size()) {
+			conditions.push_back(StringUtil::Format("%s < %d", begin_snapshot, versions[i + 1].first_snapshot));
+		}
+		auto filter = conditions.empty() ? string() : " WHERE " + StringUtil::Join(conditions, " AND ");
+		auto part = inlined_table;
+		part.schema_version = versions[i].schema_version;
+		if (part.schema_version == inlined_table.schema_version) {
+			part.row_source = StringUtil::Format("(SELECT * FROM {METADATA_CATALOG}.%s%s)", table_name, filter);
+		} else {
+			auto table = catalog.GetTableAtSchemaVersion(transaction, table_id, part.schema_version);
+			if (!table) {
+				// LCOV_EXCL_START
+				throw InvalidInputException("Failed to read inlined data from DuckLake table %s: table %llu does not "
+				                            "exist at schema version %llu",
+				                            table_name, table_id.index, part.schema_version);
+				// LCOV_EXCL_STOP
+			}
+			part.row_source = InlinedRowsByPosition(table_name, *stored_columns, *table, filter);
+		}
+		parts.push_back(std::move(part));
+	}
+	return parts;
+}
+
+string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_table_name,
+                                                      const QueryResult &stored_columns,
+                                                      const DuckLakeTableEntry &table, const string &filter) {
+	auto col_names = InlinedColNames();
+	vector<string> columns {SQLIdentifier::ToString(col_names.row_id),
+	                        SQLIdentifier::ToString(col_names.begin_snapshot),
+	                        SQLIdentifier::ToString(col_names.end_snapshot)};
+	for (auto &col : table.GetColumns().Physical()) {
+		// Postgres fills the stored columns after a shorter row with NULL, a column that is not stored is NULL as well
+		auto position = columns.size();
+		string column = "NULL";
+		if (position < stored_columns.ColumnCount()) {
+			column = StoredValueAs(SQLIdentifier::ToString(stored_columns.GetNames()[position]),
+			                       stored_columns.GetTypes()[position], col.Type());
+		}
+		auto name = SQLIdentifier::ToString(col.Name());
+		if (CastColumnToTarget(name, col.Type()) == name) {
+			// the readers do not cast it, but the stored column can have the type of an older change
+			column = StringUtil::Format("CAST(%s AS %s)", column, col.Type().ToString());
+		}
+		columns.push_back(column + " AS " + name);
+	}
+	return StringUtil::Format("(SELECT %s FROM {METADATA_CATALOG}.%s%s)", StringUtil::Join(columns, ", "),
+	                          inlined_table_name, filter);
+}
+
+string DuckLakeMetadataManager::StoredValueAs(const string &value, const LogicalType &stored_type,
+                                              const LogicalType &type, idx_t depth) {
+	if (DuckLakeTypes::IsNested(stored_type) && DuckLakeTypes::IsNested(type)) {
+		return StoredNestedValueAs(value, stored_type, type, depth);
+	}
+	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
+	bool is_native = TypeIsNativelySupported(storage_type);
+	// Postgres stores strings as BYTEA
+	bool read_as_blob =
+	    storage_type.id() == LogicalTypeId::BLOB || (storage_type.id() == LogicalTypeId::VARCHAR && !is_native);
+	if (read_as_blob && !is_native && stored_type.id() == LogicalTypeId::VARCHAR) {
+		// a text column took the bytes as a hex literal, DuckLake 0.3 stored strings as they are
+		return StringUtil::Format("CASE WHEN regexp_full_match(%s, '\\\\x([0-9a-f]{2})*') "
+		                          "THEN unhex(substring(%s, 3)) ELSE encode(%s) END",
+		                          value, value, value);
+	}
+	if (read_as_blob) {
+		return "CAST(" + value + " AS BLOB)";
+	}
+	if (stored_type.id() == LogicalTypeId::BLOB && storage_type.id() != LogicalTypeId::UUID) {
+		// a BLOB column took the text of the value, only a UUID is stored as its bytes
+		return "decode(" + value + ")";
+	}
+	return value;
+}
+
+string DuckLakeMetadataManager::StoredNestedValueAs(const string &value, const LogicalType &stored_type,
+                                                    const LogicalType &type, idx_t depth) {
+	if (stored_type == type) {
+		return value;
+	}
+	if (stored_type.id() != type.id()) {
+		// text carries a NULL between any two nested types
+		return "CAST(" + value + " AS VARCHAR)";
+	}
+	string result;
+	switch (type.id()) {
+	case LogicalTypeId::LIST: {
+		auto element = "__ducklake_element_" + to_string(depth);
+		auto element_value =
+		    StoredValueAs(element, ListType::GetChildType(stored_type), ListType::GetChildType(type), depth + 1);
+		return StringUtil::Format("list_transform(%s, lambda %s: %s)", value, element, element_value);
+	}
+	case LogicalTypeId::MAP: {
+		auto keys = StoredValueAs("map_keys(" + value + ")", LogicalType::LIST(MapType::KeyType(stored_type)),
+		                          LogicalType::LIST(MapType::KeyType(type)), depth);
+		auto values = StoredValueAs("map_values(" + value + ")", LogicalType::LIST(MapType::ValueType(stored_type)),
+		                            LogicalType::LIST(MapType::ValueType(type)), depth);
+		result = StringUtil::Format("map(%s, %s)", keys, values);
+		break;
+	}
+	default: {
+		// a cast would refuse two structs without a common field, even for NULL
+		vector<string> fields;
+		for (auto &child : StructType::GetChildTypes(type)) {
+			auto name = SQLString::ToString(child.first.GetIdentifierName());
+			string field = "NULL";
+			for (auto &stored_child : StructType::GetChildTypes(stored_type)) {
+				if (stored_child.first == child.first) {
+					auto stored_field = StringUtil::Format("struct_extract(%s, %s)", value, name);
+					field = StoredValueAs(stored_field, stored_child.second, child.second, depth);
+				}
+			}
+			fields.push_back(name + ": " + field);
+		}
+		result = "{" + StringUtil::Join(fields, ", ") + "}";
+		break;
+	}
+	}
+	return StringUtil::Format("CASE WHEN %s IS NULL THEN NULL ELSE %s END", value, result);
 }
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id) {
@@ -7393,7 +7696,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	return expression;
 }
 
-string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
+string DuckLakeMetadataManager::InlinedFlushSource(const DuckLakeInlinedTableInfo &inlined_table,
                                                    const DuckLakeTableEntry &table, idx_t branch_id) {
 	auto col_names = InlinedColNames();
 	vector<string> projection {SQLIdentifier::ToString(col_names.row_id),
@@ -7410,7 +7713,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		projection.push_back(typed_column);
 	}
 	string filter;
-	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
+	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table.table_name);
 	if (local_deletes && !local_deletes->rows.empty()) {
 		// rows deleted by this transaction are not flushed, passing the ids as one string keeps planning cheap
 		filter = StringUtil::Format(" WHERE NOT (%s IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT) FROM "
@@ -7418,7 +7721,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
-	auto source = InlinedRowSource(inlined_table_name, branch_id);
+	auto source = InlinedRowSource(inlined_table, branch_id);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -7505,9 +7808,12 @@ WHERE inlined_data.%s = %d))",
 	                          col_names.begin_snapshot, col_names.branch_id, branch_id);
 }
 
-string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id) const {
-	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility(),
-	                        branch_id);
+string DuckLakeMetadataManager::InlinedRowSource(const DuckLakeInlinedTableInfo &inlined_table, idx_t branch_id) const {
+	if (!inlined_table.row_source.empty()) {
+		return inlined_table.row_source;
+	}
+	return InlinedRowSource(inlined_table.table_name, InlinedColNames(),
+	                        transaction.GetCatalog().SupportsRowVisibility(), branch_id);
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8775,8 +9081,9 @@ static string GetProjection(const vector<string> &columns_to_read) {
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
-                                                                 const Identifier &inlined_table_name,
+                                                                 const DuckLakeInlinedTableInfo &inlined_table,
                                                                  const vector<string> &columns_to_read) {
+	auto &inlined_table_name = inlined_table.table_name;
 	auto &catalog = transaction.GetCatalog();
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
@@ -8799,14 +9106,14 @@ SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)
 ORDER BY %s ASC;)",
-	                                       projection, InlinedRowSource(inlined_table_name), col_names.begin_snapshot,
+	                                       projection, InlinedRowSource(inlined_table), col_names.begin_snapshot,
 	                                       col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
 	return result;
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
                                                                         DuckLakeSnapshot end_snapshot,
-                                                                        const Identifier &inlined_table_name,
+                                                                        const DuckLakeInlinedTableInfo &inlined_table,
                                                                         const vector<string> &columns_to_read,
                                                                         const Identifier &snapshot_column) {
 	auto projection = GetProjection(columns_to_read);
@@ -8814,14 +9121,15 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLake
 SELECT %s
 FROM %s inlined_data
 WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
-	                                              projection, InlinedRowSource(inlined_table_name), snapshot_column,
+	                                              projection, InlinedRowSource(inlined_table), snapshot_column,
 	                                              start_snapshot.snapshot_id, snapshot_column));
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
-                                                                           DuckLakeSnapshot end_snapshot,
-                                                                           const Identifier &inlined_table_name,
-                                                                           const vector<string> &columns_to_read) {
+unique_ptr<QueryResult>
+DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+                                                   const DuckLakeInlinedTableInfo &inlined_table,
+                                                   const vector<string> &columns_to_read) {
+	auto &inlined_table_name = inlined_table.table_name;
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -8834,14 +9142,15 @@ WHERE %s AND inlined_data.%s >= %d;)",
 		                                              InlinedBirthView(catalog.AttachedChain(), col_names),
 		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
 	}
-	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
+	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table, columns_to_read,
 	                              col_names.begin_snapshot);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
                                                                           DuckLakeSnapshot end_snapshot,
-                                                                          const Identifier &inlined_table_name,
+                                                                          const DuckLakeInlinedTableInfo &inlined_table,
                                                                           const vector<string> &columns_to_read) {
+	auto &inlined_table_name = inlined_table.table_name;
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -8863,20 +9172,17 @@ FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
 		                                ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
 		                                start_snapshot.snapshot_id));
 	}
-	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
-	                              col_names.end_snapshot);
+	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table, columns_to_read, col_names.end_snapshot);
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
-                                                                            const Identifier &inlined_table_name,
-                                                                            const DuckLakeTableEntry &table,
-                                                                            const string &sort_order_sql,
-                                                                            const vector<string> &columns_to_read) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(
+    DuckLakeSnapshot snapshot, const DuckLakeInlinedTableInfo &inlined_table, const DuckLakeTableEntry &table,
+    const string &sort_order_sql, const vector<string> &columns_to_read) {
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
 	auto order = InlinedFlushOrder(sort_order_sql);
 	// a flush moves the rows of the attached branch
-	auto source = InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId());
+	auto source = InlinedFlushSource(inlined_table, table, transaction.GetCatalog().AttachedBranchId());
 	if (!sort_order_sql.empty()) {
 		// a window ORDER BY binds the source columns, never the projection aliases
 		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
@@ -8890,10 +9196,11 @@ ORDER BY %s;)",
 	return result;
 }
 
-DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
-                                                                                 const Identifier &inlined_table_name,
-                                                                                 DuckLakeSnapshot snapshot,
-                                                                                 DuckLakeRehomedRowEnds &rehomed_rows) {
+DuckLakeDeletedRowVersions
+DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
+                                                      const DuckLakeInlinedTableInfo &inlined_table,
+                                                      DuckLakeSnapshot snapshot, DuckLakeRehomedRowEnds &rehomed_rows) {
+	auto &inlined_table_name = inlined_table.table_name;
 	auto col_names = InlinedColNames();
 	string query;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
@@ -8908,7 +9215,7 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 	} else {
 		query = StringUtil::Format(
 		    "SELECT %s, %s, %s FROM %s inlined_data WHERE {SNAPSHOT_ID} >= %s AND %s IS NOT NULL;", col_names.row_id,
-		    col_names.begin_snapshot, col_names.end_snapshot, InlinedFlushSource(inlined_table_name, table),
+		    col_names.begin_snapshot, col_names.end_snapshot, InlinedFlushSource(inlined_table, table),
 		    col_names.begin_snapshot, col_names.end_snapshot);
 	}
 	auto result = Query(snapshot, query);

@@ -76,7 +76,7 @@ private:
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
-	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
+	                   vector<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
 	//! The columns that the scan reads, null if they are not known

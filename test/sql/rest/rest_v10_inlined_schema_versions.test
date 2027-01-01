@@ -1,0 +1,80 @@
+# name: test/sql/rest/rest_v10_inlined_schema_versions.test
+# description: the server of a DuckLake 1.0 catalog reads inlined tables without a version row with their own columns
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# written by DuckDB 1.5.6, m and r got inlined rows in the commit of their ALTER
+unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_v10.db
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_v10.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v10_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT a, b FROM dl.m
+----
+100	5
+
+query I
+SELECT b FROM dl.r
+----
+5
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.m DROP COLUMN a
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN c INTEGER
+
+statement ok
+COMMIT
+
+# DuckDB 1.5 writes the row by position into the inlined table from before this change
+statement ok rest_db:rest_server_con
+INSERT INTO meta.ducklake_inlined_data_2_7 SELECT 1, max(snapshot_id), NULL, 6, 7 FROM meta.ducklake_snapshot
+
+query II
+SELECT b, c FROM dl.m ORDER BY b
+----
+5	NULL
+6	7
+
+query III
+SELECT change_type, b, c FROM dl.table_changes('m', 0, 8) ORDER BY b
+----
+insert	5	NULL
+insert	6	7
+
+statement ok
+DELETE FROM dl.m WHERE c = 7
+
+query II
+SELECT b, c FROM dl.m
+----
+5	NULL
+
+query III
+SELECT change_type, b, c FROM dl.table_changes('m', 9, 9)
+----
+delete	6	7
+
+query II
+SELECT b, c FROM dl.m AT (VERSION => 8) ORDER BY b
+----
+5	NULL
+6	7
+
+query II
+SELECT a, b FROM dl.m AT (VERSION => 7)
+----
+100	5
