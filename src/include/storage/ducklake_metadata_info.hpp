@@ -872,6 +872,8 @@ struct DuckLakeFileForCleanup {
 	timestamp_tz_t time;
 	//! The size of the file, unknown before 2.0
 	optional_idx file_size_bytes;
+	//! A linked folder leads to the file, so only its row is removed
+	bool behind_link = false;
 };
 
 //! A file that the metadata refers to

@@ -1575,6 +1575,8 @@ protected:
 	//! An exact name keeps its case, and that of a remote file its backslashes and its query string
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
 	                         bool exact_name = false);
+	//! Whether a linked folder leads to a local file, the lake does not own such a file
+	bool IsBehindLinkedFolder(const string &path, unordered_map<string, string> &directories);
 	//! The size of a local file, not set when the file is missing or cannot be accessed
 	optional_idx LocalFileSize(const string &path);
 	//! The files the metadata or an open transaction refers to

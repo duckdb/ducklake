@@ -11110,28 +11110,30 @@ static string IsAddedFileSql() {
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
                                                                               const string &older_than) {
-	string query = R"(
-SELECT data_file_id, path, path_is_relative, schedule_start
+	auto query = StringUtil::Format(R"(
+SELECT data_file_id, path, path_is_relative, schedule_start, %s AS is_added
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-)";
+)",
+	                                IsAddedFileSql());
 	if (!older_than.empty()) {
 		query += StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	unordered_map<string, string> directories;
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
 		info.path = FromRelativePath(ReadPath(row, 1));
 		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		info.behind_link = row.GetValue<bool>(4) && IsBehindLinkedFolder(info.path, directories);
 		result.push_back(std::move(info));
 	}
 	if (result.empty()) {
 		return result;
 	}
 	// a file that was added more than once stays while another row names it
-	unordered_map<string, string> directories;
 	auto known_files = GetKnownFiles(CleanupType::OLD_FILES, older_than, directories);
 	vector<DuckLakeFileForCleanup> unused_files;
 	for (auto &file : result) {
@@ -11320,6 +11322,45 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	auto query_start = exact_name ? string::npos : normalized.find('?', path_start);
 	auto path_end = query_start == string::npos ? normalized.size() : query_start;
 	return normalized.substr(path_start, path_end - path_start);
+}
+
+bool DuckLakeMetadataManager::IsBehindLinkedFolder(const string &path, unordered_map<string, string> &directories) {
+	if (DuckLakeUtil::IsRemotePath(path)) {
+		return false;
+	}
+	auto &fs = GetFileSystem();
+	auto &data_path = transaction.GetCatalog().DataPath();
+	auto separators = "/" + DuckLakeUtil::PathSeparator(fs, path);
+	auto canonical_folder = [&](const string &folder) -> const string & {
+		return DuckLakeUtil::CanonicalDirectory(fs, folder, directories);
+	};
+	// a link in front of the data path or of the first partition folder only says where the files are
+	auto start = data_path.size();
+	if (!StringUtil::StartsWith(path, data_path)) {
+		// the path can lead into the data path by another name
+		auto canonical_data_path = DuckLakeUtil::JoinPath(fs, canonical_folder(data_path), string());
+		auto is_in_data_path = [&](const string &folder) {
+			return StringUtil::StartsWith(DuckLakeUtil::JoinPath(fs, canonical_folder(folder), string()),
+			                              canonical_data_path);
+		};
+		auto last_start = path.find_last_of(separators, path.find('=')) + 1;
+		start = Path::FromString(path).GetBase().size();
+		while (start < last_start && !is_in_data_path(path.substr(0, start))) {
+			start = path.find_first_of(separators, start) + 1;
+		}
+	}
+	auto end = path.find_first_of(separators, start);
+	while (end != string::npos) {
+		auto name = path.substr(start, end - start);
+		auto folder = DuckLakeUtil::JoinPath(fs, canonical_folder(path.substr(0, start)), name);
+		auto is_dots = name.empty() || name == "." || name == "..";
+		start = end + 1;
+		if (!is_dots && !DuckLakeUtil::IsSamePath(fs, folder, canonical_folder(path.substr(0, start)))) {
+			return true;
+		}
+		end = path.find_first_of(separators, start);
+	}
+	return false;
 }
 
 optional_idx DuckLakeMetadataManager::LocalFileSize(const string &path) {

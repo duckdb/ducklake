@@ -30,11 +30,15 @@ TEST_CASE("test/api/test_cleanup_symbolic_link.cpp", "[ducklake]") {
 	auto data_path = directory + "/cleanup_symbolic_link";
 	// A file that another DuckLake wrote has such a name
 	string file_name = "/ducklake-00000000-0000-0000-0000-000000000000.parquet";
+	// No DuckLake writes files with such names
+	string other_name = "/ducklake-00000000-0000-0000-0000-000000000000-copy.parquet";
+	string puffin_name = "/ducklake-00000000-0000-0000-0000-000000000000.puffin";
 	auto file = file_path + file_name;
 	auto links = data_path + "/links";
 	auto link = links + "/link.parquet";
 	auto outer_link = links + "/outer_link.parquet";
 	auto folder = data_path + "/back\\slash";
+	auto folder_link = directory + "/i=1";
 	fs.CreateDirectory(file_path);
 	fs.CreateDirectory(directory + "/cleanup_symbolic_link_data");
 	REQUIRE(symlink("cleanup_symbolic_link_data", data_path.c_str()) == 0);
@@ -135,8 +139,43 @@ TEST_CASE("test/api/test_cleanup_symbolic_link.cpp", "[ducklake]") {
 	fs.RemoveFile(link);
 	fs.RemoveDirectory(file);
 
+	// A linked folder keeps an added file, but no file that this DuckLake wrote
+	REQUIRE(symlink(file_path.c_str(), folder_link.c_str()) == 0);
+	REQUIRE(symlink(file_path.c_str(), (data_path + "/i=1").c_str()) == 0);
+	REQUIRE(symlink(file_path.c_str(), (data_path + "/main").c_str()) == 0);
+	fs.CreateDirectory(file_path + "/i=1");
+	fs.CreateDirectory(file_path + "/table");
+	vector<string> files = {file, file_path + "/i=1" + file_name, file_path + "/table" + other_name,
+	                        file_path + "/table" + puffin_name};
+	for (auto &path : files) {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + path + "' (FORMAT parquet)"));
+	}
+	add_file("folder_link", folder_link + file_name);
+	add_file("partition_link", data_path + "/i=1" + file_name);
+	add_file("schema_link", data_path + "/main" + file_name);
+	add_file("partition_folder", data_path + "/main/i=1" + file_name);
+	add_file("other_name", data_path + "/main/table" + other_name);
+	add_file("puffin_name", data_path + "/main/table" + puffin_name);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lake.written AS FROM range(100)"));
+	REQUIRE(fs.Glob(data_path + "/main/written/*").size() == 1);
+	drop_and_clean_up(
+	    {"folder_link", "partition_link", "schema_link", "partition_folder", "other_name", "puffin_name", "written"});
+	for (auto &path : files) {
+		REQUIRE(PathExists(path));
+	}
+	REQUIRE(fs.Glob(data_path + "/main/written/*").empty());
+
+	// The data path can get another name
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + data_path + "/file.parquet'"));
+	add_file("file", data_path + "/file.parquet");
+	add_file("schema_link", data_path + "/main" + file_name);
+	REQUIRE_NO_FAIL(con.Query("DETACH lake"));
+	attach(directory + "/cleanup_symbolic_link_data");
+	drop_and_clean_up({"file", "schema_link"});
+	REQUIRE(!PathExists(data_path + "/file.parquet"));
+	REQUIRE(PathExists(file));
+
 	// A link is deleted when it leads nowhere
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + file + "'"));
 	REQUIRE(symlink(file.c_str(), link.c_str()) == 0);
 	add_file("link", link);
 	fs.RemoveDirectory(file_path);
@@ -156,7 +195,8 @@ TEST_CASE("test/api/test_cleanup_symbolic_link.cpp", "[ducklake]") {
 	REQUIRE(!PathExists(link));
 
 	// The removal of the test directory stops at a link
-	for (auto &path : {data_path, directory + "/links", directory + "/i=2"}) {
+	for (auto &path :
+	     {data_path + "/i=1", data_path + "/main", data_path, folder_link, directory + "/links", directory + "/i=2"}) {
 		fs.RemoveFile(path);
 	}
 }

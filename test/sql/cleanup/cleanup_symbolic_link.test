@@ -88,6 +88,37 @@ query I
 SELECT path FROM ducklake_delete_orphaned_files('orphans', cleanup_all => true, dry_run => true) WHERE path LIKE '%/ducklake-01a156c0-a90f-754a-a4cc-eace51785c7d.parquet'
 ----
 
+statement ok
+CALL enable_logging(level => 'warning')
+
+# a name that only ends like one of DuckLake is the name of an added file, and lake is a link to p=01
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion(data_file_id, path, path_is_relative, schedule_start) VALUES (1000, 'lake/t/back\ducklake-01a156c0-a90f-754a-a4cc-eace51785c7d.parquet', true, now())
+
+# a file behind a linked folder is not deleted, only its row is removed
+statement ok
+CREATE TABLE dl.folder(http_status_code INTEGER, backlink_count BIGINT, f VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'folder', ['data/links/backlink_count=2/f=1/no_null_count.parquet', 'data/links/f=latest/*/*.parquet'])
+
+statement ok
+DROP TABLE dl.folder
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true))
+FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+6	2
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'The cleanup does not delete files behind a linked folder, such as "data/links/%.parquet"'
+----
+1
+
 # a row of an open transaction reads the file through both links
 statement ok con2
 BEGIN

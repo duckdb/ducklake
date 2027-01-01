@@ -4,6 +4,7 @@
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -83,8 +84,17 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
+		string kept_file;
 		for (auto &file : result->files) {
-			result->rows.push_back({Value(file.path)});
+			if (file.behind_link) {
+				kept_file = file.path;
+			} else {
+				result->rows.push_back({Value(file.path)});
+			}
+		}
+		if (!kept_file.empty()) {
+			DUCKDB_LOG_WARNING(context, "The cleanup does not delete files behind a linked folder, such as \"%s\"",
+			                   kept_file);
 		}
 	}
 
@@ -137,6 +147,9 @@ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, 
 		vector<string> local_paths;
 		vector<string> remote_paths;
 		for (const auto &file : data.files) {
+			if (file.behind_link) {
+				continue;
+			}
 			// without the access to one of the files none is deleted
 			fs.VerifyCanAccessFile(file.path);
 			auto &paths = DuckLakeUtil::IsRemotePath(file.path) ? remote_paths : local_paths;
