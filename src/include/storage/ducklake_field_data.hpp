@@ -26,11 +26,14 @@ class ColumnList;
 struct DuckLakeColumnData {
 	FieldIndex id;
 	Value initial_default;
+	//! The initial default from before the type of the field got a time zone, which the catalog casts in UTC
+	Value zoneless_default;
 	unique_ptr<ParsedExpression> default_value;
 	DuckLakeColumnData Copy() const {
 		DuckLakeColumnData copy;
 		copy.id = id;
 		copy.initial_default = initial_default;
+		copy.zoneless_default = zoneless_default;
 
 		if (default_value) {
 			copy.default_value = default_value->Copy();
@@ -71,6 +74,9 @@ public:
 	unique_ptr<ParsedExpression> GetDefault() const;
 	//! The value of this field in rows written before it existed
 	unique_ptr<ParsedExpression> GetInitialDefault() const;
+	//! The value of this field in inlined rows that its transaction wrote before it existed, in the time zone of the
+	//! session
+	Value GetInlinedDefault(ClientContext &context) const;
 
 	//! The context casts the default to its initial value in the time zone of the session, unless initial_default is
 	//! set
@@ -128,8 +134,10 @@ public:
 	bool HasSameFields(const DuckLakeFieldData &other) const;
 	//! The topmost fields that the previous version does not have
 	set<FieldIndex> GetNewFields(const DuckLakeFieldData &previous) const;
-	//! The statistics of count rows that were written before the given fields were added, with skipped bounds
-	map<FieldIndex, DuckLakeColumnStats> GetMissingFieldStats(const set<FieldIndex> &added_fields, idx_t count) const;
+	//! The statistics of count rows that were written before the given fields were added, with skipped bounds. With a
+	//! context, they are inlined rows of the transaction that added the fields
+	map<FieldIndex, DuckLakeColumnStats> GetMissingFieldStats(const set<FieldIndex> &added_fields, idx_t count,
+	                                                          optional_ptr<ClientContext> context = nullptr) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

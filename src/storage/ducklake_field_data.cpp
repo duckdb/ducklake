@@ -141,6 +141,11 @@ unique_ptr<ParsedExpression> DuckLakeFieldId::GetInitialDefault() const {
 	return ConstantExpression::FromValue(column_data.initial_default);
 }
 
+Value DuckLakeFieldId::GetInlinedDefault(ClientContext &context) const {
+	auto &zoneless_default = column_data.zoneless_default;
+	return (zoneless_default.IsNull() ? column_data.initial_default : zoneless_default).CastAs(context, type);
+}
+
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::FieldIdFromColumn(const ColumnDefinition &col, idx_t &column_id,
                                                                optional_ptr<ClientContext> context, bool add_column,
                                                                const Value &initial_default) {
@@ -397,16 +402,16 @@ set<FieldIndex> DuckLakeFieldData::GetNewFields(const DuckLakeFieldData &previou
 
 static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_level, bool repeated,
                                    const set<FieldIndex> &added_fields, idx_t count,
-                                   map<FieldIndex, DuckLakeColumnStats> &result) {
+                                   optional_ptr<ClientContext> context, map<FieldIndex, DuckLakeColumnStats> &result) {
 	if (!added_fields.count(field_id.GetFieldIndex())) {
 		// the elements of a list, array or map do not have one value per row
 		bool child_repeated = repeated || field_id.Type().id() != LogicalTypeId::STRUCT;
 		for (auto &child : field_id.Children()) {
-			CollectAddedFieldStats(*child, false, child_repeated, added_fields, count, result);
+			CollectAddedFieldStats(*child, false, child_repeated, added_fields, count, context, result);
 		}
 		return;
 	}
-	auto &initial_default = field_id.GetColumnData().initial_default;
+	auto initial_default = context ? field_id.GetInlinedDefault(*context) : field_id.GetColumnData().initial_default;
 	if (top_level && !initial_default.IsNull() && !DuckLakeColumnStats(field_id.Type()).extra_stats) {
 		// every older row reads the default of an added column
 		result.emplace(field_id.GetFieldIndex(),
@@ -421,11 +426,12 @@ static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_lev
 	}
 }
 
-map<FieldIndex, DuckLakeColumnStats> DuckLakeFieldData::GetMissingFieldStats(const set<FieldIndex> &added_fields,
-                                                                             idx_t count) const {
+map<FieldIndex, DuckLakeColumnStats>
+DuckLakeFieldData::GetMissingFieldStats(const set<FieldIndex> &added_fields, idx_t count,
+                                        optional_ptr<ClientContext> context) const {
 	map<FieldIndex, DuckLakeColumnStats> result;
 	for (auto &field_id : field_ids) {
-		CollectAddedFieldStats(*field_id, true, false, added_fields, count, result);
+		CollectAddedFieldStats(*field_id, true, false, added_fields, count, context, result);
 	}
 	return result;
 }

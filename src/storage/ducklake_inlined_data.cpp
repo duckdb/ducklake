@@ -71,21 +71,16 @@ void DuckLakeInlinedData::MergeRowIds(const DuckLakeInlinedData &new_data, idx_t
 	}
 }
 
-//! The value of a field in rows that were written before the field existed
-static Value MissingFieldValue(const DuckLakeFieldId &field) {
-	return field.GetColumnData().initial_default.DefaultCastAs(field.Type());
-}
-
 //! Collects the arguments of remap_struct, which are the old names of the children of a nested field and the values of
 //! its new children, as the column mapper does for a data file
-static void MapChildren(const DuckLakeFieldData &old_fields, const DuckLakeFieldId &field, child_list_t<Value> &mapping,
-                        child_list_t<Value> &defaults) {
+static void MapChildren(ClientContext &context, const DuckLakeFieldData &old_fields, const DuckLakeFieldId &field,
+                        child_list_t<Value> &mapping, child_list_t<Value> &defaults) {
 	for (auto &child : field.Children()) {
 		// remap_struct has its own name for the element of a list
 		auto name = field.Type().id() == LogicalTypeId::LIST ? Identifier("list") : child->Name();
 		auto old_child = old_fields.GetByFieldIndex(child->GetFieldIndex());
 		if (!old_child) {
-			defaults.emplace_back(name, MissingFieldValue(*child));
+			defaults.emplace_back(name, child->GetInlinedDefault(context));
 			continue;
 		}
 		Value old_name(old_child->Name().GetIdentifierName());
@@ -95,7 +90,7 @@ static void MapChildren(const DuckLakeFieldData &old_fields, const DuckLakeField
 		}
 		child_list_t<Value> child_mapping;
 		child_list_t<Value> child_defaults;
-		MapChildren(old_fields, *child, child_mapping, child_defaults);
+		MapChildren(context, old_fields, *child, child_mapping, child_defaults);
 		mapping.emplace_back(name, Value::TUPLE({std::move(old_name), Value::STRUCT(std::move(child_mapping))}));
 		if (!child_defaults.empty()) {
 			defaults.emplace_back(name, Value::STRUCT(std::move(child_defaults)));
@@ -118,7 +113,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		new_types.push_back(type);
 		auto entry = old_columns.find(field->GetFieldIndex());
 		if (entry == old_columns.end()) {
-			expressions.push_back(make_uniq<BoundConstantExpression>(MissingFieldValue(*field)));
+			expressions.push_back(make_uniq<BoundConstantExpression>(field->GetInlinedDefault(context)));
 			continue;
 		}
 		auto old_column = entry->second;
@@ -129,7 +124,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		}
 		child_list_t<Value> mapping;
 		child_list_t<Value> defaults;
-		MapChildren(*fields, *field, mapping, defaults);
+		MapChildren(context, *fields, *field, mapping, defaults);
 		vector<unique_ptr<Expression>> arguments;
 		arguments.push_back(std::move(expr));
 		arguments.push_back(make_uniq<BoundConstantExpression>(Value(type)));
@@ -165,7 +160,7 @@ void DuckLakeInlinedData::EvolveTo(ClientContext &context, shared_ptr<const Duck
 		entry++;
 	}
 	// only an added column gets bounds here, and no option skipped its statistics when it was added
-	auto added_stats = new_fields->GetMissingFieldStats(new_fields->GetNewFields(*fields), data->Count());
+	auto added_stats = new_fields->GetMissingFieldStats(new_fields->GetNewFields(*fields), data->Count(), context);
 	column_stats.insert(added_stats.begin(), added_stats.end());
 	data = std::move(new_data);
 	fields = std::move(new_fields);

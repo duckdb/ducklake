@@ -25,6 +25,12 @@ statement ok
 CREATE TABLE ducklake.defaults(i INTEGER)
 
 statement ok
+CREATE TABLE ducklake.not_rounded(v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.late(i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
 BEGIN
 
 statement ok
@@ -66,6 +72,27 @@ FROM ducklake.defaults ORDER BY i
 1	2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
 2	2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
 
+# the default is read without converting the other values of the row
+statement ok
+INSERT INTO ducklake.not_rounded VALUES (16777219)
+
+statement ok
+ALTER TABLE ducklake.not_rounded ALTER v TYPE FLOAT
+
+statement ok
+ALTER TABLE ducklake.not_rounded ADD COLUMN ts TIMESTAMP DEFAULT TIMESTAMP '2020-01-01 00:00:00'
+
+statement ok
+ALTER TABLE ducklake.not_rounded ALTER ts TYPE TIMESTAMPTZ
+
+query II
+FROM ducklake.not_rounded
+----
+16777220.0	2020-01-01 00:00:00-05
+
+statement ok
+ALTER TABLE ducklake.not_rounded ALTER v TYPE DOUBLE
+
 statement ok
 COMMIT
 
@@ -73,6 +100,71 @@ query II
 SELECT ts, s.ts FROM ducklake.t
 ----
 2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+
+query II
+SELECT v::VARCHAR, ts FROM ducklake.not_rounded
+----
+16777219.0	2020-01-01 00:00:00-05
+
+# a statement that ends after another connection of its transaction added the columns and changed their types
+include test/template/log_wait_for.test_template
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+statement ok
+INSERT INTO ducklake.late SELECT 1, {'a': 10} WHERE wait_for('altered')
+
+onlyif threadid=1
+statement ok
+SELECT wait_for('waits for altered')
+
+onlyif threadid=1
+statement ok
+ALTER TABLE ducklake.late ADD COLUMN ts TIMESTAMP DEFAULT TIMESTAMP '2020-01-01 00:00:00'
+
+onlyif threadid=1
+statement ok
+ALTER TABLE ducklake.late ALTER ts TYPE TIMESTAMPTZ
+
+onlyif threadid=1
+statement ok
+ALTER TABLE ducklake.late ADD COLUMN s.ts TIMESTAMP DEFAULT TIMESTAMP '2020-01-01 00:00:00'
+
+onlyif threadid=1
+statement ok
+ALTER TABLE ducklake.late ALTER s TYPE STRUCT(a INTEGER, ts TIMESTAMPTZ)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('altered')
+
+statement ok
+COMMIT
+
+endloop
+
+query IIII
+SELECT i, s.a, ts, s.ts FROM ducklake.late
+----
+1	10	2020-01-01 00:00:00-05	2020-01-01 00:00:00-05
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
 
 statement ok
 SET TimeZone = 'UTC'
@@ -92,3 +184,8 @@ SELECT i FROM ducklake.defaults WHERE ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' 
 ----
 1
 2
+
+query I
+SELECT i FROM ducklake.late WHERE ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' AND s.ts = ts
+----
+1

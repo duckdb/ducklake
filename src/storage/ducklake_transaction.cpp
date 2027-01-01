@@ -367,15 +367,6 @@ void LocalTableChanges::SetAlteredFields(TableIndex table_id, shared_ptr<const D
 	altered_fields[table_id] = std::move(fields);
 }
 
-void LocalTableChanges::EvolveInlinedData(ClientContext &context, TableIndex table_id,
-                                          shared_ptr<const DuckLakeFieldData> fields) {
-	lock_guard<mutex> guard(lock);
-	auto table_changes = Find(table_id);
-	if (table_changes && table_changes->new_inlined_data) {
-		table_changes->new_inlined_data->EvolveTo(context, std::move(fields));
-	}
-}
-
 void LocalTableChanges::FinalizeInlinedData(ClientContext &context, DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
@@ -3895,11 +3886,6 @@ void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFi
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                             unique_ptr<DuckLakeInlinedData> new_data) {
 	state->local_changes.AppendInlinedData(context, table_id, std::move(new_data));
-}
-
-void DuckLakeTransaction::EvolveInlinedData(ClientContext &context, TableIndex table_id,
-                                            shared_ptr<const DuckLakeFieldData> fields) {
-	state->local_changes.EvolveInlinedData(context, table_id, std::move(fields));
 }
 
 void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {

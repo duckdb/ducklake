@@ -173,8 +173,6 @@ public:
 	void DeleteFromLocalInlinedData(ClientContext &context, TableIndex table_id, set<idx_t> new_deletes);
 	//! Records the fields of an altered table, its inlined rows keep the fields that they were written with
 	void SetAlteredFields(TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields);
-	//! Turns the inlined rows of a table into rows of the version that has the given fields
-	void EvolveInlinedData(ClientContext &context, TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields);
 	//! Turns the inlined rows into rows of the tables as they are now, and recomputes the stats that deletes outdated
 	void FinalizeInlinedData(ClientContext &context, DuckLakeTransaction &transaction);
 	//! Records what the files written before the fields were added read for them
@@ -348,7 +346,6 @@ public:
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
-	void EvolveInlinedData(ClientContext &context, TableIndex table_id, shared_ptr<const DuckLakeFieldData> fields);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
