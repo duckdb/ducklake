@@ -673,8 +673,8 @@ public:
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
-	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one, and for
-	//! one table before 2.0 the snapshot of the next change of its columns, which the rows can also have
+	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one. For one
+	//! table before 2.0 also its nested fields and later columns, with the snapshot of the next change of each
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
 	//! The inserts of the given rows, in batches
@@ -1696,8 +1696,9 @@ private:
 	                                               const DuckLakeInlinedTableInfo &inlined_table,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
-	//! The snapshots at which columns of a table changed, with the schema version or 0 when the version row is missing
-	map<idx_t, idx_t> GetColumnChanges(TableIndex table_id);
+	//! The snapshots at which columns of a table changed, with the schema version or 0 when the version row is missing.
+	//! Caches the version rows of the inlined tables
+	map<idx_t, idx_t> GetColumnChanges(TableIndex table_id, const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 	vector<DuckLakeInlinedTableInfo> SplitInlinedTable(TableIndex table_id,
 	                                                   const DuckLakeInlinedTableInfo &inlined_table,
 	                                                   const map<idx_t, idx_t> &column_changes);

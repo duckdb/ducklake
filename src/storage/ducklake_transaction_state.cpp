@@ -3739,7 +3739,7 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
-	vector<string> last_rows;
+	map<Identifier, idx_t> next_changes;
 	// a commit runs on a complete layout, which has the lineage columns
 	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
 	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
@@ -3748,18 +3748,27 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (context.SupportsRowVisibility()) {
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
-		} else if (!row.IsNull(4) && result.find(inlined_table_name) == result.end()) {
-			last_rows.push_back(StringUtil::Format(
-			    "SELECT %s, MAX(%s) < %d FROM {METADATA_CATALOG}.%s", SQLString(inlined_table_name.GetIdentifierName()),
-			    context.InlinedColNames().begin_snapshot, AsIdx(row, 4), inlined_table_name));
+		}
+		if (!row.IsNull(5)) {
+			auto next_change = next_changes.emplace(inlined_table_name, AsIdx(row, 5)).first;
+			next_change->second = MinValue(next_change->second, AsIdx(row, 5));
+		}
+		if (!OptBoolFalse(row, 4)) {
+			continue;
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
 	}
-	if (last_rows.empty()) {
+	if (next_changes.empty()) {
 		return result;
+	}
+	vector<string> last_rows;
+	for (auto &next_change : next_changes) {
+		last_rows.push_back(StringUtil::Format(
+		    "SELECT %s, MAX(%s) < %d FROM {METADATA_CATALOG}.%s", SQLString(next_change.first.GetIdentifierName()),
+		    context.InlinedColNames().begin_snapshot, next_change.second, next_change.first));
 	}
 	auto older_rows = context.query_metadata(StringUtil::Join(last_rows, "\nUNION ALL\n"));
 	older_rows->ThrowIfError("Failed to read the last rows of the inlined data tables from DuckLake: ");
