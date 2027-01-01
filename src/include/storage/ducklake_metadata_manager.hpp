@@ -476,9 +476,11 @@ public:
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0);
 	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
-	//! The same for readers of whole rows, the ends are those of the versions born from the start to the read snapshot
+	//! The same for readers of whole rows, which are born from the start to the read snapshot
+	//! Several inlined tables of a table share its ends, then each reads those of its own rows
 	static string InlinedPayloadSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
-	                                   bool row_visibility, idx_t start_snapshot = 0, idx_t branch_id = 0);
+	                                   bool row_visibility, bool shares_ends, idx_t start_snapshot = 0,
+	                                   idx_t branch_id = 0);
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -997,8 +999,8 @@ public:
 	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
-	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
-	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	static string ReadInlinedDataAggregatesSql(const string &source, const string &select_list,
+	                                           const DuckLakeInlinedColNames &col_names);
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
@@ -1665,6 +1667,8 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! Whether the table at the snapshot has inlined tables beside the given one
+	bool SharesInlinedEnds(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) const;
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const string &source, const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);

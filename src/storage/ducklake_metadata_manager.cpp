@@ -4046,8 +4046,7 @@ WHERE %s;
 		    inlined_table_name,
 		    RowVisibility(chain, "inlined_data", InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"));
 	} else {
-		query =
-		    ReadInlinedDataAggregatesSql(inlined_table_name, "COUNT(*)", col_names, catalog.SupportsRowVisibility());
+		query = ReadInlinedDataAggregatesSql(InlinedRowSource(inlined_table_name), "COUNT(*)", col_names);
 	}
 	auto result = Query(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
@@ -7244,7 +7243,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
 	auto source = InlinedPayloadSource(inlined_table_name, col_names, transaction.GetCatalog().SupportsRowVisibility(),
-	                                   0, branch_id);
+	                                   table.GetInlinedDataTables().size() > 1, 0, branch_id);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -7332,23 +7331,39 @@ string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table
 
 string DuckLakeMetadataManager::InlinedPayloadSource(const Identifier &inlined_table_name,
                                                      const DuckLakeInlinedColNames &col_names, bool row_visibility,
-                                                     idx_t start_snapshot, idx_t branch_id) {
+                                                     bool shares_ends, idx_t start_snapshot, idx_t branch_id) {
 	auto source = "{METADATA_CATALOG}." + inlined_table_name;
 	if (!row_visibility) {
 		return source;
 	}
 	// a LEFT JOIN can load the whole rows into its hash table, a subquery always loads the ends
 	auto kind = InlinedRowKind(inlined_table_name, col_names);
+	string own_ends;
+	if (shares_ends) {
+		own_ends = StringUtil::Format(R"(
+    SEMI JOIN %s own ON own.%s = inlined_data_end.row_id AND own.%s = inlined_data_end.row_snapshot)",
+		                              source, col_names.row_id, col_names.begin_snapshot);
+	}
 	return StringUtil::Format(R"((SELECT inlined_data.*, (SELECT inlined_data_end.end_snapshot
-    FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+    FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end%s
     WHERE inlined_data_end.branch_id = %d AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
           AND inlined_data_end.row_snapshot = inlined_data.%s
           AND inlined_data_end.row_snapshot BETWEEN %d AND {SNAPSHOT_ID}) AS %s
 FROM %s inlined_data
 WHERE inlined_data.%s = %d))",
-	                          branch_id, KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-	                          col_names.begin_snapshot, start_snapshot, col_names.end_snapshot, source,
-	                          col_names.branch_id, branch_id);
+	                          own_ends, branch_id, KeyMatches(kind, "inlined_data_end", "inlined_data"),
+	                          col_names.branch_id, col_names.begin_snapshot, start_snapshot, col_names.end_snapshot,
+	                          source, col_names.branch_id, branch_id);
+}
+
+bool DuckLakeMetadataManager::SharesInlinedEnds(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) const {
+	auto &catalog = transaction.GetCatalog();
+	if (!catalog.SupportsRowVisibility()) {
+		// the rows of an older catalog hold their ends
+		return false;
+	}
+	auto table = catalog.GetEntryById(transaction, snapshot, TableIndex(InlinedTableId(inlined_table_name)));
+	return !table || table->Cast<DuckLakeTableEntry>().GetInlinedDataTables().size() > 1;
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8628,14 +8643,16 @@ WHERE %s;)",
 		                       RowVisibility(catalog.AttachedChain(), "inlined_data",
 		                                     InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}")));
 	}
-	return QueryInlinedRows(
-	    snapshot, StringUtil::Format(
-	                  R"(
+	return QueryInlinedRows(snapshot,
+	                        StringUtil::Format(
+	                            R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);)",
-	                  projection, InlinedPayloadSource(inlined_table_name, col_names, catalog.SupportsRowVisibility()),
-	                  col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot));
+	                            projection,
+	                            InlinedPayloadSource(inlined_table_name, col_names, catalog.SupportsRowVisibility(),
+	                                                 SharesInlinedEnds(inlined_table_name, snapshot)),
+	                            col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot));
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
@@ -8669,7 +8686,7 @@ WHERE %s AND inlined_data.%s >= %d;)",
 		                                                         col_names.begin_snapshot, start_snapshot.snapshot_id));
 	}
 	auto source = InlinedPayloadSource(inlined_table_name, col_names, catalog.SupportsRowVisibility(),
-	                                   start_snapshot.snapshot_id);
+	                                   SharesInlinedEnds(inlined_table_name, end_snapshot), start_snapshot.snapshot_id);
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, source, columns_to_read, col_names.begin_snapshot);
 }
 
@@ -8825,17 +8842,15 @@ WHERE %s OR data.data_file_id IS NULL
 	return deletions;
 }
 
-string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name,
-                                                             const string &select_list,
-                                                             const DuckLakeInlinedColNames &col_names,
-                                                             bool row_visibility) {
+string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const string &source, const string &select_list,
+                                                             const DuckLakeInlinedColNames &col_names) {
 	return StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);
 )",
-	                          select_list, InlinedPayloadSource(inlined_table_name, col_names, row_visibility),
-	                          col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
+	                          select_list, source, col_names.begin_snapshot, col_names.end_snapshot,
+	                          col_names.end_snapshot);
 }
 
 //! The columns of a data file and of the stats of one of its columns that the stats of a table are merged from
