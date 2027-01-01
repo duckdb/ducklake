@@ -4174,26 +4174,31 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
-	// from 2.0 on an inlined table has a version row of its own and every change has an inlined table of its own
-	string version_match = row_visibility ? "=" : "<=";
-	// each inlined table supplies the read snapshot of its columns, the begin of the latest change up to its version
+	string earlier_version;
+	if (!row_visibility) {
+		// before 2.0 an inlined table without a version row of its own has the columns of the last one before it
+		earlier_version = R"((
+		SELECT MAX(v.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions v
+		WHERE v.table_id = idt.table_id AND v.schema_version < idt.schema_version
+	), )";
+	}
+	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(MAX(sv.begin_snapshot), (
+	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, %s(
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
 	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
-		ON sv.table_id = idt.table_id AND sv.schema_version %s idt.schema_version%s%s
-	GROUP BY idt.table_id, idt.table_name, idt.schema_version
+		ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version%s%s
 )
 SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
-	    BirthChainFilter(row_visibility, chain, "t"), version_match,
+	    earlier_version, BirthChainFilter(row_visibility, chain, "t"),
 	    BirthChainFilter(row_visibility && lineage_columns, chain, "sv"), table_filter, column_filter,
 	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
