@@ -677,7 +677,8 @@ public:
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
 	//! The same for one table before 2.0, whose rows can also have the columns of a later change. Lists the later
-	//! columns as well, and for each column whether the version has it and the snapshot of its next change
+	//! columns as well, and for each column whether the version has it and the snapshot of its next change. It leaves
+	//! out nested columns, which have no bounds, and can count more changes than the readers, which hides the bounds
 	static string GetInlinedTableColumnChangesSql(TableIndex table_id);
 	//! The inserts of the given rows, in batches
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
@@ -1740,6 +1741,10 @@ protected:
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
 	//! Guards the memo, held across a lookup
 	mutex rewrite_snapshots_memo_lock;
+	//! The inlined data tables that were split for the transaction
+	identifier_map_t<vector<DuckLakeInlinedTableInfo>> split_inlined_tables_memo;
+	//! Guards the memo, held across a lookup
+	mutex split_inlined_tables_memo_lock;
 };
 
 } // namespace duckdb

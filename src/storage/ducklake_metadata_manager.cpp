@@ -4301,6 +4301,8 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 	for (auto &inlined_table : inlined_tables) {
 		newest_version = MaxValue(newest_version, inlined_table.schema_version);
 	}
+	// the scans of a statement can split their inlined tables in parallel, the lock makes them share one lookup
+	lock_guard<mutex> guard(split_inlined_tables_memo_lock);
 	map<idx_t, idx_t> column_changes;
 	vector<DuckLakeInlinedTableInfo> result;
 	for (auto &inlined_table : inlined_tables) {
@@ -4308,9 +4310,15 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 			result.push_back(inlined_table);
 			continue;
 		}
+		auto memo = split_inlined_tables_memo.find(inlined_table.table_name);
+		if (memo != split_inlined_tables_memo.end()) {
+			result.insert(result.end(), memo->second.begin(), memo->second.end());
+			continue;
+		}
 		vector<DuckLakeInlinedTableInfo> parts;
 		if (!catalog.TryGetSplitInlinedTable(transaction, inlined_table.table_name, parts)) {
-			if (column_changes.empty()) {
+			if (column_changes.empty() &&
+			    !catalog.TryGetColumnChanges(table_id, last_change.GetIndex(), column_changes)) {
 				column_changes = GetColumnChanges(table_id, inlined_tables);
 			}
 			parts = SplitInlinedTable(table_id, inlined_table, column_changes);
@@ -4318,12 +4326,14 @@ DuckLakeMetadataManager::SplitInlinedTables(TableIndex table_id,
 			auto newest_snapshot = transaction.GetNewestVisibleSnapshotId();
 			bool has_newer_change = column_changes.upper_bound(newest_snapshot) != column_changes.end();
 			if (!transaction.ChangesMade() && !has_newer_change) {
+				catalog.CacheColumnChanges(table_id, last_change.GetIndex(), column_changes);
 				// DuckDB 1.5 only writes rows into the newest inlined data table of a table
 				bool superseded = inlined_table.schema_version < newest_version;
 				catalog.CacheSplitInlinedTable(transaction, inlined_table.table_name, parts, superseded);
 			}
 		}
 		result.insert(result.end(), parts.begin(), parts.end());
+		split_inlined_tables_memo.emplace(inlined_table.table_name, std::move(parts));
 	}
 	return result;
 }
@@ -4461,7 +4471,7 @@ string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_
 	                        SQLIdentifier::ToString(col_names.begin_snapshot),
 	                        SQLIdentifier::ToString(col_names.end_snapshot)};
 	for (auto &col : table.GetColumns().Physical()) {
-		// more columns can be stored than the table has, Postgres fills the last ones of a shorter row with NULL
+		// Postgres fills the stored columns after a shorter row with NULL, a column that is not stored is NULL as well
 		auto position = columns.size();
 		string column = "NULL";
 		if (position < stored_columns.ColumnCount()) {

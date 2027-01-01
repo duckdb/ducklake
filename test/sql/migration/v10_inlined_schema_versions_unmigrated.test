@@ -247,12 +247,16 @@ SELECT c FROM lake.r AT (VERSION => getvariable('with_seven')) ORDER BY c
 statement ok con1
 COMMIT
 
-# a client looks up the rows of a superseded inlined table once, and no rows when the columns did not change
+# a client looks up the column changes of a table once, and the rows of a superseded inlined table once for the later
+# transactions and once for each older one, but no rows when the columns did not change
 statement ok
 CREATE TABLE lake.partitioned (i INTEGER)
 
 statement ok
 INSERT INTO lake.partitioned VALUES (1)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
 
 statement ok
 ALTER TABLE lake.partitioned SET PARTITIONED BY (i)
@@ -266,23 +270,57 @@ CALL enable_logging('DuckLakeMetadata')
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_versions_unmigrated.db' AS lake2 (DATA_PATH '{TEST_DIR}/v10_inlined_schema_versions_unmigrated', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
 
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
 loop i 0 2
 
 statement ok
 INSERT INTO lake.n VALUES ({i})
 
 query I
+SELECT i FROM lake2.partitioned
+----
+1
+
+query I con1
 SELECT c FROM lake2.r ORDER BY c
 ----
 5
 6
 
-query I
-SELECT i FROM lake2.partitioned
+statement ok con1
+COMMIT
+
+statement ok con1
+BEGIN
+
+loop read 0 2
+
+query I con2
+SELECT c FROM lake2.r ORDER BY c
 ----
-1
+5
+6
 
 endloop
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+endloop
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
 
 statement ok
 CALL disable_logging()
@@ -292,8 +330,19 @@ SELECT regexp_extract(query, 'ducklake_inlined_data_\w+') AS inlined_table, coun
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'SELECT DISTINCT \S*begin_snapshot\S* FROM') GROUP BY ALL ORDER BY ALL
 ----
-ducklake_inlined_data_3_7	1
-ducklake_inlined_data_3_8	1
+ducklake_inlined_data_3_7	2
+ducklake_inlined_data_3_8	2
+
+query II
+SELECT table_name, count(*)
+FROM (
+	SELECT regexp_extract(query, 'ducklake_column\s+WHERE table_id = (\d+)\s+UNION ALL', 1) AS table_id
+	FROM duckdb_logs_parsed('DuckLakeMetadata')
+) lookups JOIN meta.ducklake_table t ON t.table_id::VARCHAR = lookups.table_id
+GROUP BY ALL ORDER BY ALL
+----
+partitioned	1
+r	1
 
 # the version rows come with the changes of the columns
 query I

@@ -195,6 +195,15 @@ struct DuckLakeOptionScope {
 	optional_ptr<const map<string, string>> table_options;
 };
 
+//! An inlined data table split by the columns that its rows have
+struct DuckLakeSplitInlinedTable {
+	vector<DuckLakeInlinedTableInfo> parts;
+	//! The first transaction that started after the lookup, older ones can see rows that have left the table since
+	transaction_t valid_from = 0;
+	//! The only snapshot that the split holds for, invalid if the table gets no rows anymore
+	optional_idx snapshot_id;
+};
+
 class DuckLakeCatalog : public Catalog {
 public:
 	// default target file size: 512MB
@@ -557,10 +566,14 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! Look up the column changes of a table with this last schema change, if they were cached
+	bool TryGetColumnChanges(TableIndex table_id, idx_t last_change, map<idx_t, idx_t> &column_changes);
+	//! Cache them, the committed column and version rows of a table stay as they are until its next change
+	void CacheColumnChanges(TableIndex table_id, idx_t last_change, const map<idx_t, idx_t> &column_changes);
 	//! Look up the parts of an inlined data table, if they were cached and hold for the transaction
 	bool TryGetSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
 	                             vector<DuckLakeInlinedTableInfo> &parts);
-	//! Cache them, a superseded inlined data table gets no rows anymore
+	//! Cache them for later transactions, a superseded inlined data table gets no rows anymore
 	void CacheSplitInlinedTable(DuckLakeTransaction &transaction, const Identifier &inlined_table_name,
 	                            const vector<DuckLakeInlinedTableInfo> &parts, bool superseded);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
@@ -715,6 +728,8 @@ private:
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
 	mutex split_inlined_tables_lock;
 	identifier_map_t<DuckLakeSplitInlinedTable> split_inlined_tables;
+	//! The last schema change of a table and the column changes up to it, guarded by the same lock
+	unordered_map<idx_t, pair<idx_t, map<idx_t, idx_t>>> table_column_changes;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

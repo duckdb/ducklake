@@ -102,16 +102,6 @@ struct DuckLakeInlinedTableInfo {
 	string row_source;
 };
 
-//! An inlined data table split by the columns that its rows have
-struct DuckLakeSplitInlinedTable {
-	vector<DuckLakeInlinedTableInfo> parts;
-	//! The transaction that looked up the rows, and the first one that started later
-	transaction_t transaction_number = 0;
-	transaction_t valid_from = 0;
-	//! The only snapshot that the split holds for, invalid if the table gets no rows anymore
-	optional_idx snapshot_id;
-};
-
 //! The schema versions of the creation and the last schema change of a table
 struct DuckLakeTableSchemaVersions {
 	optional_idx creation;
