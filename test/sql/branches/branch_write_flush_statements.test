@@ -162,14 +162,14 @@ CALL disable_logging()
 
 # the source of each table of dev reads the versions born on branch 1 with the ends of branch 1
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility inlined_data_end %'
-                        AND query LIKE '% WHERE inlined_data_end.branch_id = 1 AND %'
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %{dev_t} inlined_data LEFT JOIN %ducklake_inlined_data_visibility %'
+                        AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 1 AND %'
                         AND query LIKE '%.branch_id = 1 AND inlined_data_end.table_id = 1 AND inlined_data_end.row_id %'
-                        AND query LIKE '%.{dev_t} inlined_data WHERE %_branch_id% = 1) inlined_data%WHERE 11 >= %'),
-       count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility inlined_data_end %'
-                        AND query LIKE '% WHERE inlined_data_end.branch_id = 1 AND %'
+                        AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 1) inlined_data%WHERE 11 >= %'),
+       count(*) FILTER (WHERE query LIKE '%FROM %{dev_u} inlined_data LEFT JOIN %ducklake_inlined_data_visibility %'
+                        AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 1 AND %'
                         AND query LIKE '%.branch_id = 1 AND inlined_data_end.table_id = 2 AND inlined_data_end.row_id %'
-                        AND query LIKE '%.{dev_u} inlined_data WHERE %_branch_id% = 1) inlined_data%WHERE 11 >= %')
+                        AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 1) inlined_data%WHERE 11 >= %')
 FROM attach_statements('dev')
 ----
 1	1
@@ -189,9 +189,9 @@ FROM attach_statements('dev')
 # it is read ahead of the rows of its table, an expiry between the two reads deletes dead rows with their ends
 query II
 SELECT min(position) FILTER (WHERE ends AND query LIKE '% WHERE table_id = 1 AND %')
-           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_t} inlined_data WHERE %'),
+           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_t} inlined_data LEFT JOIN %'),
        min(position) FILTER (WHERE ends AND query LIKE '% WHERE table_id = 2 AND %')
-           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_u} inlined_data WHERE %')
+           < min(position) FILTER (WHERE query LIKE '%FROM %{dev_u} inlined_data LEFT JOIN %')
 FROM (SELECT position, query,
              query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %' AS ends
       FROM attach_statements('dev'))
@@ -345,7 +345,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 
 # the statements of the call in front of its commit and in its batch
 query IIIIII
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility %FROM %inlined_data WHERE %'),
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %inlined_data LEFT JOIN %ducklake_inlined_data_visibility %'),
        count(*) FILTER (WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %'),
        count(*) FILTER (WHERE query LIKE '%SELECT file_id, row_id, begin_snapshot, branch_id FROM %'),
        count(*) FILTER (WHERE query LIKE '%data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snap%'),

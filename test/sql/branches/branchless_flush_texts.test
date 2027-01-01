@@ -70,10 +70,10 @@ CALL disable_logging()
 # the source reads the versions born on branch 0 with the ends of branch 0
 query I
 SELECT count(*) FROM attach_statements('dl')
-WHERE query LIKE '%FROM (SELECT inlined_data.*, (SELECT inlined_data_end.end_snapshot FROM %) AS %_end_snapshot% FROM %'
-  AND query LIKE '%ducklake_inlined_data_visibility inlined_data_end WHERE inlined_data_end.branch_id = 0 AND %'
-  AND query LIKE '% inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
-  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data WHERE %_branch_id% = 0) inlined_data%WHERE 5 >= %_begin_sn%'
+WHERE query LIKE '%FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %_ducklake_end_snapshot% FROM %'
+  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %ducklake_inlined_data_visibility inlined_data_e%'
+  AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
+  AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 0) inlined_data%WHERE 5 >= %_ducklake_begin_snap%'
 ----
 1
 
@@ -151,10 +151,10 @@ CALL disable_logging()
 
 query I
 SELECT count(*) FROM attach_statements('dl')
-WHERE query LIKE '%FROM (SELECT inlined_data.*, (SELECT inlined_data_end.end_snapshot FROM %) AS %_end_snapshot% FROM %'
-  AND query LIKE '%ducklake_inlined_data_visibility inlined_data_end WHERE inlined_data_end.branch_id = 0 AND %'
-  AND query LIKE '% inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
-  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data WHERE %_branch_id% = 0) inlined_data%WHERE 10 >= %_begin_sn%'
+WHERE query LIKE '%FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %_ducklake_end_snapshot% FROM %'
+  AND query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %ducklake_inlined_data_visibility inlined_data_e%'
+  AND query LIKE '% inlined_data_end ON inlined_data_end.branch_id = 0 AND inlined_data_end.table_id = 1 AND %'
+  AND query LIKE '% WHERE inlined_data.%_ducklake_branch_id% = 0) inlined_data%WHERE 10 >= %_ducklake_begin_snap%'
 ----
 1
 
@@ -225,7 +225,7 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1 inlined_data WHERE %'),
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1 inlined_data LEFT JOIN %'),
        count(*) FILTER (WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %')
 FROM attach_statements('dl')
 ----

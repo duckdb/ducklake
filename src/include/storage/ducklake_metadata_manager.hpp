@@ -1671,9 +1671,11 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
-	//! Whether the table has several inlined tables and a scan of their ends can skip those of the other tables
-	bool SharesInlinedEnds(const DuckLakeTableEntry &table) const;
-	bool SharesInlinedEnds(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) const;
+	//! The inlined rows for a reader of whole rows, with the query that fits the columns of their table
+	string InlinedPayloadSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
+	                            idx_t start_snapshot = 0, idx_t branch_id = 0) const;
+	string InlinedPayloadSource(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot,
+	                            idx_t start_snapshot = 0) const;
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const string &source, const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);

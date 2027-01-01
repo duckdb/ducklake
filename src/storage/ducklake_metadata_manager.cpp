@@ -7242,8 +7242,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
-	auto source = InlinedPayloadSource(inlined_table_name, col_names, transaction.GetCatalog().SupportsRowVisibility(),
-	                                   SharesInlinedEnds(table), 0, branch_id);
+	auto source = InlinedPayloadSource(inlined_table_name, table, 0, branch_id);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -7356,18 +7355,40 @@ WHERE inlined_data.%s = %d))",
 	                          source, col_names.branch_id, branch_id);
 }
 
-bool DuckLakeMetadataManager::SharesInlinedEnds(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) const {
-	auto &catalog = transaction.GetCatalog();
-	if (!catalog.SupportsRowVisibility()) {
-		// the rows of an older catalog hold their ends
-		return false;
+//! Whether every row of the table is small, only values without a fixed size make rows long
+static bool HasFixedSizeRows(const DuckLakeTableEntry &table) {
+	for (auto &col : table.GetColumns().Physical()) {
+		if (!TypeIsConstantSize(col.Type().InternalType())) {
+			return false;
+		}
 	}
-	auto table = catalog.GetEntryById(transaction, snapshot, TableIndex(InlinedTableId(inlined_table_name)));
-	return table && SharesInlinedEnds(table->Cast<DuckLakeTableEntry>());
+	return true;
 }
 
-bool DuckLakeMetadataManager::SharesInlinedEnds(const DuckLakeTableEntry &table) const {
-	return ScansTakeJoinFilters() && table.GetInlinedDataTables().size() > 1;
+string DuckLakeMetadataManager::InlinedPayloadSource(const Identifier &inlined_table_name,
+                                                     const DuckLakeTableEntry &table, idx_t start_snapshot,
+                                                     idx_t branch_id) const {
+	if (HasFixedSizeRows(table)) {
+		// the hash table of a join can hold these rows
+		return InlinedRowSource(inlined_table_name, branch_id);
+	}
+	bool shares_ends = ScansTakeJoinFilters() && table.GetInlinedDataTables().size() > 1;
+	return InlinedPayloadSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility(),
+	                            shares_ends, start_snapshot, branch_id);
+}
+
+string DuckLakeMetadataManager::InlinedPayloadSource(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot,
+                                                     idx_t start_snapshot) const {
+	auto &catalog = transaction.GetCatalog();
+	optional_ptr<CatalogEntry> table;
+	if (catalog.SupportsRowVisibility()) {
+		table = catalog.GetEntryById(transaction, snapshot, TableIndex(InlinedTableId(inlined_table_name)));
+	}
+	if (!table) {
+		// the rows of an older catalog hold their ends
+		return InlinedRowSource(inlined_table_name);
+	}
+	return InlinedPayloadSource(inlined_table_name, table->Cast<DuckLakeTableEntry>(), start_snapshot);
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8647,16 +8668,13 @@ WHERE %s;)",
 		                       RowVisibility(catalog.AttachedChain(), "inlined_data",
 		                                     InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}")));
 	}
-	return QueryInlinedRows(snapshot,
-	                        StringUtil::Format(
-	                            R"(
+	return QueryInlinedRows(snapshot, StringUtil::Format(
+	                                      R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);)",
-	                            projection,
-	                            InlinedPayloadSource(inlined_table_name, col_names, catalog.SupportsRowVisibility(),
-	                                                 SharesInlinedEnds(inlined_table_name, snapshot)),
-	                            col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot));
+	                                      projection, InlinedPayloadSource(inlined_table_name, snapshot),
+	                                      col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot));
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
@@ -8689,8 +8707,7 @@ WHERE %s AND inlined_data.%s >= %d;)",
 		                                                         InlinedBirthView(catalog.AttachedChain(), col_names),
 		                                                         col_names.begin_snapshot, start_snapshot.snapshot_id));
 	}
-	auto source = InlinedPayloadSource(inlined_table_name, col_names, catalog.SupportsRowVisibility(),
-	                                   SharesInlinedEnds(inlined_table_name, end_snapshot), start_snapshot.snapshot_id);
+	auto source = InlinedPayloadSource(inlined_table_name, end_snapshot, start_snapshot.snapshot_id);
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, source, columns_to_read, col_names.begin_snapshot);
 }
 
