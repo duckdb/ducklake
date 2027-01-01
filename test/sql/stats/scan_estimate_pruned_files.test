@@ -1,0 +1,479 @@
+# name: test/sql/stats/scan_estimate_pruned_files.test
+# description: The estimate of a filtered scan is at most the rows of the files that its filters leave
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_pruned_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.small AS SELECT 1 AS i, 1 AS j
+
+statement ok
+INSERT INTO lake.small VALUES (2, 2)
+
+# the scan of a small table that the transaction changed lists its files once for all steps of a recursion
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.small VALUES (3, 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+WITH RECURSIVE steps(n) AS (
+    SELECT 0 UNION ALL SELECT n + 1 FROM lake.small, steps WHERE n < 5 AND (i = 1 OR j = 2))
+SELECT max(n) FROM steps
+----
+5
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+1
+
+statement ok
+ROLLBACK
+
+statement ok
+CREATE TABLE lake.readings (id BIGINT, ts TIMESTAMP, v DOUBLE)
+
+statement ok
+ALTER TABLE lake.readings SET PARTITIONED BY (year(ts), month(ts))
+
+# one file of 20000 rows per month
+statement ok
+INSERT INTO lake.readings
+SELECT i, TIMESTAMP '2025-01-01' + to_months((i // 20000)::INTEGER) + to_minutes(i % 20000), i // 20000
+FROM range(240000) t(i)
+
+query II
+EXPLAIN SELECT v FROM lake.readings
+----
+physical_plan	<REGEX>:.*~240,000 rows.*
+
+# a month and an hour leave one file
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-01' AND ts < TIMESTAMP '2025-07-01'
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-01' AND ts < TIMESTAMP '2025-06-01 01:00:00'
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# no file has rows of the end of the month
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-20' AND ts < TIMESTAMP '2025-07-01'
+----
+physical_plan	<REGEX>:.*~0 rows.*
+
+# DuckDB copies the scan below a window to aggregate its rows, and hashes the smaller side of the join with the copy
+query II
+EXPLAIN SELECT *, sum(v) OVER (PARTITION BY id % 10) FROM lake.readings
+WHERE ts >= TIMESTAMP '2025-06-01' AND ts < TIMESTAMP '2025-07-01'
+----
+physical_plan	<REGEX>:.*~20,000 rows.*~20,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-01' AND ts < TIMESTAMP '2025-07-01'
+QUALIFY ts = max(ts) OVER (PARTITION BY id % 10)
+----
+physical_plan	<!REGEX>:.*~48,000 rows.*
+
+# seven files are more than the fifth of the table that DuckDB takes for a range
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-01'
+----
+physical_plan	<REGEX>:.*~48,000 rows.*
+
+# a disjunction over two columns leaves the first and the last file
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts < TIMESTAMP '2025-02-01' OR id >= 230000
+----
+physical_plan	<REGEX>:.*~40,000 rows.*
+
+# only the statistics read with the files decide these filters
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE month(ts) = 6
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE id IN (10000, 130000, NULL)
+----
+physical_plan	<REGEX>:.*~40,000 rows.*
+
+# deleted rows stay in the count of their file
+statement ok
+DELETE FROM lake.readings WHERE id < 5
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts < TIMESTAMP '2025-02-01'
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# an older snapshot has its own files
+statement ok
+INSERT INTO lake.readings SELECT 300000 + i, TIMESTAMP '2025-06-20', nullif(i, 0) FROM range(1000) t(i)
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~21,000 rows.*
+
+query II
+EXPLAIN SELECT v FROM lake.readings AT (VERSION => 5) WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# a transaction that changed the table lists the files when the scan starts, so it keeps the estimate of a range
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.readings SELECT 400000 + i, TIMESTAMP '2025-06-20', i FROM range(1000) t(i)
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~48,400 rows.*
+
+query I
+SELECT count(*) FROM (SELECT v FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30' LIMIT 21999)
+----
+21999
+
+statement ok
+ROLLBACK
+
+# a statement that changes the table before its scan starts lists the files again
+statement ok
+BEGIN
+
+query II
+WITH deleted AS (DELETE FROM lake.readings WHERE id < 100)
+SELECT count(*), min(id) FROM lake.readings WHERE ts < TIMESTAMP '2025-02-01' OR id = 230000
+----
+19901	100
+
+statement ok
+ROLLBACK
+
+# the plan and the scan share one read of the file list
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(v) FROM lake.readings WHERE ts >= TIMESTAMP '2025-06-01' AND ts < TIMESTAMP '2025-07-01'
+----
+20999
+
+query I
+SELECT count(v) FROM lake.readings WHERE year(ts) = 2025 AND month(ts) = 6
+----
+20999
+
+# DuckDB leaves out the check for an overflow here
+query I
+SELECT count(v) FROM lake.readings WHERE id * 2 >= 460000
+----
+10999
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT data.data_file_id%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# DuckDB plans both scans of this query twice, one of them has filters on two columns
+query I
+WITH pairs AS NOT MATERIALIZED (
+    SELECT june.id FROM lake.readings june JOIN lake.readings may ON june.id = may.id + 20000
+    WHERE june.ts BETWEEN '2025-06-01' AND '2025-06-30' AND june.v >= 5
+      AND may.ts BETWEEN '2025-05-01' AND '2025-05-30')
+SELECT count(*) FROM pairs a JOIN pairs b USING (id)
+----
+20000
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+2
+
+# DuckDB removes filters that no row or every row of the table passes, so they list no files and read no statistics
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(v) FROM lake.readings WHERE id < 0
+----
+0
+
+query I
+SELECT count(v) FROM lake.readings WHERE id >= 0 AND ts < TIMESTAMP '2025-02-01'
+----
+19995
+
+query II
+SELECT count(*) FILTER (query LIKE '%AS data_path%'), count(*) FILTER (query LIKE '%column_id = 1 %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# joins share the list too, their filters on another and on the same column then prune the listed files
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.readings r JOIN range(130000, 130005) t(k) ON r.id = t.k
+WHERE r.ts >= TIMESTAMP '2025-06-01'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.readings r JOIN range(130000, 130005) t(k) ON r.id = t.k
+WHERE r.id >= 100000
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.readings r JOIN range(130000, 130005) t(k) ON r.id = t.k
+WHERE r.ts < TIMESTAMP '2025-02-01' OR r.id >= 100000
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# DuckDB adds the range of the keys of a table to the scan that it has planned
+statement ok
+CREATE TEMP TABLE keys AS SELECT 130000 + i AS k FROM range(5) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.readings r JOIN keys ON r.id = keys.k WHERE r.ts >= TIMESTAMP '2025-06-01'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# more than 20 scattered keys, which are looked up as a list
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.readings r JOIN (SELECT 130000 + i * i AS k FROM range(30) t(i)) t ON r.id = t.k
+WHERE r.ts >= TIMESTAMP '2025-06-01'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# DuckDB joins a long list of values, whose filter prunes no more files, but the filter of another join can
+query II
+EXPLAIN ANALYZE SELECT count(v) FROM lake.readings
+WHERE id IN (10000, 130000, 130001, 130002, 130003, 130004, 130005)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+query II
+EXPLAIN ANALYZE SELECT count(v) FROM lake.readings r JOIN range(130000, 130001) t(k) ON r.id = t.k
+WHERE r.id IN (10000, 130000, 130001, 130002, 130003, 130004, 130005)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# one thread without read-ahead reads the files in the order of a top-N and skips the ones below its bound
+statement ok
+SET threads = 1
+
+statement ok
+SET read_ahead_depth = 0
+
+query II
+EXPLAIN ANALYZE SELECT v FROM lake.readings
+WHERE ts >= TIMESTAMP '2025-07-01' ORDER BY v DESC LIMIT 1
+----
+analyzed_plan	<REGEX>:.*Total Files Skipped: 5\s.*
+
+query II
+SELECT count(*) FILTER (query LIKE '%AS data_path%'), count(*) FILTER (query LIKE '%SELECT data.data_file_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+8	15
+
+statement ok
+RESET threads
+
+statement ok
+RESET read_ahead_depth
+
+# a join prunes by the partitions of a table too, also when the listed files are far apart
+statement ok
+CREATE TABLE lake.sensors (p INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE lake.sensors SET PARTITIONED BY (p, bucket(4, k))
+
+statement ok
+INSERT INTO lake.sensors SELECT i % 20, i // 20 FROM range(20000) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.sensors JOIN range(500, 501) t(k) USING (k) WHERE p IN (0, 19)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.sensors JOIN range(19, 21) t(p) USING (p) WHERE k = 500 AND sensors.p <> 1
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a catalog with many files does not look for all files of the partition, as the listed ones are few
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 50000
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM lake.sensors JOIN range(19, 20) t(p) USING (p) WHERE k = 500
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%SELECT data.data_file_id%data_file_id BETWEEN%' AND query NOT LIKE '%partition_files%'
+----
+1
+
+# joins over ranges that leave the same file share a scan of it
+statement ok
+CREATE TEMP TABLE rooms AS SELECT i AS id, i % 50 AS room FROM range(240000) t(i)
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM lake.readings JOIN rooms USING (id) WHERE room = 3 AND ts BETWEEN '2025-05-01' AND '2025-05-05'
+UNION ALL
+SELECT count(*) FROM lake.readings JOIN rooms USING (id) WHERE room = 3 AND ts BETWEEN '2025-05-03' AND '2025-05-07'
+----
+analyzed_plan	<REGEX>:.*CTE.*Total Files Read: 1\s.*
+
+# a statement that compacts a table lists the files again, here for both joins that share the scan
+query III
+SELECT count(*), min(r.id), (SELECT count(*) FROM ducklake_merge_adjacent_files('lake', 'small'))
+FROM lake.readings r JOIN rooms USING (id) WHERE room = 3 AND ts BETWEEN '2025-05-01' AND '2025-05-05'
+UNION ALL
+SELECT count(*), min(r.id), 0
+FROM lake.readings r JOIN rooms USING (id) WHERE room = 3 AND ts BETWEEN '2025-05-03' AND '2025-05-07'
+ORDER BY ALL
+----
+115	82903	0
+116	80003	1
+
+# a statement that plans a query for every row keeps the lists of a hundred scans at most
+foreach scans,lists 100,100 101,202
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT bool_and(plan->>'error' = 'false') FROM (
+    SELECT json_serialize_plan('SELECT v FROM lake.readings WHERE id > ' || i % {scans}, optimize := true) AS plan
+    FROM range(2 * {scans}) t(i))
+----
+true
+
+query I
+SELECT count(*) = {lists} FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+true
+
+endloop
+
+# a condition that can raise an error prunes files too, also beside one that every row passes
+statement ok
+CREATE TABLE lake.factors AS SELECT 1 AS k, -1::BIGINT AS p FROM range(1000)
+
+statement ok
+INSERT INTO lake.factors SELECT 1, 1 FROM range(1000)
+
+statement ok
+INSERT INTO lake.factors SELECT 2, 10 FROM range(20000)
+
+query II
+EXPLAIN SELECT p FROM lake.factors WHERE k = 1 AND p < 100 AND p * 1000000000000000000 > 5
+----
+physical_plan	<REGEX>:.*~1,000 rows.*
+
+query II
+SELECT count(*), max(p) FROM lake.factors WHERE k = 1 AND p < 100 AND p * 1000000000000000000 > 5
+----
+1000	1
+
+# a nested field prunes files too
+statement ok
+CREATE TABLE lake.points AS SELECT {'x': i} AS p FROM range(1000) t(i)
+
+statement ok
+INSERT INTO lake.points SELECT {'x': 5000 + i} FROM range(10) t(i)
+
+query II
+EXPLAIN SELECT p FROM lake.points WHERE p.x >= 5000
+----
+physical_plan	<REGEX>:.*~10 rows.*
+
+# a prepared scan lists the files again after a change
+statement ok
+PREPARE late AS SELECT count(*), sum(p.x) FROM lake.points WHERE p.x >= 5000
+
+query II
+EXECUTE late
+----
+10	50045
+
+statement ok
+INSERT INTO lake.points SELECT {'x': 6000 + i} FROM range(2) t(i)
+
+query II
+EXECUTE late
+----
+12	62046
+
+# the footer of an added file can count too few rows, here one of five, so the scan has no maximum
+statement ok
+CREATE TABLE lake.added AS SELECT i FROM 'duckdb/data/parquet-testing/footer_row_count_mismatch.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added', 'duckdb/data/parquet-testing/footer_row_count_mismatch.parquet')
+
+statement ok
+INSERT INTO lake.added SELECT 1000 + i FROM range(100000) t(i)
+
+query I
+SELECT i FROM lake.added WHERE i < 4 LIMIT 2
+----
+0
+1
+
+query II
+EXPLAIN SELECT i FROM lake.added WHERE i < 4
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# a file whose rows are not counted leaves the scan without a bound
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET record_count = NULL WHERE table_id = 2 AND record_count = 1000
+
+query II
+EXPLAIN SELECT v FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+physical_plan	<REGEX>:.*~48,200 rows.*
+
+query I
+SELECT count(v) FROM lake.readings WHERE ts BETWEEN '2025-06-01' AND '2025-06-30'
+----
+20999

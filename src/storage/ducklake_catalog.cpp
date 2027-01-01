@@ -1301,6 +1301,19 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 	return row_count;
 }
 
+idx_t DuckLakeCatalog::GetStoredInlinedRowCount(DuckLakeTransaction &transaction, TableIndex table_id,
+                                                const vector<DuckLakeInlinedTableInfo> &inlined_tables) {
+	auto snapshot = transaction.GetSnapshot();
+	auto key = NetRowCountCacheKey(table_id) + ":inlined";
+	auto cached = GetObjectCacheInstance().Get<DuckLakeTableNetRowCountCacheEntry>(key);
+	if (cached && cached->snapshot_id == snapshot.snapshot_id) {
+		return cached->row_count;
+	}
+	auto row_count = transaction.GetMetadataManager().GetStoredInlinedRowCount(inlined_tables);
+	PutCacheEntry(std::move(key), make_shared_ptr<DuckLakeTableNetRowCountCacheEntry>(snapshot.snapshot_id, row_count));
+	return row_count;
+}
+
 idx_t DuckLakeCatalog::GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id) {
 	auto snapshot = transaction.GetSnapshot();
 	auto &cache = GetObjectCacheInstance();

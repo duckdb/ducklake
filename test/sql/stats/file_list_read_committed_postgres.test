@@ -38,3 +38,12 @@ query I
 SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
 ----
 3
+
+# the files that the filter leaves can change too, so the estimate does not count them
+statement ok
+INSERT INTO shared.events SELECT 100 + i, 2 FROM range(90) t(i)
+
+query II
+EXPLAIN SELECT * FROM shared.events WHERE id < 50
+----
+physical_plan	<REGEX>:.*~26 rows.*

@@ -365,6 +365,8 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
+	auto &file_list = bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>();
+	serializer.WritePropertyWithDefault<string>(109, "file_identity", file_list.RegisterFileIdentity());
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -389,6 +391,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
+	auto file_identity = deserializer.ReadPropertyWithDefault<string>(109, "file_identity");
 
 	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
 	if (!function.function) {
@@ -413,6 +416,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
+	func_info.file_identity = std::move(file_identity);
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

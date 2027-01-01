@@ -115,6 +115,30 @@ SELECT id, snapshot_id = getvariable('first_delete') FROM ducklake_table_deletio
 2	true
 3	false
 
+# a transaction that changed the table lists the files of a delete with its filters as well
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO events VALUES (7, '2026-01-07', 'bucket')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+DELETE FROM events WHERE ts < TIMESTAMP '2026-01-04'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.delete_file_id, data.record_count%' AND query LIKE '%ducklake_file_column_stats%'
+----
+1
+
+statement ok
+ROLLBACK
+
 # An added column has no stats in old files; newly written all-NULL columns have NULL min/max stats.
 statement ok
 ALTER TABLE events ADD COLUMN score INTEGER
@@ -144,11 +168,21 @@ CREATE TABLE temporal_events(ts TIMESTAMP)
 statement ok
 INSERT INTO temporal_events VALUES (TIMESTAMP '-0001-01-01'), (TIMESTAMP '2026-01-01'), (TIMESTAMP '10000-01-01')
 
+# a transaction that changed the table reads its file list when the scan starts, with the filters of the Top-N too
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO temporal_events VALUES (TIMESTAMP '2025-01-01')
+
 # Both unsafe bounds must remain open for pruning; Top-N ordering keeps a NULL cast result.
 query T
 SELECT ts FROM temporal_events WHERE ts >= TIMESTAMP '2026-01-01' AND ts < TIMESTAMP '2027-01-01' ORDER BY ts DESC LIMIT 1
 ----
 2026-01-01 00:00:00
+
+statement ok
+ROLLBACK
 
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN

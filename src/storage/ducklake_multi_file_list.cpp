@@ -15,12 +15,16 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "storage/ducklake_table_entry.hpp"
 
@@ -29,9 +33,11 @@ namespace duckdb {
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              vector<DuckLakeDataFile> transaction_local_files_p,
                                              shared_ptr<DuckLakeInlinedData> transaction_local_data_p,
-                                             unique_ptr<FilterPushdownInfo> filter_info_p)
+                                             unique_ptr<FilterPushdownInfo> filter_info_p,
+                                             shared_ptr<DuckLakePlannedLists> planned_lists_p)
     : read_info(read_info), read_file_list(false), transaction_local_files(std::move(transaction_local_files_p)),
-      transaction_local_data(std::move(transaction_local_data_p)), filter_info(std::move(filter_info_p)) {
+      transaction_local_data(std::move(transaction_local_data_p)), filter_info(std::move(filter_info_p)),
+      planned_lists(std::move(planned_lists_p)) {
 }
 
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
@@ -197,21 +203,80 @@ static const Expression &UnwrapOptionalFilter(const Expression &filter) {
 	return optional_child ? UnwrapOptionalFilter(*optional_child) : filter;
 }
 
-static bool HasSameColumnFilters(const FilterPushdownInfo &left, const FilterPushdownInfo &right) {
-	if (left.column_filters.size() != right.column_filters.size()) {
+static void CollectConditions(const Expression &filter, vector<reference<const Expression>> &conditions) {
+	if (filter.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+		conditions.push_back(filter);
+		return;
+	}
+	for (auto &child : filter.Cast<BoundConjunctionExpression>().GetChildren()) {
+		CollectConditions(*child, conditions);
+	}
+}
+
+static unique_ptr<ExpressionFilter> CombineConditions(const vector<reference<const Expression>> &conditions) {
+	vector<unique_ptr<Expression>> copies;
+	for (auto &condition : conditions) {
+		copies.push_back(condition.get().Copy());
+	}
+	return make_uniq<ExpressionFilter>(
+	    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(copies)));
+}
+
+//! Whether no value of a list that the files were listed with fails a condition, which then prunes no more files.
+//! DuckDB joins a long list of values, and the filter of that join is such a condition.
+static bool PassesListedValues(const Expression &condition, const Expression &listed_condition) {
+	if (!ExpressionFilter::IsNativeInFilter(listed_condition) ||
+	    ExpressionFilter::ContainsInternalFunction(condition, DynamicFilterScalarFun::NAME)) {
 		return false;
 	}
-	for (auto &entry : left.column_filters) {
-		auto right_entry = right.column_filters.find(entry.first);
-		if (right_entry == right.column_filters.end()) {
-			return false;
-		}
-		auto &filter = UnwrapOptionalFilter(*entry.second.table_filter->expr);
-		if (!filter.Equals(UnwrapOptionalFilter(*right_entry->second.table_filter->expr))) {
-			return false;
+	auto &children = listed_condition.Cast<BoundOperatorExpression>().GetChildren();
+	return std::none_of(children.begin() + 1, children.end(), [&](const unique_ptr<Expression> &child) {
+		auto stats = BaseStatistics::FromConstant(child->Cast<BoundConstantExpression>().GetValue());
+		auto result = ExpressionFilter::CheckExpressionStatistics(condition, stats);
+		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	});
+}
+
+//! The text of a condition on a column, without the aliases that a cast prints in place of its input
+static string ConditionToString(const Expression &condition, const string &column_name) {
+	ExpressionFilter filter(condition.Copy());
+	ExpressionIterator::EnumerateExpression(filter.expr, [](Expression &child) { child.ClearAlias(); });
+	return filter.ToString(column_name);
+}
+
+//! Whether two conditions read the same. DuckDB drops the overflow checks of arithmetic that cannot overflow, and the
+//! expressions with and without them are not equal
+static bool HasSameText(const Expression &left, const Expression &right) {
+	return left.GetExpressionType() == right.GetExpressionType() &&
+	       ConditionToString(left, string()) == ConditionToString(right, string());
+}
+
+//! The conditions of a column filter that the files were not listed with, null without any
+static unique_ptr<ExpressionFilter> GetNewConditions(const FilterPushdownInfo &listed_filters,
+                                                     const ColumnFilterInfo &column_filter) {
+	vector<reference<const Expression>> listed_conditions;
+	auto entry = listed_filters.column_filters.find(column_filter.column_field_index);
+	if (entry != listed_filters.column_filters.end()) {
+		CollectConditions(*entry->second.table_filter->expr, listed_conditions);
+	}
+	vector<reference<const Expression>> conditions;
+	CollectConditions(*column_filter.table_filter->expr, conditions);
+	vector<reference<const Expression>> new_conditions;
+	for (auto &condition : conditions) {
+		auto &new_condition = UnwrapOptionalFilter(condition);
+		auto is_applied = [&](const Expression &listed) {
+			auto &listed_condition = UnwrapOptionalFilter(listed);
+			return new_condition.Equals(listed_condition) || PassesListedValues(new_condition, listed_condition) ||
+			       HasSameText(new_condition, listed_condition);
+		};
+		// joins check their keys for NULL, which hardly prunes files
+		if (condition.get().GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL &&
+		    std::none_of(listed_conditions.begin(), listed_conditions.end(), is_applied)) {
+			new_conditions.push_back(condition);
 		}
 	}
-	return true;
+	return new_conditions.empty() ? nullptr : CombineConditions(new_conditions);
 }
 
 unique_ptr<MultiFileList>
@@ -248,13 +313,40 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 		// no pushdown possible
 		return nullptr;
 	}
-	if (filter_info && HasSameColumnFilters(*filter_info, *pushdown_info) &&
-	    !read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id)) {
-		return nullptr;
+	if (filter_info && !read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id)) {
+		FilterPushdownInfo new_filters;
+		for (auto &entry : pushdown_info->column_filters) {
+			auto new_conditions = GetNewConditions(*GetFilterInfo(), entry.second);
+			if (new_conditions) {
+				new_filters.column_filters.emplace(
+				    entry.first, ColumnFilterInfo(entry.first, entry.second.column_type, std::move(new_conditions)));
+			}
+		}
+		// a single file is not worth another query
+		if (new_filters.Empty() || (read_file_list && GetInlinedDataFileStart() <= 1)) {
+			return nullptr;
+		}
+		if (read_file_list) {
+			return FilterFiles(new_filters, std::move(pushdown_info));
+		}
 	}
 
 	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
 	                                        std::move(pushdown_info));
+}
+
+unique_ptr<MultiFileList> DuckLakeMultiFileList::FilterFiles(FilterPushdownInfo &new_filters,
+                                                             unique_ptr<FilterPushdownInfo> pushdown_info) const {
+	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                               std::move(pushdown_info));
+	result->files = read_info.GetTransaction()->GetMetadataManager().FilterFiles(read_info.table, read_info.snapshot,
+	                                                                             new_filters, files);
+	// the filters do not prune the inlined tables
+	result->files.insert(result->files.end(), files.begin() + NumericCast<int64_t>(GetInlinedDataFileStart()),
+	                     files.end());
+	result->inlined_data_tables = inlined_data_tables;
+	result->read_file_list = true;
+	return std::move(result);
 }
 
 template <class FUNC>
@@ -392,6 +484,19 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::BuildFilterTree(ClientCont
 	return state.AddLeaves(*node) ? std::move(node) : nullptr;
 }
 
+//! Whether a filter compares a column with a list of constants, which the combiner always pushes
+static bool IsConstantList(const Expression &filter) {
+	if (filter.GetExpressionType() != ExpressionType::COMPARE_IN) {
+		return false;
+	}
+	auto &children = filter.Cast<BoundOperatorExpression>().GetChildren();
+	return ExpressionFilter::IsSimpleFilterColumnRef(*children[0]) &&
+	       std::all_of(children.begin() + 1, children.end(), [](const unique_ptr<Expression> &child) {
+		       return child->GetExpressionType() == ExpressionType::VALUE_CONSTANT &&
+		              !child->Cast<BoundConstantExpression>().GetValue().IsNull();
+	       });
+}
+
 unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientContext &context,
                                                                        const MultiFileOptions &options,
                                                                        MultiFilePushdownInfo &info,
@@ -414,6 +519,18 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
 		AddFilterToPushdownInfo(*pushdown_info, column_id, entry.TakeFilter());
+	}
+
+	// DuckDB also pushes the other filters on one column into the scan, which the statistics of a file can decide
+	for (auto &filter : filters) {
+		// a list can be long, so the combiner is not asked again whether it pushed it
+		if (filter->IsVolatile() || IsConstantList(*filter) || CombineFilterNode(context, info, *filter)) {
+			continue;
+		}
+		auto node = GetExpressionFilterNode(info, *filter);
+		if (node) {
+			AddFilterNodeToPushdownInfo(*pushdown_info, *node);
+		}
 	}
 
 	// a disjunction cannot be reduced to per-column filters without losing the correlation between them
@@ -456,8 +573,17 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		return nullptr;
 	}
 
+	if (planned_row_count.IsValid() && pushdown_info->filter_trees.size() == filter_info->filter_trees.size()) {
+		// DuckDB derives filters from a join after it has planned the scan, which prune the listed files when it starts
+		auto result = Copy();
+		auto &file_list = result->Cast<DuckLakeMultiFileList>();
+		file_list.listed_filters = GetFilterInfo()->Copy();
+		file_list.filter_info = std::move(pushdown_info);
+		return result;
+	}
+
 	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	                                        std::move(pushdown_info), DuckLakePlannedLists::Get(context));
 }
 
 FileExpandResult DuckLakeMultiFileList::GetExpandResult() const {
@@ -474,7 +600,7 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 		if (!stats || stats->record_count_unknown) {
 			return nullptr;
 		}
-		return make_uniq<NodeStatistics>(stats->record_count);
+		return BoundCardinality(context, stats->record_count);
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 	auto record_count = read_info.table.GetRecordCount(transaction);
@@ -488,7 +614,171 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	if (transaction_local_data) {
 		cardinality += transaction_local_data->Count();
 	}
-	return make_uniq<NodeStatistics>(cardinality);
+	return BoundCardinality(context, cardinality);
+}
+
+unique_ptr<NodeStatistics> DuckLakeMultiFileList::BoundCardinality(ClientContext &context, idx_t cardinality) const {
+	PlanFiles(context, cardinality);
+	if (!planned_row_count.IsValid()) {
+		return make_uniq<NodeStatistics>(cardinality);
+	}
+	lock_guard<mutex> l(file_lock);
+	auto is_added = [](const DuckLakeFileListEntry &file_entry) {
+		return file_entry.mapping_id.IsValid();
+	};
+	if (std::any_of(files.begin(), files.end(), is_added)) {
+		// the footer of an added file can count too few rows, and DuckDB takes a maximum as a proof
+		return make_uniq<NodeStatistics>(cardinality);
+	}
+	return make_uniq<NodeStatistics>(cardinality, planned_row_count.GetIndex());
+}
+
+//! What the statistics of its column tell about a condition, as DuckDB checks it to remove filters
+static FilterPropagateResult CheckCondition(ClientContext &context, const Expression &condition,
+                                            const BaseStatistics &stats) {
+	if (BoundComparisonExpression::IsComparison(condition)) {
+		ExpressionType comparison_type;
+		auto constant = ExpressionFilter::TryGetColumnConstantComparison(condition.Cast<BoundFunctionExpression>(),
+		                                                                 comparison_type);
+		if (constant) {
+			return StatisticsPropagator::PropagateComparison(stats, BaseStatistics::FromConstant(constant->GetValue()),
+			                                                 comparison_type);
+		}
+	}
+	return ExpressionFilter::CheckExpressionStatistics(context, condition, stats);
+}
+
+//! Remove the filters that every row of a table passes, returns false if none is left or if no row passes one
+static bool RemoveDecidedFilters(ClientContext &context, DuckLakeTableEntry &table, FilterPushdownInfo &filter_info) {
+	auto &column_filters = filter_info.column_filters;
+	for (auto entry = column_filters.begin(); entry != column_filters.end();) {
+		auto stats = table.GetStatistics(context, *table.GetFieldId(FieldIndex(entry->first)));
+		vector<reference<const Expression>> conditions;
+		CollectConditions(*entry->second.table_filter->expr, conditions);
+		// DuckDB can keep a condition that every row passes beside one that can raise an error
+		bool is_decided = true;
+		for (auto &condition : conditions) {
+			auto result =
+			    stats ? CheckCondition(context, condition, *stats) : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				return false;
+			}
+			is_decided = is_decided && result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+		entry = is_decided ? column_filters.erase(entry) : std::next(entry);
+	}
+	return !filter_info.Empty();
+}
+
+void DuckLakeMultiFileList::PlanFiles(ClientContext &context, idx_t cardinality) const {
+	auto transaction_ref = read_info.GetTransaction();
+	auto &transaction = *transaction_ref;
+	if (planned || !planned_lists) {
+		return;
+	}
+	planned = true;
+	if (transaction.FilesMayHaveChanged(read_info.table_id)) {
+		// the scan lists its files with the filters that it still has when it starts
+		static constexpr idx_t MAX_FILES = 10;
+		// the files of all tables are numbered together, so the next id bounds how many this one has
+		shares_small_table = transaction.GetLatestSnapshot().next_file_id <= MAX_FILES &&
+		                     transaction_local_files.size() <= MAX_FILES && cardinality <= DEFAULT_ROW_GROUP_SIZE;
+		return;
+	}
+	if (CanUseGlobalStats() && !RemoveDecidedFilters(context, read_info.table, *filter_info)) {
+		return;
+	}
+	filter_info->planned_lists = planned_lists.get();
+	GetFiles();
+	lock_guard<mutex> l(file_lock);
+	filter_info->planned_lists = nullptr;
+	auto has_no_count = [](const DuckLakeFileListEntry &file_entry) {
+		return file_entry.data_type == DuckLakeDataType::DATA_FILE && !file_entry.file.row_count.IsValid();
+	};
+	if (std::any_of(files.begin(), files.end(), has_no_count)) {
+		// the scan lists the files when it starts, the filter of a join can leave few of so many
+		files.clear();
+		read_file_list = false;
+		return;
+	}
+	idx_t row_count = 0;
+	if (!inlined_data_tables.empty()) {
+		row_count = CanUseGlobalStats()
+		                ? transaction.GetCatalog().GetStoredInlinedRowCount(transaction, read_info.table_id,
+		                                                                    inlined_data_tables)
+		                : transaction.GetMetadataManager().GetStoredInlinedRowCount(inlined_data_tables);
+		if (row_count == 0) {
+			// the scan does not query empty tables
+			files.resize(files.size() - inlined_data_tables.size());
+			inlined_data_tables.clear();
+		}
+	}
+	auto can_skip = [&](const DuckLakeFileListEntry &file_entry) {
+		return DuckLakeMultiFileReader::CanSkipFile(file_entry, *filter_info, context);
+	};
+	files.erase(std::remove_if(files.begin(), files.end(), can_skip), files.end());
+	for (auto &file_entry : files) {
+		if (file_entry.data_type == DuckLakeDataType::DATA_FILE) {
+			row_count += file_entry.file.row_count.GetIndex();
+		}
+	}
+	planned_row_count = row_count;
+}
+
+//! The text of a filter with the id of its field, which the "#" tells from a constant
+static string FilterToString(const ColumnFilterInfo &column_filter) {
+	return ConditionToString(*column_filter.table_filter->expr, "#" + to_string(column_filter.column_field_index));
+}
+
+static string FilterToString(const DuckLakeFilterNode &node) {
+	if (node.type == DuckLakeFilterNodeType::COLUMN_FILTER) {
+		return FilterToString(*node.column_filter);
+	}
+	auto separator = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR ? " OR " : " AND ";
+	auto child_to_string = [](const unique_ptr<DuckLakeFilterNode> &child) {
+		return FilterToString(*child);
+	};
+	return "(" + StringUtil::Join(node.children, separator, child_to_string) + ")";
+}
+
+string DuckLakeMultiFileList::RegisterFileIdentity() const {
+	if (!planned_lists) {
+		return read_info.file_identity;
+	}
+	auto scan_filters = GetFilterInfo()->Copy();
+	if (shares_small_table) {
+		scan_filters->column_filters.clear();
+	}
+	vector<string> filters;
+	// the scan skips files by the statistics that are listed with them, unless its plan has removed those files
+	auto has_stats = [](const DuckLakeFileListEntry &file_entry) {
+		return !file_entry.column_min_max.empty();
+	};
+	if (planned_row_count.IsValid() || (read_file_list && std::none_of(files.begin(), files.end(), has_stats))) {
+		string file_ids = "files";
+		auto file_count = GetInlinedDataFileStart();
+		for (idx_t file_idx = 0; file_idx < file_count; file_idx++) {
+			file_ids += " " + to_string(files[file_idx].file_id.index);
+		}
+		filters.push_back(std::move(file_ids));
+	} else {
+		for (auto &entry : scan_filters->column_filters) {
+			filters.push_back(FilterToString(entry.second));
+		}
+	}
+	for (auto &tree : scan_filters->filter_trees) {
+		filters.push_back(FilterToString(*tree.root));
+	}
+	if (filters.empty()) {
+		return string();
+	}
+	std::sort(filters.begin(), filters.end());
+	auto identity = StringUtil::Format("%s %d %d %s", read_info.table.ParentCatalog().GetName().GetIdentifierName(),
+	                                   read_info.table_id.index, read_info.snapshot.snapshot_id,
+	                                   StringUtil::Join(filters, " AND "));
+	planned_lists->AddFilters(identity, std::move(scan_filters));
+	return identity;
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
@@ -571,11 +861,16 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	}
 
 	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                               std::move(filter_copy));
+	                                               std::move(filter_copy), planned_lists);
 	result->files = GetFiles();
+	// DuckDB joins the copy with this scan by file, and only copies scans that it has not shared between joins
+	shares_small_table = false;
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;
+	result->planned = planned;
+	result->planned_row_count = planned_row_count;
+	result->listed_filters = listed_filters ? listed_filters->Copy() : nullptr;
 	result->delete_scans = delete_scans;
 	result->inlined_data_tables = inlined_data_tables;
 	return std::move(result);
@@ -720,6 +1015,23 @@ void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) 
 			}
 		}
 	}
+}
+
+void DuckLakeMultiFileList::DropChangedFiles() const {
+	lock_guard<mutex> l(file_lock);
+	auto is_outdated =
+	    planned_row_count.IsValid() && read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id);
+	if (!is_outdated && !shares_small_table) {
+		return;
+	}
+	// scans with other column filters can share the list, so the new one uses none of them
+	filter_info->column_filters.clear();
+	listed_filters.reset();
+	files.clear();
+	read_file_list = false;
+	planned_row_count = optional_idx();
+	// a scan that starts again, in a recursion, reads the same list
+	shares_small_table = false;
 }
 
 void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,

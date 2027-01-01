@@ -53,6 +53,13 @@ ORDER BY ts DESC LIMIT 1
 statement ok
 USE ducklake
 
+# a transaction that changed the table reads its file list when the scan starts, with the filters of the Top-N too
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO events VALUES (TIMESTAMP '2025-12-31', 'bucket')
+
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
@@ -62,6 +69,9 @@ WHERE ts >= TIMESTAMP '2026-01-02' AND bucket_key = 'bucket'
 ORDER BY ts DESC LIMIT 1
 ----
 2026-01-02 00:00:00
+
+statement ok
+ROLLBACK
 
 # PostgreSQL must receive exactly one complete, selective statement for the file-list operation.
 query I
@@ -165,6 +175,23 @@ INSERT INTO float_events VALUES (0.25)
 statement ok
 INSERT INTO float_events VALUES (2.5)
 
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO float_events VALUES (0.5)
+
+query I
+SELECT value = 2.5::FLOAT FROM float_events
+WHERE value > 1
+ORDER BY value DESC LIMIT 1
+----
+true
+
+statement ok
+ROLLBACK
+
+# without the change a second query orders the files that were listed for the plan
 query I
 SELECT value = 2.5::FLOAT FROM float_events
 WHERE value > 1
@@ -181,9 +208,21 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      ) logs
      WHERE query LIKE 'select*frompostgres_query(%'
        AND query LIKE '%wherecolumn_id=1andtable_id=3%'
-       AND query LIKE '%col_1_statsas(%'
+       AND query LIKE '%col_1_statsasmaterialized(%'
        AND query LIKE '%max_value::real>%'
        AND query LIKE '%orderbycol_1_stats.max_value::realdescnullslast%')
+    ELSE true END
+----
+true
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
+    (SELECT COUNT(*) = 1
+     FROM (
+         SELECT lower(regexp_replace(query, '\s+', '', 'g')) AS query
+         FROM duckdb_logs_parsed('DuckLakeMetadata')
+     ) logs
+     WHERE query LIKE '%selectdata.data_file_id%orderbycol_1_stats.max_value::realdescnullslast%')
     ELSE true END
 ----
 true

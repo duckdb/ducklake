@@ -339,6 +339,9 @@ public:
 	                                             optional_ptr<const vector<TableIndex>> load_tables = nullptr);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
+	//! The rows that the inlined tables of a table store at the snapshot of the transaction
+	idx_t GetStoredInlinedRowCount(DuckLakeTransaction &transaction, TableIndex table_id,
+	                               const vector<DuckLakeInlinedTableInfo> &inlined_tables);
 	//! Returns zero when the table has no stats
 	idx_t GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id);
 

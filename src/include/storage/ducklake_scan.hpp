@@ -71,6 +71,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	unique_ptr<DuckLakeBranchChain> chain;
 	//! Whether the files before a delete file date the rows it copied, set for a revert, not written by the serializer
 	bool dated_by_earlier_files = false;
+	//! The file identity of the scan that this scan is a copy of
+	string file_identity;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();

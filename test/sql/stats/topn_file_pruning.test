@@ -74,6 +74,13 @@ EXPLAIN ANALYZE SELECT * FROM ducklake.events WHERE user_id >= 'a' ORDER BY time
 ----
 analyzed_plan	<REGEX>:.*optional: Dynamic Filter.*100 rows.*
 
+# a transaction that changed the table reads its file list when the scan starts, with both kinds of filters
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.events VALUES (TIMESTAMP '2025-12-31 00:00:00', 'z')
+
 # Log only the metadata query generated for the combined static and dynamic Top-N filter below.
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -84,6 +91,9 @@ SELECT * FROM ducklake.events WHERE timestamp > TIMESTAMP '2026-01-02 00:00:00' 
 ----
 2026-01-04 00:01:39	d
 2026-01-04 00:01:38	d
+
+statement ok
+ROLLBACK
 
 # The static predicate must be included only once when it shares a column with the Top-N dynamic filter.
 query I
@@ -108,13 +118,13 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      WHERE query LIKE '%postgres_query%'
        AND query LIKE '%ducklake_file_column_stats%'
        AND query LIKE '%WHERE column_id = 1 AND table_id = 1%'
-       AND query LIKE '%col_1_stats AS (%'
+       AND query LIKE '%col_1_stats AS MATERIALIZED (%'
        AND query LIKE '%LEFT JOIN col_1_stats%'
        AND query LIKE '%min_value%'
        AND query LIKE '%max_value%'
        AND query LIKE '%value_count%'
-       AND length(query) - length(replace(query, 'col_1_stats AS (', '')) =
-           length('col_1_stats AS ('))
+       AND length(query) - length(replace(query, 'col_1_stats AS MATERIALIZED (', '')) =
+           length('col_1_stats AS MATERIALIZED ('))
     ELSE true END;
 ----
 true
@@ -125,6 +135,34 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
     (SELECT COUNT(*) = 0
      FROM duckdb_logs_parsed('DuckLakeMetadata')
      WHERE query LIKE '%"__ducklake_metadata_ducklake"."public".ducklake_file_column_stats%')
+    ELSE true END;
+----
+true
+
+# otherwise the static filter lists the files for the plan, and the Top-N filter only reads their statistics
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM ducklake.events WHERE timestamp > TIMESTAMP '2026-01-02 00:00:00' ORDER BY timestamp DESC LIMIT 2
+----
+2026-01-04 00:01:39	d
+2026-01-04 00:01:38	d
+
+# a Quack catalog commits each statement, so the scan with the filter lists the files again
+query I
+SELECT [count(*) FILTER (query LIKE '%AS data_path%'),
+        count(*) FILTER (query LIKE '%ducklake_file_column_stats%' AND query NOT LIKE '%AS data_path%')] =
+       CASE WHEN (SELECT catalog_type FROM settings()) = 'quack' THEN [2, 0] ELSE [1, 1] END
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
+
+query I
+SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
+    (SELECT COUNT(*) FILTER (query LIKE '%"__ducklake_metadata_ducklake"."public".ducklake_file_column_stats%') = 0
+        AND COUNT(*) FILTER (query LIKE '%postgres_query(%data_file_id BETWEEN%ORDER BY%max_value%DESC%') = 1
+     FROM duckdb_logs_parsed('DuckLakeMetadata'))
     ELSE true END;
 ----
 true
@@ -164,6 +202,20 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%AS data_path%'
 ----
 true
+
+# DuckDB drops a filter that every row passes, and both scans reuse the list on every catalog
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM ducklake.events WHERE timestamp >= TIMESTAMP '2026-01-01' LIMIT 1 OFFSET 2
+----
+2026-01-01 00:00:02	a
+
+query I
+SELECT COUNT(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+1
 
 statement ok
 CALL truncate_duckdb_logs()

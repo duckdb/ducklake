@@ -1,0 +1,85 @@
+# name: test/sql/stats/scan_estimate_many_files.test_slow
+# description: The files of a scan are listed for its plan when they are at most 10000
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_many_files',
+    DATA_INLINING_ROW_LIMIT 200000)
+
+statement ok
+CREATE TABLE lake.t (p INTEGER, v BIGINT)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+# the flush writes one file of 100000 rows and 10001 files of one row, which the snapshot of the insert reads too
+statement ok
+INSERT INTO lake.t SELECT greatest(i - 100000, -1), i FROM range(110001) t(i)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+EXPLAIN SELECT v FROM lake.t WHERE p >= 1
+----
+physical_plan	<REGEX>:.*~10,000 rows.*
+
+query II
+EXPLAIN SELECT v FROM lake.t WHERE p >= 0
+----
+physical_plan	<REGEX>:.*~109,990 rows.*
+
+# only the statistics of the files decide this filter, which are not read for all files before the scan starts
+query II
+EXPLAIN SELECT v FROM lake.t WHERE p % 10001 = 7
+----
+physical_plan	<REGEX>:.*~22,000 rows.*
+
+query II
+EXPLAIN ANALYZE SELECT v FROM lake.t WHERE p % 10001 = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+query I
+SELECT count(*) FROM (SELECT v FROM lake.t WHERE p >= 0 LIMIT 10001)
+----
+10001
+
+# the plan gives up on the list, and the scan lists the files again
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), sum(v) FROM lake.t WHERE p >= 0
+----
+10001	1050105000
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS data_path%'
+----
+2
+
+query II
+SELECT count(*), sum(v) FROM lake.t AT (VERSION => 3) WHERE p >= 0
+----
+10001	1050105000
+
+query II
+SELECT count(*), count(*) FILTER (query LIKE '%LIMIT 10001%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS data_path%'
+----
+4	2
+
+# the scan lists the files that the filter of the join leaves too
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.t JOIN range(9990, 9993) r(p) USING (p) WHERE lake.t.p >= 0
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3\s.*

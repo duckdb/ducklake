@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_join_pruned_files.test
+# description: The filter of a join prunes the files that a scan of a branch listed for its plan
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT i // 100, i FROM range(1000) t(i)
+
+statement ok
+CREATE TABLE dl.flags AS SELECT true AS flag, i FROM range(500) t(i)
+
+statement ok
+INSERT INTO dl.flags SELECT false, i FROM range(500, 1000) t(i)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t SELECT i // 100, i FROM range(1000, 1200) t(i)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dev.t JOIN range(1005, 1010) r(i) USING (i) WHERE p >= 3
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%row_id_start%'
+----
+1
+
+# joins that read different files of a branch do not share a scan, those that read the same ones do
+query III
+SELECT count(*), min(i), max(i) FROM dev.t JOIN range(200, 1200) r(i) USING (i) WHERE p = 3
+UNION ALL
+SELECT count(*), min(i), max(i) FROM dev.t JOIN range(200, 1200) r(i) USING (i) WHERE p = 11
+ORDER BY ALL
+----
+100	300	399
+100	1100	1199
+
+# a scan of a branch checks a boolean column when it reads the files
+query III
+SELECT count(*), min(i), max(i) FROM dev.flags JOIN range(1000) r(i) USING (i) WHERE flag
+UNION ALL
+SELECT count(*), min(i), max(i) FROM dev.flags JOIN range(1000) r(i) USING (i) WHERE NOT flag
+ORDER BY ALL
+----
+500	0	499
+500	500	999
+
+query II
+EXPLAIN SELECT count(*), max(i) FROM dev.t JOIN range(200, 1200) r(i) USING (i) WHERE i >= 300 AND i < 350
+UNION ALL
+SELECT count(*), max(i) FROM dev.t JOIN range(200, 1200) r(i) USING (i) WHERE i >= 350 AND i < 400
+----
+physical_plan	<REGEX>:.*CTE Scan.*CTE Scan.*

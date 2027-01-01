@@ -1,0 +1,26 @@
+# name: benchmark/micro/read/broad_filter_many_files.benchmark
+# description: Read the 9990 of 10000 files that a filter leaves, and the one of them that a join leaves
+# group: [read]
+
+name Broad Filter Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work broad_filter_work
+
+include benchmark/micro/fixtures/inlined_deletion_files.benchmark.in
+
+# The plan lists every file that the filter leaves, and the join then leaves one of them
+run
+SELECT count(*), sum(id) FROM lake.t WHERE p >= 10;
+SELECT CASE WHEN count(*) <> 19 OR sum(id) <> 1995000 THEN error('the join must match every row of its file') END
+FROM lake.t JOIN range(5000, 5001) r(k) ON t.p = r.k WHERE t.p >= 10;
+
+result_query II
+SELECT * FROM __answer
+----
+189810	19930904145

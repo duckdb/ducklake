@@ -26,7 +26,8 @@ class DuckLakeMultiFileList : public MultiFileList {
 public:
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeDataFile> transaction_local_files,
 	                      shared_ptr<DuckLakeInlinedData> transaction_local_data,
-	                      unique_ptr<FilterPushdownInfo> filter_info = nullptr);
+	                      unique_ptr<FilterPushdownInfo> filter_info = nullptr,
+	                      shared_ptr<DuckLakePlannedLists> planned_lists = nullptr);
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeFileListEntry> files_to_scan);
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table);
 
@@ -54,8 +55,14 @@ public:
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;
+	//! Returns the same text for scans of a table that read the same files once their table filters are taken off, and
+	//! keeps the filters of the scan under it for copies of the scan
+	string RegisterFileIdentity() const;
+	//! Drop the files of the plan if they can have changed since, or if joins can share the scan of a small table
+	void DropChangedFiles() const;
+	//! The filters that the files are listed with
 	optional_ptr<const FilterPushdownInfo> GetFilterInfo() const {
-		return filter_info.get();
+		return listed_filters ? listed_filters.get() : filter_info.get();
 	}
 
 	bool CanUseGlobalStats() const;
@@ -71,6 +78,13 @@ protected:
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
+	//! List the files of a filtered scan and count their rows, unless they can change before the scan starts
+	void PlanFiles(ClientContext &context, idx_t cardinality) const;
+	//! The statistics of a scan of a table with this many rows
+	unique_ptr<NodeStatistics> BoundCardinality(ClientContext &context, idx_t cardinality) const;
+	//! The list without the files that more filters rule out
+	unique_ptr<MultiFileList> FilterFiles(FilterPushdownInfo &new_filters,
+	                                      unique_ptr<FilterPushdownInfo> pushdown_info) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
@@ -130,6 +144,12 @@ private:
 	//! The set of files to read
 	mutable vector<DuckLakeFileListEntry> files;
 	mutable bool read_file_list;
+	//! Whether the scan was planned, which lists its files unless they are too many or can change before it starts
+	mutable bool planned = false;
+	//! Whether joins with other filters can share the scan of a small table, which then reads all its files
+	mutable bool shares_small_table = false;
+	//! The rows that the metadata counts in the files and the inlined tables of a planned scan
+	mutable optional_idx planned_row_count;
 	//! The set of transaction-local files
 	vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
@@ -145,6 +165,10 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
+	//! The filters that the files were listed with, if the scan has got more of them since
+	mutable unique_ptr<FilterPushdownInfo> listed_filters;
+	//! The lists of the connection that plans the scan, set with the filters
+	shared_ptr<DuckLakePlannedLists> planned_lists;
 };
 
 } // namespace duckdb

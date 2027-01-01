@@ -1,0 +1,27 @@
+# name: benchmark/micro/read/join_range_filtered_many_files.benchmark
+# description: Join a range that leaves one or two files of a table of ~4096 files with 1,000,000 other rows 20 times
+# group: [read]
+
+name Join Range Filtered Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+# The filtered rows are the smaller side of each join
+run
+@for i in range(20)
+SELECT CASE WHEN count(*) = 2048 AND sum(e.val) = @{i * 409600000 + 1048064} THEN 2048
+       ELSE error('the join must match every row of the range') END AS matches
+FROM lake.events e JOIN range(1000000) d(k) ON e.id % 1000000 = d.k
+WHERE e.id >= @{i * 400000} AND e.id < @{i * 400000 + 2048};
+@end
+
+result_query I
+SELECT matches FROM __answer
+----
+2048

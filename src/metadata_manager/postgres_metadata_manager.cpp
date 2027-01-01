@@ -733,9 +733,25 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
-bool PostgresMetadataManager::MaterializeStatsCTEs() const {
-	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
-	return true;
+bool PostgresMetadataManager::MaterializeStatsCTEs(DuckLakeSnapshot snapshot, idx_t cte_count) const {
+	// from about this many files on Postgres joins the stats of one column in parallel, but only an inlined CTE
+	static constexpr idx_t MIN_FILES_FOR_PARALLEL_JOIN = 50000;
+	// Postgres misplans inlined stats joins and rescans the stats for every surviving file
+	return cte_count > 1 || snapshot.next_file_id < MIN_FILES_FOR_PARALLEL_JOIN;
+}
+
+string PostgresMetadataManager::LimitFileList(const string &query, idx_t max_rows) const {
+	// a limit on the query itself lets Postgres choose a nested loop that reads the delete files for every data file
+	return StringUtil::Format("WITH files AS MATERIALIZED (\n%s\n)\nSELECT * FROM files\nLIMIT %d", query, max_rows);
+}
+
+string
+PostgresMetadataManager::StoredInlinedRowCountQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables) const {
+	// the scanner fetches every row to count them
+	auto remote_query = DuckLakeMetadataManager::StoredInlinedRowCountQuery(inlined_tables);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(remote_query);
 }
 
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
@@ -794,7 +810,7 @@ SELECT data_file_id, FALSE FROM (
 	if (row_count > max_files) {
 		return false;
 	}
-	files.file_ids = file_ids.empty() ? "NULL" : FileIdList(file_ids);
+	files.file_ids = file_ids.empty() ? "IN (NULL)" : FileIdList(file_ids);
 	files.unsettled_file_ids = FileIdList(unsettled_file_ids);
 	return true;
 }

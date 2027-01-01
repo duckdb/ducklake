@@ -791,6 +791,14 @@
       ]
     },
     {
+      "reason": "Expects the estimate of a scan to count the files that its filters leave, which the client only requests from the REST server when the scan starts",
+      "paths": [
+        "test/sql/stats/scan_estimate_many_files.test_slow",
+        "test/sql/stats/scan_estimate_pruned_files.test",
+        "test/sql/stats/scan_estimate_pruned_files_inlined.test"
+      ]
+    },
+    {
       "reason": "Expects file pruning with filters on expressions of columns, which the client does not send to the REST server",
       "paths": [
         "test/sql/stats/expression_filter_file_pruning.test"
@@ -1638,6 +1646,7 @@
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_invariants_flushed_versions.test",
+        "test/sql/branches/branch_join_pruned_files.test",
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_batch_pinned.test",
         "test/sql/branches/branch_merge_branch_flush.test",
