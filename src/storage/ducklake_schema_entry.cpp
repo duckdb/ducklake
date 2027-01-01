@@ -1,6 +1,9 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/catalog/entry_scan_filters.hpp"
+#include "duckdb/catalog/schema_scan_filters.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -12,6 +15,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_types.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "storage/ducklake_table_blocks.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_view_entry.hpp"
@@ -446,10 +450,38 @@ void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInf
 
 void DuckLakeSchemaEntry::Scan(ClientContext &context, CatalogType type,
                                const std::function<void(CatalogEntry &)> &callback) {
-	if (!CatalogTypeIsSupported(type)) {
+	SchemaScanInfo info {type, callback, nullptr};
+	Scan(context, info);
+}
+
+void DuckLakeSchemaEntry::Scan(ClientContext &context, SchemaScanInfo &info) {
+	if (!CatalogTypeIsSupported(info.type)) {
 		return;
 	}
 	auto &duck_transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	vector<reference<DuckLakeTableEntry>> loaded_tables;
+	// a scan of views passes over the tables, so it loads none
+	if (table_blocks && info.type == CatalogType::TABLE_ENTRY) {
+		vector<idx_t> positions;
+		auto name_filter = info.filter ? info.filter->GetName() : nullptr;
+		for (auto &table : table_positions) {
+			if (SchemaScanFilters::Satisfies(context, name_filter, Value(table.first))) {
+				positions.push_back(table.second);
+			}
+		}
+		auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
+		loaded_tables = ducklake_catalog.LoadTables(duck_transaction, *table_blocks, positions, false);
+	}
+	ScanEntries(duck_transaction, info.type, loaded_tables, [&](CatalogEntry &entry) {
+		if (!info.filter || info.filter->Accepts(context, entry)) {
+			info.callback(entry);
+		}
+	});
+}
+
+void DuckLakeSchemaEntry::ScanEntries(DuckLakeTransaction &duck_transaction, CatalogType type,
+                                      const vector<reference<DuckLakeTableEntry>> &loaded_tables,
+                                      const std::function<void(CatalogEntry &)> &callback) {
 	if (type == CatalogType::SCHEMA_ENTRY) {
 		for (auto &child : duck_transaction.GetTransactionLocalChildSchemas(*this)) {
 			callback(child.get());
@@ -470,24 +502,60 @@ void DuckLakeSchemaEntry::Scan(ClientContext &context, CatalogType type,
 		}
 	}
 	// scan committed entries
+	auto scan_committed = [&](CatalogEntry &entry) {
+		if (duck_transaction.IsDeleted(entry) || duck_transaction.IsRenamed(entry)) {
+			return;
+		}
+		if (local_set && local_set->GetEntry(entry.name)) {
+			// this entry exists in both the local and global set - emit only the transaction-local entry
+			return;
+		}
+		if (entry.type == CatalogType::VIEW_ENTRY) {
+			callback(duck_transaction.GetTransactionView(entry.Cast<DuckLakeViewEntry>()));
+			return;
+		}
+		callback(entry);
+	};
 	auto &catalog_set = GetCatalogSet(type);
 	for (auto &entry : catalog_set.GetEntries()) {
-		if (duck_transaction.IsDeleted(*entry.second) || duck_transaction.IsRenamed(*entry.second)) {
-			continue;
-		}
-		if (local_set && local_set->GetEntry(entry.second->name)) {
-			// this entry exists in both the local and global set - emit only the transaction-local entry
-			continue;
-		}
-		if (entry.second->type == CatalogType::VIEW_ENTRY) {
-			callback(duck_transaction.GetTransactionView(entry.second->Cast<DuckLakeViewEntry>()));
-			continue;
-		}
-		callback(*entry.second);
+		scan_committed(*entry.second);
+	}
+	for (auto &table : loaded_tables) {
+		scan_committed(table.get());
 	}
 }
 
+SimilarCatalogEntry DuckLakeSchemaEntry::GetSimilarEntry(CatalogTransaction transaction,
+                                                         const EntryLookupInfo &lookup_info) {
+	auto type = lookup_info.GetCatalogType();
+	if (!LoadsInBlocks(type)) {
+		return SchemaCatalogEntry::GetSimilarEntry(transaction, lookup_info);
+	}
+	// the names of the tables are known before their entries are loaded
+	SimilarCatalogEntry result;
+	auto rate_name = [&](const string &entry_name) {
+		auto score = StringUtil::SimilarityRating(entry_name, lookup_info.GetEntryName());
+		if (score > result.score) {
+			result.score = score;
+			result.name = Identifier(entry_name);
+		}
+	};
+	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
+	ScanEntries(duck_transaction, type, {}, [&](CatalogEntry &entry) { rate_name(entry.name.GetIdentifierName()); });
+	for (auto &table : table_positions) {
+		if (!duck_transaction.HidesTable(table_blocks->GetTableId(table.second))) {
+			rate_name(table.first);
+		}
+	}
+	return result;
+}
+
 void DuckLakeSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) {
+	if (LoadsInBlocks(type)) {
+		// LCOV_EXCL_START
+		throw NotImplementedException("Scan without context not supported for tables that load in blocks");
+		// LCOV_EXCL_STOP
+	}
 	auto &catalog_set = GetCatalogSet(type);
 	for (auto &entry : catalog_set.GetEntries()) {
 		callback(*entry.second);
@@ -617,6 +685,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
 	}
 	auto &catalog_set = GetCatalogSet(catalog_type);
 	auto entry = catalog_set.GetEntry(entry_name);
+	if (!entry && LoadsInBlocks(catalog_type)) {
+		auto table = table_positions.find(entry_name.GetIdentifierName());
+		if (table != table_positions.end()) {
+			auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
+			entry = ducklake_catalog.LoadTable(duck_transaction, *table_blocks, table->second);
+		}
+	}
 	if (!entry) {
 		return nullptr;
 	}
@@ -630,8 +705,20 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
 }
 
 void DuckLakeSchemaEntry::AddEntry(CatalogType type, unique_ptr<CatalogEntry> entry) {
+	if (LoadsInBlocks(type)) {
+		// a view that another client wrote can have the name of a table, which it hides
+		table_positions.erase(entry->name.GetIdentifierName());
+	}
 	auto &catalog_set = GetCatalogSet(type);
 	catalog_set.CreateEntry(std::move(entry));
+}
+
+void DuckLakeSchemaEntry::AddTable(DuckLakeTableBlocks &blocks, TableIndex table_id, const Identifier &table_name) {
+	table_blocks = blocks;
+	auto &name = table_name.GetIdentifierName();
+	// another client can write names that differ only in case, of which the last one counts
+	table_positions.erase(name);
+	table_positions[name] = blocks.AddTable(table_id, *this);
 }
 
 void DuckLakeSchemaEntry::TryDropSchema(CatalogTransaction transaction, bool cascade) {

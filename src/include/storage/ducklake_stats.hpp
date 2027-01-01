@@ -161,8 +161,4 @@ struct DuckLakeTableStats {
 	                const std::function<optional_ptr<const LogicalType>(FieldIndex)> &get_column_type);
 };
 
-struct DuckLakeStats {
-	map<TableIndex, unique_ptr<DuckLakeTableStats>> table_stats;
-};
-
 } // namespace duckdb

@@ -160,8 +160,8 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 # the server listed the inlined data tables of t once and looked its latest table up once, both among those of main
 query II
 SELECT * FROM quack_query_by_name('meta', '
-SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name FROM "main".ducklake_inlined_data_tables '' ||
-           ''WHERE table_id = 1 AND branch_id = 0''),
+SELECT count(*) FILTER (WHERE statement = ''SELECT DISTINCT table_name, schema_version FROM '' ||
+           ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 ORDER BY schema_version ASC''),
        count(*) FILTER (WHERE statement = ''SELECT table_name, schema_version FROM '' ||
            ''"main".ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 0 AND schema_version = ( '' ||
            ''SELECT MAX(schema_version) FROM "main".ducklake_inlined_data_tables WHERE table_id = 1 AND '' ||

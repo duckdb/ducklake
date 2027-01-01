@@ -1,0 +1,332 @@
+# name: test/sql/catalog/table_blocks.test
+# description: A lake with more than 1000 tables loads the tables that a statement reads, not every table
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.twice(x) AS x * 2
+
+# orders has the lowest id, returns and items have the highest ones, so orders does not load together with them
+statement ok
+CREATE TABLE lake.s.orders (id INTEGER NOT NULL, status VARCHAR DEFAULT 'new')
+
+statement ok
+BEGIN
+
+loop i 0 1600
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.s.returns AS SELECT unnest([1, 2, 3]) AS id
+
+statement ok
+CREATE TABLE lake.items AS SELECT 1 AS id
+
+statement ok
+SET VARIABLE before_alter = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE lake.items ADD COLUMN name VARCHAR DEFAULT 'item'
+
+statement ok
+CREATE VIEW lake.item_names AS SELECT name FROM lake.items
+
+statement ok
+ALTER TABLE lake.s.orders SET PARTITIONED BY (status)
+
+statement ok
+ALTER TABLE lake.s.orders SET SORTED BY (twice(id) DESC)
+
+statement ok
+COMMENT ON TABLE lake.s.orders IS 'the orders'
+
+statement ok
+COMMENT ON COLUMN lake.s.orders.status IS 'the status'
+
+# a fresh attach has no table loaded
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+DROP MACRO lake.twice
+----
+orders
+
+statement error
+DROP SCHEMA lake.s
+----
+orders
+
+statement ok
+INSERT INTO lake.s.orders (id) VALUES (1), (2)
+
+query II
+SELECT * FROM lake.s.orders
+----
+2	new
+1	new
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}/s/orders/status=new/*.parquet')
+----
+1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction lists the tables with its own changes
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t1 RENAME TO renamed
+
+statement ok
+DROP TABLE lake.t2
+
+statement ok
+DROP TABLE lake.t3
+
+statement ok
+CREATE TABLE lake.t3 (j INTEGER, k INTEGER)
+
+query II
+SELECT table_name, column_count FROM duckdb_tables() WHERE table_name IN ('t1', 't2', 't3', 't4', 'renamed') ORDER BY ALL
+----
+renamed	1
+t3	2
+t4	1
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1602
+
+# a table that the transaction dropped is not suggested
+statement error
+SELECT * FROM lake.t2
+----
+<REGEX>:.*t2 does not exist.*Did you mean "t2[0-9].*
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY)
+
+query II
+SELECT * FROM lake.items
+----
+1	item
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name = 's' ORDER BY ALL
+----
+orders	2
+returns	3
+
+query II
+SELECT * FROM lake.item_names, lake.items AT (VERSION => getvariable('before_alter'))
+----
+item	1
+
+# the names of tables that are not loaded are suggested
+statement error
+SELECT * FROM lake.s.order
+----
+Did you mean "orders
+
+query IIIII
+SELECT schema_name, table_name, comment, column_count, estimated_size FROM duckdb_tables() WHERE table_name IN ('orders', 'items') ORDER BY ALL
+----
+main	items	NULL	2	1
+s	orders	the orders	2	2
+
+query IIII
+SELECT column_name, column_default, is_nullable, comment FROM duckdb_columns() WHERE table_name = 'orders' ORDER BY column_index
+----
+id	NULL	false	NULL
+status	'new'	true	the status
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'lake'
+----
+item_names
+
+query II
+SELECT count(*), sum(estimated_size) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1603	6
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1603
+
+statement ok
+CALL disable_logging()
+
+# a list of all tables loads them with one query
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+# the rows of a temporary table stay in memory, so a limit that is too low evicts all the rest
+statement ok
+SET temp_directory = ''
+
+statement ok
+CREATE TEMP TABLE numbers AS SELECT range AS i FROM range(100000)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT * FROM lake.items
+----
+1	item
+
+statement error
+SET memory_limit = '1KB'
+----
+could not free up enough memory
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+0
+
+# con1 loads more tables of the catalog that it still uses, and con2 loads the catalog again
+query II con1
+SELECT * FROM lake.s.orders
+----
+2	new
+1	new
+
+query II con2
+SELECT * FROM lake.items
+----
+1	item
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
+statement ok con1
+COMMIT
+
+# a commit writes a delete file for a table that the statement loaded
+statement ok
+DELETE FROM lake.s.returns WHERE id = 2
+
+query I
+SELECT * FROM lake.s.returns
+----
+1
+3
+
+statement ok
+DELETE FROM lake.items
+
+statement ok
+DELETE FROM lake.s.orders
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM lake.items
+----
+0
+
+# a cleanup finds the files of items, which is loaded, and of orders, which is not
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}/**/*.parquet') WHERE file NOT LIKE '%delete%'
+----
+1
+
+statement ok
+DROP SCHEMA lake.s CASCADE
+
+# another client can write names that differ only in case, of which the last table and after it the view count
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table SET table_name = 'T5' WHERE table_name = 'items'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_view SET view_name = 'T6' WHERE view_name = 'item_names'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'lake' AND lower(table_name) IN ('t5', 't6')
+----
+T5	2
+
+query II
+SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'T5'
+----
+T5	2
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1599

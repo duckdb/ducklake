@@ -23,6 +23,7 @@ benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
 benchmark/micro/read/filtered_offset_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
+benchmark/micro/read/big_lake_cold_lookup.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark
 benchmark/micro/read/sorted_probes.benchmark
@@ -48,6 +49,7 @@ benchmark/micro/write/ordered_ctas.benchmark
 benchmark/micro/write/union_ctas.benchmark
 benchmark/micro/write/window_ctas.benchmark
 benchmark/micro/write/big_lake_insert_commits.benchmark
+benchmark/micro/write/big_lake_insert_commits_retry.benchmark
 benchmark/micro/write/big_lake_ddl_commits.benchmark
 benchmark/micro/write/big_lake_create_tables.benchmark
 benchmark/micro/write/ddl_commits_inlined.benchmark

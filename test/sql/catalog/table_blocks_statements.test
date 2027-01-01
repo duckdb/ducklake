@@ -1,0 +1,123 @@
+# name: test/sql/catalog/table_blocks_statements.test
+# description: Writes, maintenance and the change feed work on the tables of a lake that loads them in blocks
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+# the ids of orders and items are the lowest and the highest, so they never load together
+statement ok
+CREATE TABLE lake.orders AS SELECT i AS id, i * 10 AS amount FROM range(4) t(i)
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.items AS SELECT 1 AS id, 'one' AS name
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SET VARIABLE before_writes = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+UPDATE lake.items SET name = 'two' WHERE id = 1
+
+statement ok
+MERGE INTO lake.orders USING lake.items ON orders.id = items.id WHEN MATCHED THEN UPDATE SET amount = 11
+
+statement ok
+MERGE INTO lake.orders USING (SELECT 9 AS id) src ON orders.id = src.id WHEN NOT MATCHED THEN INSERT VALUES (9, 90)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT change_type, id, amount FROM lake.table_changes('orders', getvariable('before_writes') + 1, getvariable('before_writes') + 3) ORDER BY ALL
+----
+insert	9	90
+update_postimage	1	11
+update_preimage	1	10
+
+query II
+SELECT table_name, files_created FROM ducklake_rewrite_data_files('lake', delete_threshold => 0) ORDER BY ALL
+----
+orders	1
+
+query II
+SELECT table_name, files_created FROM ducklake_merge_adjacent_files('lake') ORDER BY ALL
+----
+orders	1
+
+query II
+SELECT * FROM lake.orders ORDER BY id
+----
+0	0
+1	11
+2	20
+3	30
+9	90
+
+statement ok
+COPY (SELECT 3 AS id, 'three' AS name) TO '{DATA_PATH}/{BASE_TEST_NAME}_items.parquet'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'items', '{DATA_PATH}/{BASE_TEST_NAME}_items.parquet')
+
+query II
+SELECT * FROM lake.items ORDER BY id
+----
+1	two
+3	three
+
+statement ok
+TRUNCATE lake.orders
+
+statement ok
+CREATE OR REPLACE TABLE lake.items AS SELECT count(*) AS orders FROM lake.orders
+
+query I
+SELECT * FROM lake.items
+----
+0
+
+# no statement loaded all tables at once, which each load does on Quack
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_column col%' AND query NOT LIKE '%BETWEEN%' AND query NOT LIKE '%quack_query%'
+----
+0

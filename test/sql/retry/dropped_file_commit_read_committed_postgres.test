@@ -1,0 +1,58 @@
+# name: test/sql/retry/dropped_file_commit_read_committed_postgres.test
+# description: at READ COMMITTED a commit that drops a file whose rows another commit deleted ends with a conflict
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.t
+
+statement ok con2
+DELETE FROM lake.t
+
+# the first attempt of the commit already reads the row count that con2 left
+statement error con1
+COMMIT
+----
+another transaction has deleted from it
+
+# the same commit beside one that drops the table and expires its snapshots, which also removes the row count
+statement ok
+CREATE TABLE lake.d AS SELECT range AS i FROM range(100)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.d
+
+statement ok con2
+DROP TABLE lake.d
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+COMMIT
+----
+another transaction has dropped it

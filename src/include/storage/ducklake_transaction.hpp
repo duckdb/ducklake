@@ -299,6 +299,13 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! What is known of the metadata that the transaction sees, for a reader of tables that load in blocks
+	DuckLakeTableBlocks::MetadataView GetMetadataView();
+	//! The same with all that a comparison with a transaction beside this one needs
+	DuckLakeTableBlocks::MetadataView ReadMetadataView();
+	//! How many loads of tables in blocks the active query has made at the schema version
+	idx_t GetBlockLoads(idx_t schema_version);
+	void CountBlockLoad(idx_t schema_version);
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
@@ -312,6 +319,8 @@ public:
 	void DropEntry(ClientContext &context, CatalogEntry &entry);
 	bool IsDeleted(CatalogEntry &entry);
 	bool IsRenamed(CatalogEntry &entry);
+	//! Whether the transaction dropped or renamed the committed table of the id
+	bool HidesTable(TableIndex table_id) const;
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
 	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
@@ -580,7 +589,10 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
+	//! Begins the metadata transaction of a new or a released connection
 	void BeginMetadataTransaction();
+	//! Begins another metadata transaction once the last one ended
+	void RestartMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
@@ -736,11 +748,18 @@ private:
 	bool removed_files_after_expiry = false;
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
+	//! Called before a new metadata transaction begins, which can show other snapshots
+	void ResetMetadataView();
 	DuckLakeSnapshot GetLatestSnapshot();
 	//! The latest snapshot in DuckLake when the transaction first looked, the snapshot of the transaction unless the
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	//! What the metadata transaction shows, the snapshot of the transaction can be older than the newest one there
+	DuckLakeTableBlocks::MetadataView metadata_view;
+	//! The last query that loaded tables in blocks, and how many loads it made at each schema version
+	transaction_t block_load_query = MAXIMUM_QUERY_ID;
+	unordered_map<idx_t, idx_t> block_loads;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

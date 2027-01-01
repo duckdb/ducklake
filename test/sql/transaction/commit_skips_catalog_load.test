@@ -1,5 +1,5 @@
 # name: test/sql/transaction/commit_skips_catalog_load.test
-# description: A commit that creates a table does not load the catalog, unlike a commit that changes a partition spec
+# description: A commit that creates a table or changes a partition spec does not load the catalog
 # group: [transaction]
 
 require ducklake
@@ -40,7 +40,7 @@ true	0
 statement ok
 CALL truncate_duckdb_logs()
 
-# a commit that sets a partition spec compares it with the committed ones
+# a commit that sets a partition spec compares it with the committed ones and reads no other part of the catalog
 statement ok
 BEGIN
 
@@ -55,6 +55,22 @@ COMMIT
 
 statement ok
 CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_partition_info part%') > 0,
+    count(*) FILTER (WHERE query LIKE '%ducklake_macro%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the next statement loads the catalog of the new schema version
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+FROM ducklake.t
 
 query I
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_macro%') > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')

@@ -1,0 +1,61 @@
+# name: test/sql/data_inlining/renamed_column_read_committed_postgres.test
+# description: at READ COMMITTED a transaction reads and flushes its inlined rows after another one renamed a column
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.items (id INTEGER, name VARCHAR)
+
+statement ok
+INSERT INTO lake.items VALUES (1, 'a'), (2, 'b')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.items
+----
+2
+
+# the rename registers an inlined table whose rows con1 does not see, with a column con1 does not know
+statement ok con2
+ALTER TABLE lake.items RENAME COLUMN id TO item_id
+
+statement ok con2
+INSERT INTO lake.items VALUES (3, 'c')
+
+query II con1
+SELECT id, name FROM lake.items ORDER BY ALL
+----
+1	a
+2	b
+
+query III con1
+CALL ducklake_flush_inlined_data('lake')
+----
+main	items	2
+
+statement ok con1
+COMMIT
+
+query II
+SELECT item_id, name FROM lake.items ORDER BY ALL
+----
+1	a
+2	b
+3	c

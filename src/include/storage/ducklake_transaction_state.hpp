@@ -183,8 +183,8 @@ struct DuckLakeCommitContext {
 	std::function<idx_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
 		return 0;
 	};
-	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
-	std::function<unique_ptr<DuckLakeStats>(vector<DuckLakeGlobalStatsInfo> &)> build_stats_map;
+	//! Builds the stats of a table from the global stats that a retry read, nullptr if the table does not exist.
+	std::function<shared_ptr<DuckLakeTableStats>(const DuckLakeGlobalStatsInfo &)> build_table_stats;
 	//! Invalidates the cached schema in the catalog for a given schema version.
 	std::function<void(idx_t)> invalidate_schema_cache = [](idx_t) {
 	};
@@ -457,7 +457,7 @@ public:
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
 	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
-	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
+	string LeftOutStatsSql(TableIndex table_id, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
@@ -481,7 +481,8 @@ public:
 	                    TransactionChangeInformation &transaction_changes);
 	NewMacroInfo GetNewMacros(DuckLakeCommitState &commit_state);
 	NewDataInfo GetNewDataFiles(string &batch_query, DuckLakeCommitState &commit_state,
-	                            optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	                            optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
+	                            const DuckLakeCommitContext &context,
 	                            map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Removes the columns that the live data of the table may hold values of
 	void RemoveColumnsWithValues(TableIndex table_id, set<FieldIndex> &columns,
@@ -491,10 +492,12 @@ public:
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
 	//! Decrement table-level stats for files dropped this commit; returns true if live rows remain.
-	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
+	//! An attempt that did not check for conflicts can read stats that another commit lowered
+	bool ApplyDroppedFileStats(TableIndex table_id, bool checked_conflicts, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
-	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats,
+	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state,
+	                                  optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                                  const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                                  bool &recomputed_stats);
@@ -502,7 +505,8 @@ public:
 	void InitializeGlobalStats(TableIndex table_id, const DuckLakeTableStats &current_stats,
 	                           DuckLakeNewGlobalStats &new_globals) const;
 	//! Writes the statistics of the older rows for the fields this commit adds
-	string WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields, optional_ptr<DuckLakeStats> dl_stats,
+	string WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields,
+	                            optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                            const DuckLakeCommitContext &context);
 	CompactionInformation GetCompactionChanges(DuckLakeCommitState &commit_state, CompactionType type);
 	//! After a REWRITE_DELETES compaction, recompute EXACT global stats for `table_id` from the post-rewrite file set
@@ -539,6 +543,7 @@ public:
 	static DuckLakeFileInfo GetNewDataFile(const DuckLakeDataFile &file, DuckLakeCommitState &commit_state,
 	                                       TableIndex table_id, optional_idx row_id_start);
 
+	//! A table with rows has to stay, as no snapshot tells an open transaction that it is gone
 	static void DropEmptySupersededInlinedTables(const DuckLakeCommitContext &context);
 	//! The definition of a macro, without its ids
 	static DuckLakeMacroInfo GetMacroInfo(const MacroCatalogEntry &macro_entry);

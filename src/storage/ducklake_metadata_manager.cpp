@@ -128,6 +128,10 @@ bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted() const {
 	return isolation_level && IsReadCommitted(*isolation_level);
 }
 
+bool DuckLakeMetadataManager::ReadsSeeLaterCommits() const {
+	return CommitsEachStatement() || MetadataCatalogIsReadCommitted();
+}
+
 bool DuckLakeMetadataManager::DroppedTablesStayReadable() const {
 	return GetMetadataProfile().dropped_tables_stay_readable;
 }
@@ -710,15 +714,16 @@ string DuckLakeMetadataManager::RowVisibility(const string &alias, const RowVisi
 }
 
 string DuckLakeMetadataManager::RowVisibility(const DuckLakeBranchChain &chain, const string &alias,
-                                              const RowVisibilityKind &kind, const string &read_snapshot) {
+                                              const RowVisibilityKind &kind, const string &read_snapshot,
+                                              const string &end_filter) {
 	// the row is born in the view of the chain at or before the read and no end of the view closes it
 	// an empty read snapshot reads the latest state
 	return StringUtil::Format("%s AND NOT EXISTS (SELECT 1 FROM "
 	                          "{METADATA_CATALOG}.ducklake_%s_visibility vis WHERE %s AND vis.row_branch_id = "
-	                          "%s.%s AND vis.row_snapshot = %s.%s AND %s)",
+	                          "%s.%s AND vis.row_snapshot = %s.%s AND %s%s)",
 	                          ChainView(chain, alias, kind.begin_column, read_snapshot, kind.branch_column), kind.kind,
 	                          KeyMatches(kind, "vis", alias), alias, kind.branch_column, alias, kind.begin_column,
-	                          ChainView(chain, "vis", "end_snapshot", read_snapshot));
+	                          ChainView(chain, "vis", "end_snapshot", read_snapshot), end_filter);
 }
 
 //! The key columns as the row alias reads them, the literals of the constant keys
@@ -3802,6 +3807,10 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::LoadInlinedDataTables(
 		inlined_data_table.schema_version = struct_children[1].GetValue<idx_t>();
 		result.push_back(std::move(inlined_data_table));
 	}
+	// the list comes in any order, and transactions share an entry only if they have equal lists
+	std::sort(result.begin(), result.end(), [](const DuckLakeInlinedTableInfo &a, const DuckLakeInlinedTableInfo &b) {
+		return a.schema_version != b.schema_version ? a.schema_version < b.schema_version : a.table_name < b.table_name;
+	});
 	return result;
 }
 
@@ -4138,14 +4147,15 @@ ORDER BY column_order ASC)",
 
 string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility,
                                                         const DuckLakeBranchChain &chain) {
-	// a branch reads the tables of its chain, each with its schema version and the branch that registered it
-	string columns = chain.OnBranch() ? ", schema_version, branch_id" : "";
-	string order = chain.OnBranch() ? "\nORDER BY schema_version ASC, branch_id ASC" : "";
+	// a branch reads the tables of its chain, each with the branch that registered it
+	string registrar = chain.OnBranch() ? ", branch_id" : "";
 	return StringUtil::Format(R"(
-SELECT DISTINCT table_name%s
+SELECT DISTINCT table_name, schema_version%s
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
-WHERE table_id = %d%s%s)",
-	                          columns, table_id.index, BirthChainFilter(row_visibility, chain, ""), order);
+WHERE table_id = %d%s
+ORDER BY schema_version ASC%s)",
+	                          registrar, table_id.index, BirthChainFilter(row_visibility, chain, ""),
+	                          chain.OnBranch() ? ", branch_id ASC" : "");
 }
 
 string DuckLakeMetadataManager::GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
@@ -4229,7 +4239,7 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
                                                                                DuckLakeSnapshot snapshot) {
 	if (transaction.GetCatalog().OnBranch()) {
 		// a restored catalog can hold another list of tables under the schema version of the cached one
-		return GetRegisteredInlinedTables(table.GetTableId());
+		return GetRegisteredInlinedTables(table.GetTableId(), snapshot);
 	}
 	auto &inlined_data_tables = table.GetInlinedDataTables();
 	if (transaction.GetCatalog().SupportsRowVisibility()) {
@@ -4241,24 +4251,20 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 	// another attach can drop superseded inlined tables without bumping the schema version
 	bool may_be_dropped = inlined_data_tables.size() > 1;
 	if (inlined_data_tables.size() == 1) {
-		// the only inlined table can be superseded after an older or pinned snapshot
+		// the only inlined table can be superseded after an older or pinned snapshot, or registered after it
 		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() ||
-		                 snapshot.schema_version < transaction.GetSnapshot().schema_version;
+		                 snapshot.schema_version < transaction.GetSnapshot().schema_version ||
+		                 snapshot.schema_version < inlined_data_tables[0].schema_version;
 	}
 	if (!may_be_dropped) {
 		return inlined_data_tables;
 	}
-	auto registered_tables = GetInlinedTableNames(table.GetTableId());
-	vector<DuckLakeInlinedTableInfo> result;
-	for (auto &inlined_table : inlined_data_tables) {
-		if (registered_tables.find(inlined_table.table_name) != registered_tables.end()) {
-			result.push_back(inlined_table);
-		}
-	}
-	return result;
+	// a later transaction that loaded the list can have missed a table that this one reads
+	return GetRegisteredInlinedTables(table.GetTableId(), snapshot);
 }
 
-vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id) {
+vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id,
+                                                                                     DuckLakeSnapshot snapshot) {
 	auto &catalog = transaction.GetCatalog();
 	auto result = Query(GetInlinedTableNamesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
 	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
@@ -4267,9 +4273,16 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTa
 		DuckLakeInlinedTableInfo inlined_table;
 		inlined_table.table_name = row.GetValue<Identifier>(0);
 		inlined_table.schema_version = row.GetValue<idx_t>(1);
-		inlined_table.branch_id = row.GetValue<idx_t>(2);
-		VerifyInlinedTableName(inlined_table.table_name, table_id, inlined_table.branch_id,
-		                       inlined_table.schema_version);
+		if (catalog.OnBranch()) {
+			inlined_table.branch_id = row.GetValue<idx_t>(2);
+		} else if (inlined_table.schema_version > snapshot.schema_version) {
+			// its rows are of later snapshots, a branch counts schema versions of its own
+			continue;
+		}
+		if (catalog.SupportsRowVisibility()) {
+			VerifyInlinedTableName(inlined_table.table_name, table_id, inlined_table.branch_id,
+			                       inlined_table.schema_version);
+		}
 		inlined_tables.push_back(std::move(inlined_table));
 	}
 	return inlined_tables;
@@ -4286,20 +4299,211 @@ identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_
 	return table_names;
 }
 
-DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot) {
+//! Reads the parts of the catalog at a snapshot, the rows are those of the chain
+class DuckLakeMetadataManager::CatalogReader {
+public:
+	//! With a range only its tables are read, with their partition and sort keys
+	CatalogReader(DuckLakeSnapshot snapshot, const SnapshotQueryExecutor &query_executor, const string &base_data_path,
+	              const string &separator, bool supports_v1_1_metadata, bool row_visibility,
+	              const DuckLakeBranchChain &chain, optional_ptr<const DuckLakeTableRange> table_range = nullptr,
+	              DuckLakeTableRowKinds row_kinds = DuckLakeTableRowKinds())
+	    : snapshot(snapshot), query_executor(query_executor), base_data_path(base_data_path), separator(separator),
+	      supports_v1_1_metadata(supports_v1_1_metadata), row_visibility(row_visibility), chain(chain),
+	      table_range(table_range), row_kinds(row_kinds) {
+	}
+
+	void ReadSchemas();
+	void ReadTableNames();
+	//! A table of a range has no path if the path of its schema is missing
+	void ReadTables(const map<SchemaIndex, string> &schema_paths);
+	void ReadViews();
+	void ReadMacros();
+	void ReadPartitions();
+	void ReadSorts();
+
+	DuckLakeCatalogInfo catalog;
+
+private:
+	//! The condition that the table id in the column is in the range, preceded by AND, empty without a range
+	string InTableRange(const string &column) const;
+	//! The live version rows of an alias, those of the tables in the range if there is one
+	string LiveRows(const string &alias, const string &kind_name) const;
+	static string TagList();
+
+	const DuckLakeSnapshot snapshot;
+	const SnapshotQueryExecutor &query_executor;
+	const string &base_data_path;
+	const string &separator;
+	const bool supports_v1_1_metadata;
+	const bool row_visibility;
+	const DuckLakeBranchChain &chain;
+	const optional_ptr<const DuckLakeTableRange> table_range;
+	const DuckLakeTableRowKinds row_kinds;
+};
+
+DuckLakeCatalogInfo DuckLakeMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot snapshot, optional_idx max_tables) {
+	if (max_tables.IsValid()) {
+		auto next_catalog_id = snapshot.next_catalog_id;
+		if (next_catalog_id == 0) {
+			// the snapshot of another schema version comes without its next id, a later snapshot has no lower one
+			auto transaction_snapshot = transaction.GetSnapshot();
+			if (snapshot.snapshot_id <= transaction_snapshot.snapshot_id) {
+				next_catalog_id = transaction_snapshot.next_catalog_id;
+			}
+		}
+		// every table took a catalog id, so a lake that gave out few of them has few tables
+		if (next_catalog_id != 0 && next_catalog_id <= max_tables.GetIndex()) {
+			max_tables = optional_idx();
+		}
+	}
 	auto &ducklake_catalog = transaction.GetCatalog();
-	return BuildCatalogForSnapshot(
+	auto catalog = BuildCatalogForSnapshot(
 	    snapshot, [this](DuckLakeSnapshot s, string q) { return Query(s, q); }, ducklake_catalog.DataPath(),
 	    ducklake_catalog.Separator(), ducklake_catalog.SupportsV1_1Metadata(), ducklake_catalog.SupportsRowVisibility(),
-	    ducklake_catalog.AttachedChain());
+	    ducklake_catalog.AttachedChain(), max_tables);
+	if (!catalog.table_names.empty()) {
+		catalog.table_row_kinds = GetTableRowKinds(snapshot);
+	}
+	return catalog;
 }
 
-DuckLakeCatalogInfo DuckLakeMetadataManager::BuildCatalogForSnapshot(
-    DuckLakeSnapshot snapshot, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
-    const string &base_data_path, const string &separator, bool supports_v1_1_metadata, bool row_visibility,
-    const DuckLakeBranchChain &chain) {
-	DuckLakeCatalogInfo catalog;
-	// load the schema information
+DuckLakeTableRowKinds DuckLakeMetadataManager::GetTableRowKinds(DuckLakeSnapshot snapshot) {
+	auto result = Query(snapshot, ServerSideQuery(snapshot, R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_tag) AS tags,
+       EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_column_tag) AS column_tags,
+       EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_partition_info) AS partitions,
+       EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_sort_info) AS sorts
+)"));
+	result->ThrowIfError("Failed to get the kinds of table rows from DuckLake: ");
+	DuckLakeTableRowKinds row_kinds;
+	for (auto &row : *result) {
+		row_kinds.tags = row.GetValue<bool>(0);
+		row_kinds.column_tags = row.GetValue<bool>(1);
+		row_kinds.partitions = row.GetValue<bool>(2);
+		row_kinds.sorts = row.GetValue<bool>(3);
+	}
+	return row_kinds;
+}
+
+DuckLakeCatalogInfo DuckLakeMetadataManager::GetTablesForSnapshot(DuckLakeSnapshot snapshot,
+                                                                  const DuckLakeTableRange &table_range,
+                                                                  const map<SchemaIndex, string> &schema_paths,
+                                                                  const DuckLakeTableRowKinds &row_kinds) {
+	auto &ducklake_catalog = transaction.GetCatalog();
+	const SnapshotQueryExecutor query_executor = [this](DuckLakeSnapshot s, string q) {
+		return Query(s, q);
+	};
+	CatalogReader reader(snapshot, query_executor, ducklake_catalog.DataPath(), ducklake_catalog.Separator(),
+	                     ducklake_catalog.SupportsV1_1Metadata(), ducklake_catalog.SupportsRowVisibility(),
+	                     ducklake_catalog.AttachedChain(), table_range, row_kinds);
+	reader.ReadTables(schema_paths);
+	if (row_kinds.partitions) {
+		reader.ReadPartitions();
+	}
+	if (row_kinds.sorts) {
+		reader.ReadSorts();
+	}
+	return std::move(reader.catalog);
+}
+
+idx_t DuckLakeMetadataManager::CountExpiredSnapshots(idx_t newest_snapshot_id) {
+	auto query = StringUtil::Format(R"(
+SELECT count(*)
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_id <= %llu%s
+)",
+	                                newest_snapshot_id, AttachedChainFilter());
+	auto result = Query(ServerSideQuery(DuckLakeSnapshot(), std::move(query)));
+	result->ThrowIfError("Failed to count the snapshots of DuckLake: ");
+	idx_t snapshot_count = 0;
+	for (auto &row : *result) {
+		snapshot_count = row.GetValue<uint64_t>(0);
+	}
+	// the snapshots of other branches count as gone, which holds for every transaction with the newest snapshot
+	return newest_snapshot_id + 1 - snapshot_count;
+}
+
+bool DuckLakeMetadataManager::HasSnapshotAtSchemaVersion(idx_t schema_version) {
+	auto query = StringUtil::Format(R"(
+SELECT 1
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE schema_version = %llu%s
+LIMIT 1
+)",
+	                                schema_version, AttachedChainFilter());
+	auto result = Query(ServerSideQuery(DuckLakeSnapshot(), std::move(query)));
+	result->ThrowIfError("Failed to look for a snapshot of a schema version in DuckLake: ");
+	return result->begin() != result->end();
+}
+
+DuckLakeCatalogInfo
+DuckLakeMetadataManager::BuildCatalogForSnapshot(DuckLakeSnapshot snapshot, const SnapshotQueryExecutor &query_executor,
+                                                 const string &base_data_path, const string &separator,
+                                                 bool supports_v1_1_metadata, bool row_visibility,
+                                                 const DuckLakeBranchChain &chain, optional_idx max_tables) {
+	CatalogReader reader(snapshot, query_executor, base_data_path, separator, supports_v1_1_metadata, row_visibility,
+	                     chain);
+	reader.ReadSchemas();
+	auto &table_names = reader.catalog.table_names;
+	if (max_tables.IsValid()) {
+		reader.ReadTableNames();
+		if (table_names.size() <= max_tables.GetIndex()) {
+			table_names.clear();
+		}
+	}
+	bool include_tables = table_names.empty();
+	if (include_tables) {
+		map<SchemaIndex, string> schema_paths;
+		for (auto &schema : reader.catalog.schemas) {
+			schema_paths[schema.id] = schema.path;
+		}
+		reader.ReadTables(schema_paths);
+	}
+	reader.ReadViews();
+	reader.ReadMacros();
+	if (include_tables) {
+		reader.ReadPartitions();
+		reader.ReadSorts();
+	}
+	return std::move(reader.catalog);
+}
+
+DuckLakeCatalogInfo DuckLakeMetadataManager::BuildTableKeysForSnapshot(DuckLakeSnapshot snapshot,
+                                                                       const SnapshotQueryExecutor &query_executor,
+                                                                       bool row_visibility,
+                                                                       const DuckLakeBranchChain &chain) {
+	// keys have no paths and are the same in every catalog version
+	const string no_path;
+	CatalogReader reader(snapshot, query_executor, no_path, no_path, false, row_visibility, chain);
+	reader.ReadPartitions();
+	reader.ReadSorts();
+	return std::move(reader.catalog);
+}
+
+static string TableIdBetween(const string &column, const DuckLakeTableRange &table_range) {
+	return StringUtil::Format("%s BETWEEN %llu AND %llu", column, table_range.first.index, table_range.last.index);
+}
+
+string DuckLakeMetadataManager::CatalogReader::InTableRange(const string &column) const {
+	return table_range ? " AND " + TableIdBetween(column, *table_range) : string();
+}
+
+string DuckLakeMetadataManager::CatalogReader::LiveRows(const string &alias, const string &kind_name) const {
+	string id_column = kind_name == "tag" ? "object_id" : "table_id";
+	auto in_range = InTableRange(alias + "." + id_column);
+	if (!row_visibility) {
+		return LiveRowFilter(row_visibility, chain, alias, kind_name) + in_range;
+	}
+	auto &kind = RowKind(kind_name);
+	auto &keys = kind.key_columns;
+	// the range of the rows does not reach the scan of their ends, so the ends of a kind with table ids get their own
+	bool end_has_table_id = std::find(keys.begin(), keys.end(), id_column) != keys.end();
+	return RowVisibility(chain, alias, kind, "{SNAPSHOT_ID}",
+	                     end_has_table_id ? InTableRange("vis." + id_column) : "") +
+	       in_range;
+}
+
+void DuckLakeMetadataManager::CatalogReader::ReadSchemas() {
 	string parent_schema_select = supports_v1_1_metadata ? ", parent_schema_id" : "";
 	auto result = query_executor(snapshot, StringUtil::Format(R"(
 SELECT schema_id, schema_uuid::VARCHAR, schema_name, path, path_is_relative%s
@@ -4309,7 +4513,6 @@ WHERE %s
 	                                                          parent_schema_select,
 	                                                          LiveRowFilter(row_visibility, chain, "sch", "schema")));
 	result->ThrowIfError("Failed to get schema information from DuckLake: ");
-	map<SchemaIndex, idx_t> schema_map;
 	for (auto &row : *result) {
 		DuckLakeSchemaInfo schema;
 		schema.id = SchemaIndex(row.GetValue<uint64_t>(0));
@@ -4319,35 +4522,71 @@ WHERE %s
 		if (supports_v1_1_metadata && !row.IsNull(5)) {
 			schema.parent_id = SchemaIndex(row.GetValue<uint64_t>(5));
 		}
-		schema_map[schema.id] = catalog.schemas.size();
 		catalog.schemas.push_back(std::move(schema));
 	}
+}
 
+void DuckLakeMetadataManager::CatalogReader::ReadTableNames() {
+	auto result = query_executor(snapshot, StringUtil::Format(R"(
+SELECT table_id, schema_id, table_name
+FROM {METADATA_CATALOG}.ducklake_table tbl
+WHERE %s
+ORDER BY table_id ASC
+)",
+	                                                          LiveRows("tbl", "table")));
+	result->ThrowIfError("Failed to get table names from DuckLake: ");
+	auto &table_names = catalog.table_names;
+	for (auto &row : *result) {
+		DuckLakeTableName table_name;
+		table_name.id = TableIndex(row.GetValue<uint64_t>(0));
+		table_name.schema_id = SchemaIndex(row.GetValue<uint64_t>(1));
+		table_name.name = row.GetValue<Identifier>(2);
+		if (!table_names.empty() && table_names.back().id == table_name.id) {
+			// the rows of a table stay together, a corrupt catalog can hold two that are live
+			continue;
+		}
+		table_names.push_back(std::move(table_name));
+	}
+}
+
+string DuckLakeMetadataManager::CatalogReader::TagList() {
 	static const vector<pair<string, string>> TAG_FIELDS = {
 	    {"key", "key"},
 	    {"value", "value"},
 	};
+	return ListAggregation(TAG_FIELDS);
+}
+
+void DuckLakeMetadataManager::CatalogReader::ReadTables(const map<SchemaIndex, string> &schema_paths) {
 	static const vector<pair<string, string>> INLINED_DATA_TABLES_FIELDS = {
 	    {"name", "table_name"},
 	    {"schema_version", "schema_version"},
 	};
-	static const vector<pair<string, string>> VIEW_COLUMN_TAG_FIELDS = {
-	    {"column_name", "column_name"},
-	    {"key", "key"},
-	    {"value", "value"},
-	};
-
 	auto in_chain = BirthChainFilter(row_visibility, chain, "inlined_data_tables");
-	// load the table information
-	result = query_executor(
-	    snapshot, StringUtil::Format(R"(
-SELECT schema_id, tbl.table_id, table_uuid::VARCHAR, table_name,
-	(
+	string tags = "NULL";
+	if (row_kinds.tags) {
+		tags = StringUtil::Format(R"((
 		SELECT %s
 		FROM {METADATA_CATALOG}.ducklake_tag tag
 		WHERE object_id=table_id AND
 		      %s
-	) AS tag,
+	))",
+		                          TagList(), LiveRows("tag", "tag"));
+	}
+	string column_tags = "NULL";
+	if (row_kinds.column_tags) {
+		column_tags = StringUtil::Format(R"((
+		SELECT %s
+		FROM {METADATA_CATALOG}.ducklake_column_tag col_tag
+		WHERE col_tag.table_id=tbl.table_id AND col_tag.column_id=col.column_id AND
+		      %s
+	))",
+		                                 TagList(), LiveRows("col_tag", "column_tag"));
+	}
+	auto result =
+	    query_executor(snapshot, StringUtil::Format(R"(
+SELECT schema_id, tbl.table_id, table_uuid::VARCHAR, table_name,
+	%s AS tag,
 	(
 		SELECT %s
 		FROM {METADATA_CATALOG}.ducklake_inlined_data_tables inlined_data_tables
@@ -4355,12 +4594,7 @@ SELECT schema_id, tbl.table_id, table_uuid::VARCHAR, table_name,
 	) AS inlined_data_tables,
 	path, path_is_relative,
 	col.column_id, column_name, column_type, initial_default, default_value, nulls_allowed, parent_column,
-	(
-		SELECT %s
-		FROM {METADATA_CATALOG}.ducklake_column_tag col_tag
-		WHERE col_tag.table_id=tbl.table_id AND col_tag.column_id=col.column_id AND
-		      %s
-	) AS column_tags, default_value_type
+	%s AS column_tags, default_value_type
 FROM {METADATA_CATALOG}.ducklake_table tbl
 LEFT JOIN (
 	SELECT *
@@ -4370,11 +4604,9 @@ LEFT JOIN (
 WHERE %s
 ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 )",
-	                                 ListAggregation(TAG_FIELDS), LiveRowFilter(row_visibility, chain, "tag", "tag"),
-	                                 ListAggregation(INLINED_DATA_TABLES_FIELDS), in_chain, ListAggregation(TAG_FIELDS),
-	                                 LiveRowFilter(row_visibility, chain, "col_tag", "column_tag"),
-	                                 LiveRowFilter(row_visibility, chain, "col", "column"),
-	                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
+	                                                tags, ListAggregation(INLINED_DATA_TABLES_FIELDS),
+	                                                in_chain + InTableRange("inlined_data_tables.table_id"),
+	                                                column_tags, LiveRows("col", "column"), LiveRows("tbl", "table")));
 	result->ThrowIfError("Failed to get table information from DuckLake: ");
 	const idx_t COLUMN_INDEX_START = 8;
 	auto &tables = catalog.tables;
@@ -4400,14 +4632,14 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 				table_info.inlined_data_tables = LoadInlinedDataTables(inlined_data_tables);
 			}
 			// find the schema
-			auto schema_entry = schema_map.find(table_info.schema_id);
-			if (schema_entry == schema_map.end()) {
+			auto schema_path = schema_paths.find(table_info.schema_id);
+			if (schema_path != schema_paths.end()) {
+				table_info.path = ReadPathOrParent(row, 6, schema_path->second, separator);
+			} else if (!table_range) {
 				throw InvalidInputException(
 				    "Failed to load DuckLake - table with id %d references schema id %d that does not exist",
 				    table_info.id.index, table_info.schema_id.index);
 			}
-			auto &schema = catalog.schemas[schema_entry->second];
-			table_info.path = ReadPathOrParent(row, 6, schema.path, separator);
 			tables.push_back(std::move(table_info));
 			column_paths.clear();
 		}
@@ -4460,7 +4692,14 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			parent.children.push_back(std::move(column_info));
 		}
 	}
-	// load view information
+}
+
+void DuckLakeMetadataManager::CatalogReader::ReadViews() {
+	static const vector<pair<string, string>> VIEW_COLUMN_TAG_FIELDS = {
+	    {"column_name", "column_name"},
+	    {"key", "key"},
+	    {"value", "value"},
+	};
 	auto view_column_tags_select =
 	    supports_v1_1_metadata ? StringUtil::Format(R"(,
 	(
@@ -4472,7 +4711,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 	                                                ListAggregation(VIEW_COLUMN_TAG_FIELDS),
 	                                                LiveRowFilter(row_visibility, chain, "vct", "view_column_tag"))
 	                           : ",\n\tNULL AS view_column_tags";
-	result = query_executor(
+	auto result = query_executor(
 	    snapshot, StringUtil::Format(R"(
 SELECT view_id, view_uuid, schema_id, view_name, dialect, sql, column_aliases,
 	(
@@ -4484,7 +4723,7 @@ SELECT view_id, view_uuid, schema_id, view_name, dialect, sql, column_aliases,
 FROM {METADATA_CATALOG}.ducklake_view view
 WHERE %s
 )",
-	                                 ListAggregation(TAG_FIELDS), LiveRowFilter(row_visibility, chain, "tag", "tag"),
+	                                 TagList(), LiveRowFilter(row_visibility, chain, "tag", "tag"),
 	                                 view_column_tags_select, LiveRowFilter(row_visibility, chain, "view", "view")));
 	result->ThrowIfError("Failed to get view information from DuckLake: ");
 	auto &views = catalog.views;
@@ -4508,7 +4747,9 @@ WHERE %s
 		}
 		views.push_back(std::move(view_info));
 	}
+}
 
+void DuckLakeMetadataManager::CatalogReader::ReadMacros() {
 	static const vector<pair<string, string>> MACRO_PARAM_FIELDS = {{"parameter_name", "parameter_name"},
 	                                                                {"parameter_type", "parameter_type"},
 	                                                                {"default_value", "default_value"},
@@ -4525,8 +4766,7 @@ WHERE %s
 	const vector<pair<string, string>> MACRO_IMPL_FIELDS = {
 	    {"dialect", "dialect"}, {"sql", "sql"}, {"type", "type"}, {"params", macro_param_query}};
 
-	// load macro information
-	result =
+	auto result =
 	    query_executor(snapshot, StringUtil::Format(R"(
 SELECT schema_id, ducklake_macro.macro_id, macro_name, (
 		SELECT %s
@@ -4552,16 +4792,18 @@ WHERE  %s
 		}
 		macros.push_back(std::move(macro_info));
 	}
+}
 
-	// load partition information
-	result = query_executor(snapshot, StringUtil::Format(R"(
+void DuckLakeMetadataManager::CatalogReader::ReadPartitions() {
+	auto result =
+	    query_executor(snapshot, StringUtil::Format(R"(
 SELECT partition_id, part.table_id, partition_key_index, column_id, transform
 FROM {METADATA_CATALOG}.ducklake_partition_info part
 JOIN {METADATA_CATALOG}.ducklake_partition_column part_col USING (partition_id)
 WHERE %s
 ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 )",
-	                                                     LiveRowFilter(row_visibility, chain, "part", "partition")));
+	                                                LiveRows("part", "partition") + InTableRange("part_col.table_id")));
 	result->ThrowIfError("Failed to get partition information from DuckLake: ");
 	auto &partitions = catalog.partitions;
 	for (auto &row : *result) {
@@ -4582,16 +4824,18 @@ ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 		partition_field.transform = row.GetValue<string>(4);
 		partition_entry.fields.push_back(std::move(partition_field));
 	}
+}
 
-	// load sort information
-	result = query_executor(snapshot, StringUtil::Format(R"(
+void DuckLakeMetadataManager::CatalogReader::ReadSorts() {
+	auto result =
+	    query_executor(snapshot, StringUtil::Format(R"(
 SELECT sort.sort_id, sort.table_id, sort_expr.sort_key_index, sort_expr.expression, sort_expr.dialect, sort_expr.sort_direction, sort_expr.null_order
 FROM {METADATA_CATALOG}.ducklake_sort_info sort
 JOIN {METADATA_CATALOG}.ducklake_sort_expression sort_expr USING (sort_id)
 WHERE %s
 ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 )",
-	                                                     LiveRowFilter(row_visibility, chain, "sort", "sort")));
+	                                                LiveRows("sort", "sort") + InTableRange("sort_expr.table_id")));
 	result->ThrowIfError("Failed to get sort information from DuckLake: ");
 	auto &sorts = catalog.sorts;
 	for (auto &row : *result) {
@@ -4620,8 +4864,6 @@ ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 		                                                                             : OrderByNullType::NULLS_LAST);
 		sort_entry.fields.push_back(std::move(sort_field));
 	}
-
-	return catalog;
 }
 
 static void TransformGlobalStatsRow(const QueryResultRow &row, vector<DuckLakeGlobalStatsInfo> &global_stats,
@@ -4674,18 +4916,25 @@ bool DuckLakeMetadataManager::ResultHasColumn(QueryResult &result, const string 
 	return false;
 }
 
+//! The stats of the tables that the condition on the table id selects, of all tables without one
+//! The tables come without the column stats that do not meet the condition on them
 static string TableStatsQuery(const string &select_list, bool include_column_stats,
-                              const vector<TableIndex> &table_ids = {}) {
+                              const string &table_condition = string(),
+                              const string &column_stats_condition = string()) {
 	string table_filter;
-	if (!table_ids.empty()) {
-		table_filter = "WHERE table_id IN (" + GenerateIDList(table_ids) + ")\n";
+	if (!table_condition.empty()) {
+		table_filter = "WHERE " + table_condition + "\n";
+	}
+	auto column_stats_filter = table_filter;
+	if (!column_stats_condition.empty()) {
+		column_stats_filter += (table_filter.empty() ? "WHERE " : "AND ") + column_stats_condition + "\n";
 	}
 	auto query = "\nSELECT " + select_list + "\nFROM {METADATA_CATALOG}.ducklake_table_stats\n";
-	if (include_column_stats && table_filter.empty()) {
+	if (include_column_stats && column_stats_filter.empty()) {
 		query += "LEFT JOIN {METADATA_CATALOG}.ducklake_table_column_stats USING (table_id)\n";
 	} else if (include_column_stats) {
 		// the join does not pass the filter on to the column stats, so a scan of them filters on its own
-		query += "LEFT JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_table_column_stats " + table_filter +
+		query += "LEFT JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_table_column_stats " + column_stats_filter +
 		         ") ducklake_table_column_stats USING (table_id)\n";
 	}
 	query += table_filter;
@@ -4695,18 +4944,28 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 	return query + ";\n";
 }
 
-string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &table_ids) {
-	return TableStatsQuery("table_id, next_row_id", false, table_ids);
+//! The condition that selects the given tables, empty without tables
+static string TableIdIn(const vector<TableIndex> &table_ids) {
+	return table_ids.empty() ? string() : "table_id IN (" + GenerateIDList(table_ids) + ")";
 }
 
-string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &table_ids) {
+	return TableStatsQuery("table_id, next_row_id", false, TableIdIn(table_ids));
+}
+
+static string GlobalStatsQuery(bool include_exactness, const string &table_condition,
+                               const string &column_stats_condition = string()) {
 	string select_list =
 	    "table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, "
 	    "max_value, extra_stats";
 	if (include_exactness) {
 		select_list += ", min_is_exact, max_is_exact";
 	}
-	return TableStatsQuery(select_list, true, table_ids);
+	return TableStatsQuery(select_list, true, table_condition, column_stats_condition);
+}
+
+string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+	return GlobalStatsQuery(include_exactness, TableIdIn(table_ids));
 }
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(QueryResult &result) {
@@ -4752,7 +5011,33 @@ GROUP BY table_id;)",
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+	return ReadGlobalTableStats(snapshot,
+	                            GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+}
+
+vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetBlockTableStats(DuckLakeSnapshot snapshot,
+                                                                            const vector<TableIndex> &table_ids) {
+	return ReadBlockTableStats(snapshot, TableIdIn(table_ids));
+}
+
+vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetBlockTableStats(DuckLakeSnapshot snapshot,
+                                                                            const DuckLakeTableRange &table_range) {
+	return ReadBlockTableStats(snapshot, TableIdBetween("table_id", table_range));
+}
+
+vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ReadBlockTableStats(DuckLakeSnapshot snapshot,
+                                                                             const string &table_condition) {
+	// rows of the snapshot can lie outside of the bounds that a later commit wrote
+	auto is_newest =
+	    "NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id > {SNAPSHOT_ID}" +
+	    MainSnapshotFilter() + ")";
+	auto query = GlobalStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_condition, is_newest);
+	return ReadGlobalTableStats(snapshot, ServerSideQuery(snapshot, std::move(query)));
+}
+
+vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ReadGlobalTableStats(DuckLakeSnapshot snapshot,
+                                                                              string stats_query) {
+	auto result = Query(snapshot, stats_query);
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
@@ -9096,7 +9381,7 @@ void DuckLakeMetadataManager::LoadTablePaths(const vector<TableIndex> &table_ids
 			if (table_paths.find(table_id) != table_paths.end()) {
 				continue;
 			}
-			if (catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id)) {
+			if (catalog.GetSchemaForSnapshot(transaction, transaction.GetSnapshot()).GetLoadedEntryById(table_id)) {
 				continue;
 			}
 			missing.insert(table_id);
@@ -10183,6 +10468,11 @@ string DuckLakeMetadataManager::AttachedSnapshotFilter() const {
 	auto &catalog = transaction.GetCatalog();
 	return catalog.SupportsBranching() ? StringUtil::Format(" AND branch_id = %llu", catalog.AttachedBranchId())
 	                                   : string();
+}
+
+string DuckLakeMetadataManager::AttachedChainFilter() const {
+	auto &catalog = transaction.GetCatalog();
+	return catalog.SupportsBranching() ? " AND (" + catalog.AttachedChain().Predicate("") + ")" : string();
 }
 
 string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) const {

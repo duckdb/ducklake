@@ -1,0 +1,38 @@
+# name: test/sql/comments/view_column_comment_memory.test
+# description: the memory of a cached catalog counts the comments on the columns of its views
+# group: [comments]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/view_column_comment_memory')
+
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS i
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'v'
+----
+NULL
+
+statement ok
+SET VARIABLE cache_before_comment = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+statement ok
+COMMENT ON COLUMN lake.v.i IS 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+
+query I
+SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'v'
+----
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+query I
+SELECT memory_usage_bytes - getvariable('cache_before_comment') >= 100 FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true

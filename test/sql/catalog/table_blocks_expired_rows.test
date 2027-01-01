@@ -1,0 +1,83 @@
+# name: test/sql/catalog/table_blocks_expired_rows.test
+# description: An open transaction reads the inlined rows that an expiry without a snapshot of its own removed since
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# an expiry commits a snapshot in a catalog from 2.0 on
+statement ok
+SET ducklake_default_version = '1.0'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+# the ids of orders and events are the lowest and the highest, so they never load together
+statement ok
+CREATE TABLE lake.orders AS SELECT 1 AS id
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.events (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+statement ok
+INSERT INTO other.events VALUES (2)
+
+statement ok
+ALTER TABLE other.events ADD COLUMN j INTEGER
+
+statement ok con1
+SET VARIABLE before_delete = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+DELETE FROM other.events
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM lake.orders
+----
+1
+
+# the flush drops the inlined data table that the expiry emptied, so the next reader loads events without it
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+query II
+SELECT * FROM lake.events
+----
+
+query II con1
+SELECT * FROM lake.events AT (VERSION => getvariable('before_delete'))
+----
+2	NULL
+
+statement ok con1
+COMMIT

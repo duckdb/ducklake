@@ -1,0 +1,248 @@
+# name: test/sql/catalog/table_blocks_expired_table.test
+# description: An open transaction first reads tables after another attach changed them and expired their snapshots
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders AS SELECT 1 AS id
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# the tables from here on have the highest ids, so they load together and apart from orders
+statement ok
+CREATE TABLE lake.items AS SELECT 5 AS id
+
+statement ok
+CREATE TABLE lake.visits AS SELECT 7 AS id
+
+statement ok
+CREATE TABLE lake.notes (id INTEGER)
+
+statement ok
+COMMENT ON TABLE lake.notes IS 'before'
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.events (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+statement ok
+INSERT INTO other.events VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM lake.orders
+----
+1
+
+statement ok
+ALTER TABLE other.events ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE other.items
+
+statement ok
+COMMENT ON TABLE other.notes IS 'after'
+
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+# the rows from before the ALTER load the tables for the schema version of the open transaction, but the expiry removed
+# items and the comment
+query II
+SELECT i, j FROM lake.events ORDER BY i
+----
+1	NULL
+2	NULL
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I con1
+SELECT * FROM lake.items
+----
+5
+
+query I con1
+SELECT comment FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'notes'
+----
+before
+
+# the open transaction loaded the tables once more
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+1
+
+statement ok con1
+COMMIT
+
+# an expiry takes no snapshot in a 1.0 catalog, so the open transaction has the newest snapshot of the later reader
+statement ok
+CREATE TABLE lake.logs (i INTEGER)
+
+statement ok
+INSERT INTO other.logs VALUES (1)
+
+statement ok con1
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE other.logs ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE other.visits
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM lake.orders AT (VERSION => getvariable('before_drop'))
+----
+1
+
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+query II
+SELECT i, j FROM lake.logs
+----
+1	NULL
+
+query I con1
+SELECT * FROM lake.visits AT (VERSION => getvariable('before_drop'))
+----
+7
+
+statement ok con1
+COMMIT
+
+# a transaction that rolls its expiry back leaves the block that it loaded to no other one, whatever that one expires
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.drafts AS SELECT 9 AS id
+
+statement ok
+CREATE TABLE lake.tasks (i INTEGER)
+
+statement ok
+INSERT INTO lake.tasks VALUES (1)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok con1
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.tasks ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE lake.drafts
+
+statement ok
+COMMIT
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('before_drop')])
+
+query I
+SELECT * FROM lake.orders AT (VERSION => getvariable('before_drop'))
+----
+1
+
+query II con1
+SELECT i, j FROM lake.tasks
+----
+1	NULL
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('before_drop') - 1])
+
+query I con1
+SELECT * FROM lake.drafts AT (VERSION => getvariable('before_drop'))
+----
+9
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT * FROM lake.drafts AT (VERSION => getvariable('before_drop'))
+----
+9
+
+# later transactions use the tables of the newest schema version that one loaded behind its expiry
+statement ok
+CREATE VIEW lake.newest_version AS SELECT 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('before_drop')])
+
+query I con1
+SELECT * FROM lake.orders
+----
+1
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT * FROM lake.orders
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+0

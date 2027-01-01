@@ -1,0 +1,100 @@
+# name: test/sql/catalog/table_blocks_many.test_slow
+# description: A list of more tables than one load reads loads them in parts
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'lake_meta')
+
+statement ok
+CREATE TABLE lake.t0 (i INTEGER)
+
+# 67 blocks of tables, written as copies of the metadata rows of the first one
+statement ok
+INSERT INTO lake_meta.ducklake_table BY NAME
+SELECT t.* REPLACE (table_id + i AS table_id, uuid() AS table_uuid, 't' || i AS table_name)
+FROM lake_meta.ducklake_table t, range(1, 17000) r(i)
+
+statement ok
+INSERT INTO lake_meta.ducklake_column BY NAME
+SELECT c.* REPLACE (table_id + i AS table_id)
+FROM lake_meta.ducklake_column c, range(1, 17000) r(i)
+
+statement ok
+UPDATE lake_meta.ducklake_snapshot SET next_catalog_id = next_catalog_id + 17000
+
+statement ok
+DETACH lake
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+SELECT count(*), count(DISTINCT table_name) FROM duckdb_tables() WHERE database_name = 'lake' AND column_count = 1
+----
+17000	17000
+
+# one load reads at most 64 blocks
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+2
+
+# a join of five distant tables loads little more than their blocks
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM lake.t0, lake.t4000, lake.t8000, lake.t12000, lake.t16000
+----
+0
+
+query II
+SELECT count(*), sum(regexp_extract(query, 'tbl.table_id BETWEEN \d+ AND (\d+)', 1)::INT - regexp_extract(query, 'tbl.table_id BETWEEN (\d+)', 1)::INT + 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+5	2048
+
+# a list of tables in 16 distant blocks reads some of the blocks between them to need fewer loads
+statement ok
+DETACH lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND table_name LIKE '%000'
+----
+16
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%'
+----
+5
+
+statement ok
+INSERT INTO lake.t16999 VALUES (42)
+
+query I
+SELECT i FROM lake.t16999
+----
+42

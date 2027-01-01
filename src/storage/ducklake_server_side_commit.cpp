@@ -578,14 +578,6 @@ DuckLakeSnapshot DuckLakeServerSideCommit::ReadLatestSnapshot() {
 	return *snapshot;
 }
 
-unique_ptr<DuckLakeStats> DuckLakeServerSideCommit::BuildStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats) {
-	auto result = make_uniq<DuckLakeStats>();
-	for (auto &gs : global_stats) {
-		result->table_stats.emplace(gs.table_id, BuildTableStats(gs));
-	}
-	return result;
-}
-
 vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex table_id) {
 	vector<Identifier> names;
 	auto result = RunQuery(DuckLakeMetadataManager::GetInlinedTableNamesSql(
@@ -704,8 +696,8 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.get_table_stats = [this](TableIndex table_id) -> shared_ptr<DuckLakeTableStats> {
 		return GetExistingTableStats(table_id);
 	};
-	ctx.build_stats_map = [this](vector<DuckLakeGlobalStatsInfo> &stats) {
-		return BuildStatsMap(stats);
+	ctx.build_table_stats = [this](const DuckLakeGlobalStatsInfo &stats) {
+		return BuildTableStats(stats);
 	};
 	ctx.get_table_column_schema = [this](TableIndex table_id) {
 		vector<DuckLakeColumnSchemaEntry> schema;

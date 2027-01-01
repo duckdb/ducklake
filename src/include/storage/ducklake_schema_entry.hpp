@@ -67,6 +67,9 @@ public:
 	optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info) override;
 	void Alter(CatalogTransaction transaction, AlterInfo &info) override;
 	void Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
+	//! Of the tables that load in blocks, only those whose names pass the filter are loaded
+	void Scan(ClientContext &context, SchemaScanInfo &info) override;
+	//! Fails for tables that load in blocks, which takes a transaction
 	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
 	void DropEntry(ClientContext &context, DropInfo &info) override;
 	//! Drops an entry, a replaced one without checking for tables that call it
@@ -74,14 +77,30 @@ public:
 	//! Throws if a table calls one of the macros in its defaults or sort key
 	static void ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
+	SimilarCatalogEntry GetSimilarEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
 	void AddEntry(CatalogType type, unique_ptr<CatalogEntry> entry);
+	//! Adds a table that loads with its block
+	void AddTable(DuckLakeTableBlocks &blocks, TableIndex table_id, const Identifier &table_name);
+	//! The position in the blocks of each table that loads in blocks
+	const case_insensitive_map_t<idx_t> &GetTablePositions() const {
+		return table_positions;
+	}
 	void TryDropSchema(CatalogTransaction transaction, bool cascade);
 
 	static bool CatalogTypeIsSupported(CatalogType type);
+	//! The committed entries without the tables that load in blocks
+	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
 
 private:
-	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
+	//! The entries as the transaction has them, those of tables that load in blocks are given
+	void ScanEntries(DuckLakeTransaction &duck_transaction, CatalogType type,
+	                 const vector<reference<DuckLakeTableEntry>> &loaded_tables,
+	                 const std::function<void(CatalogEntry &)> &callback);
+	//! Whether entries of the type can be tables that load in blocks
+	bool LoadsInBlocks(CatalogType type) const {
+		return table_blocks && (type == CatalogType::TABLE_ENTRY || type == CatalogType::VIEW_ENTRY);
+	}
 	bool HandleCreateConflict(CatalogTransaction transaction, CatalogType type, const Identifier &name,
 	                          CreateInfo &info);
 
@@ -94,7 +113,10 @@ private:
 	string data_path;
 	string path_key;
 	DuckLakeCatalogSet child_schemas;
+	//! The tables and views, without tables that load in blocks
 	DuckLakeCatalogSet tables;
+	optional_ptr<DuckLakeTableBlocks> table_blocks;
+	case_insensitive_map_t<idx_t> table_positions;
 	DuckLakeCatalogSet scalar_macros;
 	DuckLakeCatalogSet table_macros;
 	mutex default_function_lock;

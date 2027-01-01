@@ -13,6 +13,7 @@
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "storage/ducklake_table_blocks.hpp"
 
 namespace duckdb {
 class DuckLakeTransaction;
@@ -24,7 +25,8 @@ using ducklake_entries_map_t = case_insensitive_map_t<unique_ptr<CatalogEntry>>;
 using ducklake_entry_oids_t = map<pair<CatalogType, idx_t>, idx_t>;
 
 //! The DuckLakeCatalogSet contains a set of catalog entries for a given schema version of the DuckLake
-//! Note that we don't need any locks to access this - the catalog set is constant for a given snapshot
+//! Note that we don't need any locks to access this - the catalog set is constant for a given snapshot, except for the
+//! entries of tables that load in blocks, which have their own lock
 class DuckLakeCatalogSet {
 public:
 	DuckLakeCatalogSet();
@@ -43,8 +45,10 @@ public:
 		return DropEntry(name.GetIdentifierName());
 	}
 	optional_ptr<CatalogEntry> GetEntryById(SchemaIndex index);
-	//! Tables and views
-	optional_ptr<CatalogEntry> GetEntryById(TableIndex index);
+	//! The table or view of the id, nullptr for a table that loads in blocks
+	optional_ptr<CatalogEntry> GetEntryOutsideBlocks(TableIndex index);
+	//! The table or view of the id if any transaction loaded it, for what never changes
+	optional_ptr<CatalogEntry> GetLoadedEntryById(TableIndex index);
 	optional_ptr<CatalogEntry> GetEntryById(MacroIndex index);
 	void AddEntry(DuckLakeSchemaEntry &schema, TableIndex id, unique_ptr<CatalogEntry> entry);
 	void AddEntry(DuckLakeSchemaEntry &schema, MacroIndex id, unique_ptr<CatalogEntry> entry);
@@ -56,9 +60,17 @@ public:
 	const map<SchemaIndex, reference<DuckLakeSchemaEntry>> &GetSchemaIdMap() {
 		return schema_entry_map;
 	}
-	const map<TableIndex, reference<CatalogEntry>> &GetTableIdMap() const {
+	//! The tables and views without the tables that load in blocks, also once they are loaded
+	const map<TableIndex, reference<CatalogEntry>> &GetEntriesOutsideBlocks() const {
 		return table_entry_map;
 	}
+	void SetTableBlocks(unique_ptr<DuckLakeTableBlocks> blocks);
+	//! The tables if they load in blocks, nullptr if the set was loaded with them
+	optional_ptr<DuckLakeTableBlocks> GetTableBlocks() const {
+		return table_blocks.get();
+	}
+	//! Whether the set has a table or view of the id, loaded or not
+	bool HasTable(TableIndex index) const;
 	idx_t TotalEntryCount() const {
 		return catalog_entries.size() + table_entry_map.size() + macro_entry_map.size();
 	}
@@ -84,6 +96,7 @@ private:
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> schema_entry_map;
 	map<TableIndex, reference<CatalogEntry>> table_entry_map;
 	map<MacroIndex, reference<CatalogEntry>> macro_entry_map;
+	unique_ptr<DuckLakeTableBlocks> table_blocks;
 };
 
 } // namespace duckdb

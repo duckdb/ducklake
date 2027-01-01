@@ -1,0 +1,353 @@
+# name: test/sql/catalog/table_blocks_transactions.test
+# description: Transactions share the tables that one of them loaded, and each reads them at its own snapshot
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+# the id of orders is the lowest, that of visits lies in the middle and that of items is the highest, so they never load
+# together
+statement ok
+CREATE TABLE lake.orders AS SELECT 1 AS id
+
+statement ok
+BEGIN
+
+loop i 0 550
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.visits (id INTEGER)
+
+statement ok
+BEGIN
+
+loop i 550 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.items AS SELECT 2 AS id
+
+statement ok
+INSERT INTO lake.visits VALUES (1)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+# a commit that retries after another one keeps the stats of its table and does not load visits for its stats
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.orders VALUES (3), (4)
+
+statement ok con2
+INSERT INTO lake.items VALUES (5)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (query LIKE '%ducklake_column col%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+query II
+SELECT table_name, estimated_size FROM duckdb_tables() WHERE table_name IN ('orders', 'items') ORDER BY ALL
+----
+items	2
+orders	3
+
+# an open transaction first reads items after a later commit deleted its second file and narrowed the bounds
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+3
+
+statement ok con2
+DELETE FROM lake.items WHERE id = 5
+
+query I con1
+SELECT id FROM lake.items WHERE id = 5
+----
+5
+
+statement ok con1
+COMMIT
+
+# another client empties points and resets its stats without a new file, and a newer transaction loads them first
+statement ok
+CREATE TABLE lake.points AS SELECT 'POINT(1 2)'::GEOMETRY AS p FROM range(3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+3
+
+statement ok
+DELETE FROM other.points
+
+query I con2
+SELECT count(vertex_extract(p, 'x')) FROM lake.points
+----
+0
+
+query I con1
+SELECT count(vertex_extract(p, 'x')) FROM lake.points
+----
+3
+
+statement ok con1
+COMMIT
+
+# an insert adds its row to the count of the emptied table, not to the one that the older transaction loaded last
+statement ok
+INSERT INTO lake.points VALUES ('POINT(3 4)')
+
+query I
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'points'
+----
+1
+
+# t0 gets a second inlined data table, a flush empties both and can drop the first one
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't0')
+
+statement ok
+INSERT INTO lake.t0 VALUES (1), (2)
+
+statement ok
+ALTER TABLE lake.t0 ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lake.t0 VALUES (3, 3)
+
+# a transaction that began before the flush still reads the rows after a newer one loaded t0 again
+statement ok con1
+BEGIN
+
+query II con1
+SELECT sum(i), sum(j) FROM lake.t0
+----
+6	3
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+query II con2
+SELECT sum(i), sum(j) FROM lake.t0
+----
+6	3
+
+query II con1
+SELECT sum(i), sum(j) FROM lake.t0
+----
+6	3
+
+statement ok con1
+COMMIT
+
+# an ALTER does not look for an inlined data table that only the newer transaction that loaded items can see
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE VIEW lake.new_schema_version AS SELECT 1
+
+statement ok con2
+SET VARIABLE before_inserts = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok con1
+SET VARIABLE before_inserts = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+3
+
+# the inlined data table of orders changes the schema version, so the second insert loads items for the new one
+statement ok con2
+INSERT INTO lake.orders VALUES (6)
+
+statement ok con2
+INSERT INTO lake.items VALUES (7)
+
+query I con2
+SELECT id FROM lake.items AT (VERSION => getvariable('before_inserts'))
+----
+2
+
+statement ok con1
+ALTER TABLE lake.items ADD COLUMN j INTEGER
+
+statement ok con1
+COMMIT
+
+query II
+SELECT id, j FROM lake.items ORDER BY id
+----
+2	NULL
+7	NULL
+
+# the last block holds only tables that have an inlined data table, and wide has two
+statement ok
+BEGIN
+
+loop i 0 300
+
+statement ok
+CREATE TABLE lake.logs{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.wide AS PIVOT range(500) ON range USING max(range)
+
+statement ok
+ALTER TABLE lake.wide ADD COLUMN i INTEGER
+
+# two transactions at different snapshots of one schema version load the same tables, the newer one first
+statement ok con1
+BEGIN
+
+query I con1
+SELECT max(id) FROM lake.items
+----
+7
+
+# the newer one reads the registrations of the inlined data tables in another order
+statement ok
+CREATE TEMP TABLE registrations AS FROM __ducklake_metadata_lake.ducklake_inlined_data_tables
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_tables
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_tables FROM registrations ORDER BY schema_version DESC
+
+statement ok
+INSERT INTO lake.orders VALUES (8)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT max(id) FROM lake.orders
+----
+8
+
+statement ok
+SET VARIABLE names_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I con2
+SELECT count(*) FROM lake.wide
+----
+1
+
+statement ok
+SET VARIABLE tables_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I con1
+SELECT count(*) FROM lake.wide
+----
+1
+
+# the entries of the tables are in memory once
+query I
+SELECT memory_usage_bytes - getvariable('tables_memory') < (getvariable('tables_memory') - getvariable('names_memory')) / 10
+FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
+# the same holds for an older schema version
+statement ok
+SET VARIABLE names_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I con2
+SELECT count(*) FROM lake.visits AT (VERSION => getvariable('before_inserts'))
+----
+1
+
+statement ok
+SET VARIABLE tables_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I con1
+SELECT count(*) FROM lake.visits AT (VERSION => getvariable('before_inserts'))
+----
+1
+
+query I
+SELECT memory_usage_bytes - getvariable('tables_memory') < (getvariable('tables_memory') - getvariable('names_memory')) / 10
+FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# an attach at the snapshot before the inserts reads the tables as they were
+statement ok
+DETACH other
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (SNAPSHOT_VERSION getvariable('before_inserts'))
+
+query I
+SELECT * FROM other.items
+----
+2
+
+query II
+SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'other' AND table_name IN ('items', 'orders') ORDER BY ALL
+----
+items	id
+orders	id

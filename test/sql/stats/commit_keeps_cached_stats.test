@@ -1,0 +1,106 @@
+# name: test/sql/stats/commit_keeps_cached_stats.test
+# description: An open transaction keeps the stats of a table when a commit of the same attach reads newer ones
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.points AS SELECT 'POINT(1 2)'::GEOMETRY AS p FROM range(3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(vertex_extract(p, 'x')) FROM lake.points
+----
+3
+
+# cached stats are found by the next file id, which the delete keeps, and the insert reads the stats that it left
+statement ok
+DELETE FROM other.points
+
+statement ok
+INSERT INTO lake.points VALUES ('POINT(3 4)')
+
+query I con1
+SELECT count(vertex_extract(p, 'x')) FROM lake.points
+----
+3
+
+statement ok con1
+COMMIT
+
+statement ok
+CREATE TABLE lake.items AS SELECT 1 AS id
+
+statement ok
+INSERT INTO lake.items VALUES (7)
+
+statement ok
+CREATE TABLE lake.logs (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'logs')
+
+statement ok
+INSERT INTO lake.logs VALUES (1), (2)
+
+query I
+SELECT id FROM lake.items WHERE id = 7
+----
+7
+
+# an inlined delete keeps the next file id too
+statement ok
+DELETE FROM lake.logs WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.logs
+----
+2
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.items VALUES (2)
+
+statement ok con2
+CREATE TABLE lake.visits (id INTEGER)
+
+statement ok
+DELETE FROM other.items WHERE id = 7
+
+# where each metadata read sees later commits, this commit reads the bounds that the delete narrowed
+statement error con2
+COMMIT
+----
+another transaction has deleted from it
+
+query I con1
+SELECT id FROM lake.items WHERE id = 7
+----
+7
+
+query IIII con1
+SELECT count(*), min(id), max(id), sum(id) FROM lake.items
+----
+2	1	7	8
+
+statement ok con1
+COMMIT

@@ -73,8 +73,6 @@ private:
 	DuckLakeVersion ReadCatalogVersion();
 	//! Build a DuckLakeTableStats from parsed global stats.
 	unique_ptr<DuckLakeTableStats> BuildTableStats(const DuckLakeGlobalStatsInfo &gs);
-	//! Build a full DuckLakeStats map from global stats.
-	unique_ptr<DuckLakeStats> BuildStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats);
 	//! Assemble the DuckLakeCommitContext with all closures.
 	DuckLakeCommitContext BuildContext(idx_t &committed_snapshot_id, idx_t &committed_schema_version);
 	//! Build INSERT SQL from staged inlined tuples.

@@ -1,0 +1,43 @@
+# name: benchmark/micro/write/big_lake_insert_commits_retry.benchmark
+# description: Commit 10 inserts that each retry after a concurrent flush of another table, in a 2110-table populated lake
+# group: [write]
+
+name Big Lake Insert Commits Retry
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work big_lake_insert_retry_work
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Retries do not sleep, so the timing has no random backoff
+init
+SET ducklake_retry_wait_ms = 0;
+
+# lake2 shares the metadata catalog of lake and commits first, so each insert retries and reads the stats of the lake
+run
+@attach ${work} AS lake2 (METADATA_CATALOG '__ducklake_metadata_lake')
+BEGIN; INSERT INTO lake.inl.t_0 VALUES (1000, 0); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_50'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_1 VALUES (1000, 1); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_51'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_2 VALUES (1000, 2); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_52'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_3 VALUES (1000, 3); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_53'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_4 VALUES (1000, 4); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_54'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_5 VALUES (1000, 5); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_55'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_6 VALUES (1000, 6); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_56'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_7 VALUES (1000, 7); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_57'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_8 VALUES (1000, 8); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_58'); COMMIT;
+BEGIN; INSERT INTO lake.inl.t_9 VALUES (1000, 9); CALL ducklake_flush_inlined_data('lake2', schema_name => 'inl', table_name => 't_59'); COMMIT;
+DETACH lake2;
+
+# A missed reset leaves nothing to flush, so the paired snapshots show that every insert retried
+result_query III
+SELECT (SELECT count(*) FROM lake.snapshots()), (SELECT count(*) FROM lake.inl.t_9),
+(SELECT count(*) FROM ducklake_list_files('lake', 't_59', schema => 'inl'))
+----
+376	9	1

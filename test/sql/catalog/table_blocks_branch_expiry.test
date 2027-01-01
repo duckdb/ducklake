@@ -1,0 +1,86 @@
+# name: test/sql/catalog/table_blocks_branch_expiry.test
+# description: An open transaction at a branch first reads a table after an expiry on main removed its rows
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders AS SELECT 1 AS id
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# visits and logs have the highest ids, so they load together and apart from orders
+statement ok
+CREATE TABLE lake.visits AS SELECT 7 AS id
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.logs (i INTEGER)
+
+statement ok
+INSERT INTO lake.logs VALUES (1)
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok con1
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE lake.logs ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE lake.visits
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM dev.orders AT (VERSION => getvariable('before_drop'))
+----
+1
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# the rows from before the ALTER load the tables of the open transaction, but the expiry removed visits
+query II
+SELECT i, j FROM dev.logs
+----
+1	NULL
+
+query I con1
+SELECT * FROM dev.visits AT (VERSION => getvariable('before_drop'))
+----
+7
+
+statement ok con1
+COMMIT

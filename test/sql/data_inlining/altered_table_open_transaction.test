@@ -1,0 +1,61 @@
+# name: test/sql/data_inlining/altered_table_open_transaction.test
+# description: An open transaction reads the inlined rows that a flush and an ALTER of other ones moved
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.items (id INTEGER)
+
+statement ok
+INSERT INTO lake.items VALUES (1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM lake.items
+----
+1
+
+# the inlined table of the new version replaces the one of the old version that the flush emptied
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok con2
+ALTER TABLE lake.items ADD COLUMN price INTEGER
+
+# the old version is loaded again, with the inlined table that con1 does not see
+query I con2
+SELECT id FROM lake.items AT (VERSION => 2)
+----
+1
+
+query I con1
+SELECT id FROM lake.items
+----
+1
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+INSERT INTO lake.items VALUES (2, 3)
+
+statement ok con2
+ALTER TABLE lake.items ADD COLUMN stock INTEGER
+
+query III con2
+SELECT * FROM lake.items ORDER BY id
+----
+1	NULL	NULL
+2	3	NULL

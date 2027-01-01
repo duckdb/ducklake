@@ -1,0 +1,40 @@
+# name: test/sql/data_inlining/renamed_column_pinned_attach.test
+# description: an attach at an older snapshot reads the inlined rows of a table whose column was renamed since
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.items (id INTEGER)
+
+statement ok
+INSERT INTO lake.items VALUES (1)
+
+statement ok
+SET VARIABLE before_rename = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE lake.items RENAME COLUMN id TO item_id
+
+statement ok
+INSERT INTO lake.items VALUES (2)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (SNAPSHOT_VERSION getvariable('before_rename'))
+
+query I
+SELECT id FROM lake.items
+----
+1
