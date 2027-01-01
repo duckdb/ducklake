@@ -315,6 +315,8 @@ public:
 	virtual bool ShowsConcurrentCommits() const;
 	//! Whether the metadata catalog was attached at READ COMMITTED
 	bool MetadataCatalogIsReadCommitted() const;
+	//! Whether each metadata read can see later commits, also in a metadata catalog that another attach opened
+	bool ReadsSeeLaterCommits() const;
 	//! The type of a metadata column that a migration adds for a timestamp with time zone
 	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it

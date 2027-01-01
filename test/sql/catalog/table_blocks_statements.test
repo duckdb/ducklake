@@ -115,8 +115,9 @@ SELECT * FROM lake.items
 ----
 0
 
-# no statement loaded all tables at once
+# no statement loaded all tables at once, which each load does on Quack
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column col%' AND query NOT LIKE '%BETWEEN%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_column col%' AND query NOT LIKE '%BETWEEN%' AND query NOT LIKE '%quack_query%'
 ----
 0

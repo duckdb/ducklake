@@ -1,0 +1,76 @@
+# name: test/sql/catalog/table_blocks_expired_comment.test
+# description: An open transaction keeps the tables and comments that another attach expired since
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+# the id of orders is the lowest, those of items and visits are the highest
+statement ok
+CREATE TABLE lake.orders (id INTEGER)
+
+statement ok
+BEGIN
+
+loop i 0 1100
+
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.items (id INTEGER)
+
+statement ok
+CREATE TABLE lake.visits (id INTEGER)
+
+statement ok
+COMMENT ON TABLE lake.items IS 'before'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+0
+
+statement ok
+COMMENT ON TABLE other.items IS 'after'
+
+statement ok
+DROP TABLE other.visits
+
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+query II con1
+SELECT count(*), max(comment) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1103	before
+
+statement ok con1
+CREATE TABLE IF NOT EXISTS lake.visits (id INTEGER)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), max(comment) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1102	after

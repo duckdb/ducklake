@@ -86,6 +86,12 @@ struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	bool HoldAt(const DuckLakeSnapshot &snapshot, bool in_commit) const;
 };
 
+//! The tables that a commit changes and the stats that it read for them at its snapshot
+struct DuckLakeCommitStats {
+	vector<TableIndex> tables;
+	map<TableIndex, shared_ptr<DuckLakeTableStatsCacheEntry>> entries;
+};
+
 //! Cached net row count of a table at a snapshot
 struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
 	DuckLakeTableNetRowCountCacheEntry(idx_t snapshot_id_p, idx_t row_count_p)
@@ -345,7 +351,7 @@ public:
 	//! A commit gives its tables, whose stats load in one query instead of those of every table
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                             TableIndex table_id,
-	                                             optional_ptr<const vector<TableIndex>> commit_tables = nullptr);
+	                                             optional_ptr<DuckLakeCommitStats> commit_stats = nullptr);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	//! Returns zero when the table has no stats
@@ -615,10 +621,10 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
-	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
+	//! Loads the stats of the snapshot, or of the tables of a commit, and returns those of the table
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
-	                                                        optional_ptr<const vector<TableIndex>> commit_tables);
+	                                                        optional_ptr<DuckLakeCommitStats> commit_stats);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);

@@ -14,9 +14,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/nested_orphan_entries', METADATA_CATALOG 'dl_meta')
 
 statement ok
-CREATE TABLE dl.main.first (k INTEGER)
-
-statement ok
 CREATE SCHEMA dl.b
 
 statement ok
@@ -74,71 +71,6 @@ UPDATE dl_meta.ducklake_schema SET parent_schema_id = NULL WHERE schema_name = '
 
 statement ok
 UPDATE dl_meta.ducklake_partition_info SET table_id = 4242
-
-statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/nested_orphan_entries', METADATA_CATALOG 'dl_meta')
-
-statement error
-SELECT k FROM dl.main.keep
-----
-Could not find matching table for partition entry
-
-# the same holds for a larger lake, whose tables load in blocks of tables with consecutive ids
-statement ok
-UPDATE dl_meta.ducklake_partition_info SET table_id = (SELECT table_id FROM dl_meta.ducklake_table WHERE table_name = 't')
-
-statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/nested_orphan_entries', METADATA_CATALOG 'dl_meta')
-
-statement ok
-BEGIN
-
-loop i 0 1000
-
-statement ok
-CREATE TABLE dl.main.t{i} (i INTEGER)
-
-endloop
-
-statement ok
-COMMIT
-
-# a commit gives the ids of its tables in any order, so the last table has a commit of its own
-statement ok
-CREATE TABLE dl.main.newest (i INTEGER)
-
-statement ok
-UPDATE dl_meta.ducklake_schema SET parent_schema_id = 4242 WHERE schema_name = 'b' AND end_snapshot IS NULL
-
-# the last table has two rows, which fail only the statements that load its block
-statement ok
-INSERT INTO dl_meta.ducklake_table SELECT * FROM dl_meta.ducklake_table WHERE table_name = 'newest'
-
-statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/nested_orphan_entries', METADATA_CATALOG 'dl_meta')
-
-query I
-SELECT k FROM dl.main.keep
-----
-42
-
-statement error
-SELECT * FROM dl.main.newest
-----
-already exists
-
-# the id of the macro lies between those of the tables in the first block
-statement ok
-UPDATE dl_meta.ducklake_partition_info SET table_id = (SELECT macro_id FROM dl_meta.ducklake_macro)
 
 statement ok
 DETACH dl

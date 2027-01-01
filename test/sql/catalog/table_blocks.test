@@ -148,17 +148,11 @@ SELECT * FROM lake.items
 ----
 1	item
 
-statement ok
-SET VARIABLE lookup_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
-
 query II
 SELECT table_name, estimated_size FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name = 's' ORDER BY ALL
 ----
 orders	2
 returns	3
-
-statement ok
-SET VARIABLE schema_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
 
 query II
 SELECT * FROM lake.item_names, lake.items AT (VERSION => getvariable('before_alter'))
@@ -192,13 +186,6 @@ query II
 SELECT count(*), sum(estimated_size) FROM duckdb_tables() WHERE database_name = 'lake'
 ----
 1603	6
-
-# the lookup and the list of one schema loaded a small part of what the list of all tables did
-query II
-SELECT getvariable('lookup_memory') < memory_usage_bytes / 2, getvariable('schema_memory') < memory_usage_bytes / 2
-FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
-----
-true	true
 
 statement ok
 DETACH lake

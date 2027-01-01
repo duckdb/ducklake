@@ -144,6 +144,7 @@
         "test/sql/compaction/older_than_unsupported_timestamps.test",
         "test/sql/general/read_only_attach_refuses_writes.test",
         "test/sql/stats/expire_snapshots_stats_cache_eviction.test",
+        "test/sql/catalog/table_blocks_expired_comment.test",
         "test/sql/tags/tags_expire_open_conflict.test",
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
@@ -616,6 +617,7 @@
         "test/sql/add_files/add_files_retyped_bounds.test",
         "test/sql/add_files/add_files_value_out_of_type_range.test",
         "test/sql/catalog/nested_schema/nested_orphan_entries.test",
+        "test/sql/catalog/table_blocks_orphan_entries.test",
         "test/sql/checkpoint/checkpoint_errors_as_json.test",
         "test/sql/comments/column_tags_load.test",
         "test/sql/compaction/rewrite_narrow_older_transaction.test",
@@ -779,6 +781,7 @@
       "paths": [
         "test/sql/compaction/merge_adjacent_cross_schema_rewrite.test",
         "test/sql/stats/count_not_null_optimization_time_travel.test",
+        "test/sql/stats/commit_keeps_cached_stats.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_parallel.test_slow"
       ]
     },
@@ -927,7 +930,9 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/retry/dropped_file_commit_read_committed_postgres.test",
         "test/sql/stats/file_list_read_committed_postgres.test",
+        "test/sql/catalog/table_blocks_expired_read_committed_postgres.test",
         "test/sql/catalog/table_blocks_read_committed_postgres.test",
+        "test/sql/stats/commit_keeps_cached_stats_read_committed_postgres.test",
         "test/sql/data_inlining/renamed_column_read_committed_postgres.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",

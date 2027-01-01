@@ -1,0 +1,103 @@
+# name: test/sql/catalog/table_blocks_orphan_entries.test
+# description: A lake with more than 1000 tables skips the entries of an orphaned schema and reports wrong ones
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'dl_meta')
+
+statement ok
+CREATE TABLE dl.main.first (k INTEGER)
+
+statement ok
+CREATE SCHEMA dl.b
+
+statement ok
+CREATE SCHEMA dl.b.c
+
+statement ok
+CREATE TABLE dl.b.t (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dl.b.t SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE dl.b.t SET SORTED BY (j)
+
+statement ok
+CREATE VIEW dl.b.v AS SELECT 42 AS x
+
+statement ok
+CREATE MACRO dl.b.m() AS 1
+
+statement ok
+CREATE TABLE dl.b.c.t2 (k INTEGER)
+
+statement ok
+CREATE TABLE dl.main.keep AS SELECT 42 AS k
+
+statement ok
+BEGIN
+
+loop i 0 1000
+
+statement ok
+CREATE TABLE dl.main.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# a commit gives the ids of its tables in any order, so the last table has a commit of its own
+statement ok
+CREATE TABLE dl.main.newest (i INTEGER)
+
+# a writer that does not know about parent_schema_id can leave a child behind
+statement ok
+UPDATE dl_meta.ducklake_schema SET parent_schema_id = 4242 WHERE schema_name = 'b' AND end_snapshot IS NULL
+
+# the last table has two rows, which fail only the statements that load its block
+statement ok
+INSERT INTO dl_meta.ducklake_table SELECT * FROM dl_meta.ducklake_table WHERE table_name = 'newest'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'dl_meta')
+
+query I
+SELECT k FROM dl.main.keep
+----
+42
+
+statement error
+SELECT * FROM dl.main.newest
+----
+already exists
+
+# the id of the macro lies between those of the tables in the first block
+statement ok
+UPDATE dl_meta.ducklake_partition_info SET table_id = (SELECT macro_id FROM dl_meta.ducklake_macro)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1', DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'dl_meta')
+
+statement error
+SELECT k FROM dl.main.keep
+----
+Could not find matching table for partition entry

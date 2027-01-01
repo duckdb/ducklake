@@ -153,6 +153,40 @@ FROM loads
 ----
 3
 
+# a lookup and a list of one schema load a small part of what a list of all tables does
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT count(*) FROM lake.s0.t0
+----
+0
+
+statement ok
+SET VARIABLE lookup_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name = 's99'
+----
+16
+
+statement ok
+SET VARIABLE schema_memory = (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE')
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1600
+
+query II
+SELECT getvariable('lookup_memory') < memory_usage_bytes / 2, getvariable('schema_memory') < memory_usage_bytes / 2
+FROM duckdb_memory() WHERE tag = 'OBJECT_CACHE'
+----
+true	true
+
 # a list of all schemas loads them like the query over tables of every block
 statement ok
 DETACH lake

@@ -128,6 +128,10 @@ bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted() const {
 	return isolation_level && IsReadCommitted(*isolation_level);
 }
 
+bool DuckLakeMetadataManager::ReadsSeeLaterCommits() const {
+	return CommitsEachStatement() || MetadataCatalogIsReadCommitted();
+}
+
 bool DuckLakeMetadataManager::DroppedTablesStayReadable() const {
 	return GetMetadataProfile().dropped_tables_stay_readable;
 }

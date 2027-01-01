@@ -1,5 +1,5 @@
 # name: test/sql/catalog/table_blocks_read_committed_postgres.test
-# description: At READ COMMITTED a transaction finds the rows outside of bounds that a commit narrowed before it loads them
+# description: At READ COMMITTED a transaction of a lake with many tables finds rows outside of bounds narrowed since
 # group: [catalog]
 
 require ducklake
@@ -18,7 +18,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
 
-# the ids of orders and items are the lowest and the highest, so they never load together
+# the first read of a transaction loads the stats of every table, also those of items, which has the highest id
 statement ok
 CREATE TABLE lake.orders AS SELECT 1 AS id
 
@@ -97,21 +97,7 @@ SELECT id FROM lake.items WHERE id = 7
 statement ok con1
 COMMIT
 
-# a commit can also land inside of a statement, so one query of the server reads the stats and looks for later commits
-statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
-
-query I
-SELECT id FROM lake.items WHERE id = 7
-----
-
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%postgres_query(%ducklake_table_column_stats%ducklake_snapshot WHERE%'
-----
-1
-
-# a commit that fails reads the stats of visits behind a later commit and leaves the bounds out
+# a commit that fails reads the stats of visits behind a later commit
 statement ok
 CREATE TABLE lake.visits AS SELECT range AS id FROM range(100)
 

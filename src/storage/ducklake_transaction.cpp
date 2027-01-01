@@ -2138,12 +2138,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		                                             new_inlined_data_tables_result, inlined_inserts);
 	};
 	// a commit reads the stats of the tables it changes in one query, not of the whole lake
-	auto commit_tables = transaction_changes.GetChangedTables();
+	DuckLakeCommitStats commit_stats;
+	commit_stats.tables = transaction_changes.GetChangedTables();
 	for (auto &entry : state->local_changes.Changes()) {
-		commit_tables.push_back(entry.first);
+		commit_stats.tables.push_back(entry.first);
 	}
 	context.get_table_stats = [&](TableIndex table_id) {
-		return ducklake_catalog.GetTableStats(*this, GetSnapshot(), table_id, &commit_tables);
+		return ducklake_catalog.GetTableStats(*this, GetSnapshot(), table_id, &commit_stats);
 	};
 	context.get_table_path = [&](TableIndex table_id) {
 		// a table keeps the path it was created with, the commit does not load the catalog for it
@@ -4182,7 +4183,7 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 
 bool DuckLakeTransaction::FilesMayHaveChanged(TableIndex table_id) const {
 	return HasAnyLocalChanges(table_id) || metadata_transaction_ever_released ||
-	       metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
+	       metadata_manager->ReadsSeeLaterCommits();
 }
 
 bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,
