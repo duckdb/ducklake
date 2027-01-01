@@ -117,3 +117,38 @@ WHERE t.table_name = 'inlined' AND c.column_name <> 'j'
 ORDER BY ALL
 ----
 i	50	2001
+
+# and one without rows does not hide the bounds of a column that was added later
+statement ok
+CREATE TABLE ducklake.emptied(i INTEGER)
+
+statement ok
+INSERT INTO ducklake.emptied VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.emptied ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO ducklake.emptied VALUES (2, 2)
+
+statement ok
+DELETE FROM ducklake.emptied WHERE i = 1
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+statement ok
+INSERT INTO ducklake.emptied SELECT range + 100, range + 100 FROM range(100)
+
+statement ok
+DELETE FROM ducklake.emptied WHERE i >= 100
+
+query III
+SELECT s.column_id, s.min_value, s.max_value
+FROM rewrite_stats_meta.ducklake_table_column_stats s
+JOIN rewrite_stats_meta.ducklake_table t ON t.table_id = s.table_id
+WHERE t.table_name = 'emptied'
+ORDER BY ALL
+----
+1	2	2
+2	2	2
