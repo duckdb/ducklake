@@ -29,6 +29,10 @@ CREATE TABLE lake.files AS FROM range(5000) t(i)
 statement ok
 INSERT INTO lake.files FROM range(5000)
 
+# the CHECKPOINT keeps one of the threads to itself
+statement ok
+SET threads = 4
+
 statement ok
 SET memory_limit = '32MB'
 
@@ -69,10 +73,6 @@ statement ok
 CREATE TABLE lake.{table} AS SELECT i, rpad(i::VARCHAR, 5000, 'x') AS body FROM range(4000) t(i)
 
 endloop
-
-# the CHECKPOINT keeps one of the threads to itself
-statement ok
-SET threads = 4
 
 statement ok
 SET memory_limit = '40MB'

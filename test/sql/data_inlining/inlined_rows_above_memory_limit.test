@@ -48,10 +48,19 @@ CREATE VIEW long_rows AS
 SELECT i, lpad(i::VARCHAR, 1024, '0') AS body, {'id': i, 'names': [i::VARCHAR, NULL]} AS nested FROM range(40000) t(i)
 
 statement ok
-CREATE TABLE lake.updated AS SELECT *, nested::VARIANT AS variant FROM long_rows
+CREATE TABLE lake.updated AS SELECT *, CASE WHEN i % 100 = 0 THEN nested::VARIANT END AS variant FROM long_rows
 
 statement ok
 CREATE TABLE lake.merged AS FROM long_rows LIMIT 20000
+
+statement ok
+CREATE TABLE lake.parted (part BIGINT, i BIGINT, body VARCHAR)
+
+statement ok
+ALTER TABLE lake.parted SET PARTITIONED BY (part)
+
+statement ok
+INSERT INTO lake.parted SELECT i % 2, i, body FROM long_rows
 
 # the catalog and the result of its query store the strings that these rows share once, a sort stores them for every row
 statement ok
@@ -147,7 +156,8 @@ endloop
 statement ok
 CREATE VIEW wrong_rows AS
 SELECT i FROM (SELECT *, row_number() OVER () AS position FROM lake.updated)
-WHERE i <> position - 1 OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]} OR variant.id::BIGINT IS DISTINCT FROM i
+WHERE i <> position - 1 OR nested IS DISTINCT FROM {'id': i, 'names': [i::VARCHAR, NULL]}
+OR variant.id::BIGINT IS DISTINCT FROM CASE WHEN i % 100 = 0 THEN i END
 OR body IS DISTINCT FROM CASE WHEN i % 4 = 0 THEN 'uu' ELSE '' END || lpad(i::VARCHAR, 1024, '0')
 
 query I
@@ -183,6 +193,20 @@ query II
 SELECT count(*), (SELECT count(*) FROM wrong_rows) FROM lake.updated
 ----
 40000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE part <> i % 2 OR body <> lpad(i::VARCHAR, 1024, '0')) FROM lake.parted
+----
+40000	799980000	0
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('lake') ORDER BY ALL
+----
+merged	1
+parted	2
+repeated	1
+shuffled	1
+updated	1
 
 # the file of the next flush is merged with the file of the first one
 statement ok
@@ -227,16 +251,32 @@ true
 statement ok
 CALL lake.set_option('parquet_row_group_size', 20000, table_name => 'merged')
 
+# older versions store a size in bytes without a limit like this
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata
+SELECT 'parquet_row_group_size_bytes', '18446744073709551615', 'table', table_id
+FROM ducklake_table_info('lake') WHERE table_name = 'repeated'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_rows_above_memory_limit', DATA_INLINING_ROW_LIMIT 40000)
+
 statement ok
 SET memory_limit = '128MB'
 
+foreach table merged repeated
+
 statement ok
-INSERT INTO lake.merged FROM long_rows LIMIT 20000
+INSERT INTO lake.{table} FROM lake.{table} LIMIT 20000
 
 statement ok
 CALL ducklake_flush_inlined_data('lake')
 
 query I
-SELECT max(row_group_num_rows) FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/main/merged/*.parquet')
+SELECT max(row_group_num_rows) FROM parquet_metadata('{DATA_PATH}/inlined_rows_above_memory_limit/main/{table}/*.parquet')
 ----
 20000
+
+endloop
