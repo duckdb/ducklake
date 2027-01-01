@@ -159,7 +159,10 @@ COMMIT
 statement ok
 INSERT INTO meta.ducklake_inlined_data_9_9 SELECT 1, max(snapshot_id), NULL, 20, 30, NULL FROM meta.ducklake_snapshot
 
-# a commit that drops a data file keeps this row within the bounds of the table
+statement ok
+ALTER TABLE ducklake.shrunk ALTER c DROP NOT NULL
+
+# a commit that drops a data file keeps this row between two changes within the bounds of the table
 statement ok
 INSERT INTO ducklake.shrunk VALUES (5, 5)
 
@@ -200,22 +203,7 @@ statement ok
 ALTER TABLE ducklake.shrunk ADD COLUMN d INTEGER
 
 statement ok
-ALTER TABLE ducklake.shrunk ALTER c DROP NOT NULL
-
-statement ok
 COMMIT
-
-# the same for a row between two changes
-statement ok
-INSERT INTO ducklake.shrunk VALUES (5, 5)
-
-statement ok
-DELETE FROM ducklake.shrunk WHERE c = 5
-
-query I
-SELECT c FROM ducklake.shrunk WHERE c = 30
-----
-30
 
 # DuckDB 1.5 counts each new inlined table as a schema version, the version rows of a commit have the last one
 foreach metadata_table ducklake_snapshot ducklake_schema_versions
@@ -258,9 +246,9 @@ WHERE i.schema_version > 8 OR table_id BETWEEN 4 AND 7 GROUP BY ALL ORDER BY ALL
 4	ducklake_inlined_data_4_4	8	4 13
 5	ducklake_inlined_data_5_5	8	5 13
 6	ducklake_inlined_data_6_6	8	6 13
-7	ducklake_inlined_data_7_7	7	7 14 15 16
+7	ducklake_inlined_data_7_7	7	7 15 16 17
 8	ducklake_inlined_data_8_10	10	8 11
-9	ducklake_inlined_data_9_9	9	9 13 17
+9	ducklake_inlined_data_9_9	9	9 13 14 18
 
 foreach rows inlined flushed
 
@@ -526,7 +514,7 @@ statement ok
 COMMIT
 
 statement ok
-INSERT INTO meta.ducklake_inlined_data_14_22
+INSERT INTO meta.ducklake_inlined_data_14_23
 SELECT 1, max(snapshot_id), NULL, NULL, '{''k'': ''new'', ''r'': NULL}', '[]', '{}', NULL,
 	'{''a'': ''1"'', ''l'': [''2"'', NULL], ''m'': {''3"''=''4"''}, ''n'': [[''5"''], NULL]}', '[6, 7]'
 FROM meta.ducklake_snapshot
@@ -617,7 +605,7 @@ SELECT i FROM meta.ducklake_inlined_data_4_4
 
 # the same for a struct that is stored in a column that is a map now
 statement ok
-INSERT INTO meta.ducklake_inlined_data_14_22
+INSERT INTO meta.ducklake_inlined_data_14_23
 SELECT 2, max(snapshot_id), NULL, NULL, NULL, NULL, NULL, '{''r'': {''a'': 5}}', NULL, NULL FROM meta.ducklake_snapshot
 
 statement error
@@ -631,6 +619,6 @@ CALL ducklake_flush_inlined_data('ducklake', table_name => 'structs')
 <REGEX>:.*can't be cast.*MAP.*
 
 query I
-SELECT count(*) FROM meta.ducklake_inlined_data_14_22
+SELECT count(*) FROM meta.ducklake_inlined_data_14_23
 ----
 1
