@@ -9,8 +9,24 @@ require parquet
 # written by DuckDB 1.5.6, whose flush drops the inlined rows that its own transaction deletes or updates
 unzip data/old_ducklake/flushed_with_changes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
 
+# the stored files are read where they are, a flush writes new ones to the test directory
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH 'data/old_ducklake/flushed_with_changes',
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/flushed_with_changes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
 
 # 7, 9 and 12 flushed their table as well, a flush may not be listed where the commit changed every inlined row
@@ -72,7 +88,7 @@ statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 3)
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH 'data/old_ducklake/flushed_with_changes',
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
 
 statement error
