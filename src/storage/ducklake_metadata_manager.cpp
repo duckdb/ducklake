@@ -11999,8 +11999,23 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 	auto snapshot_filter = AttachedSnapshotFilter();
 	// read before the listing, so every payload of a version born up to this snapshot is listed
 	idx_t listed_snapshot = 0;
+	set<idx_t> ended_tables;
 	if (row_visibility) {
 		listed_snapshot = transaction.GetSnapshot().snapshot_id;
+		// the tables with an ended version no snapshot of the branch reads any more
+		auto ended = Query(StringUtil::Format(R"(
+SELECT DISTINCT e.table_id
+FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
+);)",
+		                                      branch_id, branch_id, snapshot_filter));
+		ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");
+		for (auto &row : *ended) {
+			ended_tables.insert(row.GetValue<idx_t>(0));
+		}
 	}
 	// the tables that hold the rows of the attached branch, those of main and its own
 	auto inlined_tables = ReadInlinedTableRegistrations({branch_id});
@@ -12013,6 +12028,9 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 			// a table of a branch carries the branch and the schema version of its registration in its name
 			VerifyInlinedTableName(inlined_table_name, entry.first, entry.second.branch_id,
 			                       entry.second.schema_version);
+			if (ended_tables.find(entry.first.index) == ended_tables.end()) {
+				continue;
+			}
 			table_payloads[entry.first.index].push_back(inlined_table_name);
 		}
 		unique_ptr<QueryResult> result;
@@ -12035,21 +12053,6 @@ WHERE %s IS NOT NULL AND NOT EXISTS(
 		result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
 	}
 	if (row_visibility) {
-		// the tables with an end no snapshot of the branch spans any more, the range alone must not delete an end
-		auto ended = Query(StringUtil::Format(R"(
-SELECT DISTINCT e.table_id
-FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
-    SELECT 1
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
-);)",
-		                                      branch_id, branch_id, snapshot_filter));
-		ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");
-		set<idx_t> ended_tables;
-		for (auto &row : *ended) {
-			ended_tables.insert(row.GetValue<idx_t>(0));
-		}
 		// an end goes once its version left every payload of its table, an end beside its version stays
 		// a table without a listed payload is gone, a cleanup that failed midway left its ends behind
 		DeleteOrphanInlinedRowEnds(ended_tables, table_payloads, listed_snapshot, branch_id);
