@@ -40,3 +40,12 @@ query I
 SELECT sum(i) FROM ducklake.t
 ----
 42
+
+# the first release stored the separators of Windows
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file SET path = replace(path, '/', '\')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+----
+0

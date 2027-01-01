@@ -874,6 +874,25 @@ struct DuckLakeFileForCleanup {
 	optional_idx file_size_bytes;
 };
 
+//! A file that the metadata refers to
+struct DuckLakeKnownFile {
+	string path;
+	//! An added file can be a symbolic link, DuckLake itself writes none
+	bool can_be_link;
+};
+
+//! The files that a cleanup keeps
+struct DuckLakeKnownFiles {
+	//! The canonical paths of the files
+	unordered_set<string> paths;
+	//! The cache of directories that the paths were made with
+	optional_ptr<unordered_map<string, string>> directories;
+	//! The local files that can be symbolic links, until their targets are collected
+	unordered_set<string> possible_links;
+	//! The canonical paths of the files that are read through a symbolic link
+	unordered_set<string> link_targets;
+};
+
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {
 	optional_idx row_id_start;
 	MappingIndex mapping_id;
