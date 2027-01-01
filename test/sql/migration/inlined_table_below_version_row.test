@@ -466,6 +466,57 @@ CALL ducklake_flush_inlined_data('ducklake', table_name => 'readded')
 
 endloop
 
+# DuckDB 1.5 only writes NULL or empty values into a struct that shares no field with the struct after the change
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.structs (s STRUCT(a INTEGER), n STRUCT(k VARCHAR, r STRUCT(a INTEGER)), l STRUCT(a INTEGER)[],
+	m MAP(INTEGER, STRUCT(a INTEGER)), x STRUCT(r STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO ducklake.structs VALUES
+	({'a': 1}, {'k': 'old', 'r': {'a': 2}}, [{'a': 3}], MAP {4: {'a': 4}}, {'r': {'a': 5}})
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+BEGIN
+
+foreach field s.a n.r.a l.element.a m.value.a
+
+statement ok
+ALTER TABLE ducklake.structs RENAME {field} TO b
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.structs DROP COLUMN x
+
+statement ok
+ALTER TABLE ducklake.structs ADD COLUMN x MAP(INTEGER, STRUCT(b INTEGER))
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_14_22
+SELECT 1, max(snapshot_id), NULL, NULL, '{''k'': ''new'', ''r'': NULL}', '[]', '{}', NULL FROM meta.ducklake_snapshot
+
+foreach struct_rows inlined flushed
+
+query IIIII
+SELECT s, n, l, m, x FROM ducklake.structs ORDER BY n.k DESC
+----
+{'b': 1}	{'k': old, 'r': {'b': 2}}	[{'b': 3}]	{4={'b': 4}}	NULL
+NULL	{'k': new, 'r': NULL}	[]	{}	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'structs')
+
+endloop
+
 # a stored value that the type of its column cannot hold fails the read and the flush, which keeps the row
 statement ok
 CREATE TABLE ducklake.unread (i INTEGER)

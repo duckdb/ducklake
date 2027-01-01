@@ -4435,6 +4435,39 @@ string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_
 	                          inlined_table_name, filter);
 }
 
+//! The type that a stored column is cast to first, DuckDB does not cast between structs that share no field
+static LogicalType GetIntermediateType(const LogicalType &stored_type, const LogicalType &type) {
+	if (stored_type.id() != type.id()) {
+		// different nested types are cast over text, which carries at least NULL
+		bool is_nested = DuckLakeTypes::IsNested(stored_type) && DuckLakeTypes::IsNested(type);
+		return is_nested ? LogicalType::VARCHAR : stored_type;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(
+		    GetIntermediateType(ListType::GetChildType(stored_type), ListType::GetChildType(type)));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(GetIntermediateType(MapType::KeyType(stored_type), MapType::KeyType(type)),
+		                        GetIntermediateType(MapType::ValueType(stored_type), MapType::ValueType(type)));
+	case LogicalTypeId::STRUCT: {
+		auto fields = StructType::GetChildTypes(stored_type);
+		for (auto &child : StructType::GetChildTypes(type)) {
+			auto field = std::find_if(fields.begin(), fields.end(), [&](const pair<Identifier, LogicalType> &entry) {
+				return entry.first == child.first;
+			});
+			if (field == fields.end()) {
+				fields.push_back(child);
+			} else {
+				field->second = GetIntermediateType(field->second, child.second);
+			}
+		}
+		return LogicalType::STRUCT(std::move(fields));
+	}
+	default:
+		return stored_type;
+	}
+}
+
 string DuckLakeMetadataManager::StoredColumnAs(const string &column, const LogicalType &stored_type,
                                                const LogicalType &type) {
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
@@ -4454,6 +4487,10 @@ string DuckLakeMetadataManager::StoredColumnAs(const string &column, const Logic
 	if (stored_type.id() == LogicalTypeId::BLOB && storage_type.id() != LogicalTypeId::UUID) {
 		// a BLOB column took the text of the value, only a UUID is stored as its bytes
 		return "decode(" + column + ")";
+	}
+	auto intermediate_type = GetIntermediateType(stored_type, type);
+	if (intermediate_type != stored_type) {
+		return StringUtil::Format("CAST(%s AS %s)", column, intermediate_type.ToString());
 	}
 	return column;
 }
