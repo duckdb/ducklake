@@ -1,0 +1,37 @@
+# name: benchmark/micro/read/inlined_updated_schema_versions.benchmark
+# description: Scan 1000 inlined rows that were updated 100 times, every 10 updates with another schema version
+# group: [read]
+
+name Inlined Updated Schema Versions
+group micro
+subgroup read
+
+require ducklake
+
+cache_file inlined_updated_schema_versions_ready.marker
+
+# Every ALTER starts another inlined table of t, all of them share the ends of their rows
+load
+@create inlined_updated_schema_versions
+@attach inlined_updated_schema_versions AS lake (DATA_PATH '${BENCHMARK_DIR}/inlined_updated_schema_versions_files')
+CALL lake.set_option('data_inlining_row_limit', 1000);
+CREATE TABLE lake.t AS SELECT i, 0 AS version FROM range(1000) r(i);
+@for n in range(100)
+@if n % 10 == 0
+ALTER TABLE lake.t ADD COLUMN c_@{n} INTEGER;
+@end
+UPDATE lake.t SET version = @{n} + 1;
+@end
+DETACH lake;
+@seal inlined_updated_schema_versions
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/inlined_updated_schema_versions_ready.marker' (FORMAT CSV);
+@attach inlined_updated_schema_versions AS lake (READ_ONLY)
+
+reload
+@attach inlined_updated_schema_versions AS lake (READ_ONLY)
+
+run
+SELECT count(*), sum(version) FROM lake.t;
+
+result II
+1000	100000
