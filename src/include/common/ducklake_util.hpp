@@ -74,6 +74,12 @@ public:
 	static string PathSeparator(FileSystem &fs, const string &path);
 	//! The data path as DuckLake keeps it, which ends in one separator
 	static string NormalizeDataPath(string data_path, const string &separator);
+	//! The canonical path of a directory, which is resolved only once
+	static const string &CanonicalDirectory(FileSystem &fs, const string &directory,
+	                                        unordered_map<string, string> &directories);
+	//! Whether a path leads to its canonical path without a symbolic link
+	//! Only the case and the Unicode normal form of its letters can differ
+	static bool IsSamePath(FileSystem &fs, const string &path, const string &canonical_path);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);
