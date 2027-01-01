@@ -54,7 +54,7 @@ SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'upda
 statement ok
 DETACH lake
 
-# in every catalog a commit can also fail without memory pressure
+# a commit that fails for another reason fails for every table, so they are not flushed one by one
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{UUID}', DATA_INLINING_ROW_LIMIT 10)
 
@@ -67,4 +67,4 @@ CALL lake.set_option('require_commit_message', true)
 statement error
 CHECKPOINT lake
 ----
-Failed to flush table main.inlined: Failed to commit
+Failed to perform CHECKPOINT; in DuckLake:  Failed to commit

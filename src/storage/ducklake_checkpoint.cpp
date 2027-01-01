@@ -82,16 +82,18 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 		if (!res->HasError()) {
 			continue;
 		}
-		// a commit that runs out of memory fails with a transaction error, as every failed commit does
-		auto error_type = res->GetErrorType();
-		bool retry = error_type == ExceptionType::OUT_OF_MEMORY || error_type == ExceptionType::TRANSACTION;
-		if (query == checkpoint_queries.front() && retry) {
+		auto &error = res->GetErrorObject();
+		// a commit that runs out of memory fails with a transaction error, which keeps DuckDB's advice to raise the
+		// limit
+		bool out_of_memory = error.Type() == ExceptionType::OUT_OF_MEMORY ||
+		                     StringUtil::Contains(error.RawMessage(), "SET memory_limit");
+		if (query == checkpoint_queries.front() && out_of_memory) {
 			// tables that are flushed at once share the memory, and one that fails holds back the others
-			first_error = FlushTablesSeparately(*conn, ducklake_catalog, res->GetErrorObject());
+			first_error = FlushTablesSeparately(*conn, ducklake_catalog, error);
 			continue;
 		}
 		if (!first_error.HasError()) {
-			first_error = res->GetErrorObject();
+			first_error = error;
 		}
 		break;
 	}
