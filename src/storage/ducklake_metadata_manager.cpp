@@ -4421,8 +4421,8 @@ string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_
 		auto position = columns.size();
 		string column = "NULL";
 		if (stored_columns && position < stored_columns->ColumnCount()) {
-			column = StoredColumnAs(SQLIdentifier::ToString(stored_columns->GetNames()[position]),
-			                        stored_columns->GetTypes()[position], col.Type());
+			column = StoredValueAs(SQLIdentifier::ToString(stored_columns->GetNames()[position]),
+			                       stored_columns->GetTypes()[position], col.Type());
 		}
 		auto name = SQLIdentifier::ToString(col.Name());
 		if (CastColumnToTarget(name, col.Type()) == name) {
@@ -4435,41 +4435,11 @@ string DuckLakeMetadataManager::InlinedRowsByPosition(const Identifier &inlined_
 	                          inlined_table_name, filter);
 }
 
-//! The type that a stored column is cast to first, DuckDB does not cast between structs that share no field
-static LogicalType GetIntermediateType(const LogicalType &stored_type, const LogicalType &type) {
-	if (stored_type.id() != type.id()) {
-		// different nested types are cast over text, which carries at least NULL
-		bool is_nested = DuckLakeTypes::IsNested(stored_type) && DuckLakeTypes::IsNested(type);
-		return is_nested ? LogicalType::VARCHAR : stored_type;
+string DuckLakeMetadataManager::StoredValueAs(const string &value, const LogicalType &stored_type,
+                                              const LogicalType &type, idx_t depth) {
+	if (DuckLakeTypes::IsNested(stored_type) && DuckLakeTypes::IsNested(type)) {
+		return StoredNestedValueAs(value, stored_type, type, depth);
 	}
-	switch (type.id()) {
-	case LogicalTypeId::LIST:
-		return LogicalType::LIST(
-		    GetIntermediateType(ListType::GetChildType(stored_type), ListType::GetChildType(type)));
-	case LogicalTypeId::MAP:
-		return LogicalType::MAP(GetIntermediateType(MapType::KeyType(stored_type), MapType::KeyType(type)),
-		                        GetIntermediateType(MapType::ValueType(stored_type), MapType::ValueType(type)));
-	case LogicalTypeId::STRUCT: {
-		auto fields = StructType::GetChildTypes(stored_type);
-		for (auto &child : StructType::GetChildTypes(type)) {
-			auto field = std::find_if(fields.begin(), fields.end(), [&](const pair<Identifier, LogicalType> &entry) {
-				return entry.first == child.first;
-			});
-			if (field == fields.end()) {
-				fields.push_back(child);
-			} else {
-				field->second = GetIntermediateType(field->second, child.second);
-			}
-		}
-		return LogicalType::STRUCT(std::move(fields));
-	}
-	default:
-		return stored_type;
-	}
-}
-
-string DuckLakeMetadataManager::StoredColumnAs(const string &column, const LogicalType &stored_type,
-                                               const LogicalType &type) {
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 	bool is_native = TypeIsNativelySupported(storage_type);
 	// Postgres stores strings as BYTEA
@@ -4479,20 +4449,62 @@ string DuckLakeMetadataManager::StoredColumnAs(const string &column, const Logic
 		// a text column took the bytes as a hex literal, DuckLake 0.3 stored strings as they are
 		return StringUtil::Format("CASE WHEN regexp_full_match(%s, '\\\\x([0-9a-f]{2})*') "
 		                          "THEN unhex(substring(%s, 3)) ELSE encode(%s) END",
-		                          column, column, column);
+		                          value, value, value);
 	}
 	if (read_as_blob) {
-		return "CAST(" + column + " AS BLOB)";
+		return "CAST(" + value + " AS BLOB)";
 	}
 	if (stored_type.id() == LogicalTypeId::BLOB && storage_type.id() != LogicalTypeId::UUID) {
 		// a BLOB column took the text of the value, only a UUID is stored as its bytes
-		return "decode(" + column + ")";
+		return "decode(" + value + ")";
 	}
-	auto intermediate_type = GetIntermediateType(stored_type, type);
-	if (intermediate_type != stored_type) {
-		return StringUtil::Format("CAST(%s AS %s)", column, intermediate_type.ToString());
+	return value;
+}
+
+string DuckLakeMetadataManager::StoredNestedValueAs(const string &value, const LogicalType &stored_type,
+                                                    const LogicalType &type, idx_t depth) {
+	if (stored_type == type) {
+		return value;
 	}
-	return column;
+	if (stored_type.id() != type.id()) {
+		// text carries a NULL between any two nested types
+		return "CAST(" + value + " AS VARCHAR)";
+	}
+	string result;
+	switch (type.id()) {
+	case LogicalTypeId::LIST: {
+		auto element = "__ducklake_element_" + to_string(depth);
+		auto element_value =
+		    StoredValueAs(element, ListType::GetChildType(stored_type), ListType::GetChildType(type), depth + 1);
+		return StringUtil::Format("list_transform(%s, lambda %s: %s)", value, element, element_value);
+	}
+	case LogicalTypeId::MAP: {
+		auto keys = StoredValueAs("map_keys(" + value + ")", LogicalType::LIST(MapType::KeyType(stored_type)),
+		                          LogicalType::LIST(MapType::KeyType(type)), depth);
+		auto values = StoredValueAs("map_values(" + value + ")", LogicalType::LIST(MapType::ValueType(stored_type)),
+		                            LogicalType::LIST(MapType::ValueType(type)), depth);
+		result = StringUtil::Format("map(%s, %s)", keys, values);
+		break;
+	}
+	default: {
+		// a cast would refuse two structs without a common field, even for NULL
+		vector<string> fields;
+		for (auto &child : StructType::GetChildTypes(type)) {
+			auto name = SQLString::ToString(child.first.GetIdentifierName());
+			string field = "NULL";
+			for (auto &stored_child : StructType::GetChildTypes(stored_type)) {
+				if (stored_child.first == child.first) {
+					auto stored_field = StringUtil::Format("struct_extract(%s, %s)", value, name);
+					field = StoredValueAs(stored_field, stored_child.second, child.second, depth);
+				}
+			}
+			fields.push_back(name + ": " + field);
+		}
+		result = "{" + StringUtil::Join(fields, ", ") + "}";
+		break;
+	}
+	}
+	return StringUtil::Format("CASE WHEN %s IS NULL THEN NULL ELSE %s END", value, result);
 }
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id) {

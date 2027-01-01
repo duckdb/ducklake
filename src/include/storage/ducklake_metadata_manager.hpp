@@ -1704,8 +1704,10 @@ private:
 	//! The rows of an inlined data table under the columns of the table by position, NULL without a stored column
 	string InlinedRowsByPosition(const Identifier &inlined_table_name, optional_ptr<QueryResult> stored_columns,
 	                             const DuckLakeTableEntry &table, const string &filter);
-	//! A stored column in the form that the readers expect for the type, whose values it can hold with another type
-	string StoredColumnAs(const string &column, const LogicalType &stored_type, const LogicalType &type);
+	//! A stored value in the form that the readers expect for the type, its column can have the type of an older change
+	string StoredValueAs(const string &value, const LogicalType &stored_type, const LogicalType &type, idx_t depth = 0);
+	string StoredNestedValueAs(const string &value, const LogicalType &stored_type, const LogicalType &type,
+	                           idx_t depth);
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	//! The scans of one statement look up their inlined deletion tables in parallel
