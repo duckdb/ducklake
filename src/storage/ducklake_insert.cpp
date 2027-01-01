@@ -584,8 +584,9 @@ void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, const Duc
 void DuckLakeInsert::LimitRowGroupToMemory(ClientContext &context, const DuckLakeCatalog &catalog,
                                            const DuckLakeOptionScope &scope, optional_idx &row_group_size_bytes) {
 	static constexpr idx_t MAX_MEMORY_FRACTION = 8;
-	string row_group_size;
-	if (row_group_size_bytes.IsValid() || catalog.TryGetConfigOption("parquet_row_group_size", row_group_size, scope)) {
+	string value;
+	if (catalog.TryGetConfigOption("parquet_row_group_size", value, scope) ||
+	    catalog.TryGetConfigOption("parquet_row_group_size_bytes", value, scope)) {
 		return;
 	}
 	auto thread_memory = BufferManager::GetBufferManager(context).GetMaxMemory() /
