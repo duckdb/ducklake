@@ -2,6 +2,7 @@ benchmark/micro/show_all_tables.benchmark
 benchmark/micro/compaction/merge_adjacent_small_files.benchmark
 benchmark/micro/compaction/merge_adjacent_partitioned.benchmark
 benchmark/micro/compaction/merge_adjacent_empty_tables.benchmark
+benchmark/micro/compaction/merge_adjacent_compacted_tables.benchmark
 benchmark/micro/compaction/merge_adjacent_old_partition_spec.benchmark
 benchmark/micro/compaction/rewrite_data_files_deletes.benchmark
 benchmark/micro/compaction/rewrite_data_files_partial.benchmark

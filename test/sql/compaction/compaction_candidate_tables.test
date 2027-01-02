@@ -96,8 +96,8 @@ FROM (SELECT (SELECT catalog_type FROM ducklake_settings('dl')) IN ('duckdb', 's
 # the read sums the events of main alone, a catalog without events counts its live files
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%GROUP BY table_id HAVING%' AND query NOT LIKE '%WHERE branch_id = 0 GROUP BY table_id HAVING%'
-      AND query NOT LIKE '%WHERE end_snapshot IS NULL GROUP BY table_id HAVING%'
+WHERE query LIKE '%GROUP BY table_id HAVING%' AND query NOT LIKE '%WHERE branch_id = 0% GROUP BY table_id HAVING SUM(%'
+      AND query NOT LIKE '%ducklake_data_file WHERE end_snapshot IS NULL% GROUP BY table_id HAVING%'
 ----
 0
 
@@ -130,3 +130,38 @@ SELECT (SELECT count(*) FROM dl.single), (SELECT list(i ORDER BY i) FROM dl.pair
        (SELECT list(i ORDER BY i) FROM dl.deleted), (SELECT list(i ORDER BY i) FROM dl.inlined_deletes)
 ----
 10	[1, 2]	[0, 1, 2, 4, 5, 6, 7, 8, 9]	[0, 1, 2, 3, 5, 6, 7, 8, 9]
+
+# every file reaches the target file size, so no table lists its files
+statement ok
+CALL dl.set_option('target_file_size', '1B')
+
+statement ok
+INSERT INTO dl.pair VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%snapshot_ranges AS%'
+----
+0
+
+# a table with a larger target file size of its own still merges
+statement ok
+CALL dl.set_option('target_file_size', '1MB', table_name => 'pair')
+
+query I
+SELECT sum(files_processed) FROM ducklake_merge_adjacent_files('dl')
+----
+2
