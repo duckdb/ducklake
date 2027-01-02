@@ -263,6 +263,22 @@ void DuckLakeRESTServer::SetClientProperties(map<string, string> defaults, map<s
 	client_overrides = std::move(overrides);
 }
 
+void DuckLakeRESTServer::GetClientProperties(map<string, string> &defaults, map<string, string> &overrides) {
+	lock_guard<mutex> guard(catalog_lock);
+	defaults = client_defaults;
+	overrides = client_overrides;
+}
+
+void DuckLakeRESTServer::SetToken(string token_p) {
+	lock_guard<mutex> guard(catalog_lock);
+	token = std::move(token_p);
+}
+
+string DuckLakeRESTServer::Token() {
+	lock_guard<mutex> guard(catalog_lock);
+	return token;
+}
+
 bool DuckLakeRESTServer::RemoveCatalog(const string &prefix) {
 	ServedCatalog removed;
 	{
@@ -535,7 +551,8 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 			auto handler = [this, &route, with_prefix](const duckdb_httplib::Request &req,
 			                                           duckdb_httplib::Response &res) {
 				string response;
-				if (!token.empty() && req.get_header_value("Authorization") != "Bearer " + token) {
+				auto required_token = Token();
+				if (!required_token.empty() && req.get_header_value("Authorization") != "Bearer " + required_token) {
 					res.status = 401;
 					res.set_content(ErrorBody(ExceptionType::PERMISSION,
 					                          "Missing or invalid token for the DuckLake REST server", 401),
