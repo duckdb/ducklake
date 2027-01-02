@@ -263,14 +263,10 @@ void DuckLakeRESTServer::SetClientProperties(map<string, string> defaults, map<s
 	client_overrides = std::move(overrides);
 }
 
-map<string, string> DuckLakeRESTServer::ClientDefaults() {
+void DuckLakeRESTServer::GetClientProperties(map<string, string> &defaults, map<string, string> &overrides) {
 	lock_guard<mutex> guard(catalog_lock);
-	return client_defaults;
-}
-
-map<string, string> DuckLakeRESTServer::ClientOverrides() {
-	lock_guard<mutex> guard(catalog_lock);
-	return client_overrides;
+	defaults = client_defaults;
+	overrides = client_overrides;
 }
 
 void DuckLakeRESTServer::SetToken(string token_p) {

@@ -1,0 +1,39 @@
+# name: test/sql/rest/rest_serve_properties.test
+# description: The defaults and the overrides of a config response come from one call of ducklake_rest_serve
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok con0
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok con0
+SET VARIABLE port_value = regexp_extract(getvariable('listen_uri'), ':([0-9]+)/', 1)
+
+set variable port <variable:con0:port_value>
+
+concurrentloop i 0 8
+
+loop j 0 400
+
+statement ok
+FROM ducklake_rest_serve('lake', port := {port}, prefix := 'p{i}', defaults := MAP {'call': 'call {j} of thread {i}, too long to be stored inline'}, overrides := MAP {'call': 'call {j} of thread {i}, too long to be stored inline'})
+
+query I
+SELECT (response->>'$.defaults.call') = (response->>'$.overrides.call') FROM ducklake_rest_request('http://localhost:{port}', 'GET', '/v1/config?catalog=p{i}', '')
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+FROM ducklake_rest_stop('http://localhost:{port}')

@@ -152,8 +152,7 @@ static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &
 //===--------------------------------------------------------------------===//
 RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters) {
 	RESTConfigResponse result;
-	result.defaults = request.server->ClientDefaults();
-	result.overrides = request.server->ClientOverrides();
+	request.server->GetClientProperties(result.defaults, result.overrides);
 	// the URLs of the catalog have its prefix
 	result.overrides["prefix"] = request.prefix;
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {

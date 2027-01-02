@@ -196,8 +196,7 @@ public:
 
 	//! The properties that clients get from the server, besides the prefix of their catalog
 	void SetClientProperties(map<string, string> defaults, map<string, string> overrides);
-	map<string, string> ClientDefaults();
-	map<string, string> ClientOverrides();
+	void GetClientProperties(map<string, string> &defaults, map<string, string> &overrides);
 
 	//! Binds the socket and starts serving in the background, returns the bound port
 	idx_t Start(const string &host, idx_t port);
