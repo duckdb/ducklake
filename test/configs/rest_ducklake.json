@@ -243,6 +243,7 @@
         "test/sql/data_inlining/inlined_reserved_column_names.test",
         "test/sql/partitioning/long_partition_value_path.test",
         "test/sql/remove_orphans/orphan_after_expire.test",
+        "test/sql/settings/parquet_dictionary_size_limit.test",
         "test/sql/settings/parquet_row_group_size_above_bigint.test",
         "test/sql/stats/rewrite_global_stats_recompute.test",
         "test/sql/stats/recomputed_bounds_default_collation.test",

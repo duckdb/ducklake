@@ -549,13 +549,19 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 	static const pair<const char *, const char *> PARQUET_OPTIONS[] = {
 	    {"parquet_compression", "compression"},
 	    {"parquet_version", "parquet_version"},
-	    {"parquet_compression_level", "compression_level"},
-	    {"parquet_dictionary_size_limit", "dictionary_size_limit"}};
+	    {"parquet_compression_level", "compression_level"}};
 	for (auto &option : PARQUET_OPTIONS) {
 		string option_value;
 		if (catalog.TryGetConfigOption(option.first, option_value, scope)) {
 			info.options[option.second].emplace_back(option_value);
 		}
+	}
+	string dictionary_size_limit;
+	if (catalog.TryGetConfigOption("parquet_dictionary_size_limit", dictionary_size_limit, scope)) {
+		// the writer allocates the dictionary for its limit, and a row group needs no more values than it has rows
+		auto row_group_size = catalog.GetConfigOption<idx_t>("parquet_row_group_size", scope, DEFAULT_ROW_GROUP_SIZE);
+		auto limit = MinValue<idx_t>(StringUtil::ToUnsigned(dictionary_size_limit), row_group_size);
+		info.options["dictionary_size_limit"].push_back(Value::UBIGINT(limit));
 	}
 	// the writer accepts a compression level only for ZSTD, which a table can override
 	auto compression = info.options.find("compression");

@@ -71,7 +71,40 @@ SELECT bool_and(dictionary_page_offset IS NOT NULL) FROM parquet_metadata('{DATA
 ----
 true
 
+# the limit counts distinct values
+statement ok
+CREATE TABLE dl.n (nine VARCHAR, ten VARCHAR) WITH (parquet_dictionary_size_limit = 9)
+
+statement ok
+INSERT INTO dl.n SELECT 'value_' || (range % 9), 'value_' || (range % 10) FROM range(1000)
+
+query II
+SELECT path_in_schema, dictionary_page_offset IS NOT NULL
+FROM parquet_metadata('{DATA_PATH}/parquet_dictionary_size_limit/main/n/**') ORDER BY ALL
+----
+nine	true
+ten	false
+
+# limits above the row group size are capped at it: the writer allocates the dictionary for the whole limit
+statement ok
+CREATE TABLE dl.big (i INTEGER)
+
+foreach limit 1000000000000 18446744073709551615
+
+statement ok
+CALL dl.set_option('parquet_dictionary_size_limit', {limit})
+
+statement ok
+INSERT INTO dl.big VALUES (1)
+
+endloop
+
+query I
+SELECT count(*) FROM dl.big
+----
+2
+
 statement error
 CALL dl.set_option('parquet_dictionary_size_limit', -1)
 ----
-<REGEX>:.*(out of range|Could not convert|Conversion).*
+out of range for the destination type UINT64
