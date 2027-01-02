@@ -1,0 +1,48 @@
+# name: test/sql/rest/rest_serve_concurrent.test
+# description: Catalogs are served by one server at the same time, with its token and client properties, beside requests
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+loop i 0 9
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{i}.db' AS lake{i} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files_{i}')
+
+endloop
+
+statement ok con0
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake0', token := 'a-token-that-is-too-long-to-be-stored-inline', defaults := MAP {'a-property-with-a-long-name': 'a value that is too long to be stored inline'}))
+
+statement ok con0
+SET VARIABLE port_value = regexp_extract(getvariable('listen_uri'), ':([0-9]+)/', 1)
+
+set variable port <variable:con0:port_value>
+
+concurrentloop i 1 9
+
+loop j 0 200
+
+statement ok
+FROM ducklake_rest_serve('lake{i}', port := {port}, token := 'a-token-that-is-too-long-to-be-stored-inline', defaults := MAP {'a-property-with-a-long-name': 'a value that is too long to be stored inline'})
+
+query II
+SELECT status, response->'$.defaults'->>'a-property-with-a-long-name' FROM ducklake_rest_request('http://localhost:{port}/lake0', 'GET', '/v1/config?catalog=lake0', '', token := 'a-token-that-is-too-long-to-be-stored-inline')
+----
+200	a value that is too long to be stored inline
+
+endloop
+
+endloop
+
+query I
+SELECT status FROM ducklake_rest_request('http://localhost:{port}/lake0', 'GET', '/v1/config?catalog=lake0', '')
+----
+401
+
+statement ok
+FROM ducklake_rest_stop('http://localhost:{port}')

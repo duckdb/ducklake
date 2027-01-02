@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -195,19 +196,13 @@ public:
 
 	//! The properties that clients get from the server, besides the prefix of their catalog
 	void SetClientProperties(map<string, string> defaults, map<string, string> overrides);
-	const map<string, string> &ClientDefaults() const {
-		return client_defaults;
-	}
-	const map<string, string> &ClientOverrides() const {
-		return client_overrides;
-	}
+	map<string, string> ClientDefaults();
+	map<string, string> ClientOverrides();
 
 	//! Binds the socket and starts serving in the background, returns the bound port
 	idx_t Start(const string &host, idx_t port);
 	//! Requests have to carry the token as a bearer token, if it is set
-	void SetToken(string token_p) {
-		token = std::move(token_p);
-	}
+	void SetToken(string token_p);
 	void Stop();
 	//! Blocks until the server is stopped
 	void Wait();
@@ -235,6 +230,7 @@ private:
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);
+	string Token();
 	//! Runs an endpoint in a request of its own. A request that fails is rolled back and sets its commit outcome
 	static void RunRequest(const ServedCatalog &served, const DuckLakeRESTRequestContext &context,
 	                       const std::function<string(DuckLakeRESTRequest &)> &endpoint, string &response,
@@ -246,10 +242,11 @@ private:
 	static bool RunCommitGroup(const ServedCatalog &served, vector<reference<DuckLakeRESTPendingCommit>> &group);
 
 private:
+	//! Guards the catalogs, the client properties and the token, which change while the server handles requests
 	mutex catalog_lock;
 	map<string, ServedCatalog> catalogs;
-	idx_t files_per_page = 10000;
-	idx_t default_page_size = 1000;
+	atomic<idx_t> files_per_page {10000};
+	atomic<idx_t> default_page_size {1000};
 	DuckLakeRESTPlans plans;
 	map<string, string> client_defaults;
 	map<string, string> client_overrides;
