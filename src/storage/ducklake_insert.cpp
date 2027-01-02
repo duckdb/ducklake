@@ -556,6 +556,13 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 			info.options[option.second].emplace_back(option_value);
 		}
 	}
+	string dictionary_size_limit;
+	if (catalog.TryGetConfigOption("parquet_dictionary_size_limit", dictionary_size_limit, scope)) {
+		// the writer allocates the dictionary for its limit, and a row group needs no more values than it has rows
+		auto row_group_size = catalog.GetConfigOption<idx_t>("parquet_row_group_size", scope, DEFAULT_ROW_GROUP_SIZE);
+		auto limit = MinValue<idx_t>(StringUtil::ToUnsigned(dictionary_size_limit), row_group_size);
+		info.options["dictionary_size_limit"].push_back(Value::UBIGINT(limit));
+	}
 	// the writer accepts a compression level only for ZSTD, which a table can override
 	auto compression = info.options.find("compression");
 	if (compression == info.options.end() || !StringUtil::CIEquals(compression->second[0].ToString(), "zstd")) {
